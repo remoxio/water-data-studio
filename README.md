@@ -33,7 +33,7 @@ Java exceptions come back as `Error::Java`, carrying the cause chain and SQLStat
 |---|---|
 | `crates/wds-jdbc` | Library: JVM bootstrap, driver loading, connections, query execution |
 | `crates/wds-cli` | `wds` binary, a command-line harness for the library |
-| `crates/wds-catalog` | The server tree's nodes and the catalog queries that list them (PostgreSQL first); UI-free |
+| `crates/wds-catalog` | The server tree, scripts and object forms for each SQL dialect (PostgreSQL, SQL Server); UI-free |
 | `crates/wds-desktop` | Reads the desktop's fonts, accent colour and palette (KDE, GNOME, Windows, macOS); UI-free |
 | `crates/wds-app` | `waterdatastudio`, the desktop app ([GPUI Kit](https://github.com/longbridge/gpui-kit)) |
 
@@ -106,7 +106,12 @@ In the server tree, right-click selects a node and opens its menu (a schema,
 a folder of objects, an object). F5 refreshes the selected node while the tree
 has focus. Ctrl and Shift click select several nodes; dragging them into a
 query window drops their names, comma separated, where they are dropped.
-On PostgreSQL, query windows complete the server's keywords, schemas, their
+The server tree, scripts, forms and auto completion work on PostgreSQL and
+SQL Server. Each dialect supplies its catalog queries, script verbs and
+statements, and which form fields apply (`Catalog`, `Scripts` and `Forms` in
+`wds-catalog`); the tree, menus and forms are shared. Other server types run
+queries but cannot be browsed yet.
+Query windows complete the server's keywords, schemas, their
 objects after `schema.`, and columns after a table or its alias and `.`
 (Query › Auto Complete, Ctrl+Space); the lists are read as needed and kept
 until Query › Refresh Auto Schema. A schema's menu creates, drops and shows schemas, and writes their
@@ -151,7 +156,8 @@ cargo test   # end-to-end through the JVM with the SQLite driver; needs a JRE
 # every database server in the test VM (see testenv/README.md)
 cargo test -p wds-jdbc --test servers -- --ignored --nocapture
 cargo test -p wds-jdbc --test samples -- --ignored   # the waterdata samples (testenv/load-samples.sh)
-cargo test -p wds-catalog --test postgres -- --ignored --nocapture   # the PostgreSQL tree
+cargo test -p wds-catalog --test postgres -- --ignored --nocapture   # the PostgreSQL tree, scripts, forms
+cargo test -p wds-catalog --test mssql -- --ignored --nocapture      # the same for SQL Server
 ```
 
 `testenv/` creates a libvirt VM running PostgreSQL, MySQL, MariaDB, SQL Server,
