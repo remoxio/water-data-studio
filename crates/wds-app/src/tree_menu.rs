@@ -31,7 +31,8 @@ actions!(
         DropConstraint,
         CreateDatabase,
         DropDatabase,
-        DatabaseProperties
+        DatabaseProperties,
+        CreateView
     ]
 );
 
@@ -235,6 +236,7 @@ fn folder_menu(
         let create = format!("Create {}", folder.singular());
         let action: Box<dyn Action> = match folder {
             Folder::Tables => Box::new(CreateTable),
+            Folder::Views => Box::new(CreateView),
             Folder::Indexes => Box::new(CreateIndex),
             _ => pending(folder.label(), create.clone()),
         };
@@ -267,6 +269,7 @@ fn object_menu(
             let label = format!("{verb} {owner}");
             let action: Box<dyn Action> = match (folder, verb) {
                 (Folder::Tables, "Alter") => Box::new(AlterTable),
+                (Folder::Views, "Create") => Box::new(CreateView),
                 _ => pending(owner, label.clone()),
             };
             menu = menu.menu_icon(label, icon, action);

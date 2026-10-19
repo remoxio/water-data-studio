@@ -41,10 +41,11 @@ use crate::servers_panel::error_text;
 use crate::session::{self, Session};
 use crate::table_form::{Lists, TableForm};
 use crate::tree_menu::{
-    AlterIndex, AlterTable, CreateDatabase, CreateIndex, CreateSchema, CreateTable,
+    AlterIndex, AlterTable, CreateDatabase, CreateIndex, CreateSchema, CreateTable, CreateView,
     DatabaseProperties, DropConstraint, DropDatabase, DropIndex, DropSchema, IndexProperties,
     SchemaProperties, ScriptObject, ScriptingOptions, SelectTopRows, TableProperties, Target, Verb,
 };
+use crate::view_form::CreateViewForm;
 use crate::work_area::{MoveTab, WorkArea};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -616,6 +617,42 @@ impl Workspace {
                 })
                 .detach();
         });
+    }
+
+    /// In the selected node's schema; reads the schemas first.
+    fn create_view(&mut self, _: &CreateView, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+            return;
+        };
+        let (Some(db), Some(schema)) = (target.node.database(), target.node.schema()) else {
+            return;
+        };
+        let (server, db, schema) = (target.server, db.to_owned(), schema.to_owned());
+        let queries = vec![(wds_catalog::postgres::table::SCHEMAS, vec![])];
+        let done = self
+            .servers
+            .update(cx, |servers, _| servers.query_all(&server, &db, queries));
+        let servers = self.servers.downgrade();
+        let work_area = self.work_area.downgrade();
+        window
+            .spawn(cx, async move |cx| {
+                let result = done.await;
+                let _ = cx.update(|window, cx| {
+                    let rows = match result {
+                        Ok(rows) => rows,
+                        Err(err) => return Message::error("Create: View", err).show(window, cx),
+                    };
+                    let schemas = rows[0]
+                        .iter()
+                        .map(|row| row.first().cloned().flatten().unwrap_or_default().into())
+                        .collect();
+                    let form = cx.new(|cx| {
+                        CreateViewForm::new(servers, server, db, &schema, schemas, window, cx)
+                    });
+                    let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
+                });
+            })
+            .detach();
     }
 
     fn create_schema(&mut self, _: &CreateSchema, window: &mut Window, cx: &mut Context<Self>) {
@@ -1633,6 +1670,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::unregister_server))
             .on_action(cx.listener(Self::server_support_information))
             .on_action(cx.listener(Self::create_schema))
+            .on_action(cx.listener(Self::create_view))
             .on_action(cx.listener(Self::create_database))
             .on_action(cx.listener(Self::drop_database))
             .on_action(cx.listener(Self::database_properties))
