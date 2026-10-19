@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use super::ddl::{self, Quote};
 use super::table::{
-    column_type, constraint_sql, grant_changes, grantee, literal, names, paren_groups, qualified,
-    text_array,
+    ForeignKeyClauses, column_type, constraint_sql, grant_changes, grantee, literal, names,
+    paren_groups, qualified, text_array,
 };
 use crate::index::IndexDef;
 use crate::table::{ColumnDef, ConstraintDef, ConstraintKind, Privilege, TableDef};
@@ -236,63 +236,6 @@ impl<'a> Script<'a> {
         lines.extend(clauses.rest);
         lines
     }
-}
-
-/// What follows a foreign key's referenced columns in the server's
-/// definition: MATCH, ON UPDATE, ON DELETE, then DEFERRABLE, NOT VALID, ….
-struct ForeignKeyClauses {
-    matching: String,
-    on_update: String,
-    on_delete: String,
-    rest: Option<String>,
-}
-
-impl ForeignKeyClauses {
-    fn parse(tail: &str) -> Self {
-        let mut clauses = Self {
-            matching: "SIMPLE".into(),
-            on_update: "NO ACTION".into(),
-            on_delete: "NO ACTION".into(),
-            rest: None,
-        };
-        let mut rest = tail.trim();
-        while !rest.is_empty() {
-            if let Some(after) = rest.strip_prefix("MATCH ") {
-                let (word, after) = after.split_once(' ').unwrap_or((after, ""));
-                clauses.matching = word.to_owned();
-                rest = after.trim_start();
-            } else if let Some(after) = rest.strip_prefix("ON UPDATE ") {
-                let (action, after) = action(after);
-                clauses.on_update = action;
-                rest = after;
-            } else if let Some(after) = rest.strip_prefix("ON DELETE ") {
-                let (action, after) = action(after);
-                clauses.on_delete = action;
-                rest = after;
-            } else {
-                clauses.rest = Some(rest.to_owned());
-                break;
-            }
-        }
-        clauses
-    }
-}
-
-/// A referential action, and the text after it.
-fn action(text: &str) -> (String, &str) {
-    let len = ["NO ACTION", "SET NULL", "SET DEFAULT"]
-        .into_iter()
-        .find(|action| text.starts_with(action))
-        .map(str::len)
-        .unwrap_or_else(|| text.find(' ').unwrap_or(text.len()));
-    let mut end = len;
-    // SET NULL (columns)
-    if text[end..].starts_with(" (")
-        && let Some(close) = text[end..].find(')')
-    {
-        end += close + 1;
-    }
-    (text[..end].to_owned(), text[end..].trim_start())
 }
 
 /// The server's CREATE INDEX, with each key column's operator class, and

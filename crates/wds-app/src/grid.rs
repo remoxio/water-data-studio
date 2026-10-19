@@ -1,13 +1,14 @@
-//! An editable grid: an optional toolbar, column headers, numbered rows and
-//! cells with lines between them. The selected cell is highlighted, and so
-//! are its row number and column header.
+//! Editable grid with cell selection, arrow keys and Ctrl+C.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::component::button::Button;
-use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{ActiveTheme, Disableable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Copy, Input, InputState};
+use gpui_kit::component::scroll::{ScrollableElement, ScrollbarAxis};
+use gpui_kit::component::select::{Select, SelectState};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -21,7 +22,6 @@ pub const HEADER_HEIGHT: f32 = 26.;
 const ROW_HEADER_WIDTH: f32 = 36.;
 const MIN_COLUMN_WIDTH: f32 = 24.;
 
-/// The row number and column header of the selected cell.
 pub fn header_highlight(cx: &App) -> Hsla {
     cx.theme().secondary_active
 }
@@ -33,8 +33,7 @@ pub fn section(title: &'static str, cx: &App) -> Div {
         .child(title)
 }
 
-/// A toolbar button with a title. The toolbar sizes its buttons for their
-/// icons, which would make the title large.
+// The toolbar sizes buttons for icons, which would make the title large.
 pub fn tool_button(id: impl Into<ElementId>, icon: AppIcon, title: &'static str) -> Button {
     Button::new(id)
         .icon(icon)
@@ -42,7 +41,6 @@ pub fn tool_button(id: impl Into<ElementId>, icon: AppIcon, title: &'static str)
         .child(div().text_sm().child(title))
 }
 
-/// Text in a cell, lined up with the text of inputs.
 pub fn label(text: impl Into<SharedString>) -> Div {
     div()
         .px_2()
@@ -51,19 +49,136 @@ pub fn label(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-#[derive(Default)]
+pub struct Cell {
+    content: AnyElement,
+    /// What Ctrl+C copies.
+    text: SharedString,
+}
+
+impl Cell {
+    pub fn new(content: impl IntoElement, text: impl Into<SharedString>) -> Self {
+        Self {
+            content: content.into_any_element(),
+            text: text.into(),
+        }
+    }
+
+    pub fn text(text: impl Into<SharedString>) -> Self {
+        let text = text.into();
+        Self::new(label(text.clone()), text)
+    }
+
+    pub fn empty() -> Self {
+        Self::new(div(), "")
+    }
+
+    pub fn input(state: &Entity<InputState>, read_only: bool, cx: &App) -> Self {
+        Self::new(input(state, read_only, cx), state.read(cx).value().clone())
+    }
+
+    pub fn select(
+        state: &Entity<SelectState<Vec<SharedString>>>,
+        read_only: bool,
+        cx: &App,
+    ) -> Self {
+        Self::new(select(state, read_only, cx), selected(state, cx))
+    }
+
+    pub fn check(
+        id: impl Into<ElementId>,
+        checked: bool,
+        read_only: bool,
+        on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self::new(
+            h_flex()
+                .size_full()
+                .justify_center()
+                .child(check(id, checked, read_only, on_change)),
+            if checked { "true" } else { "false" },
+        )
+    }
+}
+
+/// Read only, plain text: a disabled input is grey.
+pub fn input(state: &Entity<InputState>, read_only: bool, cx: &App) -> AnyElement {
+    if read_only {
+        label(state.read(cx).value().clone()).into_any_element()
+    } else {
+        Input::new(state)
+            .appearance(false)
+            .small()
+            .into_any_element()
+    }
+}
+
+pub fn select(
+    state: &Entity<SelectState<Vec<SharedString>>>,
+    read_only: bool,
+    cx: &App,
+) -> AnyElement {
+    if read_only {
+        label(selected(state, cx)).into_any_element()
+    } else {
+        Select::new(state)
+            .appearance(false)
+            .small()
+            .into_any_element()
+    }
+}
+
+pub fn check(
+    id: impl Into<ElementId>,
+    checked: bool,
+    read_only: bool,
+    on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> Checkbox {
+    let checkbox = Checkbox::new(id).checked(checked);
+    if read_only {
+        checkbox
+    } else {
+        checkbox.on_change(on_change)
+    }
+}
+
+fn selected(state: &Entity<SelectState<Vec<SharedString>>>, cx: &App) -> SharedString {
+    state.read(cx).selected_value().cloned().unwrap_or_default()
+}
+
 pub struct GridState {
     selected: Option<(usize, usize)>,
-    /// Columns resized by the user, by their index.
     widths: HashMap<usize, f32>,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
 }
 
 impl GridState {
-    pub fn with_selection(row: usize, col: usize) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            selected: None,
+            widths: HashMap::new(),
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    pub fn with_selection(row: usize, col: usize, cx: &mut Context<Self>) -> Self {
         Self {
             selected: Some((row, col)),
-            ..Default::default()
+            ..Self::new(cx)
         }
+    }
+
+    fn step(&mut self, (rows, cols): (isize, isize), size: (usize, usize), cx: &mut Context<Self>) {
+        if size.0 == 0 || size.1 == 0 {
+            return;
+        }
+        let (row, col) = self.selected.unwrap_or((0, 0));
+        let clamp = |at: usize, by: isize, len: usize| at.saturating_add_signed(by).min(len - 1);
+        let row = clamp(row, rows, size.0);
+        self.selected = Some((row, clamp(col, cols, size.1)));
+        self.scroll.scroll_to_item(row);
+        cx.notify();
     }
 
     pub fn selected_row(&self) -> Option<usize> {
@@ -76,7 +191,6 @@ impl GridState {
     }
 }
 
-/// A column header's right edge being dragged.
 #[derive(Clone)]
 struct ColumnResize {
     grid: EntityId,
@@ -97,7 +211,7 @@ pub struct EditGrid {
     id: ElementId,
     state: Entity<GridState>,
     columns: Vec<(SharedString, f32)>,
-    rows: Vec<Vec<AnyElement>>,
+    rows: Vec<Vec<Cell>>,
     tools: Vec<Button>,
     on_add: Option<(&'static str, AddHandler)>,
     on_remove: Option<(&'static str, RemoveHandler)>,
@@ -127,13 +241,11 @@ impl EditGrid {
         self
     }
 
-    pub fn rows(mut self, rows: impl IntoIterator<Item = Vec<AnyElement>>) -> Self {
+    pub fn rows(mut self, rows: impl IntoIterator<Item = Vec<Cell>>) -> Self {
         self.rows.extend(rows);
         self
     }
 
-    /// A toolbar button titled `title` that appends a row; the new row's
-    /// first cell is selected.
     pub fn on_add(
         mut self,
         title: &'static str,
@@ -143,8 +255,7 @@ impl EditGrid {
         self
     }
 
-    /// A toolbar button titled `title` that removes the selected row, by its
-    /// index, once [`Self::remove_question`] is answered Yes.
+    /// Asks [`Self::remove_question`] first.
     pub fn on_remove(
         mut self,
         title: &'static str,
@@ -154,19 +265,16 @@ impl EditGrid {
         self
     }
 
-    /// What Remove asks about the selected row.
     pub fn remove_question(mut self, question: impl Into<SharedString>) -> Self {
         self.remove_question = question.into();
         self
     }
 
-    /// Another toolbar button, after Add and Remove.
     pub fn tool(mut self, button: Button) -> Self {
         self.tools.push(button);
         self
     }
 
-    /// Whether Add and Remove are enabled.
     pub fn editable(mut self, editable: bool) -> Self {
         self.editable = editable;
         self
@@ -201,6 +309,7 @@ impl RenderOnce for EditGrid {
                     .on_click(move |event, window, cx| {
                         state.update(cx, |grid, cx| {
                             grid.selected = Some((rows_count, 0));
+                            grid.scroll.scroll_to_item(rows_count);
                             cx.notify();
                         });
                         on_add(event, window, cx);
@@ -314,6 +423,14 @@ impl RenderOnce for EditGrid {
                     )
             }));
 
+        let focus = self.state.read(cx).focus.clone();
+        let scroll = self.state.read(cx).scroll.clone();
+        let texts: Rc<Vec<Vec<SharedString>>> = Rc::new(
+            self.rows
+                .iter()
+                .map(|cells| cells.iter().map(|cell| cell.text.clone()).collect())
+                .collect(),
+        );
         let rows = self.rows.into_iter().enumerate().map(|(row_ix, cells)| {
             h_flex()
                 .id(("row", row_ix))
@@ -340,8 +457,9 @@ impl RenderOnce for EditGrid {
                         .child((row_ix + 1).to_string()),
                 )
                 .children(cells.into_iter().zip(&widths).enumerate().map(
-                    |(col_ix, (content, width))| {
+                    |(col_ix, (cell, width))| {
                         let state = self.state.clone();
+                        let focus = focus.clone();
                         h_flex()
                             .w(px(*width))
                             .h_full()
@@ -353,7 +471,9 @@ impl RenderOnce for EditGrid {
                             .when(selected == Some((row_ix, col_ix)), |cell| {
                                 cell.bg(appearance::highlight(cx))
                             })
-                            .capture_any_mouse_down(move |_, _, cx| {
+                            // An input in the cell takes the focus after this.
+                            .capture_any_mouse_down(move |_, window, cx| {
+                                window.focus(&focus, cx);
                                 state.update(cx, |grid, cx| {
                                     if grid.selected != Some((row_ix, col_ix)) {
                                         grid.selected = Some((row_ix, col_ix));
@@ -361,13 +481,53 @@ impl RenderOnce for EditGrid {
                                     }
                                 })
                             })
-                            .child(content)
+                            .child(cell.content)
                     },
                 ))
         });
 
+        let size = (rows_count, self.columns.len());
+        let state = self.state.clone();
+        let copy = {
+            let state = self.state.clone();
+            move |cx: &mut App| {
+                let text = state
+                    .read(cx)
+                    .selected
+                    .and_then(|(row, col)| texts.get(row)?.get(col).cloned());
+                if let Some(text) = text {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+                }
+                cx.stop_propagation();
+            }
+        };
+        let copy = Rc::new(copy);
         v_flex()
             .id(self.id)
+            .track_focus(&focus)
+            // Before a cell's input, which copies only its selection.
+            .capture_action({
+                let copy = copy.clone();
+                move |_: &Copy, _, cx| copy(cx)
+            })
+            .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                let keystroke = &event.keystroke;
+                if keystroke.modifiers.secondary() && keystroke.key == "c" {
+                    return copy(cx);
+                }
+                if keystroke.modifiers.modified() {
+                    return;
+                }
+                let step = match keystroke.key.as_str() {
+                    "up" => (-1, 0),
+                    "down" => (1, 0),
+                    "left" => (0, -1),
+                    "right" => (0, 1),
+                    _ => return,
+                };
+                state.update(cx, |grid, cx| grid.step(step, size, cx));
+                cx.stop_propagation();
+            })
             .min_h_0()
             .border_1()
             .border_color(theme.border)
@@ -380,8 +540,10 @@ impl RenderOnce for EditGrid {
                     .id("rows")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scrollbar()
-                    .children(rows),
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
+                    .children(rows)
+                    .scrollbar(&scroll, ScrollbarAxis::Vertical),
             )
             .refine_style(&self.style)
     }

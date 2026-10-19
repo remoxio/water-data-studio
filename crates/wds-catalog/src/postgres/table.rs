@@ -332,6 +332,13 @@ fn constraint_def(row: &Row) -> ConstraintDef {
         }
         _ => String::new(),
     };
+    let clauses = match groups_after(&definition, 1) {
+        Some(tail) if kind == ConstraintKind::ForeignKey => ForeignKeyClauses::parse(tail),
+        _ => ForeignKeyClauses::parse(""),
+    };
+    let not_default = |text: String, default: &str| {
+        if text == default { String::new() } else { text }
+    };
     ConstraintDef {
         original: Some(text(row, 0)),
         name: text(row, 0),
@@ -343,6 +350,12 @@ fn constraint_def(row: &Row) -> ConstraintDef {
         check,
         tablespace: text(row, 6),
         comment: text(row, 7),
+        on_delete: not_default(clauses.on_delete, "NO ACTION"),
+        on_update: not_default(clauses.on_update, "NO ACTION"),
+        match_type: not_default(clauses.matching, "SIMPLE"),
+        // The server writes these only when they are set.
+        deferrable: definition.contains(" DEFERRABLE"),
+        initially_deferred: definition.contains("INITIALLY DEFERRED"),
         definition,
     }
 }
@@ -433,6 +446,76 @@ pub(super) fn paren_groups(sql: &str) -> Vec<(usize, usize)> {
         }
     }
     groups
+}
+
+/// The clauses after a foreign key's referenced columns.
+pub(super) struct ForeignKeyClauses {
+    pub(super) matching: String,
+    pub(super) on_update: String,
+    pub(super) on_delete: String,
+    pub(super) rest: Option<String>,
+}
+
+impl ForeignKeyClauses {
+    pub(super) fn parse(tail: &str) -> Self {
+        let mut clauses = Self {
+            matching: "SIMPLE".into(),
+            on_update: "NO ACTION".into(),
+            on_delete: "NO ACTION".into(),
+            rest: None,
+        };
+        let mut rest = tail.trim();
+        while !rest.is_empty() {
+            if let Some(after) = rest.strip_prefix("MATCH ") {
+                let (word, after) = after.split_once(' ').unwrap_or((after, ""));
+                clauses.matching = word.to_owned();
+                rest = after.trim_start();
+            } else if let Some(after) = rest.strip_prefix("ON UPDATE ") {
+                let (action, after) = action(after);
+                clauses.on_update = action;
+                rest = after;
+            } else if let Some(after) = rest.strip_prefix("ON DELETE ") {
+                let (action, after) = action(after);
+                clauses.on_delete = action;
+                rest = after;
+            } else {
+                clauses.rest = Some(rest.to_owned());
+                break;
+            }
+        }
+        clauses
+    }
+}
+
+fn action(text: &str) -> (String, &str) {
+    let len = ["NO ACTION", "SET NULL", "SET DEFAULT"]
+        .into_iter()
+        .find(|action| text.starts_with(action))
+        .map(str::len)
+        .unwrap_or_else(|| text.find(' ').unwrap_or(text.len()));
+    let mut end = len;
+    // SET NULL (columns)
+    if text[end..].starts_with(" (")
+        && let Some(close) = text[end..].find(')')
+    {
+        end += close + 1;
+    }
+    (text[..end].to_owned(), text[end..].trim_start())
+}
+
+/// What follows the `n`th top-level parenthesis group of `sql`.
+fn groups_after(sql: &str, n: usize) -> Option<&str> {
+    paren_groups(sql)
+        .get(n)
+        .map(|&(_, close)| &sql[close + 1..])
+}
+
+fn deferral(constraint: &ConstraintDef) -> String {
+    match (constraint.deferrable, constraint.initially_deferred) {
+        (false, _) => String::new(),
+        (true, false) => " DEFERRABLE".into(),
+        (true, true) => " DEFERRABLE INITIALLY DEFERRED".into(),
+    }
 }
 
 /// `sql` without parentheses around all of it.
@@ -627,6 +710,13 @@ pub(super) fn constraint_sql(constraint: &ConstraintDef, quote: Quote) -> Option
         Some(&(_, close)) if definition.starts_with(keyword) => &definition[close + 1..],
         _ => "",
     };
+    let named = |body: String| {
+        if constraint.name.is_empty() {
+            body
+        } else {
+            format!("CONSTRAINT {} {body}", ddl::name(&constraint.name, quote))
+        }
+    };
     let body = match constraint.kind {
         ConstraintKind::PrimaryKey | ConstraintKind::Unique => {
             let keyword = if constraint.kind == ConstraintKind::PrimaryKey {
@@ -654,7 +744,11 @@ pub(super) fn constraint_sql(constraint: &ConstraintDef, quote: Quote) -> Option
                 "{head} ({}){}{tablespace}{}",
                 names(&constraint.columns, quote),
                 &rest[..split],
-                &rest[split..]
+                if definition.is_empty() {
+                    deferral(constraint)
+                } else {
+                    rest[split..].to_owned()
+                }
             )
         }
         ConstraintKind::ForeignKey => {
@@ -666,7 +760,19 @@ pub(super) fn constraint_sql(constraint: &ConstraintDef, quote: Quote) -> Option
             if !constraint.ref_columns.is_empty() {
                 sql.push_str(&format!(" ({})", names(&constraint.ref_columns, quote)));
             }
-            sql + rest("FOREIGN KEY", 1)
+            if !definition.is_empty() {
+                return Some(named(sql + rest("FOREIGN KEY", 1)));
+            }
+            if !constraint.match_type.is_empty() {
+                sql.push_str(&format!(" MATCH {}", constraint.match_type));
+            }
+            if !constraint.on_delete.is_empty() {
+                sql.push_str(&format!(" ON DELETE {}", constraint.on_delete));
+            }
+            if !constraint.on_update.is_empty() {
+                sql.push_str(&format!(" ON UPDATE {}", constraint.on_update));
+            }
+            sql + &deferral(constraint)
         }
         ConstraintKind::Check => {
             format!("CHECK ({}){}", constraint.check.trim(), rest("CHECK", 0))
@@ -674,16 +780,17 @@ pub(super) fn constraint_sql(constraint: &ConstraintDef, quote: Quote) -> Option
         ConstraintKind::Exclusion if definition.is_empty() => return None,
         ConstraintKind::Exclusion => definition.to_owned(),
     };
-    Some(if constraint.name.is_empty() {
-        body
-    } else {
-        format!("CONSTRAINT {} {body}", ddl::name(&constraint.name, quote))
-    })
+    Some(named(body))
 }
 
 /// Whether the constraints differ in more than name and comment.
 fn constraint_changed(old: &ConstraintDef, new: &ConstraintDef) -> bool {
-    old.kind != new.kind
+    old.on_delete != new.on_delete
+        || old.on_update != new.on_update
+        || old.match_type != new.match_type
+        || old.deferrable != new.deferrable
+        || old.initially_deferred != new.initially_deferred
+        || old.kind != new.kind
         || old.columns != new.columns
         || old.ref_schema != new.ref_schema
         || old.ref_table != new.ref_table
@@ -1679,6 +1786,63 @@ mod tests {
                 "REVOKE SELECT ON hydro.gauges FROM PUBLIC",
             ]
         );
+    }
+
+    #[test]
+    fn constraint_behaviour() {
+        let fk = ConstraintDef {
+            name: "f".into(),
+            kind: ConstraintKind::ForeignKey,
+            columns: vec!["a".into()],
+            ref_schema: "s".into(),
+            ref_table: "t".into(),
+            ref_columns: vec!["id".into()],
+            on_delete: "CASCADE".into(),
+            match_type: "FULL".into(),
+            deferrable: true,
+            initially_deferred: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            constraint_sql(&fk, Quote::Needed).unwrap(),
+            "CONSTRAINT f FOREIGN KEY (a) REFERENCES s.t (id) MATCH FULL ON DELETE CASCADE \
+             DEFERRABLE INITIALLY DEFERRED"
+        );
+        let pk = ConstraintDef {
+            name: "p".into(),
+            kind: ConstraintKind::PrimaryKey,
+            columns: vec!["a".into()],
+            deferrable: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            constraint_sql(&pk, Quote::Needed).unwrap(),
+            "CONSTRAINT p PRIMARY KEY (a) DEFERRABLE"
+        );
+        let cell = |text: &str| Some(text.to_owned());
+        let loaded = constraint_def(&vec![
+            cell("f"),
+            cell("f"),
+            cell("{a}"),
+            cell("s"),
+            cell("t"),
+            cell("{id}"),
+            cell(""),
+            cell(""),
+            cell(
+                "FOREIGN KEY (a) REFERENCES s.t(id) MATCH FULL ON UPDATE SET NULL \
+                 ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED",
+            ),
+        ]);
+        assert_eq!(
+            (
+                loaded.on_delete.as_str(),
+                loaded.on_update.as_str(),
+                loaded.match_type.as_str()
+            ),
+            ("CASCADE", "SET NULL", "FULL")
+        );
+        assert!(loaded.deferrable && loaded.initially_deferred);
     }
 
     #[test]

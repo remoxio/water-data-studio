@@ -14,7 +14,7 @@ use gpui_kit::*;
 use wds_catalog::postgres::table::{COLUMN_GRANTS, alter_column_grants, column_grants};
 use wds_catalog::table::{ColumnGrant, Grant, Privilege};
 
-use crate::grid::{EditGrid, GridState, label, tool_button};
+use crate::grid::{Cell, EditGrid, GridState, tool_button};
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
 use crate::options::Options;
@@ -206,7 +206,7 @@ impl GrantsEditor {
             users: true,
             grantee_type,
             search,
-            grid: cx.new(|_| GridState::default()),
+            grid: cx.new(GridState::new),
             read_only,
             on_columns: None,
             _subscriptions: subscriptions,
@@ -270,26 +270,30 @@ impl Render for GrantsEditor {
                     .and_then(|grant| grant.privileges.get(&privilege).copied())
             };
             let mut cells = vec![
-                Icon::new(icon).small().into_any_element(),
-                label(grantee.clone()).into_any_element(),
+                Cell::new(Icon::new(icon).small(), ""),
+                Cell::text(grantee.clone()),
             ];
             for &privilege in self.privileges {
                 let grantee = grantee.clone();
-                cells.push(
+                let (now, before) = (
+                    state(&self.grants, privilege),
+                    state(&self.original, privilege),
+                );
+                cells.push(Cell::new(
                     privilege_cell(
                         SharedString::from(format!("{grantee}-{}", privilege.keyword())),
                         privilege,
-                        state(&self.grants, privilege),
-                        state(&self.original, privilege),
+                        now,
+                        before,
                         cx,
                     )
                     .when(!self.read_only, |cell| {
                         cell.on_click(cx.listener(move |this, _, _, cx| {
                             this.cycle_privilege(&grantee, privilege, cx)
                         }))
-                    })
-                    .into_any_element(),
-                );
+                    }),
+                    Shown::of(now, before).label(),
+                ));
             }
             cells
         });
@@ -448,7 +452,7 @@ impl ColumnPermissionsForm {
             original,
             grants,
             page: Page::General,
-            grid: cx.new(|_| GridState::default()),
+            grid: cx.new(GridState::new),
             grantee_field,
             table_field,
             preview,
@@ -527,13 +531,13 @@ impl ColumnPermissionsForm {
                 .find(|o| o.column == grant.column)
                 .map(|o| &o.privileges);
             let mut cells = vec![
-                Icon::new(AppIcon::Columns3).small().into_any_element(),
-                label(grant.column.clone()).into_any_element(),
+                Cell::new(Icon::new(AppIcon::Columns3).small(), ""),
+                Cell::text(grant.column.clone()),
             ];
             for privilege in Privilege::COLUMN {
                 let now = grant.privileges.get(&privilege).copied();
                 let was = before.and_then(|privileges| privileges.get(&privilege).copied());
-                cells.push(
+                cells.push(Cell::new(
                     privilege_cell(
                         SharedString::from(format!("{ix}-{}", privilege.keyword())),
                         privilege,
@@ -544,9 +548,9 @@ impl ColumnPermissionsForm {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cycle(&mut this.grants[ix].privileges, privilege);
                         cx.notify();
-                    }))
-                    .into_any_element(),
-                );
+                    })),
+                    Shown::of(now, was).label(),
+                ));
             }
             cells
         });

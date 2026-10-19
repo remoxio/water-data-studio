@@ -1,11 +1,10 @@
 //! Create Table, Alter Table and Table Properties.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
 use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, IndexPath, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IndexPath, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::postgres::ddl::quote_ident;
@@ -13,7 +12,7 @@ use wds_catalog::postgres::table::{alter_table, create_table};
 use wds_catalog::table::{ColumnDef, ConstraintDef, ConstraintKind, Privilege, TableDef};
 use wds_catalog::{Kind, Node, Row};
 
-use crate::grid::{EditGrid, GridState, label, section};
+use crate::grid::{self, Cell, EditGrid, GridState, section};
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
 use crate::options::Options;
@@ -22,9 +21,20 @@ use crate::property_grid::{Property, PropertyGrid, PropertyGridState};
 use crate::register_dialog::field;
 use crate::servers_panel::{ServersPanel, item_icon};
 use crate::sql_highlighter;
+use crate::storage_dialog;
 use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
 
 const DEFAULT_TABLESPACE: &str = "<DEFAULT>";
+// The first of each is the default.
+const ACTIONS: [&str; 5] = [
+    "NO ACTION",
+    "RESTRICT",
+    "CASCADE",
+    "SET NULL",
+    "SET DEFAULT",
+];
+const MATCHES: [&str; 2] = ["SIMPLE", "FULL"];
+const INITIALLY: [&str; 2] = ["IMMEDIATE", "DEFERRED"];
 
 /// Choices for the form's dropdowns, read from the server.
 pub struct Lists {
@@ -84,6 +94,7 @@ struct ColumnRow {
     data_type: Choice,
     length: Entity<InputState>,
     nullable: bool,
+    was_not_null: bool,
     /// The name of the NOT NULL constraint.
     not_null: Entity<InputState>,
     default: Entity<InputState>,
@@ -99,18 +110,21 @@ struct KeyRow {
 }
 
 struct ConstraintRow {
-    original: Option<String>,
+    /// Read only; Alter only drops it or changes its comment.
+    loaded: Option<ConstraintDef>,
     name: Entity<InputState>,
     kind: Choice,
-    /// Exclusion constraints cannot be edited; they keep their definition.
-    fixed: Option<ConstraintKind>,
     ref_schema: Entity<InputState>,
     ref_table: Entity<InputState>,
     check: Entity<InputState>,
     keys: Vec<KeyRow>,
     tablespace: Choice,
     comment: Entity<InputState>,
-    definition: String,
+    on_delete: Choice,
+    on_update: Choice,
+    match_type: Choice,
+    deferrable: bool,
+    initially: Choice,
 }
 
 /// A row of the Constraints page.
@@ -213,16 +227,19 @@ impl TableForm {
             sql_highlighter::install(&mut editor, cx);
             editor
         });
-        let first_row = |rows: bool| {
+        let first_row = |rows: bool, cx: &mut Context<GridState>| {
             if rows {
-                GridState::with_selection(0, 0)
+                GridState::with_selection(0, 0, cx)
             } else {
-                GridState::default()
+                GridState::new(cx)
             }
         };
-        let columns_grid = cx.new(|_| first_row(!def.columns.is_empty()));
-        let constraints_grid = cx.new(|_| {
-            first_row(!def.constraints.is_empty() || def.columns.iter().any(|c| !c.nullable))
+        let columns_grid = cx.new(|cx| first_row(!def.columns.is_empty(), cx));
+        let constraints_grid = cx.new(|cx| {
+            first_row(
+                !def.constraints.is_empty() || def.columns.iter().any(|c| !c.nullable),
+                cx,
+            )
         });
         let mut this = Self {
             servers,
@@ -241,7 +258,7 @@ impl TableForm {
             column_properties: cx.new(|_| PropertyGridState::new(false)),
             constraints: Vec::new(),
             constraints_grid,
-            keys_grid: cx.new(|_| GridState::default()),
+            keys_grid: cx.new(GridState::new),
             constraint_properties: cx.new(|_| PropertyGridState::new(false)),
             storage: cx.new(|_| PropertyGridState::new(true)),
             owner,
@@ -251,7 +268,7 @@ impl TableForm {
             comment,
             permissions,
             dependencies: Vec::new(),
-            dependencies_grid: cx.new(|_| GridState::default()),
+            dependencies_grid: cx.new(GridState::new),
             preview,
             running: false,
         };
@@ -298,6 +315,7 @@ impl TableForm {
             data_type: choice(&self.lists.data_types, &def.data_type, window, cx),
             length: input(&def.length, window, cx),
             nullable: def.nullable,
+            was_not_null: def.original.is_some() && !def.nullable,
             not_null: input(&def.not_null_name, window, cx),
             default: input(&def.default, window, cx),
             precision: input(&def.precision, window, cx),
@@ -343,11 +361,19 @@ impl TableForm {
         } else {
             &def.check
         };
+        let mut pick = |items: &[&str], value: &str| {
+            let items: Vec<SharedString> = items.iter().map(|&item| item.into()).collect();
+            let value = if value.is_empty() { &items[0] } else { value };
+            choice(&items, value, window, cx)
+        };
+        let on_delete = pick(&ACTIONS, &def.on_delete);
+        let on_update = pick(&ACTIONS, &def.on_update);
+        let match_type = pick(&MATCHES, &def.match_type);
+        let initially = pick(&INITIALLY, INITIALLY[def.initially_deferred as usize]);
         self.constraints.push(ConstraintRow {
-            original: def.original.clone(),
+            loaded: def.original.is_some().then(|| def.clone()),
             name,
             kind: choice(&kinds, def.kind.label(), window, cx),
-            fixed: (def.kind == ConstraintKind::Exclusion).then_some(def.kind),
             ref_schema: input(&def.ref_schema, window, cx),
             ref_table: input(&def.ref_table, window, cx),
             check: input(check, window, cx),
@@ -363,7 +389,11 @@ impl TableForm {
                 cx,
             ),
             comment: input(&def.comment, window, cx),
-            definition: def.definition.clone(),
+            on_delete,
+            on_update,
+            match_type,
+            deferrable: def.deferrable,
+            initially,
         });
     }
 
@@ -411,12 +441,22 @@ impl TableForm {
         cx.notify();
     }
 
-    /// The selected constraint, when its columns can be edited.
     fn editable_constraint(&self, cx: &App) -> Option<usize> {
         match self.selected_slot(cx)? {
-            Slot::Constraint(ix) if self.constraints[ix].fixed.is_none() => Some(ix),
+            Slot::Constraint(ix) if self.constraints[ix].loaded.is_none() => Some(ix),
             _ => None,
         }
+    }
+
+    fn constraint_kind(row: &ConstraintRow, cx: &App) -> ConstraintKind {
+        if let Some(loaded) = &row.loaded {
+            return loaded.kind;
+        }
+        let label = picked(&row.kind, cx);
+        ConstraintKind::EDITABLE
+            .into_iter()
+            .find(|kind| kind.label() == label)
+            .unwrap_or_default()
     }
 
     fn new_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -450,13 +490,7 @@ impl TableForm {
     /// The definition the form shows now.
     fn current(&self, cx: &App) -> TableDef {
         let text = |state: &Entity<InputState>| state.read(cx).value().trim().to_owned();
-        let picked = |state: &Choice| {
-            state
-                .read(cx)
-                .selected_value()
-                .map(|value| value.to_string())
-                .unwrap_or_default()
-        };
+        let picked = |state: &Choice| picked(state, cx);
         let columns = self
             .columns
             .iter()
@@ -484,15 +518,25 @@ impl TableForm {
         let constraints = self
             .constraints
             .iter()
-            .filter(|row| !text(&row.name).is_empty() || row.original.is_some())
+            .filter(|row| !text(&row.name).is_empty() || row.loaded.is_some())
             .map(|row| {
-                let kind = row.fixed.unwrap_or_else(|| {
-                    let label = picked(&row.kind);
-                    ConstraintKind::EDITABLE
-                        .into_iter()
-                        .find(|kind| kind.label() == label)
-                        .unwrap_or_default()
-                });
+                if let Some(loaded) = &row.loaded {
+                    return ConstraintDef {
+                        comment: text(&row.comment),
+                        ..loaded.clone()
+                    };
+                }
+                let kind = Self::constraint_kind(row, cx);
+                let foreign = kind == ConstraintKind::ForeignKey;
+                let option = |state: &Choice, default: &str| {
+                    let value = picked(state);
+                    if foreign && value != default {
+                        value
+                    } else {
+                        String::new()
+                    }
+                };
+                let deferrable = row.deferrable && kind != ConstraintKind::Check;
                 let keys: Vec<&KeyRow> = row
                     .keys
                     .iter()
@@ -500,7 +544,7 @@ impl TableForm {
                     .collect();
                 let tablespace = picked(&row.tablespace);
                 ConstraintDef {
-                    original: row.original.clone(),
+                    original: None,
                     name: text(&row.name),
                     kind,
                     columns: keys.iter().map(|key| text(&key.column)).collect(),
@@ -511,18 +555,19 @@ impl TableForm {
                         .map(|key| text(&key.referenced))
                         .filter(|column| !column.is_empty())
                         .collect(),
-                    check: if row.fixed.is_some() {
-                        String::new()
-                    } else {
-                        text(&row.check)
-                    },
+                    check: text(&row.check),
                     tablespace: if tablespace == DEFAULT_TABLESPACE {
                         String::new()
                     } else {
                         tablespace
                     },
                     comment: text(&row.comment),
-                    definition: row.definition.clone(),
+                    definition: String::new(),
+                    on_delete: option(&row.on_delete, ACTIONS[0]),
+                    on_update: option(&row.on_update, ACTIONS[0]),
+                    match_type: option(&row.match_type, MATCHES[0]),
+                    deferrable,
+                    initially_deferred: deferrable && picked(&row.initially) == INITIALLY[1],
                 }
             })
             .collect();
@@ -652,34 +697,18 @@ impl TableForm {
         let ro = self.read_only;
         let rows = self.columns.iter().enumerate().map(|(ix, row)| {
             vec![
-                Input::new(&row.name)
-                    .appearance(false)
-                    .small()
-                    .disabled(ro)
-                    .into_any_element(),
-                Select::new(&row.data_type)
-                    .appearance(false)
-                    .small()
-                    .disabled(ro)
-                    .into_any_element(),
-                Input::new(&row.length)
-                    .appearance(false)
-                    .small()
-                    .disabled(ro)
-                    .into_any_element(),
-                h_flex()
-                    .size_full()
-                    .justify_center()
-                    .child(
-                        Checkbox::new(("nullable", ix))
-                            .checked(row.nullable)
-                            .disabled(ro)
-                            .on_change(cx.listener(move |this, checked: &bool, _, cx| {
-                                this.columns[ix].nullable = *checked;
-                                cx.notify();
-                            })),
-                    )
-                    .into_any_element(),
+                Cell::input(&row.name, ro, cx),
+                Cell::select(&row.data_type, ro, cx),
+                Cell::input(&row.length, ro, cx),
+                Cell::check(
+                    ("nullable", ix),
+                    row.nullable,
+                    ro,
+                    cx.listener(move |this, checked: &bool, _, cx| {
+                        this.columns[ix].nullable = *checked;
+                        cx.notify();
+                    }),
+                ),
             ]
         });
         let columns = EditGrid::new("columns", &self.columns_grid)
@@ -710,11 +739,7 @@ impl TableForm {
             None => String::new(),
         });
         let editor = |state: Option<&Entity<InputState>>| match state {
-            Some(state) => Input::new(state)
-                .appearance(false)
-                .small()
-                .disabled(ro)
-                .into_any_element(),
+            Some(state) => grid::input(state, ro, cx),
             None => div().into_any_element(),
         };
         let properties = PropertyGrid::new("column-properties", &self.column_properties).group(
@@ -771,48 +796,28 @@ impl TableForm {
         let ro = self.read_only;
         let slots = self.slots(cx);
         let rows = slots.iter().map(|slot| match *slot {
-            Slot::NotNull(column) => vec![
-                Input::new(&self.columns[column].not_null)
-                    .appearance(false)
-                    .small()
-                    .disabled(ro)
-                    .into_any_element(),
-                label("Not Null").into_any_element(),
-                div().into_any_element(),
-                div().into_any_element(),
-                div().into_any_element(),
-            ],
+            Slot::NotNull(column) => {
+                let row = &self.columns[column];
+                vec![
+                    Cell::input(&row.not_null, ro || row.was_not_null, cx),
+                    Cell::text("Not Null"),
+                    Cell::empty(),
+                    Cell::empty(),
+                    Cell::empty(),
+                ]
+            }
             Slot::Constraint(ix) => {
                 let constraint = &self.constraints[ix];
+                let fixed = ro || constraint.loaded.is_some();
                 vec![
-                    Input::new(&constraint.name)
-                        .appearance(false)
-                        .small()
-                        .disabled(ro)
-                        .into_any_element(),
-                    match constraint.fixed {
-                        Some(kind) => label(kind.label()).into_any_element(),
-                        None => Select::new(&constraint.kind)
-                            .appearance(false)
-                            .small()
-                            .disabled(ro)
-                            .into_any_element(),
+                    Cell::input(&constraint.name, fixed, cx),
+                    match &constraint.loaded {
+                        Some(loaded) => Cell::text(loaded.kind.label()),
+                        None => Cell::select(&constraint.kind, ro, cx),
                     },
-                    Input::new(&constraint.ref_schema)
-                        .appearance(false)
-                        .small()
-                        .disabled(ro)
-                        .into_any_element(),
-                    Input::new(&constraint.ref_table)
-                        .appearance(false)
-                        .small()
-                        .disabled(ro)
-                        .into_any_element(),
-                    Input::new(&constraint.check)
-                        .appearance(false)
-                        .small()
-                        .disabled(ro || constraint.fixed.is_some())
-                        .into_any_element(),
+                    Cell::input(&constraint.ref_schema, fixed, cx),
+                    Cell::input(&constraint.ref_table, fixed, cx),
+                    Cell::input(&constraint.check, fixed, cx),
                 ]
             }
         });
@@ -845,61 +850,39 @@ impl TableForm {
                 None => String::new(),
             });
 
-        let (key_rows, tablespace, comment): (Vec<Vec<AnyElement>>, AnyElement, AnyElement) =
-            match self.selected_slot(cx) {
-                Some(Slot::NotNull(column)) => (
-                    vec![vec![
+        let selected = self.selected_slot(cx);
+        let key_rows: Vec<Vec<Cell>> = match selected {
+            Some(Slot::NotNull(column)) => {
+                let name = self.columns[column].name.read(cx).value().clone();
+                vec![vec![
+                    Cell::new(
                         h_flex()
                             .gap_1()
                             .pl_2()
                             .text_sm()
                             .child(Icon::new(AppIcon::Columns3).small())
-                            .child(self.columns[column].name.read(cx).value().clone())
-                            .into_any_element(),
-                        div().into_any_element(),
-                    ]],
-                    div().into_any_element(),
-                    div().into_any_element(),
-                ),
-                Some(Slot::Constraint(ix)) => {
-                    let constraint = &self.constraints[ix];
-                    (
-                        constraint
-                            .keys
-                            .iter()
-                            .map(|key| {
-                                vec![
-                                    Input::new(&key.column)
-                                        .appearance(false)
-                                        .small()
-                                        .disabled(ro)
-                                        .into_any_element(),
-                                    Input::new(&key.referenced)
-                                        .appearance(false)
-                                        .small()
-                                        .disabled(ro)
-                                        .into_any_element(),
-                                ]
-                            })
-                            .collect(),
-                        Select::new(&constraint.tablespace)
-                            .appearance(false)
-                            .small()
-                            .disabled(ro)
-                            .into_any_element(),
-                        Input::new(&constraint.comment)
-                            .appearance(false)
-                            .small()
-                            .disabled(ro)
-                            .into_any_element(),
-                    )
-                }
-                None => (
-                    Vec::new(),
-                    div().into_any_element(),
-                    div().into_any_element(),
-                ),
-            };
+                            .child(name.clone()),
+                        name,
+                    ),
+                    Cell::empty(),
+                ]]
+            }
+            Some(Slot::Constraint(ix)) => {
+                let constraint = &self.constraints[ix];
+                let fixed = ro || constraint.loaded.is_some();
+                constraint
+                    .keys
+                    .iter()
+                    .map(|key| {
+                        vec![
+                            Cell::input(&key.column, fixed, cx),
+                            Cell::input(&key.referenced, fixed, cx),
+                        ]
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
+        };
         let keys = EditGrid::new("keys", &self.keys_grid)
             .column("Table Columns", 220.)
             .column("Referenced Columns", 220.)
@@ -916,59 +899,139 @@ impl TableForm {
             .remove_question(self.selected_key(cx).map_or(String::new(), |key| {
                 format!("Remove the column \"{key}\" from the constraint?")
             }));
-        let details = PropertyGrid::new("constraint-properties", &self.constraint_properties)
-            .group(
-                "General",
-                [
-                    Property::new(
-                        "Tablespace",
-                        "Where the index of a primary key or unique constraint is stored.",
-                        tablespace,
+
+        let mut details = PropertyGrid::new("constraint-properties", &self.constraint_properties);
+        if let Some(Slot::Constraint(ix)) = selected {
+            let constraint = &self.constraints[ix];
+            let fixed = ro || constraint.loaded.is_some();
+            let kind = Self::constraint_kind(constraint, cx);
+            let mut behavior = Vec::new();
+            if kind == ConstraintKind::ForeignKey {
+                behavior.push(Property::new(
+                    "On Delete",
+                    "What happens to the rows that refer to a deleted row: NO ACTION and \
+                     RESTRICT refuse the delete, CASCADE deletes them as well, SET NULL and \
+                     SET DEFAULT change their key columns.",
+                    grid::select(&constraint.on_delete, fixed, cx),
+                ));
+                behavior.push(Property::new(
+                    "On Update",
+                    "What happens to the rows that refer to a row whose key changes: NO \
+                     ACTION and RESTRICT refuse the update, CASCADE changes their keys too, \
+                     SET NULL and SET DEFAULT change their key columns.",
+                    grid::select(&constraint.on_update, fixed, cx),
+                ));
+            }
+            if kind != ConstraintKind::Check {
+                behavior.push(Property::new(
+                    "Deferrable",
+                    "A transaction can put off checking the constraint until it commits, \
+                     with SET CONSTRAINTS.",
+                    grid::check(
+                        "deferrable",
+                        constraint.deferrable,
+                        fixed,
+                        cx.listener(move |this, checked: &bool, _, cx| {
+                            this.constraints[ix].deferrable = *checked;
+                            cx.notify();
+                        }),
                     ),
-                    Property::new("Comment", "The constraint's comment.", comment),
-                ],
-            );
+                ));
+                behavior.push(Property::new(
+                    "Initially",
+                    "When a deferrable constraint is checked unless a transaction says \
+                     otherwise: IMMEDIATE after each statement, DEFERRED at commit.",
+                    grid::select(&constraint.initially, fixed || !constraint.deferrable, cx),
+                ));
+            }
+            if kind == ConstraintKind::ForeignKey {
+                behavior.push(Property::new(
+                    "Match",
+                    "How a key with null columns is checked: SIMPLE accepts it when any of \
+                     its columns is null, FULL only when all of them are.",
+                    grid::select(&constraint.match_type, fixed, cx),
+                ));
+            }
+            let mut general = Vec::new();
+            if matches!(
+                kind,
+                ConstraintKind::PrimaryKey | ConstraintKind::Unique | ConstraintKind::Exclusion
+            ) {
+                general.push(Property::new(
+                    "Tablespace",
+                    "Where the index that enforces the constraint is stored.",
+                    grid::select(&constraint.tablespace, fixed, cx),
+                ));
+            }
+            general.push(Property::new(
+                "Comment",
+                "The constraint's comment.",
+                grid::input(&constraint.comment, ro, cx),
+            ));
+            if !behavior.is_empty() {
+                details = details.group("Behavior", behavior);
+            }
+            details = details.group("General", general);
+        }
         v_flex()
             .size_full()
             .gap_2()
             .child(section("Constraint on Table", cx))
             .child(constraints.flex_1())
             .child(section("Constraint Definition", cx))
-            .child(keys.flex_none().h(px(170.)))
+            .child(keys.flex_none().h(px(150.)))
             .child(section("Constraint Details", cx))
-            .child(details.flex_none().h(px(140.)))
+            .child(details.flex_none().h(px(210.)))
             .into_any_element()
     }
 
     fn render_storage(&self, cx: &mut Context<Self>) -> AnyElement {
+        let ro = self.read_only;
+        let parameters = h_flex()
+            .w_full()
+            .gap_1()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(grid::input(&self.storage_parameters, ro, cx)),
+            )
+            .when(!ro, |row| {
+                row.child(
+                    Button::new("storage-parameters")
+                        .label("...")
+                        .xsmall()
+                        .outline()
+                        .tooltip("Edit the parameters one by one")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.edit_storage_parameters(window, cx)
+                        })),
+                )
+            });
         PropertyGrid::new("storage", &self.storage)
             .group(
                 "General",
                 [
                     Property::new(
                         "Owner",
-                        "The role that owns the table.",
-                        Select::new(&self.owner)
-                            .appearance(false)
-                            .small()
-                            .disabled(self.read_only),
+                        "The role that owns the table. The owner can alter and drop the \
+                         table and grant privileges on it, and has all of them unless they \
+                         are revoked.",
+                        grid::select(&self.owner, ro, cx),
                     ),
                     Property::new(
                         "Tablespace",
-                        "Where the table's data is stored.",
-                        Select::new(&self.tablespace)
-                            .appearance(false)
-                            .small()
-                            .disabled(self.read_only),
+                        "The tablespace that holds the table's data files; <DEFAULT> is the \
+                         database's default one. Moving an existing table copies all of its \
+                         data and locks the table until it is done.",
+                        grid::select(&self.tablespace, ro, cx),
                     ),
                     Property::new(
                         "Storage Parameters",
-                        "Options of the table's storage, separated by commas, such as \
-                         fillfactor=70.",
-                        Input::new(&self.storage_parameters)
-                            .appearance(false)
-                            .small()
-                            .disabled(self.read_only),
+                        "How the table is stored and vacuumed, as name=value pairs \
+                         separated by commas, such as fillfactor=70, autovacuum_enabled=false. \
+                         The ... button lists every parameter with its meaning.",
+                        parameters,
                     ),
                 ],
             )
@@ -976,19 +1039,30 @@ impl TableForm {
                 "Options",
                 [Property::new(
                     "Temporary",
-                    "The table is dropped at the end of the session. Set when the table \
-                     is created.",
-                    Checkbox::new("temporary")
-                        .checked(self.temporary)
-                        .disabled(!self.is_create())
-                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                    "Only the session that creates the table sees it, and the table is \
+                     dropped when that session ends. It can be set only when the table is \
+                     created.",
+                    grid::check(
+                        "temporary",
+                        self.temporary,
+                        !self.is_create(),
+                        cx.listener(|this, checked: &bool, _, cx| {
                             this.temporary = *checked;
                             cx.notify();
-                        })),
+                        }),
+                    ),
                 )],
             )
             .size_full()
             .into_any_element()
+    }
+
+    fn edit_storage_parameters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.storage_parameters.read(cx).value().to_string();
+        let input = self.storage_parameters.clone();
+        storage_dialog::open(&current, window, cx, move |text, window, cx| {
+            input.update(cx, |input, cx| input.set_value(text, window, cx));
+        });
     }
 
     fn render_comments(&self) -> AnyElement {
@@ -1032,11 +1106,11 @@ impl TableForm {
     fn render_dependencies(&self, cx: &mut Context<Self>) -> AnyElement {
         let rows = self.dependencies.iter().map(|(kind, schema, name)| {
             vec![
-                Icon::new(item_icon(*kind)).small().into_any_element(),
-                label(self.database.clone()).into_any_element(),
-                label(schema.clone()).into_any_element(),
-                label(name.clone()).into_any_element(),
-                label(kind.label()).into_any_element(),
+                Cell::new(Icon::new(item_icon(*kind)).small(), kind.label()),
+                Cell::text(self.database.clone()),
+                Cell::text(schema.clone()),
+                Cell::text(name.clone()),
+                Cell::text(kind.label()),
             ]
         });
         let (schema, table) = self
@@ -1186,6 +1260,14 @@ pub(crate) fn choice(
     }
     let selected = items.iter().position(|item| item.as_ref() == current);
     cx.new(|cx| SelectState::new(items, selected.map(IndexPath::new), window, cx))
+}
+
+fn picked(state: &Choice, cx: &App) -> String {
+    state
+        .read(cx)
+        .selected_value()
+        .map(|value| value.to_string())
+        .unwrap_or_default()
 }
 
 fn key_row(column: &str, referenced: &str, window: &mut Window, cx: &mut App) -> KeyRow {

@@ -1,6 +1,4 @@
-//! A property grid: properties in groups, with a toolbar that lists them by
-//! group or by name, shows the selected one's description, and expands or
-//! collapses the groups.
+//! Grouped property grid with a description panel.
 
 use std::collections::HashSet;
 
@@ -33,7 +31,6 @@ impl Property {
     }
 }
 
-/// How a grid shows its properties, and which one is selected.
 pub struct PropertyGridState {
     alphabetical: bool,
     descriptions: bool,
@@ -57,6 +54,7 @@ pub struct PropertyGrid {
     id: ElementId,
     state: Entity<PropertyGridState>,
     groups: Vec<(&'static str, Vec<Property>)>,
+    label_width: f32,
     style: StyleRefinement,
 }
 
@@ -66,8 +64,14 @@ impl PropertyGrid {
             id: id.into(),
             state: state.clone(),
             groups: Vec::new(),
+            label_width: LABEL_WIDTH,
             style: StyleRefinement::default(),
         }
+    }
+
+    pub fn label_width(mut self, width: f32) -> Self {
+        self.label_width = width;
+        self
     }
 
     pub fn group(
@@ -161,6 +165,7 @@ impl RenderOnce for PropertyGrid {
                 .find(|property| property.label == selected)
                 .map(|property| (property.label, property.description))
         });
+        let label_width = self.label_width;
         let property_row = |property: Property, indent: bool, ix: usize| {
             let selected = this.selected == Some(property.label);
             let state = state.clone();
@@ -183,7 +188,7 @@ impl RenderOnce for PropertyGrid {
                 })
                 .child(
                     div()
-                        .w(px(LABEL_WIDTH))
+                        .w(px(label_width))
                         .h_full()
                         .flex_none()
                         .flex()
@@ -281,7 +286,7 @@ impl RenderOnce for PropertyGrid {
                 grid.child(
                     v_flex()
                         .flex_none()
-                        .h(px(64.))
+                        .min_h(px(64.))
                         .p_2()
                         .gap_1()
                         .text_sm()
@@ -290,7 +295,7 @@ impl RenderOnce for PropertyGrid {
                         .when_some(description, |panel, (label, description)| {
                             panel
                                 .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
-                                .child(div().text_color(theme.muted_foreground).child(description))
+                                .child(div().child(description))
                         }),
                 )
             })

@@ -66,6 +66,13 @@ pub struct ConstraintDef {
     /// The server's definition of a loaded constraint (pg_get_constraintdef);
     /// kept for kinds the form cannot edit, such as exclusion constraints.
     pub definition: String,
+    /// SQL keywords, such as "SET NULL"; empty for NO ACTION.
+    pub on_delete: String,
+    pub on_update: String,
+    /// Empty for SIMPLE.
+    pub match_type: String,
+    pub deferrable: bool,
+    pub initially_deferred: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

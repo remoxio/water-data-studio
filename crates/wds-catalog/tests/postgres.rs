@@ -1124,3 +1124,48 @@ fn identity_sequences_depend_on_their_table() {
     .collect();
     assert_eq!(dependents, ["hydro.maintenance_windows_window_id_seq"]);
 }
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn foreign_key_behaviour_round_trip() {
+    const SCHEMA: &str = "wds_fk_test";
+    let conn = connect("waterdata");
+    run(
+        &conn,
+        &[
+            format!("DROP SCHEMA IF EXISTS {SCHEMA} CASCADE"),
+            format!("CREATE SCHEMA {SCHEMA}"),
+            format!("CREATE TABLE {SCHEMA}.rivers (id integer PRIMARY KEY)"),
+            format!("CREATE TABLE {SCHEMA}.gauges (id integer, river integer)"),
+        ],
+    );
+    let old = load_table(&conn, SCHEMA, "gauges");
+    let mut new = old.clone();
+    new.constraints.push(ConstraintDef {
+        name: "gauges_river_fkey".into(),
+        kind: ConstraintKind::ForeignKey,
+        columns: vec!["river".into()],
+        ref_schema: SCHEMA.into(),
+        ref_table: "rivers".into(),
+        ref_columns: vec!["id".into()],
+        on_delete: "SET NULL".into(),
+        on_update: "CASCADE".into(),
+        match_type: "FULL".into(),
+        deferrable: true,
+        initially_deferred: true,
+        ..Default::default()
+    });
+    run(&conn, &table::alter_table(&old, &new, Quote::Needed));
+    let loaded = load_table(&conn, SCHEMA, "gauges");
+    let fk = constraint(&loaded, "gauges_river_fkey");
+    assert_eq!(
+        (
+            fk.on_delete.as_str(),
+            fk.on_update.as_str(),
+            fk.match_type.as_str()
+        ),
+        ("SET NULL", "CASCADE", "FULL")
+    );
+    assert!(fk.deferrable && fk.initially_deferred);
+    run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
+}

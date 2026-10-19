@@ -1,11 +1,10 @@
 //! Create Index, Alter Index and Index Properties.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
 use gpui_kit::component::select::{Select, SelectEvent};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{Disableable, Icon, IndexPath, Sizable, v_flex};
+use gpui_kit::component::{Icon, IndexPath, Sizable, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::index::{IndexColumn, IndexDef};
@@ -13,7 +12,7 @@ use wds_catalog::postgres::index::{TABLES, alter_index, create_index};
 use wds_catalog::postgres::table::COLUMNS;
 use wds_catalog::{Folder, Node, Row, TablePart};
 
-use crate::grid::{EditGrid, GridState, label, section};
+use crate::grid::{self, Cell, EditGrid, GridState, section};
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
 use crate::options::Options;
@@ -204,9 +203,9 @@ impl IndexForm {
             table_columns: Vec::new(),
             columns_generation: 0,
             keys: Vec::new(),
-            keys_grid: cx.new(|_| GridState::default()),
+            keys_grid: cx.new(GridState::new),
             include: Vec::new(),
-            include_grid: cx.new(|_| GridState::default()),
+            include_grid: cx.new(GridState::new),
             options: cx.new(|_| PropertyGridState::new(true)),
             unique: def.unique,
             method: choice(&lists.methods, &def.method, window, cx),
@@ -540,28 +539,11 @@ impl IndexForm {
     fn render_general(&self, cx: &mut Context<Self>) -> AnyElement {
         let create = self.is_create();
         let rows = self.keys.iter().map(|row| {
-            let (sequence, order) = if create {
-                (
-                    Input::new(&row.sequence)
-                        .appearance(false)
-                        .small()
-                        .into_any_element(),
-                    Select::new(&row.order)
-                        .appearance(false)
-                        .small()
-                        .into_any_element(),
-                )
-            } else {
-                (
-                    label(row.sequence.read(cx).value().clone()).into_any_element(),
-                    label(Self::picked(&row.order, cx)).into_any_element(),
-                )
-            };
             vec![
-                label(row.name.clone()).into_any_element(),
-                label(row.data_type.clone()).into_any_element(),
-                sequence,
-                order,
+                Cell::text(row.name.clone()),
+                Cell::text(row.data_type.clone()),
+                Cell::input(&row.sequence, !create, cx),
+                Cell::select(&row.order, !create, cx),
             ]
         });
         let keys = EditGrid::new("indexed-columns", &self.keys_grid)
@@ -602,38 +584,31 @@ impl IndexForm {
                     Property::new(
                         "Unique",
                         "No two rows may have the same values in the indexed columns.",
-                        Checkbox::new("unique")
-                            .checked(self.unique)
-                            .disabled(!create)
-                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                        grid::check(
+                            "unique",
+                            self.unique,
+                            !create,
+                            cx.listener(|this, checked: &bool, _, cx| {
                                 this.unique = *checked;
                                 cx.notify();
-                            })),
+                            }),
+                        ),
                     ),
                     Property::new(
                         "Method",
                         "The kind of index: btree for sorting and ranges, hash for equality, \
                          gist, spgist, gin and brin for other searches.",
-                        Select::new(&self.method)
-                            .appearance(false)
-                            .small()
-                            .disabled(!create),
+                        grid::select(&self.method, !create, cx),
                     ),
                     Property::new(
                         "Tablespace",
                         "Where the index is stored.",
-                        Select::new(&self.tablespace)
-                            .appearance(false)
-                            .small()
-                            .disabled(self.mode == Mode::Properties),
+                        grid::select(&self.tablespace, self.mode == Mode::Properties, cx),
                     ),
                     Property::new(
                         "Where",
                         "A partial index's condition: only the rows that meet it are indexed.",
-                        Input::new(&self.predicate)
-                            .appearance(false)
-                            .small()
-                            .disabled(!create),
+                        grid::input(&self.predicate, !create, cx),
                     ),
                 ],
             )
@@ -649,22 +624,16 @@ impl IndexForm {
             .enumerate()
             .map(|(ix, (name, included))| {
                 vec![
-                    label(name.clone()).into_any_element(),
-                    div()
-                        .flex()
-                        .size_full()
-                        .justify_center()
-                        .items_center()
-                        .child(
-                            Checkbox::new(("include", ix))
-                                .checked(*included)
-                                .disabled(!create)
-                                .on_change(cx.listener(move |this, checked: &bool, _, cx| {
-                                    this.include[ix].1 = *checked;
-                                    cx.notify();
-                                })),
-                        )
-                        .into_any_element(),
+                    Cell::text(name.clone()),
+                    Cell::check(
+                        ("include", ix),
+                        *included,
+                        !create,
+                        cx.listener(move |this, checked: &bool, _, cx| {
+                            this.include[ix].1 = *checked;
+                            cx.notify();
+                        }),
+                    ),
                 ]
             });
         v_flex()

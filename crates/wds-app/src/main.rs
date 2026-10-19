@@ -22,6 +22,7 @@ mod servers;
 mod servers_panel;
 mod session;
 mod sql_highlighter;
+mod storage_dialog;
 mod table_form;
 mod toolbar;
 mod tree_menu;
