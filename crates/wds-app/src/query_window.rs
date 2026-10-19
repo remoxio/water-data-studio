@@ -15,7 +15,7 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::toolbar::Toolbar;
 use gpui_kit::component::{
-    ActiveTheme, IndexPath, Sizable, h_flex, resizable_panel, v_flex, v_resizable,
+    ActiveTheme, Icon, IndexPath, Sizable, h_flex, resizable_panel, v_flex, v_resizable,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -41,6 +41,7 @@ use crate::work_area::{Document, DocumentEvent};
 enum Tool {
     Button {
         icon: AppIcon,
+        tint: Tint,
         label: &'static str,
         action: Box<dyn Action>,
         /// Key context of the action's shortcut.
@@ -49,6 +50,7 @@ enum Tool {
     /// A button that stays pressed while `on`.
     Toggle {
         icon: AppIcon,
+        tint: Tint,
         label: &'static str,
         action: Box<dyn Action>,
         on: bool,
@@ -56,9 +58,55 @@ enum Tool {
     Separator,
 }
 
+impl Tool {
+    fn tint(mut self, to: Tint) -> Self {
+        if let Tool::Button { tint, .. } | Tool::Toggle { tint, .. } = &mut self {
+            *tint = to;
+        }
+        self
+    }
+}
+
+/// The colour of a tool's icon, from the theme; Neutral keeps the
+/// foreground.
+#[derive(Clone, Copy)]
+enum Tint {
+    Neutral,
+    Blue,
+    Cyan,
+    Green,
+    Red,
+    Orange,
+    BlueGreen,
+    Amber,
+    Purple,
+}
+
+impl Tint {
+    fn color(self, cx: &App) -> Option<Hsla> {
+        let theme = cx.theme();
+        let hue = |color: Hsla, degrees: f32| Hsla {
+            h: degrees / 360.,
+            ..color
+        };
+        Some(match self {
+            Tint::Neutral => return None,
+            Tint::Blue => theme.blue,
+            Tint::Cyan => theme.cyan,
+            Tint::Green => theme.green,
+            Tint::Red => theme.red,
+            Tint::Orange => hue(theme.yellow, 30.),
+            Tint::BlueGreen => hue(theme.cyan, 165.),
+            Tint::Amber => theme.yellow,
+            Tint::Purple => hue(theme.magenta, 270.),
+        })
+    }
+}
+
 fn tool(icon: AppIcon, label: &'static str, action: impl Action) -> Tool {
     Tool::Button {
         icon,
+        tint: Tint::Neutral,
         label,
         action: Box::new(action),
         context: None,
@@ -69,6 +117,7 @@ fn tool(icon: AppIcon, label: &'static str, action: impl Action) -> Tool {
 fn edit(icon: AppIcon, label: &'static str, action: impl Action) -> Tool {
     Tool::Button {
         icon,
+        tint: Tint::Neutral,
         label,
         action: Box::new(action),
         context: Some("Input"),
@@ -89,9 +138,10 @@ fn pending(icon: AppIcon, label: &'static str, menu: &'static str, item: &'stati
 
 fn first_row() -> Vec<Tool> {
     use AppIcon as I;
+    use Tint::*;
     use Tool::Separator as Sep;
     vec![
-        pending(I::FilePlus, "New Query", "File", "New in Current Window"),
+        pending(I::FilePlus, "New Query", "File", "New in Current Window").tint(Blue),
         pending(
             I::FolderOpen,
             "Open Script",
@@ -99,83 +149,98 @@ fn first_row() -> Vec<Tool> {
             "Open in Current Window",
         ),
         pending(I::Save, "Save Query", "File", "Save"),
-        pending(I::SaveAll, "Save Query As", "File", "Save As..."),
-        pending(I::FileDown, "Save Results", "File", "Save Results"),
+        pending(I::FileExport, "Save Query As", "File", "Save As..."),
+        pending(I::FileDown, "Save Results", "File", "Save Results").tint(Cyan),
         Sep,
         pending(I::Printer, "Print", "File", "Print"),
         Sep,
         pending(
-            I::SquareDashed,
+            I::SelectAll,
             "Select Block",
             "Query Analyzer",
             "Select Block",
-        ),
+        )
+        .tint(Blue),
         edit(I::Scissors, "Cut", Cut),
         edit(I::Copy, "Copy", Copy),
-        edit(I::ClipboardPaste, "Paste", Paste),
+        edit(I::ClipboardText, "Paste", Paste),
+        Sep,
         edit(I::Undo2, "Undo", Undo),
         tool(I::Redo2, "Redo", Redo),
         Sep,
         tool(I::Search, "Find", Search),
-        tool(I::Replace, "Replace", Replace),
+        tool(I::Replace, "Replace", Replace).tint(Blue),
         Sep,
-        tool(I::CaseLower, "To Lower Case", ToLowerCase),
-        tool(I::CaseUpper, "To Upper Case", ToUpperCase),
+        tool(I::CaseLower, "To Lower Case", ToLowerCase).tint(Orange),
+        tool(I::CaseUpper, "To Upper Case", ToUpperCase).tint(Orange),
     ]
 }
 
 fn second_row(auto_complete: bool) -> Vec<Tool> {
     use AppIcon as I;
+    use Tint::*;
     use Tool::Separator as Sep;
     vec![
-        pending(I::FileCheck, "Parse", "Query", "Parse"),
-        tool(I::Play, "Execute", Execute),
-        pending(I::SquarePlay, "Execute Current", "Query", "Execute Current"),
-        pending(I::FilePen, "Execute Edit", "Query", "Execute Edit"),
-        pending(I::Network, "Execute Explain", "Query", "Execute Explain"),
-        pending(I::Square, "Stop", "Query", "Stop"),
-        Sep,
-        pending(I::ToggleRight, "Auto Commit", "Query", "Auto Commit"),
-        pending(I::Check, "Commit", "Query", "Commit"),
-        pending(I::RotateCcw, "Rollback", "Query", "Rollback"),
-        pending(I::PlugZap, "Reconnect", "Query", "Reconnect"),
-        pending(I::Unplug, "Disconnect", "Query", "Disconnect"),
+        pending(I::Brackets, "Parse", "Query", "Parse").tint(Blue),
+        tool(I::Play, "Execute", Execute).tint(Green),
         pending(
-            I::ArrowRightLeft,
+            I::PlayerSkipForward,
+            "Execute Current",
+            "Query",
+            "Execute Current",
+        )
+        .tint(Green),
+        pending(I::FilePen, "Execute Edit", "Query", "Execute Edit").tint(Green),
+        pending(I::BinaryTree, "Execute Explain", "Query", "Execute Explain").tint(Cyan),
+        pending(I::PlayerStop, "Stop", "Query", "Stop").tint(Red),
+        Sep,
+        pending(I::Bolt, "Auto Commit", "Query", "Auto Commit").tint(BlueGreen),
+        pending(I::CircleCheck, "Commit", "Query", "Commit").tint(Green),
+        pending(I::Rotate2, "Rollback", "Query", "Rollback").tint(Orange),
+        Sep,
+        pending(I::RefreshCw, "Reconnect", "Query", "Reconnect").tint(Blue),
+        pending(I::PlugOff, "Disconnect", "Query", "Disconnect").tint(Red),
+        pending(
+            I::Database,
             "Change Server Connection",
             "Query",
             "Change Server",
-        ),
+        )
+        .tint(Blue),
         Sep,
         Tool::Toggle {
-            icon: I::ListSearch,
+            icon: I::Wand,
+            tint: Cyan,
             label: "Auto Complete",
             action: Box::new(ToggleAutoComplete),
             on: auto_complete,
         },
         pending(
-            I::Layers2,
+            I::LayersLinked,
             "Auto Complete On All Schemas",
             "Query",
             "Auto On All Schemas",
-        ),
-        tool(I::RefreshCcw, "Refresh Auto Schema", RefreshAutoSchema),
+        )
+        .tint(Cyan),
+        tool(I::Database, "Refresh Auto Schema", RefreshAutoSchema).tint(Blue),
         Sep,
         pending(
-            I::Variable,
+            I::Brackets,
             "Parameterized Script",
             "Query Analyzer",
             "Parameterized Script",
-        ),
+        )
+        .tint(Blue),
         Sep,
-        pending(I::EyeOff, "Data Masking", "Tools", "Data Masking"),
+        pending(I::ShieldLock, "Data Masking", "Tools", "Data Masking").tint(Amber),
         Sep,
         pending(
             I::Sparkles,
             "Generate SQL With AI",
             "Query Analyzer",
             "Generate SQL With AI",
-        ),
+        )
+        .tint(Purple),
     ]
 }
 
@@ -732,6 +797,7 @@ impl QueryWindow {
                 Tool::Separator => bar.content(separator(cx)),
                 Tool::Toggle {
                     icon,
+                    tint,
                     label,
                     action,
                     on,
@@ -740,7 +806,7 @@ impl QueryWindow {
                     bar.child(
                         Toggle::new((id, ix))
                             .ghost()
-                            .icon(icon)
+                            .icon(tinted(icon, tint, cx))
                             .tooltip(label)
                             .checked(on)
                             .on_click(move |_, window, cx| {
@@ -751,6 +817,7 @@ impl QueryWindow {
                 }
                 Tool::Button {
                     icon,
+                    tint,
                     label,
                     action,
                     context,
@@ -758,7 +825,7 @@ impl QueryWindow {
                     let editor = self.editor.clone();
                     bar.child(
                         Button::new((id, ix))
-                            .icon(icon)
+                            .icon(tinted(icon, tint, cx))
                             .tooltip_with_action(label, action.as_ref(), context)
                             .on_click(move |_, window, cx| {
                                 editor.update(cx, |editor, cx| editor.focus(window, cx));
@@ -771,6 +838,14 @@ impl QueryWindow {
 
     fn text_is_empty(&self, cx: &App) -> bool {
         self.editor.read(cx).text().len() == 0
+    }
+}
+
+fn tinted(icon: AppIcon, tint: Tint, cx: &App) -> Icon {
+    let icon = Icon::new(icon);
+    match tint.color(cx) {
+        Some(color) => icon.text_color(color),
+        None => icon,
     }
 }
 
