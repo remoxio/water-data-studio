@@ -120,6 +120,16 @@ impl Privilege {
         Privilege::Truncate,
     ];
 
+    /// The privileges the view forms show; TRUNCATE does not apply to views.
+    pub const VIEW: [Privilege; 6] = [
+        Privilege::Select,
+        Privilege::Insert,
+        Privilege::Update,
+        Privilege::Delete,
+        Privilege::References,
+        Privilege::Trigger,
+    ];
+
     /// The privileges that can be granted on columns.
     pub const COLUMN: [Privilege; 4] = [
         Privilege::Select,

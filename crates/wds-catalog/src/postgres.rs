@@ -20,6 +20,7 @@ pub mod ddl;
 pub mod index;
 pub mod script;
 pub mod table;
+pub mod view;
 
 pub fn expand(node: &Node) -> Expand {
     if let Some(expand) = relation_parts(node) {

@@ -1044,3 +1044,68 @@ fn scripts_and_drops_constraints() {
     }
     run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
 }
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn alters_and_drops_views() {
+    use postgres::view;
+    const SCHEMA: &str = "wds_view_test";
+    let conn = connect("waterdata");
+    let load = |name: &str| {
+        let params = [SCHEMA, name];
+        view::view_def(
+            SCHEMA,
+            name,
+            &rows(&conn, view::VIEW, &params),
+            &rows(&conn, table::GRANTS, &params),
+            Quote::Needed,
+        )
+    };
+    run(
+        &conn,
+        &[
+            format!("DROP SCHEMA IF EXISTS {SCHEMA} CASCADE"),
+            format!("CREATE SCHEMA {SCHEMA}"),
+            format!("CREATE TABLE {SCHEMA}.gauges (id integer, level numeric)"),
+            format!(
+                "CREATE VIEW {SCHEMA}.high WITH (check_option = local) AS \
+                 SELECT id, level FROM {SCHEMA}.gauges WHERE level > 100"
+            ),
+        ],
+    );
+    let old = load("high").expect("view");
+    assert!(
+        old.source.starts_with(&format!(
+            "CREATE OR REPLACE VIEW {SCHEMA}.high WITH (check_option=local)\nAS\n"
+        )),
+        "{}",
+        old.source
+    );
+    assert_eq!(load("no_such_view"), None);
+
+    let new = view::ViewDef {
+        name: "very_high".into(),
+        source: old.source.replace("100", "200"),
+        comment: "Gauges above 200".into(),
+        grants: vec![Grant {
+            grantee: "analyst".into(),
+            privileges: privileges(&[(Privilege::Select, false)]),
+        }],
+        ..old.clone()
+    };
+    run(&conn, &view::alter_view(&old, &new, Quote::Needed));
+    assert_eq!(load("high"), None);
+    let altered = load("very_high").expect("renamed");
+    assert!(altered.source.contains("200"), "{}", altered.source);
+    assert!(altered.source.contains("WITH (check_option=local)"));
+    assert_eq!(altered.comment, new.comment);
+    assert_eq!(altered.grants, new.grants);
+    assert!(view::alter_view(&altered, &altered, Quote::Needed).is_empty());
+
+    run(
+        &conn,
+        &[view::drop_view(SCHEMA, "very_high", Quote::Needed)],
+    );
+    assert_eq!(load("very_high"), None);
+    run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
+}

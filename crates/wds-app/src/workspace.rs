@@ -41,11 +41,12 @@ use crate::servers_panel::error_text;
 use crate::session::{self, Session};
 use crate::table_form::{Lists, TableForm};
 use crate::tree_menu::{
-    AlterIndex, AlterTable, CreateDatabase, CreateIndex, CreateSchema, CreateTable, CreateView,
-    DatabaseProperties, DropConstraint, DropDatabase, DropIndex, DropSchema, IndexProperties,
-    SchemaProperties, ScriptObject, ScriptingOptions, SelectTopRows, TableProperties, Target, Verb,
+    AlterIndex, AlterTable, AlterView, CreateDatabase, CreateIndex, CreateSchema, CreateTable,
+    CreateView, DatabaseProperties, DropConstraint, DropDatabase, DropIndex, DropSchema, DropView,
+    IndexProperties, SchemaProperties, ScriptObject, ScriptingOptions, SelectTopRows,
+    TableProperties, Target, Verb,
 };
-use crate::view_form::CreateViewForm;
+use crate::view_form::{self, ViewForm};
 use crate::work_area::{MoveTab, WorkArea};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -647,12 +648,114 @@ impl Workspace {
                         .map(|row| row.first().cloned().flatten().unwrap_or_default().into())
                         .collect();
                     let form = cx.new(|cx| {
-                        CreateViewForm::new(servers, server, db, &schema, schemas, window, cx)
+                        ViewForm::create(servers, server, db, &schema, schemas, window, cx)
                     });
                     let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
                 });
             })
             .detach();
+    }
+
+    /// The selected view: (server, database, schema, name).
+    fn selected_view(&self, cx: &App) -> Option<(String, String, String, String)> {
+        match self.servers.read(cx).selected_target(cx)? {
+            Target {
+                server,
+                node:
+                    Node::Object {
+                        db,
+                        schema,
+                        folder: Folder::Views,
+                        name,
+                        ..
+                    },
+                ..
+            } => Some((server, db, schema, name)),
+            _ => None,
+        }
+    }
+
+    /// Reads the view, its grants and the roles, then opens the form.
+    fn alter_view(&mut self, _: &AlterView, window: &mut Window, cx: &mut Context<Self>) {
+        use wds_catalog::postgres::{table, view};
+        let Some((server, db, schema, name)) = self.selected_view(cx) else {
+            return;
+        };
+        let params = vec![schema.clone(), name.clone()];
+        let queries = vec![
+            (view::VIEW, params.clone()),
+            (table::GRANTS, params),
+            (table::ROLES, vec![]),
+        ];
+        let done = self
+            .servers
+            .update(cx, |servers, _| servers.query_all(&server, &db, queries));
+        let quote = cx.global::<Options>().pg_quote();
+        let servers = self.servers.downgrade();
+        let work_area = self.work_area.downgrade();
+        window
+            .spawn(cx, async move |cx| {
+                let result = done.await;
+                let _ = cx.update(|window, cx| {
+                    let rows = match result {
+                        Ok(rows) => rows,
+                        Err(err) => return Message::error("Alter: View", err).show(window, cx),
+                    };
+                    let Some(def) = view::view_def(&schema, &name, &rows[0], &rows[1], quote)
+                    else {
+                        let text = format!("The view {schema}.{name} no longer exists.");
+                        return Message::error("Alter: View", text).show(window, cx);
+                    };
+                    let text = |row: &wds_catalog::Row, ix: usize| {
+                        row.get(ix).cloned().flatten().unwrap_or_default()
+                    };
+                    let roles = rows[2]
+                        .iter()
+                        .map(|row| (text(row, 0).into(), text(row, 1) == "1"))
+                        .collect();
+                    let form =
+                        cx.new(|cx| ViewForm::alter(servers, server, db, def, roles, window, cx));
+                    let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
+                });
+            })
+            .detach();
+    }
+
+    fn drop_view(&mut self, _: &DropView, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((server, db, schema, name)) = self.selected_view(cx) else {
+            return;
+        };
+        let servers = self.servers.downgrade();
+        let question = format!("Are you sure you want to DROP the view {schema}.{name}?");
+        Message::question("Drop View", question).ask(window, cx, move |answer, window, cx| {
+            if answer != Some(0) {
+                return;
+            }
+            let quote = cx.global::<Options>().pg_quote();
+            let sql = wds_catalog::postgres::view::drop_view(&schema, &name, quote);
+            let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql))
+            else {
+                return;
+            };
+            window
+                .spawn(cx, async move |cx| {
+                    let result = done.await;
+                    let _ = cx.update(|window, cx| match result {
+                        Ok(()) => {
+                            let _ = servers.update(cx, |servers, cx| {
+                                servers.reload_matching(
+                                    &server,
+                                    |node| view_form::lists_views(node, &db, &schema),
+                                    window,
+                                    cx,
+                                )
+                            });
+                        }
+                        Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
+                    });
+                })
+                .detach();
+        });
     }
 
     fn create_schema(&mut self, _: &CreateSchema, window: &mut Window, cx: &mut Context<Self>) {
@@ -1671,6 +1774,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::server_support_information))
             .on_action(cx.listener(Self::create_schema))
             .on_action(cx.listener(Self::create_view))
+            .on_action(cx.listener(Self::alter_view))
+            .on_action(cx.listener(Self::drop_view))
             .on_action(cx.listener(Self::create_database))
             .on_action(cx.listener(Self::drop_database))
             .on_action(cx.listener(Self::database_properties))

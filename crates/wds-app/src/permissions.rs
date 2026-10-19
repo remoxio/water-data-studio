@@ -1,24 +1,27 @@
 //! Privilege grids, and the column permissions of one grantee on a table.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
+use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
+use gpui_kit::component::select::{Select, SelectEvent};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::postgres::table::{COLUMN_GRANTS, alter_column_grants, column_grants};
-use wds_catalog::table::{ColumnGrant, Privilege};
+use wds_catalog::table::{ColumnGrant, Grant, Privilege};
 
 use crate::appearance;
-use crate::grid::{EditGrid, GridState, label};
+use crate::grid::{EditGrid, GridState, label, tool_button};
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
 use crate::options::Options;
 use crate::register_dialog::field;
 use crate::servers_panel::ServersPanel;
 use crate::sql_highlighter;
+use crate::table_form::{Choice, choice};
 use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
 
 pub const PRIVILEGE_WIDTH: f32 = 90.;
@@ -110,6 +113,189 @@ pub fn legend(cx: &App) -> Div {
                 ))
                 .child(item(AppIcon::SquareX, "To revoke", true)),
         )
+}
+
+type ColumnsHandler = Rc<dyn Fn(&str, bool, &mut Window, &mut App)>;
+
+/// The Permissions page of a table or view form: the users' or groups'
+/// privileges, a column each; a click cycles one, changes are highlighted.
+pub struct GrantsEditor {
+    /// Role names, with whether they can log in.
+    roles: Vec<(SharedString, bool)>,
+    privileges: &'static [Privilege],
+    original: Vec<Grant>,
+    grants: Vec<Grant>,
+    /// Users (roles that log in), else groups.
+    users: bool,
+    grantee_type: Choice,
+    search: Entity<InputState>,
+    grid: Entity<GridState>,
+    read_only: bool,
+    /// Shows the selected grantee's column privileges (grantee, user).
+    on_columns: Option<ColumnsHandler>,
+    _subscriptions: [Subscription; 2],
+}
+
+impl GrantsEditor {
+    pub fn new(
+        roles: Vec<(SharedString, bool)>,
+        privileges: &'static [Privilege],
+        grants: Vec<Grant>,
+        read_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let grantee_type = choice(&["Users".into(), "Groups".into()], "Users", window, cx);
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let subscriptions = [
+            cx.subscribe(&grantee_type, |this, select, _: &SelectEvent<_>, cx| {
+                this.users = select.read(cx).selected_value().map(|v| v.as_ref()) != Some("Groups");
+                this.grid.update(cx, |grid, cx| grid.clear(cx));
+                cx.notify();
+            }),
+            cx.subscribe(&search, |this, _, _: &InputEvent, cx| {
+                this.grid.update(cx, |grid, cx| grid.clear(cx));
+                cx.notify();
+            }),
+        ];
+        Self {
+            roles,
+            privileges,
+            original: grants.clone(),
+            grants,
+            users: true,
+            grantee_type,
+            search,
+            grid: cx.new(|_| GridState::default()),
+            read_only,
+            on_columns: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Adds the "Columns..." tool.
+    pub fn on_columns(&mut self, handler: impl Fn(&str, bool, &mut Window, &mut App) + 'static) {
+        self.on_columns = Some(Rc::new(handler));
+    }
+
+    pub fn grants(&self) -> &[Grant] {
+        &self.grants
+    }
+
+    /// The grantees listed: users or groups, matching the search.
+    fn grantees(&self, cx: &App) -> Vec<SharedString> {
+        let search = self.search.read(cx).value().to_lowercase();
+        self.roles
+            .iter()
+            .filter(|(_, login)| *login == self.users)
+            .filter(|(name, _)| search.is_empty() || name.to_lowercase().contains(&search))
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    fn cycle_privilege(&mut self, grantee: &str, privilege: Privilege, cx: &mut Context<Self>) {
+        let ix = match self
+            .grants
+            .iter()
+            .position(|grant| grant.grantee == grantee)
+        {
+            Some(ix) => ix,
+            None => {
+                self.grants.push(Grant {
+                    grantee: grantee.to_owned(),
+                    ..Default::default()
+                });
+                self.grants.len() - 1
+            }
+        };
+        cycle(&mut self.grants[ix].privileges, privilege);
+        self.grants.retain(|grant| !grant.privileges.is_empty());
+        cx.notify();
+    }
+}
+
+impl Render for GrantsEditor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let icon = if self.users {
+            AppIcon::User
+        } else {
+            AppIcon::Users
+        };
+        let grantees = self.grantees(cx);
+        let rows = grantees.iter().map(|grantee| {
+            let state = |grants: &[Grant], privilege| {
+                grants
+                    .iter()
+                    .find(|grant| grant.grantee == grantee.as_ref())
+                    .and_then(|grant| grant.privileges.get(&privilege).copied())
+            };
+            let mut cells = vec![
+                Icon::new(icon).small().into_any_element(),
+                label(grantee.clone()).into_any_element(),
+            ];
+            for &privilege in self.privileges {
+                let grantee = grantee.clone();
+                cells.push(
+                    privilege_cell(
+                        SharedString::from(format!("{grantee}-{}", privilege.keyword())),
+                        state(&self.grants, privilege),
+                        state(&self.original, privilege),
+                        cx,
+                    )
+                    .when(!self.read_only, |cell| {
+                        cell.on_click(cx.listener(move |this, _, _, cx| {
+                            this.cycle_privilege(&grantee, privilege, cx)
+                        }))
+                    })
+                    .into_any_element(),
+                );
+            }
+            cells
+        });
+        let mut grid = EditGrid::new("grantees", &self.grid)
+            .column("", 28.)
+            .column(if self.users { "User" } else { "Group" }, 180.);
+        for privilege in self.privileges {
+            grid = grid.column(privilege.label(), PRIVILEGE_WIDTH);
+        }
+        let mut grid = grid.rows(rows);
+        if let Some(on_columns) = self.on_columns.clone() {
+            let selected = self
+                .grid
+                .read(cx)
+                .selected_row()
+                .and_then(|row| grantees.get(row).cloned());
+            let user = self.users;
+            grid = grid.tool(
+                tool_button("column-permissions", AppIcon::Columns3, "Columns...")
+                    .tooltip("The selected grantee's permissions on each column")
+                    .disabled(self.read_only || selected.is_none())
+                    .on_click(move |_, window, cx| {
+                        if let Some(grantee) = &selected {
+                            on_columns(grantee, user, window, cx);
+                        }
+                    }),
+            );
+        }
+        v_flex()
+            .size_full()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .text_sm()
+                    .child("Permissions for Grantee Type:")
+                    .child(
+                        div()
+                            .w(px(140.))
+                            .child(Select::new(&self.grantee_type).small()),
+                    )
+                    .child(div().flex_1())
+                    .child(div().w(px(220.)).child(Input::new(&self.search).small())),
+            )
+            .child(grid.flex_1())
+            .child(h_flex().child(div().flex_1()).child(legend(cx)))
+    }
 }
 
 /// Whose permissions on which table.

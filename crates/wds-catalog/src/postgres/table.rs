@@ -365,7 +365,7 @@ fn privilege_lists(rows: &[Row]) -> Vec<(String, BTreeMap<Privilege, bool>)> {
     lists
 }
 
-fn grant_list(rows: &[Row]) -> Vec<Grant> {
+pub(super) fn grant_list(rows: &[Row]) -> Vec<Grant> {
     privilege_lists(rows)
         .into_iter()
         .map(|(grantee, privileges)| Grant {
@@ -1145,24 +1145,31 @@ pub fn alter_table(old: &TableDef, new: &TableDef, quote: Quote) -> Vec<String> 
         }
     }
 
+    statements.extend(alter_grants(&table, &old.grants, &new.grants, quote));
+    statements
+}
+
+/// GRANT and REVOKE statements that turn the grants `old` on `table` (as
+/// SQL writes it) into `new`.
+pub(super) fn alter_grants(table: &str, old: &[Grant], new: &[Grant], quote: Quote) -> Vec<String> {
     let none = BTreeMap::new();
-    for grant in new.grants.iter().filter(|g| !g.grantee.is_empty()) {
+    let mut statements = Vec::new();
+    for grant in new.iter().filter(|g| !g.grantee.is_empty()) {
         let before = old
-            .grants
             .iter()
             .find(|o| o.grantee == grant.grantee)
             .map_or(&none, |o| &o.privileges);
         statements.extend(grant_changes(
-            &table,
+            table,
             &grantee(&grant.grantee, quote),
             before,
             &grant.privileges,
         ));
     }
-    for o in &old.grants {
-        if !new.grants.iter().any(|g| g.grantee == o.grantee) {
+    for o in old {
+        if !new.iter().any(|g| g.grantee == o.grantee) {
             statements.extend(grant_changes(
-                &table,
+                table,
                 &grantee(&o.grantee, quote),
                 &o.privileges,
                 &none,

@@ -32,7 +32,9 @@ actions!(
         CreateDatabase,
         DropDatabase,
         DatabaseProperties,
-        CreateView
+        CreateView,
+        AlterView,
+        DropView
     ]
 );
 
@@ -270,6 +272,8 @@ fn object_menu(
             let action: Box<dyn Action> = match (folder, verb) {
                 (Folder::Tables, "Alter") => Box::new(AlterTable),
                 (Folder::Views, "Create") => Box::new(CreateView),
+                (Folder::Views, "Alter") => Box::new(AlterView),
+                (Folder::Views, "Drop") => Box::new(DropView),
                 _ => pending(owner, label.clone()),
             };
             menu = menu.menu_icon(label, icon, action);

@@ -2,8 +2,8 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
+use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable, Icon, IndexPath, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -11,13 +11,13 @@ use gpui_kit::*;
 use wds_catalog::Node;
 use wds_catalog::postgres::ddl::quote_ident;
 use wds_catalog::postgres::table::{alter_table, create_table};
-use wds_catalog::table::{ColumnDef, ConstraintDef, ConstraintKind, Grant, Privilege, TableDef};
+use wds_catalog::table::{ColumnDef, ConstraintDef, ConstraintKind, Privilege, TableDef};
 
-use crate::grid::{EditGrid, GridState, label, section, tool_button};
+use crate::grid::{EditGrid, GridState, label, section};
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
 use crate::options::Options;
-use crate::permissions::{self, PRIVILEGE_WIDTH, Target, legend, privilege_cell};
+use crate::permissions::{self, GrantsEditor, Target};
 use crate::property_grid::{Property, PropertyGrid, PropertyGridState};
 use crate::register_dialog::field;
 use crate::servers_panel::ServersPanel;
@@ -146,15 +146,9 @@ pub struct TableForm {
     storage_parameters: Entity<InputState>,
     temporary: bool,
     comment: Entity<EditorState>,
-    grants: Vec<Grant>,
-    /// Users (roles that log in), else groups.
-    grantee_users: bool,
-    grantee_type: Choice,
-    grantee_search: Entity<InputState>,
-    grantees_grid: Entity<GridState>,
+    permissions: Entity<GrantsEditor>,
     preview: Entity<EditorState>,
     running: bool,
-    _subscriptions: Vec<Subscription>,
 }
 
 impl TableForm {
@@ -204,8 +198,10 @@ impl TableForm {
         );
         let storage_parameters = input(&def.storage_parameters, window, cx);
         let comment = cx.new(|cx| EditorState::new(window, cx).default_value(def.comment.clone()));
-        let grantee_type = choice(&["Users".into(), "Groups".into()], "Users", window, cx);
-        let grantee_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let roles = lists.roles.clone();
+        let grants = def.grants.clone();
+        let permissions =
+            cx.new(|cx| GrantsEditor::new(roles, &Privilege::ALL, grants, read_only, window, cx));
         let preview = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx).language("sql");
             sql_highlighter::install(&mut editor, cx);
@@ -247,14 +243,9 @@ impl TableForm {
             storage_parameters,
             temporary: def.temporary,
             comment,
-            grants: def.grants.clone(),
-            grantee_users: true,
-            grantee_type,
-            grantee_search,
-            grantees_grid: cx.new(|_| GridState::default()),
+            permissions,
             preview,
             running: false,
-            _subscriptions: Vec::new(),
         };
         for column in &def.columns {
             this.add_column(column, window, cx);
@@ -262,22 +253,14 @@ impl TableForm {
         for constraint in &def.constraints {
             this.add_constraint(constraint, window, cx);
         }
-        let subscriptions = [
-            cx.subscribe(
-                &this.grantee_type,
-                |this, select, _: &SelectEvent<_>, cx| {
-                    this.grantee_users =
-                        select.read(cx).selected_value().map(|v| v.as_ref()) != Some("Groups");
-                    this.grantees_grid.update(cx, |grid, cx| grid.clear(cx));
-                    cx.notify();
-                },
-            ),
-            cx.subscribe(&this.grantee_search, |this, _, _: &InputEvent, cx| {
-                this.grantees_grid.update(cx, |grid, cx| grid.clear(cx));
-                cx.notify();
-            }),
-        ];
-        this._subscriptions.extend(subscriptions);
+        let form = cx.entity().downgrade();
+        this.permissions.update(cx, |permissions, _| {
+            permissions.on_columns(move |grantee, user, window, cx| {
+                let _ = form.update(cx, |this, cx| {
+                    this.open_column_permissions(grantee, user, window, cx)
+                });
+            })
+        });
         this
     }
 
@@ -443,18 +426,6 @@ impl TableForm {
         cx.notify();
     }
 
-    /// The grantees the Permissions page lists.
-    fn grantees(&self, cx: &App) -> Vec<SharedString> {
-        let search = self.grantee_search.read(cx).value().to_lowercase();
-        self.lists
-            .roles
-            .iter()
-            .filter(|(_, login)| *login == self.grantee_users)
-            .filter(|(name, _)| search.is_empty() || name.to_lowercase().contains(&search))
-            .map(|(name, _)| name.clone())
-            .collect()
-    }
-
     /// The definition the form shows now.
     fn current(&self, cx: &App) -> TableDef {
         let text = |state: &Entity<InputState>| state.read(cx).value().trim().to_owned();
@@ -549,7 +520,7 @@ impl TableForm {
             storage_parameters: text(&self.storage_parameters),
             temporary: self.temporary,
             comment: self.comment.read(cx).value().trim().to_owned(),
-            grants: self.grants.clone(),
+            grants: self.permissions.read(cx).grants().to_vec(),
         }
     }
 
@@ -657,26 +628,6 @@ impl TableForm {
             });
         })
         .detach();
-    }
-
-    fn cycle_privilege(&mut self, grantee: &str, privilege: Privilege, cx: &mut Context<Self>) {
-        let ix = match self
-            .grants
-            .iter()
-            .position(|grant| grant.grantee == grantee)
-        {
-            Some(ix) => ix,
-            None => {
-                self.grants.push(Grant {
-                    grantee: grantee.to_owned(),
-                    ..Default::default()
-                });
-                self.grants.len() - 1
-            }
-        };
-        permissions::cycle(&mut self.grants[ix].privileges, privilege);
-        self.grants.retain(|grant| !grant.privileges.is_empty());
-        cx.notify();
     }
 
     fn render_general(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1031,94 +982,15 @@ impl TableForm {
             .into_any_element()
     }
 
-    fn render_permissions(&self, cx: &mut Context<Self>) -> AnyElement {
-        let original = self
-            .original
-            .as_ref()
-            .map(|def| def.grants.as_slice())
-            .unwrap_or_default();
-        let icon = if self.grantee_users {
-            AppIcon::User
-        } else {
-            AppIcon::Users
-        };
-        let rows = self.grantees(cx).into_iter().map(|grantee| {
-            let state = |grants: &[Grant], privilege| {
-                grants
-                    .iter()
-                    .find(|grant| grant.grantee == grantee.as_ref())
-                    .and_then(|grant| grant.privileges.get(&privilege).copied())
-            };
-            let mut cells = vec![
-                Icon::new(icon).small().into_any_element(),
-                label(grantee.clone()).into_any_element(),
-            ];
-            for privilege in Privilege::ALL {
-                let grantee = grantee.clone();
-                cells.push(
-                    privilege_cell(
-                        SharedString::from(format!("{grantee}-{}", privilege.keyword())),
-                        state(&self.grants, privilege),
-                        state(original, privilege),
-                        cx,
-                    )
-                    .when(!self.read_only, |cell| {
-                        cell.on_click(cx.listener(move |this, _, _, cx| {
-                            this.cycle_privilege(&grantee, privilege, cx)
-                        }))
-                    })
-                    .into_any_element(),
-                );
-            }
-            cells
-        });
-        let mut grid = EditGrid::new("grantees", &self.grantees_grid)
-            .column("", 28.)
-            .column(if self.grantee_users { "User" } else { "Group" }, 180.);
-        for privilege in Privilege::ALL {
-            grid = grid.column(privilege.label(), PRIVILEGE_WIDTH);
-        }
-        let grid = grid.rows(rows).tool(
-            tool_button("column-permissions", AppIcon::Columns3, "Columns...")
-                .tooltip("The selected grantee's permissions on each column")
-                .disabled(self.read_only || self.grantees_grid.read(cx).selected_row().is_none())
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.open_column_permissions(window, cx)),
-                ),
-        );
-        v_flex()
-            .size_full()
-            .gap_2()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .text_sm()
-                    .child("Permissions for Grantee Type:")
-                    .child(
-                        div()
-                            .w(px(140.))
-                            .child(Select::new(&self.grantee_type).small()),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .w(px(220.))
-                            .child(Input::new(&self.grantee_search).small()),
-                    ),
-            )
-            .child(grid.flex_1())
-            .child(h_flex().child(div().flex_1()).child(legend(cx)))
-            .into_any_element()
-    }
-
     /// The selected grantee's privileges on the table's columns, in a new tab.
-    fn open_column_permissions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let grantee = self
-            .grantees_grid
-            .read(cx)
-            .selected_row()
-            .and_then(|row| self.grantees(cx).get(row).cloned());
-        let (Some(original), Some(grantee)) = (&self.original, grantee) else {
+    fn open_column_permissions(
+        &mut self,
+        grantee: &str,
+        user: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(original) = &self.original else {
             return;
         };
         let target = Target {
@@ -1127,8 +999,8 @@ impl TableForm {
             schema: original.schema.clone(),
             table: original.name.clone(),
             columns: original.columns.iter().map(|c| c.name.clone()).collect(),
-            grantee: grantee.to_string(),
-            user: self.grantee_users,
+            grantee: grantee.to_owned(),
+            user,
         };
         permissions::open(
             self.servers.clone(),
@@ -1190,7 +1062,7 @@ impl Render for TableForm {
             Page::Constraints => self.render_constraints(cx),
             Page::Storage => self.render_storage(cx),
             Page::Comments => self.render_comments(),
-            Page::Permissions => self.render_permissions(cx),
+            Page::Permissions => self.permissions.clone().into_any_element(),
             Page::PreviewSql => self.render_preview(),
         };
         let action = if self.is_create() { "Create" } else { "Alter" };
