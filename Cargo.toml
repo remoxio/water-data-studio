@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/wds-jdbc", "crates/wds-cli", "crates/wds-app", "crates/wds-catalog", "crates/wds-desktop"]
+# Patched third-party crates are not workspace members (no tests or lints run).
+exclude = ["vendor"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+wds-jdbc = { path = "crates/wds-jdbc" }
+wds-catalog = { path = "crates/wds-catalog" }
+wds-desktop = { path = "crates/wds-desktop" }
+jni = { version = "0.22.4", features = ["invocation"] }
+java-locator = "0.1.9"
+thiserror = "2.0.21"
+clap = { version = "4", features = ["derive", "env"] }
+
+# GPUI Kit's component crate with WDS's menu-bar changes; see vendor/README.md.
+[patch.crates-io]
+gpui-component = { path = "vendor/gpui-component" }

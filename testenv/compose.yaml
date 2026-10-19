@@ -1,0 +1,188 @@
+# Database servers for testing Water Data Studio, run inside the test VM.
+# Credentials come from .env and are for this throwaway environment only.
+#
+#   docker compose up -d                 # everything
+#   docker compose up -d postgres mssql  # a subset
+#
+# Memory caps keep the whole stack inside the VM's 32 GB.
+
+name: wds
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_PASSWORD: ${WDS_PASSWORD}
+    ports: ["5432:5432"]
+    volumes:
+      - postgres:/var/lib/postgresql
+      # Loaded on the first start; reload with the command in README.md.
+      - ./postgres/waterdata.sql:/docker-entrypoint-initdb.d/waterdata.sql:ro
+    restart: unless-stopped
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: ${WDS_PASSWORD}
+      MYSQL_DATABASE: wds
+    ports: ["3306:3306"]
+    volumes: [mysql:/var/lib/mysql]
+    restart: unless-stopped
+
+  mariadb:
+    image: mariadb:11.8
+    environment:
+      MARIADB_ROOT_PASSWORD: ${WDS_PASSWORD}
+      MARIADB_DATABASE: wds
+    ports: ["3307:3306"]
+    volumes: [mariadb:/var/lib/mysql]
+    restart: unless-stopped
+
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: ${WDS_PASSWORD}
+      MSSQL_MEMORY_LIMIT_MB: "2048"
+    ports: ["1433:1433"]
+    volumes: [mssql:/var/opt/mssql]
+    restart: unless-stopped
+
+  oracle:
+    image: gvenzl/oracle-free:23-slim
+    environment:
+      ORACLE_PASSWORD: ${WDS_PASSWORD}
+      APP_USER: wds
+      APP_USER_PASSWORD: ${WDS_PASSWORD}
+    ports: ["1521:1521"]
+    volumes: [oracle:/opt/oracle/oradata]
+    restart: unless-stopped
+
+  db2:
+    image: icr.io/db2_community/db2:latest
+    privileged: true # required by the Db2 image
+    environment:
+      LICENSE: accept
+      DB2INSTANCE: db2inst1
+      DB2INST1_PASSWORD: ${WDS_PASSWORD}
+      DBNAME: wds
+      ARCHIVE_LOGS: "false"
+      AUTOCONFIG: "false"
+    ports: ["50000:50000"]
+    volumes: [db2:/database]
+    restart: unless-stopped
+
+  # 14.10: the 15.0 image (icr.io) fails its own setup ("Bad DBSERVERNAME")
+  # because sudo inside the container is rejected by PAM.
+  informix:
+    image: ibmcom/informix-developer-database:14.10.FC7W1DE
+    privileged: true
+    environment:
+      LICENSE: accept
+    ports: ["9088:9088"]
+    volumes: [informix:/opt/ibm/data]
+    restart: unless-stopped
+
+  # SAP ASE (Sybase) 16 developer edition, packaged by JetBrains for DataGrip tests.
+  sybase:
+    image: datagrip/sybase:16.0
+    ports: ["5000:5000"]
+    restart: unless-stopped
+
+  derby:
+    build: ./derby
+    ports: ["1527:1527"]
+    volumes: [derby:/data]
+    restart: unless-stopped
+
+  # Community edition. The official MongoDB JDBC driver refuses it; kept to
+  # test that refusal and anything that is not JDBC.
+  mongo:
+    image: mongo:8.0
+    command: ["--wiredTigerCacheSizeGB", "0.5"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: wds
+      MONGO_INITDB_ROOT_PASSWORD: ${WDS_PASSWORD}
+    ports: ["27017:27017"]
+    volumes:
+      - mongo:/data/db
+      - ./mongo/init.js:/docker-entrypoint-initdb.d/init.js:ro
+    restart: unless-stopped
+
+  # Official MongoDB Enterprise image (free for development and evaluation):
+  # what the official JDBC driver supports outside Atlas.
+  mongo-enterprise:
+    image: mongodb/mongodb-enterprise-server:8.0-ubi9-slim
+    command: ["--wiredTigerCacheSizeGB", "0.5"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: wds
+      MONGO_INITDB_ROOT_PASSWORD: ${WDS_PASSWORD}
+    ports: ["27018:27017"]
+    volumes:
+      - mongo-enterprise:/data/db
+      - ./mongo/init.js:/docker-entrypoint-initdb.d/init.js:ro
+    restart: unless-stopped
+
+  # One-shot: generates the SQL schema of the `wds` and `waterdata` databases.
+  # Re-run after changing collections: docker compose run --rm mongo-schema
+  mongo-schema:
+    build: ./mongo
+    depends_on: [mongo-enterprise]
+    command:
+      - --uri
+      - mongodb://wds:${WDS_PASSWORD}@mongo-enterprise:27017/?authSource=admin
+      - --ns-include
+      - wds.*
+      - --ns-include
+      - waterdata.*
+      - --quiet
+    restart: on-failure:20 # retries until the server accepts connections
+
+  cassandra:
+    image: cassandra:5.0
+    environment:
+      MAX_HEAP_SIZE: 1G
+      HEAP_NEWSIZE: 256M
+      # cassandra.yaml overrides (materialized views, UDFs/UDAs, SASI indexes)
+      # and a trigger directory on the data volume.
+      JVM_EXTRA_OPTS: >-
+        -Dcassandra.config.allow_system_properties=true
+        -Dcassandra.triggers_dir=/var/lib/cassandra/triggers
+        -Dcassandra.settings.materialized_views_enabled=true
+        -Dcassandra.settings.user_defined_functions_enabled=true
+        -Dcassandra.settings.sasi_indexes_enabled=true
+    ports: ["9042:9042"]
+    volumes: [cassandra:/var/lib/cassandra]
+    restart: unless-stopped
+
+  hive:
+    image: apache/hive:4.0.1
+    environment:
+      SERVICE_NAME: hiveserver2
+      # ACID tables and materialized views need the DbTxnManager; the admin
+      # role lets `hive` create roles.
+      SERVICE_OPTS: >-
+        -Xmx2G
+        -Dhive.support.concurrency=true
+        -Dhive.txn.manager=org.apache.hadoop.hive.ql.lockmgr.DbTxnManager
+        -Dhive.exec.dynamic.partition.mode=nonstrict
+        -Dhive.users.in.admin.role=hive
+    ports: ["10000:10000", "10002:10002"]
+    restart: unless-stopped
+
+# Not included: VoltDB. Its community edition was withdrawn (no image, no
+# public source), so it can only be tested against a licensed server.
+
+volumes:
+  postgres:
+  mysql:
+  mariadb:
+  mssql:
+  oracle:
+  db2:
+  informix:
+  derby:
+  mongo:
+  mongo-enterprise:
+  cassandra:

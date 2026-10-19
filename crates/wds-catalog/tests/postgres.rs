@@ -1,0 +1,951 @@
+//! Walks the PostgreSQL object tree of the test VM, running every catalog
+//! query. Needs the VM (see `testenv/`):
+//!
+//!     cargo test -p wds-catalog --test postgres -- --ignored --nocapture
+
+use std::collections::BTreeMap;
+use std::env;
+
+use wds_catalog::index::{IndexColumn, IndexDef};
+use wds_catalog::postgres::ddl::Quote;
+use wds_catalog::postgres::{index, table};
+use wds_catalog::table::{
+    ColumnDef, ColumnGrant, ConstraintDef, ConstraintKind, Grant, Privilege, TableDef,
+};
+use wds_catalog::{Child, Expand, Folder, Node, postgres};
+use wds_jdbc::{ConnectOptions, Connection, JvmOptions, drivers, jvm};
+
+fn connect(db: &str) -> Connection {
+    jvm::start(&JvmOptions::default()).expect("JVM starts");
+    let host = env::var("WDS_TESTENV_HOST").unwrap_or_else(|_| "192.168.122.60".into());
+    let password = env::var("WDS_TESTENV_PASSWORD").unwrap_or_else(|_| "Wds_Test_2026".into());
+    wds_jdbc::connect(&ConnectOptions {
+        url: format!("jdbc:postgresql://{host}:5432/{db}"),
+        user: Some("postgres".into()),
+        password: Some(password),
+        drivers_dir: drivers::default_drivers_dir(),
+        ..Default::default()
+    })
+    .expect("connects")
+}
+
+/// Children of `node`, running its query in `conn` when it has one.
+fn children(conn: &Connection, node: &Node) -> Vec<Child> {
+    match postgres::expand(node) {
+        Expand::Fixed(children) => children,
+        Expand::Query(query) => {
+            let params: Vec<&str> = query.params.iter().map(String::as_str).collect();
+            let table = conn
+                .query(query.sql, &params)
+                .unwrap_or_else(|err| panic!("{node:?}: {err}"));
+            (query.children)(node, &table.rows)
+        }
+    }
+}
+
+fn labels(children: &[Child]) -> Vec<String> {
+    children.iter().map(|c| c.node.label()).collect()
+}
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn walks_the_postgres_server() {
+    let conn = connect("postgres");
+
+    let server = children(&conn, &Node::Server);
+    assert_eq!(
+        labels(&server),
+        ["Databases", "Storage", "Management", "Security"]
+    );
+
+    let databases = children(&conn, &Node::Databases);
+    println!("databases: {:?}", labels(&databases));
+    let template0 = databases
+        .iter()
+        .find(|c| c.node.label() == "template0")
+        .expect("template0 is listed");
+    assert!(template0.empty, "template0 accepts no connections");
+
+    let db = Node::Database {
+        db: "postgres".into(),
+    };
+    let db_children = children(&conn, &db);
+    println!("postgres: {:?}", labels(&db_children));
+    assert_eq!(
+        &labels(&db_children)[db_children.len() - 2..],
+        ["Groups", "Users"]
+    );
+
+    for schema in db_children
+        .iter()
+        .filter(|c| matches!(c.node, Node::Schema { .. }))
+    {
+        let folders = children(&conn, &schema.node);
+        let mut summary = Vec::new();
+        for folder in &folders {
+            let listed = children(&conn, &folder.node).len();
+            // The count shown by the expander must match what the folder lists.
+            assert_eq!(folder.empty, listed == 0, "{:?}", folder.node);
+            summary.push(format!("{} {listed}", folder.node.label()));
+        }
+        println!("  {}: {}", schema.node.label(), summary.join(", "));
+    }
+
+    for node in [Node::Tablespaces, Node::ProcessInfo] {
+        let listed = children(&conn, &node);
+        println!("{}: {:?}", node.label(), labels(&listed));
+        assert!(!listed.is_empty(), "{node:?}");
+    }
+    let security = children(&conn, &Node::Security);
+    for roles in &security {
+        println!(
+            "Security/{}: {:?}",
+            roles.node.label(),
+            labels(&children(&conn, &roles.node))
+        );
+    }
+}
+
+/// The sample database (`testenv/postgres/waterdata.sql`) has at least one
+/// object in every folder of its `hydro` schema.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn sample_database_fills_every_folder() {
+    let conn = connect("waterdata");
+    let schema = Node::Schema {
+        db: "waterdata".into(),
+        schema: "hydro".into(),
+    };
+    for folder in children(&conn, &schema) {
+        let objects = children(&conn, &folder.node);
+        println!(
+            "{}: {:?}",
+            folder.node.label(),
+            labels(&objects).iter().take(6).collect::<Vec<_>>()
+        );
+        assert!(
+            !folder.empty && !objects.is_empty(),
+            "{} is empty",
+            folder.node.label()
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn table_subtree_of_the_sample_alerts() {
+    let conn = connect("waterdata");
+    let table = Node::Object {
+        db: "waterdata".into(),
+        schema: "hydro".into(),
+        folder: Folder::Tables,
+        name: "alerts".into(),
+    };
+    assert_eq!(table.label(), "hydro.alerts");
+    let parts = children(&conn, &table);
+    assert_eq!(
+        labels(&parts),
+        [
+            "Columns",
+            "Constraints",
+            "Dependencies",
+            "Indexes",
+            "Rules",
+            "Triggers"
+        ]
+    );
+    let empty: Vec<bool> = parts.iter().map(|part| part.empty).collect();
+    assert_eq!(empty, [false, false, false, false, true, true]);
+
+    let columns = children(&conn, &parts[0].node);
+    assert_eq!(
+        labels(&columns),
+        [
+            "alert_no (integer)",
+            "station_id (integer)",
+            "raised_at (timestamp with time zone)",
+            "level (alert_level)",
+            "water_level (level_cm)",
+            "acknowledged (boolean)"
+        ]
+    );
+
+    let constraints = children(&conn, &parts[1].node);
+    println!("constraints: {:?}", labels(&constraints));
+    let pkey = constraints
+        .iter()
+        .find(|c| c.node.label() == "alerts_pkey")
+        .expect("alerts_pkey");
+    let key_columns = children(&conn, &children(&conn, &pkey.node)[0].node);
+    assert_eq!(labels(&key_columns), ["alert_no"]);
+    assert!(
+        labels(&constraints).contains(&"alerts_acknowledged_not_null".to_owned()),
+        "PostgreSQL 18 names NOT NULL constraints"
+    );
+
+    let dependencies = children(&conn, &parts[2].node);
+    assert_eq!(
+        labels(&dependencies),
+        [
+            "Referenced By",
+            "hydro.alert_level",
+            "hydro.alert_number_seq",
+            "hydro.level_cm",
+            "hydro.stations"
+        ]
+    );
+    let referenced_by = children(&conn, &dependencies[0].node);
+    assert_eq!(
+        labels(&referenced_by),
+        ["alerts_open", "hydro.alert_number_seq", "hydro.open_alerts"]
+    );
+    let view_parts = children(&conn, &referenced_by[2].node);
+    assert_eq!(labels(&view_parts), ["Columns", "Rules"]);
+    assert!(!view_parts[0].empty && view_parts[1].empty);
+    assert_eq!(
+        labels(&children(&conn, &view_parts[0].node)),
+        [
+            "alert_no (integer)",
+            "code (station_code)",
+            "station (text)",
+            "raised_at (timestamp with time zone)",
+            "level (alert_level)",
+            "water_level (level_cm)"
+        ]
+    );
+    assert!(referenced_by[1].empty, "sequences have no parts");
+    let stations = children(&conn, &dependencies[4].node);
+    assert_eq!(
+        labels(&stations),
+        ["Columns", "Constraints", "Indexes", "Rules", "Triggers"]
+    );
+    let station_indexes = children(&conn, &stations[2].node);
+    assert!(labels(&station_indexes).contains(&"stations_name".to_owned()));
+
+    let indexes = children(&conn, &parts[3].node);
+    assert_eq!(labels(&indexes), ["alerts_open", "alerts_pkey"]);
+    let index_columns = children(&conn, &children(&conn, &indexes[0].node)[0].node);
+    assert_eq!(labels(&index_columns), ["station_id (ASC)"]);
+}
+
+fn rows(conn: &Connection, sql: &str, params: &[&str]) -> Vec<wds_catalog::Row> {
+    conn.query(sql, params)
+        .unwrap_or_else(|err| panic!("{sql}: {err}"))
+        .rows
+}
+
+fn load_table(conn: &Connection, schema: &str, name: &str) -> TableDef {
+    let params = [schema, name];
+    table::table_def(
+        schema,
+        name,
+        &rows(conn, table::TABLE, &params),
+        &rows(conn, table::COLUMNS, &params),
+        &rows(conn, table::CONSTRAINTS, &params),
+        &rows(conn, table::GRANTS, &params),
+    )
+}
+
+fn run(conn: &Connection, statements: &[String]) {
+    for statement in statements {
+        println!("{statement};");
+        conn.execute(statement, None)
+            .unwrap_or_else(|err| panic!("{statement}: {err}"));
+    }
+}
+
+fn column<'a>(def: &'a TableDef, name: &str) -> &'a ColumnDef {
+    def.columns.iter().find(|c| c.name == name).expect(name)
+}
+
+fn constraint<'a>(def: &'a TableDef, name: &str) -> &'a ConstraintDef {
+    def.constraints.iter().find(|c| c.name == name).expect(name)
+}
+
+fn privileges(entries: &[(Privilege, bool)]) -> BTreeMap<Privilege, bool> {
+    entries.iter().copied().collect()
+}
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn loads_table_definitions() {
+    let conn = connect("waterdata");
+    let alerts = load_table(&conn, "hydro", "alerts");
+    println!("{alerts:#?}");
+    assert_eq!(alerts.owner, "postgres");
+    assert_eq!(alerts.tablespace, "pg_default");
+    assert!(!alerts.temporary);
+    let types: Vec<_> = alerts
+        .columns
+        .iter()
+        .map(|c| (c.name.as_str(), c.data_type.as_str(), c.nullable))
+        .collect();
+    assert_eq!(
+        types,
+        [
+            ("alert_no", "serial", false),
+            ("station_id", "integer", false),
+            ("raised_at", "timestamp with time zone", false),
+            ("level", "alert_level", false),
+            ("water_level", "level_cm", false),
+            ("acknowledged", "boolean", false),
+        ]
+    );
+    let alert_no = column(&alerts, "alert_no");
+    assert_eq!(alert_no.original.as_deref(), Some("alert_no"));
+    assert_eq!(alert_no.default, "");
+    assert_eq!(alert_no.sequence, "hydro.alert_number_seq");
+    assert_eq!(column(&alerts, "acknowledged").default, "false");
+    assert_eq!(column(&alerts, "water_level").precision, "");
+    // PostgreSQL 18 names them.
+    assert_eq!(rows(&conn, table::SERVER, &[])[0][0].as_deref(), Some("1"));
+    assert_eq!(alert_no.not_null_name, "alerts_alert_no_not_null");
+
+    let names: Vec<_> = alerts.constraints.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["alerts_pkey", "alerts_station_id_fkey"]);
+    let pkey = constraint(&alerts, "alerts_pkey");
+    assert_eq!(pkey.kind, ConstraintKind::PrimaryKey);
+    assert_eq!(pkey.columns, ["alert_no"]);
+    assert_eq!(pkey.tablespace, "");
+    let fkey = constraint(&alerts, "alerts_station_id_fkey");
+    assert_eq!(fkey.kind, ConstraintKind::ForeignKey);
+    assert_eq!(
+        (fkey.ref_schema.as_str(), fkey.ref_table.as_str()),
+        ("hydro", "stations")
+    );
+    assert_eq!(fkey.ref_columns, ["station_id"]);
+    assert!(fkey.definition.ends_with("ON DELETE CASCADE"), "{fkey:?}");
+
+    assert_eq!(
+        alerts.grants,
+        [
+            Grant {
+                grantee: "hydro_readers".into(),
+                privileges: privileges(&[(Privilege::Select, false)]),
+            },
+            Grant {
+                grantee: "hydro_writers".into(),
+                privileges: privileges(&[
+                    (Privilege::Insert, false),
+                    (Privilege::Update, false),
+                    (Privilege::Delete, false),
+                ]),
+            },
+        ]
+    );
+
+    let rivers = load_table(&conn, "hydro", "rivers");
+    let river_id = column(&rivers, "river_id");
+    assert_eq!(river_id.default, "GENERATED ALWAYS AS IDENTITY");
+    let length = column(&rivers, "length_km");
+    assert_eq!(
+        (
+            length.data_type.as_str(),
+            length.precision.as_str(),
+            length.scale.as_str()
+        ),
+        ("numeric", "6", "1")
+    );
+    let countries = column(&rivers, "countries");
+    assert_eq!(
+        (
+            countries.data_type.as_str(),
+            countries.array_dimensions.as_str()
+        ),
+        ("text", "1")
+    );
+    let check = constraint(&rivers, "rivers_length_km_check");
+    assert_eq!(check.kind, ConstraintKind::Check);
+    assert_eq!(check.check, "length_km > (0)::numeric");
+    assert_eq!(check.columns, ["length_km"]);
+
+    let windows = load_table(&conn, "hydro", "maintenance_windows");
+    let exclusion = constraint(&windows, "no_overlapping_maintenance");
+    assert_eq!(exclusion.kind, ConstraintKind::Exclusion);
+    assert_eq!(exclusion.columns, ["station_id", "during"]);
+    assert!(exclusion.definition.starts_with("EXCLUDE USING gist"));
+
+    let schemas: Vec<_> = rows(&conn, table::SCHEMAS, &[])
+        .into_iter()
+        .map(|row| row[0].clone().unwrap_or_default())
+        .collect();
+    for schema in [
+        "hydro",
+        "information_schema",
+        "pg_catalog",
+        "pg_toast",
+        "public",
+    ] {
+        assert!(
+            schemas.iter().any(|s| s == schema),
+            "{schema} in {schemas:?}"
+        );
+    }
+    let tablespaces = rows(&conn, table::TABLESPACES, &[]);
+    assert_eq!(tablespaces[0][0].as_deref(), Some("pg_default"));
+    let roles = rows(&conn, table::ROLES, &[]);
+    assert!(roles.contains(&vec![Some("analyst".into()), Some("1".into())]));
+    assert!(roles.contains(&vec![Some("hydro_readers".into()), Some("0".into())]));
+
+    let types: Vec<_> = rows(&conn, table::DATA_TYPES, &["hydro"])
+        .into_iter()
+        .map(|row| row[0].clone().unwrap_or_default())
+        .collect();
+    println!("{} data types: {types:?}", types.len());
+    for name in [
+        "integer",
+        "character varying",
+        "timestamp with time zone",
+        "alert_level",
+        "level_cm",
+        "geo_point",
+        "level_range",
+        "tstzrange",
+    ] {
+        assert!(types.iter().any(|t| t == name), "{name}");
+    }
+    for name in ["_int4", "\"char\"", "record", "pg_node_tree", "stations"] {
+        assert!(!types.iter().any(|t| t == name), "{name}");
+    }
+    let public_types = rows(&conn, table::DATA_TYPES, &["public"]);
+    assert!(public_types.contains(&vec![Some("hydro.alert_level".into())]));
+}
+
+/// Copies `hydro.alerts` into a scratch schema with CREATE TABLE, then
+/// alters the copy, reading it back after each step.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn creates_and_alters_tables() {
+    const SCHEMA: &str = "wds_table_test";
+    let conn = connect("waterdata");
+    let reset = [format!("DROP SCHEMA IF EXISTS {SCHEMA} CASCADE")];
+    run(&conn, &reset);
+    run(&conn, &[format!("CREATE SCHEMA {SCHEMA}")]);
+
+    let mut copy = load_table(&conn, "hydro", "alerts");
+    copy.schema = SCHEMA.into();
+    // The types of hydro are another schema's now.
+    for column in &mut copy.columns {
+        if matches!(column.data_type.as_str(), "alert_level" | "level_cm") {
+            column.data_type = format!("hydro.{}", column.data_type);
+        }
+    }
+    // CREATE TABLE gives the serial column its own sequence.
+    copy.columns[0].sequence = format!("{SCHEMA}.alerts_alert_no_seq");
+    copy.comment = "Alerts' copy".into();
+    copy.storage_parameters = "fillfactor=70".into();
+    copy.columns[3].comment = "Alert level".into();
+    copy.constraints[0].comment = "The key".into();
+    run(&conn, &table::create_table(&copy, Quote::Always));
+    let created = load_table(&conn, SCHEMA, "alerts");
+    assert_eq!(created, copy);
+    assert!(table::alter_table(&created, &created, Quote::Needed).is_empty());
+
+    let mut edited = created.clone();
+    edited.name = "alerts_copy".into();
+    edited.comment = String::new();
+    edited.storage_parameters = "fillfactor=80, autovacuum_enabled=false".into();
+    edited.columns.retain(|c| c.name != "raised_at");
+    let level = edited
+        .columns
+        .iter_mut()
+        .find(|c| c.name == "level")
+        .unwrap();
+    level.nullable = true;
+    level.not_null_name = String::new();
+    level.comment = String::new();
+    let water_level = edited
+        .columns
+        .iter_mut()
+        .find(|c| c.name == "water_level")
+        .unwrap();
+    water_level.data_type = "numeric".into();
+    water_level.type_schema.clear();
+    water_level.precision = "8".into();
+    water_level.scale = "2".into();
+    let acknowledged = edited
+        .columns
+        .iter_mut()
+        .find(|c| c.name == "acknowledged")
+        .unwrap();
+    acknowledged.name = "is_acknowledged".into();
+    acknowledged.default = "true".into();
+    edited.columns[0].default = String::new();
+    edited.columns[0].not_null_name = "alert_no_required".into();
+    edited.columns.push(ColumnDef {
+        name: "notes".into(),
+        data_type: "character varying".into(),
+        length: "200".into(),
+        array_dimensions: "1".into(),
+        nullable: false,
+        not_null_name: "notes_required".into(),
+        comment: "Operator's notes".into(),
+        ..Default::default()
+    });
+    // A changed primary key, a renamed foreign key and a new check.
+    edited.constraints[0].name = "alerts_copy_pkey".into();
+    edited.constraints[0].columns.push("station_id".into());
+    edited.constraints[1].name = "alerts_copy_station_fkey".into();
+    edited.constraints[1].comment = "Station".into();
+    edited.constraints.push(ConstraintDef {
+        name: "station_positive".into(),
+        kind: ConstraintKind::Check,
+        columns: vec!["station_id".into()],
+        check: "station_id > 0".into(),
+        ..Default::default()
+    });
+    edited.grants[1].privileges.remove(&Privilege::Delete);
+    edited.grants.insert(
+        0,
+        Grant {
+            grantee: "analyst".into(),
+            privileges: privileges(&[(Privilege::Select, true), (Privilege::Update, false)]),
+        },
+    );
+    run(&conn, &table::alter_table(&created, &edited, Quote::Needed));
+
+    let altered = load_table(&conn, SCHEMA, "alerts_copy");
+    let pkey = constraint(&altered, "alerts_copy_pkey");
+    assert_eq!(pkey.definition, "PRIMARY KEY (alert_no, station_id)");
+    assert!(
+        constraint(&altered, "alerts_copy_station_fkey")
+            .definition
+            .ends_with("ON DELETE CASCADE")
+    );
+    // What the server fills in: names of the originals, definitions.
+    let mut expected = edited;
+    for column in &mut expected.columns {
+        column.original = Some(column.name.clone());
+    }
+    for c in &mut expected.constraints {
+        c.original = Some(c.name.clone());
+        c.definition = constraint(&altered, &c.name).definition.clone();
+    }
+    expected.constraints.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(altered, expected);
+    assert!(table::alter_table(&altered, &expected, Quote::Needed).is_empty());
+
+    let mut required = altered.clone();
+    let level = required
+        .columns
+        .iter_mut()
+        .find(|c| c.name == "level")
+        .unwrap();
+    level.nullable = false;
+    level.not_null_name = "level_required".into();
+    run(
+        &conn,
+        &table::alter_table(&altered, &required, Quote::Needed),
+    );
+    assert_eq!(load_table(&conn, SCHEMA, "alerts_copy"), required);
+
+    let column_grants = |grantee: &str| {
+        table::column_grants(&rows(
+            &conn,
+            table::COLUMN_GRANTS,
+            &[SCHEMA, "alerts_copy", grantee],
+        ))
+    };
+    let grant = |column: &str, privileges: &[(Privilege, bool)]| ColumnGrant {
+        column: column.into(),
+        privileges: self::privileges(privileges),
+    };
+    let granted = [
+        grant("alert_no", &[(Privilege::Select, false)]),
+        grant(
+            "notes",
+            &[(Privilege::Select, true), (Privilege::Update, false)],
+        ),
+    ];
+    for (grantee, old, new) in [
+        ("analyst", &[][..], &granted[..]),
+        ("PUBLIC", &[][..], &granted[..1]),
+        ("analyst", &granted[..], &granted[1..]),
+    ] {
+        let statements =
+            table::alter_column_grants(SCHEMA, "alerts_copy", grantee, old, new, Quote::Needed);
+        run(&conn, &statements);
+        assert_eq!(column_grants(grantee), new, "{grantee}");
+    }
+    assert!(column_grants("hydro_readers").is_empty());
+
+    let altered = load_table(&conn, SCHEMA, "alerts_copy");
+    let mut serials = altered.clone();
+    for column in &mut serials.columns {
+        match column.name.as_str() {
+            "alert_no" => column.data_type = "bigserial".into(),
+            "station_id" => column.data_type = "serial".into(),
+            _ => {}
+        }
+    }
+    run(
+        &conn,
+        &table::alter_table(&altered, &serials, Quote::Needed),
+    );
+    let loaded = load_table(&conn, SCHEMA, "alerts_copy");
+    let serial = |def: &TableDef, name: &str| {
+        let c = column(def, name);
+        (c.data_type.clone(), c.sequence.clone(), c.default.clone())
+    };
+    assert_eq!(
+        serial(&loaded, "alert_no"),
+        (
+            "bigserial".into(),
+            format!("{SCHEMA}.alerts_alert_no_seq"),
+            "".into()
+        )
+    );
+    assert_eq!(
+        serial(&loaded, "station_id"),
+        (
+            "serial".into(),
+            format!("{SCHEMA}.alerts_copy_station_id_seq"),
+            "".into()
+        )
+    );
+    let mut plain = loaded.clone();
+    for column in &mut plain.columns {
+        if column.name == "station_id" {
+            column.data_type = "integer".into();
+        }
+    }
+    run(&conn, &table::alter_table(&loaded, &plain, Quote::Needed));
+    let loaded = load_table(&conn, SCHEMA, "alerts_copy");
+    assert_eq!(
+        serial(&loaded, "station_id"),
+        ("integer".into(), "".into(), "".into())
+    );
+    let sequence = format!("{SCHEMA}.alerts_copy_station_id_seq");
+    let rows = rows(
+        &conn,
+        "select pg_catalog.to_regclass(?)::text",
+        &[&sequence],
+    );
+    assert_eq!(rows[0][0], None, "the sequence is dropped");
+
+    run(&conn, &reset);
+}
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn completion_lists() {
+    use postgres::completion::{COLUMNS, KEYWORDS, OBJECTS, SCHEMAS};
+    let conn = connect("waterdata");
+    let first = |rows: Vec<wds_catalog::Row>| -> Vec<String> {
+        rows.into_iter()
+            .map(|row| row[0].clone().unwrap_or_default())
+            .collect()
+    };
+    let keywords = first(rows(&conn, KEYWORDS, &[]));
+    assert!(keywords.iter().any(|k| k == "SELECT"), "{keywords:?}");
+    let schemas = first(rows(&conn, SCHEMAS, &[]));
+    assert!(schemas.contains(&"hydro".to_owned()), "{schemas:?}");
+    assert!(!schemas.iter().any(|s| s == "pg_toast"));
+    let objects: Vec<(String, String)> = rows(&conn, OBJECTS, &["hydro", "hydro", "hydro"])
+        .into_iter()
+        .map(|row| {
+            (
+                row[0].clone().unwrap_or_default(),
+                row[1].clone().unwrap_or_default(),
+            )
+        })
+        .collect();
+    println!("{objects:?}");
+    for expected in [("alerts", "table"), ("alert_level", "type")] {
+        assert!(
+            objects
+                .iter()
+                .any(|(name, kind)| (name.as_str(), kind.as_str()) == expected),
+            "{expected:?}"
+        );
+    }
+    let columns = first(rows(&conn, COLUMNS, &["hydro", "alerts"]));
+    assert_eq!(
+        columns,
+        [
+            "alert_no",
+            "station_id",
+            "raised_at",
+            "level",
+            "water_level",
+            "acknowledged"
+        ]
+    );
+}
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn scripts_tables() {
+    use postgres::script::{self, ScriptOptions};
+    const SCHEMA: &str = "wds_script_test";
+    let conn = connect("waterdata");
+    let first = |sql: &str, schema: &str, table: &str| -> Vec<String> {
+        rows(&conn, sql, &[schema, table])
+            .into_iter()
+            .map(|row| row[0].clone().unwrap_or_default())
+            .collect()
+    };
+    let indexes = rows(&conn, table::INDEXES, &["hydro", "alerts"]);
+    assert_eq!(indexes.len(), 1, "{indexes:?}");
+    let index = script::Index::from_row(&indexes[0]);
+    assert!(
+        index
+            .definition
+            .starts_with("CREATE INDEX alerts_open ON hydro.alerts")
+    );
+    assert_eq!(index.opclasses, ["int4_ops"]);
+    let triggers = first(table::TRIGGERS, "hydro", "stations");
+    println!("{triggers:?}");
+    assert!(triggers.iter().all(|t| t.starts_with("CREATE TRIGGER")));
+
+    let reset = [format!("DROP SCHEMA IF EXISTS {SCHEMA} CASCADE")];
+    run(&conn, &reset);
+    run(&conn, &[format!("CREATE SCHEMA {SCHEMA}")]);
+    let mut def = load_table(&conn, "hydro", "alerts");
+    def.schema = SCHEMA.into();
+    let options = ScriptOptions {
+        quote: Quote::Needed,
+        qualify: true,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: false,
+        grants: true,
+        format_select: false,
+    };
+    let privileges = |schema: &str, table: &str| -> Vec<script::ColumnPrivilege> {
+        rows(&conn, table::COLUMN_PRIVILEGES, &[schema, table])
+            .iter()
+            .filter_map(script::ColumnPrivilege::from_row)
+            .collect()
+    };
+    let original = privileges("hydro", "alerts");
+    // The owner's own column rights; hydro_readers' are the table's.
+    assert!(
+        original
+            .iter()
+            .all(|p| p.grantee == "postgres" && p.grantable)
+    );
+    assert_eq!(original.len(), def.columns.len() * 4);
+    let statements = script::create(&def, &options, None, &original);
+    println!("{}", wds_catalog::script(&statements, "GO"));
+    run(&conn, &statements);
+    let created = load_table(&conn, SCHEMA, "alerts");
+    let mut expected = def.clone();
+    // CREATE TABLE gives the serial column its own sequence, and hydro's
+    // types are another schema's now.
+    expected.columns[0].sequence = format!("{SCHEMA}.alerts_alert_no_seq");
+    for column in &mut expected.columns {
+        if column.type_schema == "hydro" {
+            column.data_type = format!("hydro.{}", column.data_type);
+        }
+    }
+    assert_eq!(created.columns, expected.columns);
+    assert_eq!(created.constraints, expected.constraints);
+    let key = |p: &script::ColumnPrivilege| {
+        (
+            p.column.clone(),
+            p.grantee.clone(),
+            p.privilege,
+            p.grantable,
+        )
+    };
+    assert_eq!(
+        privileges(SCHEMA, "alerts")
+            .iter()
+            .map(key)
+            .collect::<Vec<_>>(),
+        original.iter().map(key).collect::<Vec<_>>()
+    );
+    assert_eq!(created.grants, def.grants);
+    for verb in [
+        script::select,
+        script::insert,
+        script::update,
+        script::delete,
+    ] {
+        let sql = verb(&created, &options);
+        assert!(!sql.is_empty());
+    }
+    run(&conn, &[script::select_all(&created, &options)]);
+    run(&conn, &[script::select(&created, &options)]);
+    run(&conn, &[script::drop(&created, &options)]);
+
+    // CREATE (Full): WITHOUT OIDS, and the index with its operator class.
+    let index = script::Index {
+        definition: index
+            .definition
+            .replace("ON hydro.alerts", &format!("ON {SCHEMA}.alerts")),
+        opclasses: index.opclasses.clone(),
+    };
+    let extras = script::Extras {
+        indexes: vec![index],
+        triggers: vec![],
+    };
+    let full = script::create(&def, &options, Some(&extras), &[]);
+    println!("{}", wds_catalog::script(&full, "GO"));
+    run(&conn, &full);
+    let indexes = first(table::INDEXES, SCHEMA, "alerts");
+    assert!(
+        indexes[0].starts_with(&format!("CREATE INDEX alerts_open ON {SCHEMA}.alerts")),
+        "{indexes:?}"
+    );
+
+    // A materialized view, copied with its unique index.
+    let mut summary = load_table(&conn, "hydro", "daily_summary");
+    let view = rows(&conn, table::MATERIALIZED_VIEW, &["hydro", "daily_summary"]);
+    let query = view[0][0].clone().unwrap_or_default();
+    let populated = view[0][1].as_deref() == Some("1");
+    let view_indexes: Vec<script::Index> = rows(&conn, table::INDEXES, &["hydro", "daily_summary"])
+        .iter()
+        .map(script::Index::from_row)
+        .map(|mut index| {
+            index.definition = index
+                .definition
+                .replace("ON hydro.", &format!("ON {SCHEMA}."));
+            index
+        })
+        .collect();
+    assert_eq!(view_indexes[0].opclasses, ["int4_ops", "date_ops"]);
+    summary.schema = SCHEMA.into();
+    let statements =
+        script::create_materialized_view(&summary, &query, populated, &view_indexes, &options, &[]);
+    println!("{}", wds_catalog::script(&statements, "GO"));
+    run(&conn, &statements);
+    let copied = first(table::INDEXES, SCHEMA, "daily_summary");
+    assert!(
+        copied[0].starts_with("CREATE UNIQUE INDEX daily_summary_key"),
+        "{copied:?}"
+    );
+    run(&conn, &[script::drop_materialized_view(&summary, &options)]);
+    run(&conn, &reset);
+}
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn creates_alters_and_scripts_indexes() {
+    use postgres::script::{self, ScriptOptions};
+    const SCHEMA: &str = "wds_index_test";
+    let conn = connect("waterdata");
+    let load = |schema: &str, name: &str| -> Option<IndexDef> {
+        let params = [schema, name];
+        index::index_def(
+            schema,
+            name,
+            &rows(&conn, index::INDEX, &params),
+            &rows(&conn, index::INDEX_COLUMNS, &params),
+        )
+    };
+    assert_eq!(load("hydro", "no_such_index"), None);
+    let open = load("hydro", "alerts_open").expect("alerts_open");
+    assert_eq!(open.table, "alerts");
+    assert_eq!((open.unique, open.method.as_str()), (false, "btree"));
+    assert_eq!(
+        open.columns,
+        [IndexColumn {
+            name: "station_id".into(),
+            ..Default::default()
+        }]
+    );
+    assert_eq!(open.predicate, "NOT acknowledged");
+    assert_eq!(open.opclasses, ["int4_ops"]);
+    let lower = load("hydro", "stations_name").expect("stations_name");
+    assert_eq!(lower.columns[0].name, "lower(name)");
+    assert!(lower.columns[0].expression);
+
+    let options = ScriptOptions {
+        quote: Quote::Needed,
+        qualify: true,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: false,
+        grants: false,
+        format_select: false,
+    };
+    assert_eq!(
+        script::create_index(&open, &options, true),
+        [
+            "CREATE INDEX alerts_open\n    ON hydro.alerts USING btree (station_id int4_ops)\n    WHERE (NOT acknowledged)"
+        ]
+    );
+    let methods: Vec<_> = rows(&conn, index::METHODS, &[])
+        .into_iter()
+        .map(|row| row[0].clone().unwrap_or_default())
+        .collect();
+    assert!(methods.contains(&"btree".to_owned()) && methods.contains(&"gist".to_owned()));
+    let tables: Vec<_> = rows(&conn, index::TABLES, &["hydro"])
+        .into_iter()
+        .map(|row| row[0].clone().unwrap_or_default())
+        .collect();
+    assert!(tables.contains(&"alerts".to_owned()) && tables.contains(&"daily_summary".to_owned()));
+    let default_tablespace = rows(&conn, index::DEFAULT_TABLESPACE, &[])[0][0]
+        .clone()
+        .unwrap_or_default();
+    assert_eq!(default_tablespace, "pg_default");
+
+    run(&conn, &[format!("DROP SCHEMA IF EXISTS {SCHEMA} CASCADE")]);
+    run(
+        &conn,
+        &[
+            format!("CREATE SCHEMA {SCHEMA}"),
+            format!(
+                "CREATE TABLE {SCHEMA}.readings (station_id integer, taken_at timestamptz, level numeric, note text)"
+            ),
+        ],
+    );
+    let new = IndexDef {
+        schema: SCHEMA.into(),
+        name: "readings_latest".into(),
+        table: "readings".into(),
+        unique: true,
+        columns: vec![
+            IndexColumn {
+                name: "station_id".into(),
+                ..Default::default()
+            },
+            IndexColumn {
+                name: "taken_at".into(),
+                descending: true,
+                ..Default::default()
+            },
+        ],
+        include: vec!["level".into()],
+        predicate: "level IS NOT NULL".into(),
+        comment: "Latest readings".into(),
+        ..Default::default()
+    };
+    run(&conn, &index::create_index(&new, Quote::Needed));
+    let created = load(SCHEMA, "readings_latest").expect("created");
+    assert_eq!(created.method, "btree");
+    assert_eq!(created.columns, new.columns);
+    assert_eq!(created.include, new.include);
+    assert_eq!(created.predicate, "level IS NOT NULL");
+    assert_eq!(
+        (created.unique, created.comment.as_str()),
+        (true, "Latest readings")
+    );
+
+    let renamed = IndexDef {
+        name: "readings_newest".into(),
+        comment: String::new(),
+        ..created.clone()
+    };
+    run(
+        &conn,
+        &index::alter_index(&created, &renamed, &default_tablespace, Quote::Needed),
+    );
+    assert_eq!(load(SCHEMA, "readings_latest"), None);
+    let altered = load(SCHEMA, "readings_newest").expect("renamed");
+    assert_eq!(altered.comment, "");
+
+    // The script recreates the same index.
+    let script = script::create_index(&altered, &options, true);
+    run(
+        &conn,
+        &[index::drop_index(SCHEMA, "readings_newest", Quote::Needed)],
+    );
+    assert_eq!(load(SCHEMA, "readings_newest"), None);
+    run(&conn, &script);
+    let recreated = load(SCHEMA, "readings_newest").expect("recreated");
+    assert_eq!(recreated.definition, altered.definition);
+    run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
+}

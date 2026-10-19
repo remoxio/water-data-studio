@@ -1,0 +1,533 @@
+//! The main menu bar. Structure, order and shortcuts follow Aqua Data
+//! Studio's menus as seen in the running application. Items without an
+//! implementation dispatch [`Pending`], which says so.
+//!
+//! Shortcuts use `secondary` (Ctrl, or Cmd on macOS) for Aqua Data Studio's Ctrl.
+
+use gpui_kit::component::GlobalState;
+use gpui_kit::component::input::{
+    Copy, Cut, Paste, Redo, Replace, Search, SelectAll, ShowCompletions, Undo,
+};
+use gpui_kit::{Action, App, KeyBinding, Menu, MenuItem, SharedString, actions};
+use serde_json::Value;
+
+use crate::options::{self, Options};
+
+actions!(
+    wds,
+    [
+        RegisterServer,
+        RegisterServerClone,
+        UnregisterServer,
+        ServerProperties,
+        ServerSupportInformation,
+        Connect,
+        Disconnect,
+        Reconnect,
+        Refresh,
+        ShowOptions,
+        QueryAnalyzer,
+        Execute,
+        ToLowerCase,
+        ToUpperCase,
+        ToggleAutoComplete,
+        RefreshAutoSchema,
+        ToggleServerPanel,
+        ToggleFilePanel,
+        ToggleProjectPanel,
+        ToggleAllPanels,
+        RestorePanelLayout,
+        CloseWindow,
+        Quit,
+        About
+    ]
+);
+
+/// A menu entry that is laid out but not implemented yet. The menu name
+/// keeps same-named items (Server › Reconnect, Query › Reconnect) apart,
+/// so each gets only its own shortcut.
+#[derive(Action, Clone, PartialEq)]
+#[action(namespace = wds, no_json)]
+pub struct Pending {
+    /// Menu path, e.g. "File" or "File › New".
+    pub menu: SharedString,
+    pub item: SharedString,
+}
+
+/// The server tree's key context.
+pub const SERVER_TREE: &str = "ServerTree";
+
+/// Builds menu items and collects the key bindings their shortcuts need.
+#[derive(Default)]
+struct Builder {
+    bindings: Vec<KeyBinding>,
+    /// Path of the menu being built, e.g. "File › New".
+    menu: SharedString,
+    auto_complete: bool,
+}
+
+impl Builder {
+    fn bind<A: Action + Clone>(
+        &mut self,
+        label: &'static str,
+        keys: &str,
+        action: A,
+        context: Option<&str>,
+    ) -> MenuItem {
+        if !keys.is_empty() {
+            self.bindings
+                .push(KeyBinding::new(keys, action.clone(), context));
+        }
+        MenuItem::action(label, action)
+    }
+
+    fn action<A: Action + Clone>(
+        &mut self,
+        label: &'static str,
+        keys: &str,
+        action: A,
+    ) -> MenuItem {
+        self.bind(label, keys, action, None)
+    }
+
+    fn pending(&mut self, label: &'static str, keys: &str) -> MenuItem {
+        let menu = self.menu.clone();
+        let item = label.into();
+        self.action(label, keys, Pending { menu, item })
+    }
+
+    /// A command on the server tree's selection. Its keys (Delete, Insert, …)
+    /// also edit text, so they work only while the tree has focus.
+    fn tree_action<A: Action + Clone>(
+        &mut self,
+        label: &'static str,
+        keys: &str,
+        action: A,
+    ) -> MenuItem {
+        self.bind(label, keys, action, Some(SERVER_TREE))
+    }
+
+    fn tree_pending(&mut self, label: &'static str, keys: &str) -> MenuItem {
+        let menu = self.menu.clone();
+        let item = label.into();
+        self.tree_action(label, keys, Pending { menu, item })
+    }
+
+    fn submenu(
+        &mut self,
+        label: &'static str,
+        items: impl FnOnce(&mut Self) -> Vec<MenuItem>,
+    ) -> MenuItem {
+        let parent = self.menu.clone();
+        self.menu = format!("{parent} › {label}").into();
+        let items = items(self);
+        self.menu = parent;
+        MenuItem::submenu(Menu::new(label).items(items))
+    }
+
+    /// Every Open Recent submenu: the recent files, then Clear Recent.
+    fn open_recent(&mut self) -> MenuItem {
+        self.submenu("Open Recent", |b| vec![b.pending("Clear Recent", "")])
+    }
+
+    /// A submenu whose contents are not known yet.
+    fn pending_submenu(&mut self, label: &'static str) -> MenuItem {
+        self.submenu(label, |b| vec![b.pending("Not available yet", "")])
+    }
+
+    /// Items without shortcuts, with a separator between groups.
+    fn grouped(&mut self, groups: &[&[&'static str]]) -> Vec<MenuItem> {
+        let mut items = Vec::new();
+        for (ix, group) in groups.iter().enumerate() {
+            if ix > 0 {
+                items.push(MenuItem::separator());
+            }
+            items.extend(group.iter().map(|label| self.pending(label, "")));
+        }
+        items
+    }
+}
+
+fn menu(
+    b: &mut Builder,
+    name: &'static str,
+    items: impl FnOnce(&mut Builder) -> Vec<MenuItem>,
+) -> Menu {
+    b.menu = name.into();
+    Menu::new(name).items(items(b))
+}
+
+/// Database types with their own DBA Tools submenu.
+const DBA_TOOLS: [&str; 19] = [
+    "Amazon Redshift",
+    "DB2 - LUW",
+    "Greenplum",
+    "Informix",
+    "MS SQL Server",
+    "MariaDB 10.x",
+    "MySQL",
+    "Netezza",
+    "Oracle",
+    "ParAccel",
+    "PostgreSQL",
+    "SingleStore (MemSQL)",
+    "Snowflake",
+    "Sybase ASE",
+    "Sybase Anywhere",
+    "Sybase IQ",
+    "Teradata Aster Database",
+    "Teradata Database",
+    "Vertica",
+];
+
+/// DBA Tools › PostgreSQL, in groups. The server tree's menus offer the same.
+pub const POSTGRES_DBA_TOOLS: &[&[&str]] = &[
+    &["Instance Manager"],
+    &["Storage Manager", "Security Manager", "Session Manager"],
+];
+
+fn build(b: &mut Builder) -> Vec<Menu> {
+    let sep = MenuItem::separator;
+    vec![
+        menu(b, "File", |b| {
+            vec![
+                b.submenu("New", |b| {
+                    vec![
+                        b.action("Query Analyzer", "", QueryAnalyzer),
+                        MenuItem::separator(),
+                        b.pending("Text Editor", ""),
+                        b.pending("HTML Editor", ""),
+                        b.pending("XML Editor", ""),
+                        b.pending("JavaScript Editor", ""),
+                        b.pending("Java Editor", ""),
+                        b.pending("Image Viewer", ""),
+                        MenuItem::separator(),
+                        b.pending("Query Builder", ""),
+                        b.pending("ER Model", ""),
+                        b.pending("Project", ""),
+                    ]
+                }),
+                b.pending("Open", ""),
+                b.open_recent(),
+                sep(),
+                b.pending("New in Current Window", "secondary-n"),
+                b.pending("Open in Current Window", "secondary-o"),
+                sep(),
+                b.pending("Save", "secondary-s"),
+                b.pending("Save As...", "secondary-shift-s"),
+                b.pending("Save All", ""),
+                b.pending("Save Results", "secondary-r"),
+                sep(),
+                b.pending("Print", "secondary-p"),
+                sep(),
+                b.pending("Mount Directory", ""),
+                b.pending("Unmount Directory", ""),
+                sep(),
+                b.pending("New Window", "secondary-alt-n"),
+                b.pending("Set Window Title", ""),
+                sep(),
+                b.pending("Proxy Settings", ""),
+                b.action("Options", "secondary-,", ShowOptions),
+                sep(),
+                b.action("Close Window", "alt-f4", CloseWindow),
+                b.action("Exit", "", Quit),
+            ]
+        }),
+        menu(b, "Edit", |b| {
+            vec![
+                b.action("Cut", "", Cut),
+                b.action("Copy", "", Copy),
+                b.action("Paste", "", Paste),
+                b.pending("Paste ...", "secondary-shift-v"),
+                sep(),
+                b.action("Undo", "", Undo),
+                b.action("Redo", "secondary-shift-z", Redo),
+                sep(),
+                b.action("Select All", "", SelectAll),
+                sep(),
+                b.action("Find", "secondary-f", Search),
+                b.pending("Find Next", "f3"),
+                b.pending("Find Previous", "shift-f3"),
+                b.action("Replace", "secondary-h", Replace),
+                b.pending("Find Word at Caret", "secondary-f3"),
+                b.pending("Go to Line...", "secondary-g"),
+                sep(),
+                b.pending("Toggle Bookmark", "secondary-shift-m"),
+                b.pending("Previous Bookmark", "secondary-shift-up"),
+                b.pending("Next Bookmark", "secondary-shift-down"),
+                sep(),
+                b.action("To Lower Case", "secondary-l", ToLowerCase),
+                b.action("To Upper Case", "secondary-u", ToUpperCase),
+                sep(),
+                b.submenu("Folding", |b| {
+                    vec![
+                        b.pending("Expand", "secondary-alt-+"),
+                        b.pending("Collapse", "secondary-alt--"),
+                        MenuItem::separator(),
+                        b.pending("Expand All", "secondary-shift-+"),
+                        b.pending("Collapse All", "secondary-shift--"),
+                        MenuItem::separator(),
+                        b.pending("Fold Selection / Remove region", "secondary-."),
+                    ]
+                }),
+                sep(),
+                b.pending("Next Highlighted Error", "f2"),
+                b.pending("Previous Highlighted Error", "shift-f2"),
+                sep(),
+                b.pending("Next Change", "secondary-alt-shift-down"),
+                b.pending("Previous Change", "secondary-alt-shift-up"),
+            ]
+        }),
+        menu(b, "Server", |b| {
+            vec![
+                b.pending("New Server Group", ""),
+                b.tree_pending("Delete Server Group", "delete"),
+                sep(),
+                b.tree_action("Register Server Clone", "shift-insert", RegisterServerClone),
+                sep(),
+                b.tree_action("Register Server", "insert", RegisterServer),
+                b.pending("Register SSH Server", ""),
+                b.tree_action("Unregister Server", "delete", UnregisterServer),
+                b.action("Server Properties", "secondary-shift-p", ServerProperties),
+                sep(),
+                b.tree_action("Connect", "secondary-insert", Connect),
+                b.tree_action("Disconnect", "secondary-delete", Disconnect),
+                b.action("Reconnect", "", Reconnect),
+                sep(),
+                b.action("Query Analyzer", "secondary-q", QueryAnalyzer),
+                b.pending("Query Analyzer Clone", "secondary-shift-q"),
+                b.pending("Query Analyzer Clone with Content", ""),
+                b.pending("Query Analyzer Window", "secondary-shift-w"),
+                b.pending("Query Builder", "secondary-alt-q"),
+                b.pending("Shell", "secondary-shift-f"),
+                sep(),
+                b.pending("Execute", "f5"),
+            ]
+        }),
+        menu(b, "Query", |b| {
+            vec![
+                b.pending("Parse", "secondary-alt-a"),
+                b.action("Execute", "secondary-e", Execute),
+                b.pending("Execute Current", "secondary-enter"),
+                b.pending("Execute Edit", "secondary-alt-enter"),
+                b.pending("Execute Explain", "secondary-shift-enter"),
+                b.pending("Stop", "secondary-alt-backspace"),
+                sep(),
+                b.pending("Describe", "secondary-d"),
+                sep(),
+                b.pending("Auto Commit", "secondary-shift-a"),
+                b.pending("Commit", "secondary-shift-c"),
+                b.pending("Rollback", "secondary-shift-r"),
+                sep(),
+                b.pending("Reconnect", "secondary-shift-insert"),
+                b.pending("Disconnect", ""),
+                b.pending("Change Server", ""),
+                b.pending("Reconnect All Windows", ""),
+                b.pending("Disconnect All Windows", ""),
+                sep(),
+                b.action("Auto Complete", "secondary-shift-u", ToggleAutoComplete)
+                    .checked(b.auto_complete),
+                b.pending("Auto On All Schemas", "secondary-shift-o"),
+                b.action(
+                    "Refresh Auto Schema",
+                    "secondary-shift-e",
+                    RefreshAutoSchema,
+                ),
+                sep(),
+                b.pending("SQL History", "secondary-alt-h"),
+                sep(),
+                b.pending("Show Text", "alt-f7"),
+                b.pending("Show Text History", "alt-f8"),
+                b.pending("Show DBMS_OUTPUT", "alt-f9"),
+                b.pending("Show Grid", "alt-f10"),
+                b.pending("Show Pivot Grid", ""),
+                b.pending("Show Form", ""),
+                b.pending("Show Execution Plan", "alt-f11"),
+                b.pending("Show Client Statistics", "alt-f12"),
+            ]
+        }),
+        menu(b, "Automate", |b| {
+            vec![
+                b.pending("Introduce INSERT Statement", "secondary-alt-i"),
+                b.pending("Introduce UPDATE Statement", "secondary-alt-u"),
+                b.pending("Introduce DELETE Statement", "secondary-alt-d"),
+                b.pending("Introduce SELECT Statement", "secondary-alt-s"),
+                sep(),
+                b.pending("Introduce Columns", "secondary-alt-c"),
+                b.pending("Introduce Qualified Columns", "secondary-alt-x"),
+                b.pending("Introduce Value Stubs", "secondary-alt-v"),
+                sep(),
+                b.pending("Toggle Statement Comment", "secondary-alt-/"),
+                b.pending("Toggle // Line Comment", "secondary-/"),
+                b.pending("Toggle -- Line Comment", "secondary--"),
+                b.pending("Toggle /* Block Comment", "secondary-shift-/"),
+                sep(),
+                b.pending("Morph To Upper Case", "secondary-alt-p"),
+                b.pending("Morph To Lower Case", "secondary-alt-l"),
+                b.pending("Morph To Delimited List", "secondary-alt-o"),
+                sep(),
+                b.pending("Format Current Statement", "secondary-b"),
+                b.pending("Format Script", "secondary-shift-b"),
+            ]
+        }),
+        menu(b, "Query Builder", |b| {
+            vec![b.pending("New", ""), b.pending("Open", ""), b.open_recent()]
+        }),
+        menu(b, "Visual Analytics", |b| {
+            vec![b.pending("New", ""), b.pending("Open", ""), b.open_recent()]
+        }),
+        menu(b, "ER Modeler", |b| {
+            vec![
+                b.pending("New", ""),
+                b.pending("Open", ""),
+                b.open_recent(),
+                sep(),
+                b.pending("Generate", ""),
+            ]
+        }),
+        menu(b, "Tools", |b| {
+            vec![
+                b.pending("Import Data", ""),
+                b.pending("Export Data", ""),
+                sep(),
+                b.pending("Schema Script Generator", ""),
+                b.pending("Server Script Generator", ""),
+                sep(),
+                b.pending("Object Search", ""),
+                sep(),
+                b.submenu("Compare Tools", |b| {
+                    vec![
+                        b.pending("Data Compare", ""),
+                        b.pending("Schema Compare", ""),
+                        b.pending("Schema Synchronization", ""),
+                        MenuItem::separator(),
+                        b.pending("Tab Compare", ""),
+                        b.pending("Directory Compare", ""),
+                        b.pending("File Compare", ""),
+                        b.pending("Copy Compare", "secondary-shift-d"),
+                        b.pending("Results Compare", "secondary-shift-k"),
+                    ]
+                }),
+                b.pending("Compress Tool", ""),
+                b.pending("Key Generator", ""),
+                sep(),
+                b.pending("Explain WhiteBoard", ""),
+                b.pending("Execution Monitor", ""),
+                b.pending("Connection Monitor", ""),
+                sep(),
+                b.pending("Data Masking", "secondary-alt-k"),
+                b.pending("Random Table and Data Generator", "secondary-shift-n"),
+                b.pending("Manage Unit Tests", "secondary-alt-m"),
+            ]
+        }),
+        menu(b, "DBA Tools", |b| {
+            Vec::from(DBA_TOOLS.map(|db| match db {
+                "PostgreSQL" => b.submenu(db, |b| b.grouped(POSTGRES_DBA_TOOLS)),
+                _ => b.pending_submenu(db),
+            }))
+        }),
+        menu(b, "Window", |b| {
+            vec![
+                b.pending("MultiTab/SplitPane Results", "secondary-alt-f7"),
+                b.pending("Show/Hide Application Toolbar", "secondary-alt-f8"),
+                sep(),
+                b.pending("Show/Hide Query Toolbar", "secondary-alt-f10"),
+                b.pending("Show/Hide Editor Window", "secondary-alt-f6"),
+                b.pending("Show/Hide Query Results", "secondary-alt-f11"),
+                sep(),
+                b.action(
+                    "Restore/Hide All Panels",
+                    "secondary-alt-f12",
+                    ToggleAllPanels,
+                ),
+                b.action(
+                    "Show/Hide Server Panel",
+                    "secondary-alt-f1",
+                    ToggleServerPanel,
+                ),
+                b.action("Show/Hide File Panel", "secondary-alt-f2", ToggleFilePanel),
+                b.action(
+                    "Show/Hide Project Panel",
+                    "secondary-alt-f3",
+                    ToggleProjectPanel,
+                ),
+                b.pending("Show/Hide Detail Panel", "secondary-alt-f5"),
+                b.pending("Show/Hide AI Assist Panel", "secondary-alt-f9"),
+                b.action("Restore Default Panel Layout", "", RestorePanelLayout),
+                sep(),
+                b.pending("Next Tab", "alt-right"),
+                b.pending("Previous Tab", "alt-left"),
+                b.pending("Last Tab", "alt-9"),
+                b.pending("Next Inner Tab", "secondary-1"),
+                sep(),
+                b.pending("Rename Current Tab", "secondary-alt-t"),
+                sep(),
+                b.pending("Close Current Tab", "secondary-f4"),
+                b.pending("Close All But Current Tab", ""),
+                b.pending("Close All Tabs", "secondary-alt-f4"),
+                sep(),
+                b.pending("Focus Top/Bottom inside Tab", "secondary-2"),
+                b.pending("Focus Tree/Document", "secondary-3"),
+            ]
+        }),
+        menu(b, "Help", |b| {
+            vec![
+                b.pending("Key Assist", "secondary-shift-l"),
+                sep(),
+                b.pending("Technical Support", ""),
+                b.pending("Online Documentation", "shift-f1"),
+                sep(),
+                b.pending("SQL Log", ""),
+                b.pending("View Log", ""),
+                b.pending("Memory Monitor", ""),
+                sep(),
+                b.pending("License", ""),
+                b.pending("Support Information", ""),
+                b.pending("Kerberos Information", ""),
+                b.action("About Water Data Studio", "", About),
+            ]
+        }),
+    ]
+}
+
+fn builder(cx: &App) -> Builder {
+    Builder {
+        auto_complete: cx.global::<Options>().check(options::AUTO_COMPLETE),
+        ..Default::default()
+    }
+}
+
+pub fn init(cx: &mut App) {
+    let mut builder = builder(cx);
+    let menus = build(&mut builder);
+    cx.bind_keys(builder.bindings);
+    // Bound after Server › Execute, so it is tried first: F5 refreshes the
+    // server tree when the tree has focus, and runs Execute anywhere else.
+    cx.bind_keys([KeyBinding::new("f5", Refresh, None)]);
+    cx.bind_keys([KeyBinding::new(
+        "ctrl-space",
+        ShowCompletions,
+        Some("Input"),
+    )]);
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &ToggleAutoComplete, cx| {
+        let on = !cx.global::<Options>().check(options::AUTO_COMPLETE);
+        cx.global_mut::<Options>()
+            .set(options::AUTO_COMPLETE, Value::Bool(on));
+        let _ = cx.global::<Options>().save();
+        refresh(cx);
+    });
+    set_menus(menus, cx);
+}
+
+/// Builds the menus again, for their checked items.
+pub fn refresh(cx: &mut App) {
+    let menus = build(&mut builder(cx));
+    set_menus(menus, cx);
+}
+
+fn set_menus(menus: Vec<Menu>, cx: &mut App) {
+    // macOS shows the native menu bar; elsewhere AppMenuBar draws these.
+    GlobalState::global_mut(cx).set_app_menus(menus.into_iter().map(Menu::owned).collect());
+    cx.set_menus(build(&mut builder(cx)));
+}

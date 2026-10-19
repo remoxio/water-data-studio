@@ -1,0 +1,30 @@
+//! Database access for Water Data Studio: JDBC drivers driven from Rust
+//! through an embedded JVM, using the JNI invocation API.
+//!
+//! ```no_run
+//! use wds_jdbc::{ConnectOptions, JvmOptions, drivers, jvm};
+//!
+//! jvm::start(&JvmOptions::default())?;
+//! let conn = wds_jdbc::connect(&ConnectOptions {
+//!     url: "jdbc:postgresql://localhost:5432/postgres".into(),
+//!     user: Some("postgres".into()),
+//!     password: Some("secret".into()),
+//!     drivers_dir: drivers::default_drivers_dir(),
+//!     ..Default::default()
+//! })?;
+//! let results = conn.execute("select version()", Some(100))?;
+//! # Ok::<(), wds_jdbc::Error>(())
+//! ```
+
+pub mod drivers;
+mod error;
+mod java;
+pub mod jdbc;
+pub mod jvm;
+
+pub use error::{Error, Result};
+pub use jdbc::{
+    Column, ConnectOptions, Connection, DriverInfo, ResultTable, ServerInfo, StatementResult,
+    connect, probe_driver,
+};
+pub use jvm::JvmOptions;

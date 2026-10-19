@@ -1,0 +1,299 @@
+//! A property grid: properties in groups, with a toolbar that lists them by
+//! group or by name, shows the selected one's description, and expands or
+//! collapses the groups.
+
+use std::collections::HashSet;
+
+use gpui_kit::component::button::{Button, Toggle, ToggleVariants};
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+use crate::appearance;
+use crate::grid::{HEADER_HEIGHT, ROW_HEIGHT, header_highlight};
+use crate::icons::AppIcon;
+use crate::toolbar::{separator, toolbar};
+
+const LABEL_WIDTH: f32 = 180.;
+
+pub struct Property {
+    label: &'static str,
+    description: &'static str,
+    editor: AnyElement,
+}
+
+impl Property {
+    pub fn new(label: &'static str, description: &'static str, editor: impl IntoElement) -> Self {
+        Self {
+            label,
+            description,
+            editor: editor.into_any_element(),
+        }
+    }
+}
+
+/// How a grid shows its properties, and which one is selected.
+pub struct PropertyGridState {
+    alphabetical: bool,
+    descriptions: bool,
+    collapsed: HashSet<&'static str>,
+    selected: Option<&'static str>,
+}
+
+impl PropertyGridState {
+    pub fn new(descriptions: bool) -> Self {
+        Self {
+            alphabetical: false,
+            descriptions,
+            collapsed: HashSet::new(),
+            selected: None,
+        }
+    }
+}
+
+#[derive(IntoElement)]
+pub struct PropertyGrid {
+    id: ElementId,
+    state: Entity<PropertyGridState>,
+    groups: Vec<(&'static str, Vec<Property>)>,
+    style: StyleRefinement,
+}
+
+impl PropertyGrid {
+    pub fn new(id: impl Into<ElementId>, state: &Entity<PropertyGridState>) -> Self {
+        Self {
+            id: id.into(),
+            state: state.clone(),
+            groups: Vec::new(),
+            style: StyleRefinement::default(),
+        }
+    }
+
+    pub fn group(
+        mut self,
+        title: &'static str,
+        properties: impl IntoIterator<Item = Property>,
+    ) -> Self {
+        self.groups.push((title, properties.into_iter().collect()));
+        self
+    }
+}
+
+impl Styled for PropertyGrid {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl RenderOnce for PropertyGrid {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = &self.state;
+        let this = state.read(cx);
+        let theme = cx.theme();
+        let update = |change: fn(&mut PropertyGridState)| {
+            let state = state.clone();
+            move |cx: &mut App| {
+                state.update(cx, |grid, cx| {
+                    change(grid);
+                    cx.notify();
+                })
+            }
+        };
+        let toggle = |change: fn(&mut PropertyGridState)| {
+            let update = update(change);
+            move |_: &bool, _: &mut Window, cx: &mut App| update(cx)
+        };
+        let titles: Vec<&'static str> = self.groups.iter().map(|(title, _)| *title).collect();
+        let bar = toolbar("properties-toolbar")
+            .child(
+                Toggle::new("by-group")
+                    .ghost()
+                    .icon(AppIcon::ListTree)
+                    .tooltip("By Group")
+                    .checked(!this.alphabetical)
+                    .on_click(toggle(|grid| grid.alphabetical = false)),
+            )
+            .child(
+                Toggle::new("by-name")
+                    .ghost()
+                    .icon(AppIcon::ArrowDownAZ)
+                    .tooltip("By Name")
+                    .checked(this.alphabetical)
+                    .on_click(toggle(|grid| grid.alphabetical = true)),
+            )
+            .content(separator(cx))
+            .child(
+                Toggle::new("descriptions")
+                    .ghost()
+                    .icon(AppIcon::Info)
+                    .tooltip("Description")
+                    .checked(this.descriptions)
+                    .on_click(toggle(|grid| grid.descriptions = !grid.descriptions)),
+            )
+            .content(separator(cx))
+            .child({
+                let expand = update(|grid| grid.collapsed.clear());
+                Button::new("expand-all")
+                    .icon(AppIcon::ChevronsDown)
+                    .tooltip("Expand All")
+                    .disabled(this.alphabetical)
+                    .on_click(move |_, _, cx| expand(cx))
+            })
+            .child({
+                let state = state.clone();
+                Button::new("collapse-all")
+                    .icon(AppIcon::ChevronsUp)
+                    .tooltip("Collapse All")
+                    .disabled(this.alphabetical)
+                    .on_click(move |_, _, cx| {
+                        state.update(cx, |grid, cx| {
+                            grid.collapsed.extend(titles.iter().copied());
+                            cx.notify();
+                        })
+                    })
+            });
+
+        let description = this.selected.and_then(|selected| {
+            self.groups
+                .iter()
+                .flat_map(|(_, properties)| properties)
+                .find(|property| property.label == selected)
+                .map(|property| (property.label, property.description))
+        });
+        let property_row = |property: Property, indent: bool, ix: usize| {
+            let selected = this.selected == Some(property.label);
+            let state = state.clone();
+            let label = property.label;
+            h_flex()
+                .id(label)
+                .flex_none()
+                .h(px(ROW_HEIGHT))
+                .text_sm()
+                .border_b_1()
+                .border_color(theme.table_row_border)
+                .when(ix % 2 == 1, |row| row.bg(theme.table_even))
+                .capture_any_mouse_down(move |_, _, cx| {
+                    state.update(cx, |grid, cx| {
+                        if grid.selected != Some(label) {
+                            grid.selected = Some(label);
+                            cx.notify();
+                        }
+                    })
+                })
+                .child(
+                    div()
+                        .w(px(LABEL_WIDTH))
+                        .h_full()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .px_2()
+                        .when(indent, |label| label.pl_6())
+                        .border_r_1()
+                        .border_color(theme.table_row_border)
+                        .when(selected, |label| label.bg(header_highlight(cx)))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .px_1()
+                        .when(selected, |value| value.bg(appearance::highlight(cx)))
+                        .child(property.editor),
+                )
+                .into_any_element()
+        };
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if this.alphabetical {
+            let mut properties: Vec<Property> = self
+                .groups
+                .into_iter()
+                .flat_map(|(_, properties)| properties)
+                .collect();
+            properties.sort_by_key(|property| property.label.to_lowercase());
+            for property in properties {
+                rows.push(property_row(property, false, rows.len()));
+            }
+        } else {
+            for (title, properties) in self.groups {
+                let collapsed = this.collapsed.contains(title);
+                let state = state.clone();
+                rows.push(
+                    h_flex()
+                        .id(SharedString::from(format!("group-{title}")))
+                        .flex_none()
+                        .h(px(HEADER_HEIGHT))
+                        .px_1()
+                        .gap_1()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .bg(theme.table_head)
+                        .border_b_1()
+                        .border_color(theme.table_row_border)
+                        .cursor_pointer()
+                        .on_click(move |_, _, cx| {
+                            state.update(cx, |grid, cx| {
+                                if !grid.collapsed.remove(title) {
+                                    grid.collapsed.insert(title);
+                                }
+                                cx.notify();
+                            })
+                        })
+                        .child(
+                            Icon::new(if collapsed {
+                                AppIcon::ChevronRight
+                            } else {
+                                AppIcon::ChevronDown
+                            })
+                            .small(),
+                        )
+                        .child(title)
+                        .into_any_element(),
+                );
+                if !collapsed {
+                    for property in properties {
+                        rows.push(property_row(property, true, rows.len()));
+                    }
+                }
+            }
+        }
+
+        v_flex()
+            .id(self.id)
+            .min_h_0()
+            .border_1()
+            .border_color(theme.border)
+            .child(bar.border_b_1().border_color(theme.border))
+            .child(
+                v_flex()
+                    .id("properties")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .children(rows),
+            )
+            .when(this.descriptions, |grid| {
+                grid.child(
+                    v_flex()
+                        .flex_none()
+                        .h(px(64.))
+                        .p_2()
+                        .gap_1()
+                        .text_sm()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .when_some(description, |panel, (label, description)| {
+                            panel
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+                                .child(div().text_color(theme.muted_foreground).child(description))
+                        }),
+                )
+            })
+            .refine_style(&self.style)
+    }
+}

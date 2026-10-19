@@ -1,0 +1,14 @@
+[package]
+name = "wds-cli"
+description = "Command line test harness for wds-jdbc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "wds"
+path = "src/main.rs"
+
+[dependencies]
+wds-jdbc.workspace = true
+clap.workspace = true

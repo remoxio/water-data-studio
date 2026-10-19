@@ -1,0 +1,24 @@
+[package]
+name = "wds-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Water Data Studio desktop application"
+
+[[bin]]
+name = "waterdatastudio"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+dirs = "6"
+futures = { version = "0.3", default-features = false, features = ["std"] }
+gpui-kit = { version = "0.7.3", features = ["tree-sitter-sql"] }
+anyhow = "1"
+keyring = "4.2.0"
+lsp-types = { version = "0.97.0", features = ["proposed"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wds-catalog.workspace = true
+wds-desktop.workspace = true
+wds-jdbc.workspace = true

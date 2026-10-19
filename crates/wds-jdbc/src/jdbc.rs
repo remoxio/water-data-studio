@@ -1,0 +1,589 @@
+//! JDBC over JNI: loading drivers, opening connections, running SQL.
+//!
+//! Every driver gets its own `URLClassLoader`, so drivers are loaded on
+//! demand from their jars and different drivers (or driver versions) never
+//! see each other's classes. `DriverManager` is bypassed on purpose: it only
+//! sees drivers on the JVM's own class path.
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use jni::objects::{Global, JObject, JValue};
+use jni::{Env, JavaVM, jni_sig, jni_str};
+
+use crate::drivers;
+use crate::error::{Error, Result};
+use crate::java::{call_string, call_string_at, take_exception, to_rust_string, with_env};
+
+#[derive(Debug, Clone, Default)]
+pub struct ConnectOptions {
+    /// JDBC URL, e.g. `jdbc:postgresql://localhost:5432/postgres`.
+    pub url: String,
+    pub user: Option<String>,
+    pub password: Option<String>,
+    /// Extra driver properties, e.g. `("ssl", "true")`.
+    pub properties: Vec<(String, String)>,
+    /// Overrides the driver class picked from the URL.
+    pub driver_class: Option<String>,
+    /// Overrides the jars picked from the URL. Relative paths are resolved
+    /// against `drivers_dir`.
+    pub jars: Vec<PathBuf>,
+    pub drivers_dir: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+pub struct ServerInfo {
+    pub product_name: String,
+    pub product_version: String,
+    pub major_version: i32,
+    pub minor_version: i32,
+    pub driver_name: String,
+    pub driver_version: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Column {
+    pub name: String,
+    pub type_name: String,
+}
+
+/// Rows of one result set, every value rendered by `ResultSet.getString`.
+#[derive(Debug, Clone)]
+pub struct ResultTable {
+    pub columns: Vec<Column>,
+    pub rows: Vec<Vec<Option<String>>>,
+    /// More rows were available than the requested maximum.
+    pub truncated: bool,
+}
+
+/// One result of a SQL batch; a script can produce several.
+#[derive(Debug, Clone)]
+pub enum StatementResult {
+    Rows(ResultTable),
+    UpdateCount(i64),
+}
+
+#[derive(Debug, Clone)]
+pub struct DriverInfo {
+    pub class: String,
+    /// `major.minor` as reported by the driver.
+    pub version: String,
+    /// Whether the driver claims the URL it was probed with.
+    pub accepts_url: bool,
+}
+
+type DriverKey = (String, Vec<PathBuf>);
+
+/// Loaded `java.sql.Driver` instances, keyed by driver class and jars.
+static DRIVERS: Mutex<BTreeMap<DriverKey, Arc<Global<JObject<'static>>>>> =
+    Mutex::new(BTreeMap::new());
+
+/// Opens a connection. The JVM must already be running (see [`crate::jvm::start`]).
+pub fn connect(opts: &ConnectOptions) -> Result<Connection> {
+    let (class, jars) = resolve_driver(opts)?;
+    with_env(|env| {
+        let driver = load_driver(env, &class, &jars)?;
+        let class_object = env
+            .call_method(
+                driver.as_ref(),
+                jni_str!("getClass"),
+                jni_sig!("()Ljava/lang/Class;"),
+                &[],
+            )?
+            .l()?;
+        let loader = env
+            .call_method(
+                &class_object,
+                jni_str!("getClassLoader"),
+                jni_sig!("()Ljava/lang/ClassLoader;"),
+                &[],
+            )?
+            .l()?;
+        use_loader(env, &loader)?;
+
+        let props = env.new_object(jni_str!("java/util/Properties"), jni_sig!("()V"), &[])?;
+        let credentials = [("user", &opts.user), ("password", &opts.password)]
+            .into_iter()
+            .filter_map(|(key, value)| value.as_deref().map(|v| (key, v)));
+        let extra = opts
+            .properties
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()));
+        for (key, value) in credentials.chain(extra) {
+            let key = env.new_string(key)?;
+            let value = env.new_string(value)?;
+            env.call_method(
+                &props,
+                jni_str!("setProperty"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;"),
+                &[JValue::Object(&key), JValue::Object(&value)],
+            )?;
+        }
+
+        let url = env.new_string(&opts.url)?;
+        let conn = env
+            .call_method(
+                driver.as_ref(),
+                jni_str!("connect"),
+                jni_sig!("(Ljava/lang/String;Ljava/util/Properties;)Ljava/sql/Connection;"),
+                &[JValue::Object(&url), JValue::Object(&props)],
+            )?
+            .l()?;
+        // Per the JDBC contract, `connect` returns null for URLs it does not handle.
+        if conn.is_null() {
+            return Err(Error::UrlNotAccepted(class.clone(), opts.url.clone()));
+        }
+        Ok(Connection {
+            inner: env.new_global_ref(conn)?,
+            loader: env.new_global_ref(loader)?,
+            multiple_results: Cell::new(None),
+        })
+    })
+}
+
+/// Loads the driver for `opts.url` without connecting.
+pub fn probe_driver(opts: &ConnectOptions) -> Result<DriverInfo> {
+    let (class, jars) = resolve_driver(opts)?;
+    with_env(|env| {
+        let driver = load_driver(env, &class, &jars)?;
+        let driver = driver.as_ref();
+        let major = env
+            .call_method(driver, jni_str!("getMajorVersion"), jni_sig!("()I"), &[])?
+            .i()?;
+        let minor = env
+            .call_method(driver, jni_str!("getMinorVersion"), jni_sig!("()I"), &[])?
+            .i()?;
+        let url = env.new_string(&opts.url)?;
+        let accepts_url = env
+            .call_method(
+                driver,
+                jni_str!("acceptsURL"),
+                jni_sig!("(Ljava/lang/String;)Z"),
+                &[JValue::Object(&url)],
+            )?
+            .z()?;
+        Ok(DriverInfo {
+            class: class.clone(),
+            version: format!("{major}.{minor}"),
+            accepts_url,
+        })
+    })
+}
+
+fn resolve_driver(opts: &ConnectOptions) -> Result<(String, Vec<PathBuf>)> {
+    let spec = drivers::for_url(&opts.url);
+    let unknown = || Error::UnknownDriver(opts.url.clone());
+
+    let class = match &opts.driver_class {
+        Some(class) => class.clone(),
+        None => spec.ok_or_else(unknown)?.class.to_owned(),
+    };
+    let jars: Vec<PathBuf> = if opts.jars.is_empty() {
+        spec.ok_or_else(unknown)?
+            .jars
+            .iter()
+            .map(PathBuf::from)
+            .collect()
+    } else {
+        opts.jars.clone()
+    };
+    // `join` keeps absolute paths as they are.
+    let jars: Vec<PathBuf> = jars
+        .into_iter()
+        .map(|jar| opts.drivers_dir.join(jar))
+        .collect();
+    if let Some(missing) = jars.iter().find(|jar| !jar.is_file()) {
+        return Err(Error::DriverJarMissing(missing.clone()));
+    }
+    Ok((class, jars))
+}
+
+/// Returns the driver instance, creating its class loader on first use.
+fn load_driver(
+    env: &mut Env,
+    class: &str,
+    jars: &[PathBuf],
+) -> Result<Arc<Global<JObject<'static>>>> {
+    let mut cache = DRIVERS.lock().unwrap_or_else(PoisonError::into_inner);
+    let key = (class.to_owned(), jars.to_vec());
+    if let Some(driver) = cache.get(&key) {
+        return Ok(driver.clone());
+    }
+
+    let urls =
+        env.new_object_array(jars.len() as i32, jni_str!("java/net/URL"), JObject::null())?;
+    for (i, jar) in jars.iter().enumerate() {
+        let path = env.new_string(jar.to_string_lossy())?;
+        let file = env.new_object(
+            jni_str!("java/io/File"),
+            jni_sig!("(Ljava/lang/String;)V"),
+            &[JValue::Object(&path)],
+        )?;
+        let uri = env
+            .call_method(&file, jni_str!("toURI"), jni_sig!("()Ljava/net/URI;"), &[])?
+            .l()?;
+        let url = env
+            .call_method(&uri, jni_str!("toURL"), jni_sig!("()Ljava/net/URL;"), &[])?
+            .l()?;
+        urls.set_element(env, i, &url)?;
+    }
+    let parent = env
+        .call_static_method(
+            jni_str!("java/lang/ClassLoader"),
+            jni_str!("getSystemClassLoader"),
+            jni_sig!("()Ljava/lang/ClassLoader;"),
+            &[],
+        )?
+        .l()?;
+    let loader = env.new_object(
+        jni_str!("java/net/URLClassLoader"),
+        jni_sig!("([Ljava/net/URL;Ljava/lang/ClassLoader;)V"),
+        &[JValue::Object(&urls), JValue::Object(&parent)],
+    )?;
+
+    let name = env.new_string(class)?;
+    let driver_class = env
+        .call_static_method(
+            jni_str!("java/lang/Class"),
+            jni_str!("forName"),
+            jni_sig!("(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;"),
+            &[
+                JValue::Object(&name),
+                JValue::from(true),
+                JValue::Object(&loader),
+            ],
+        )?
+        .l()?;
+    let no_types = env.new_object_array(0, jni_str!("java/lang/Class"), JObject::null())?;
+    let ctor = env
+        .call_method(
+            &driver_class,
+            jni_str!("getDeclaredConstructor"),
+            jni_sig!("([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;"),
+            &[JValue::Object(&no_types)],
+        )?
+        .l()?;
+    let no_args = env.new_object_array(0, jni_str!("java/lang/Object"), JObject::null())?;
+    let driver = env
+        .call_method(
+            &ctor,
+            jni_str!("newInstance"),
+            jni_sig!("([Ljava/lang/Object;)Ljava/lang/Object;"),
+            &[JValue::Object(&no_args)],
+        )?
+        .l()?;
+
+    let driver = Arc::new(env.new_global_ref(driver)?);
+    cache.insert(key, driver.clone());
+    Ok(driver)
+}
+
+/// Makes `loader` the current thread's context class loader. Threads
+/// attached from Rust have none, and some drivers find their resources
+/// through it (the Cassandra driver its configuration).
+fn use_loader(env: &mut Env, loader: &JObject) -> Result<()> {
+    let thread = env
+        .call_static_method(
+            jni_str!("java/lang/Thread"),
+            jni_str!("currentThread"),
+            jni_sig!("()Ljava/lang/Thread;"),
+            &[],
+        )?
+        .l()?;
+    env.call_method(
+        &thread,
+        jni_str!("setContextClassLoader"),
+        jni_sig!("(Ljava/lang/ClassLoader;)V"),
+        &[JValue::Object(loader)],
+    )?;
+    Ok(())
+}
+
+/// An open `java.sql.Connection`, closed on drop.
+///
+/// It can move between threads but is deliberately not `Sync`: JDBC
+/// connections are not safe to use from several threads at once.
+pub struct Connection {
+    inner: Global<JObject<'static>>,
+    /// The driver's class loader.
+    loader: Global<JObject<'static>>,
+    /// The driver's `supportsMultipleResultSets`, once asked.
+    multiple_results: Cell<Option<bool>>,
+}
+
+impl Connection {
+    pub fn server_info(&self) -> Result<ServerInfo> {
+        with_env(|env| {
+            let md = env
+                .call_method(
+                    &self.inner,
+                    jni_str!("getMetaData"),
+                    jni_sig!("()Ljava/sql/DatabaseMetaData;"),
+                    &[],
+                )?
+                .l()?;
+            Ok(ServerInfo {
+                product_name: call_string(env, &md, jni_str!("getDatabaseProductName"))?
+                    .unwrap_or_default(),
+                product_version: call_string(env, &md, jni_str!("getDatabaseProductVersion"))?
+                    .unwrap_or_default(),
+                major_version: env
+                    .call_method(
+                        &md,
+                        jni_str!("getDatabaseMajorVersion"),
+                        jni_sig!("()I"),
+                        &[],
+                    )?
+                    .i()?,
+                minor_version: env
+                    .call_method(
+                        &md,
+                        jni_str!("getDatabaseMinorVersion"),
+                        jni_sig!("()I"),
+                        &[],
+                    )?
+                    .i()?,
+                driver_name: call_string(env, &md, jni_str!("getDriverName"))?.unwrap_or_default(),
+                driver_version: call_string(env, &md, jni_str!("getDriverVersion"))?
+                    .unwrap_or_default(),
+            })
+        })
+    }
+
+    fn multiple_results(&self) -> Result<bool> {
+        if let Some(multiple) = self.multiple_results.get() {
+            return Ok(multiple);
+        }
+        let multiple = with_env(|env| {
+            let md = env
+                .call_method(
+                    &self.inner,
+                    jni_str!("getMetaData"),
+                    jni_sig!("()Ljava/sql/DatabaseMetaData;"),
+                    &[],
+                )?
+                .l()?;
+            Ok(env
+                .call_method(
+                    &md,
+                    jni_str!("supportsMultipleResultSets"),
+                    jni_sig!("()Z"),
+                    &[],
+                )?
+                .z()?)
+        })?;
+        self.multiple_results.set(Some(multiple));
+        Ok(multiple)
+    }
+
+    /// Executes SQL and collects every result it produces. Each result set
+    /// keeps at most `max_rows` rows (`None` for all of them).
+    pub fn execute(&self, sql: &str, max_rows: Option<usize>) -> Result<Vec<StatementResult>> {
+        let multiple = self.multiple_results()?;
+        with_env(|env| {
+            use_loader(env, &self.loader)?;
+            let stmt = env
+                .call_method(
+                    &self.inner,
+                    jni_str!("createStatement"),
+                    jni_sig!("()Ljava/sql/Statement;"),
+                    &[],
+                )?
+                .l()?;
+            let results = run_statement(env, &stmt, sql, max_rows, multiple)
+                .map_err(|err| take_exception(env, err));
+            // Release the statement even when execution failed.
+            if env
+                .call_method(&stmt, jni_str!("close"), jni_sig!("()V"), &[])
+                .is_err()
+            {
+                env.exception_clear();
+            }
+            results
+        })
+    }
+
+    /// Runs one query whose `?` placeholders are bound, in order, to
+    /// `params` as strings, and returns all its rows. Use this whenever
+    /// values come from outside the SQL text.
+    pub fn query(&self, sql: &str, params: &[&str]) -> Result<ResultTable> {
+        with_env(|env| {
+            use_loader(env, &self.loader)?;
+            let sql = env.new_string(sql)?;
+            let stmt = env
+                .call_method(
+                    &self.inner,
+                    jni_str!("prepareStatement"),
+                    jni_sig!("(Ljava/lang/String;)Ljava/sql/PreparedStatement;"),
+                    &[JValue::Object(&sql)],
+                )?
+                .l()?;
+            let rows = run_prepared(env, &stmt, params).map_err(|err| take_exception(env, err));
+            // Release the statement even when the query failed.
+            if env
+                .call_method(&stmt, jni_str!("close"), jni_sig!("()V"), &[])
+                .is_err()
+            {
+                env.exception_clear();
+            }
+            rows
+        })
+    }
+}
+
+fn run_prepared(env: &mut Env, stmt: &JObject, params: &[&str]) -> Result<ResultTable> {
+    for (i, param) in params.iter().enumerate() {
+        let value = env.new_string(param)?;
+        env.call_method(
+            stmt,
+            jni_str!("setString"),
+            jni_sig!("(ILjava/lang/String;)V"),
+            &[JValue::Int(i as i32 + 1), JValue::Object(&value)],
+        )?;
+    }
+    let rs = env
+        .call_method(
+            stmt,
+            jni_str!("executeQuery"),
+            jni_sig!("()Ljava/sql/ResultSet;"),
+            &[],
+        )?
+        .l()?;
+    read_result_set(env, &rs, None)
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        let Ok(vm) = JavaVM::singleton() else { return };
+        let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+            env.call_method(&self.inner, jni_str!("close"), jni_sig!("()V"), &[])?;
+            Ok(())
+        });
+    }
+}
+
+/// `multiple`: the driver says one statement can return several result
+/// sets. Without that, no update count follows the last result set, and
+/// asking for one makes Hive's driver wait forever.
+fn run_statement(
+    env: &mut Env,
+    stmt: &JObject,
+    sql: &str,
+    max_rows: Option<usize>,
+    multiple: bool,
+) -> Result<Vec<StatementResult>> {
+    if let Some(max) = max_rows {
+        // One extra row tells us whether the result was truncated.
+        let limit = i32::try_from(max.saturating_add(1)).unwrap_or(i32::MAX);
+        env.call_method(
+            stmt,
+            jni_str!("setMaxRows"),
+            jni_sig!("(I)V"),
+            &[JValue::Int(limit)],
+        )?;
+    }
+
+    let sql = env.new_string(sql)?;
+    let mut is_result_set = env
+        .call_method(
+            stmt,
+            jni_str!("execute"),
+            jni_sig!("(Ljava/lang/String;)Z"),
+            &[JValue::Object(&sql)],
+        )?
+        .z()?;
+
+    // Standard JDBC loop over all results: result sets and update counts.
+    let mut results = Vec::new();
+    loop {
+        if is_result_set {
+            let rs = env
+                .call_method(
+                    stmt,
+                    jni_str!("getResultSet"),
+                    jni_sig!("()Ljava/sql/ResultSet;"),
+                    &[],
+                )?
+                .l()?;
+            results.push(StatementResult::Rows(read_result_set(env, &rs, max_rows)?));
+        } else {
+            let count = env
+                .call_method(stmt, jni_str!("getUpdateCount"), jni_sig!("()I"), &[])?
+                .i()?;
+            if count == -1 {
+                break;
+            }
+            results.push(StatementResult::UpdateCount(count.into()));
+        }
+        let more = env
+            .call_method(stmt, jni_str!("getMoreResults"), jni_sig!("()Z"), &[])?
+            .z()?;
+        if !more && is_result_set && !multiple {
+            break;
+        }
+        is_result_set = more;
+    }
+    Ok(results)
+}
+
+fn read_result_set(env: &mut Env, rs: &JObject, max_rows: Option<usize>) -> Result<ResultTable> {
+    let md = env
+        .call_method(
+            rs,
+            jni_str!("getMetaData"),
+            jni_sig!("()Ljava/sql/ResultSetMetaData;"),
+            &[],
+        )?
+        .l()?;
+    let column_count = env
+        .call_method(&md, jni_str!("getColumnCount"), jni_sig!("()I"), &[])?
+        .i()?;
+
+    let mut columns = Vec::with_capacity(column_count.max(0) as usize);
+    for i in 1..=column_count {
+        columns.push(Column {
+            name: call_string_at(env, &md, jni_str!("getColumnLabel"), i)?.unwrap_or_default(),
+            type_name: call_string_at(env, &md, jni_str!("getColumnTypeName"), i)?
+                .unwrap_or_default(),
+        });
+    }
+
+    let mut rows = Vec::new();
+    let mut truncated = false;
+    while env
+        .call_method(rs, jni_str!("next"), jni_sig!("()Z"), &[])?
+        .z()?
+    {
+        if max_rows.is_some_and(|max| rows.len() >= max) {
+            truncated = true;
+            break;
+        }
+        // A frame per row keeps the per-cell local references from piling up.
+        let row =
+            env.with_local_frame(columns.len() + 8, |env| -> Result<Vec<Option<String>>> {
+                (1..=column_count)
+                    .map(|i| {
+                        let value = env
+                            .call_method(
+                                rs,
+                                jni_str!("getString"),
+                                jni_sig!("(I)Ljava/lang/String;"),
+                                &[JValue::Int(i)],
+                            )?
+                            .l()?;
+                        Ok(to_rust_string(env, value)?)
+                    })
+                    .collect()
+            })?;
+        rows.push(row);
+    }
+
+    env.call_method(rs, jni_str!("close"), jni_sig!("()V"), &[])?;
+    Ok(ResultTable {
+        columns,
+        rows,
+        truncated,
+    })
+}

@@ -1,0 +1,406 @@
+//! Auto completion in query windows: the server's SQL keywords, schemas,
+//! their tables, views, functions and types, and the columns of tables. The
+//! lists are read when first needed and kept until the database changes or
+//! Refresh Auto Schema.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use anyhow::Result;
+use gpui_kit::component::input::{CompletionProvider, Rope, RopeExt};
+use gpui_kit::*;
+use lsp_types::{
+    CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit,
+    CompletionTriggerKind, Range, TextEdit,
+};
+use wds_catalog::completion::{Context, TableRef, context_at, in_literal_or_comment, table_refs};
+use wds_catalog::postgres::completion as queries;
+use wds_catalog::postgres::ddl::{self, Quote};
+
+use crate::options::{self, Options};
+use crate::servers_panel::ServersPanel;
+
+const LIMIT: usize = 300;
+
+/// A list read from the server.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum List {
+    Keywords,
+    Schemas,
+    Objects(String),
+    Columns(String, String),
+}
+
+impl List {
+    fn query(&self) -> (&'static str, Vec<String>) {
+        match self {
+            List::Keywords => (queries::KEYWORDS, vec![]),
+            List::Schemas => (queries::SCHEMAS, vec![]),
+            List::Objects(schema) => (queries::OBJECTS, vec![schema.clone(); 3]),
+            List::Columns(schema, table) => (queries::COLUMNS, vec![schema.clone(), table.clone()]),
+        }
+    }
+}
+
+/// Names, each with what it is: "table", a column's type, …
+type Names = Rc<Vec<(String, String)>>;
+
+/// Where the window's queries run.
+pub struct Location {
+    pub server: String,
+    pub database: String,
+    pub schema: Option<String>,
+}
+
+struct Inner {
+    servers: WeakEntity<ServersPanel>,
+    location: RefCell<Location>,
+    lists: RefCell<HashMap<List, Names>>,
+}
+
+pub struct SqlCompletions(Rc<Inner>);
+
+impl SqlCompletions {
+    pub fn new(servers: WeakEntity<ServersPanel>, location: Location) -> Self {
+        Self(Rc::new(Inner {
+            servers,
+            location: RefCell::new(location),
+            lists: RefCell::default(),
+        }))
+    }
+
+    /// Reads what every completion needs, ahead of the first one.
+    pub fn preload(&self, cx: &mut App) {
+        let inner = self.0.clone();
+        cx.spawn(async move |cx| inner.load(inner.base_lists(), cx).await)
+            .detach();
+    }
+
+    pub fn set_database(&self, database: String, cx: &mut App) {
+        {
+            let mut location = self.0.location.borrow_mut();
+            location.database = database;
+            location.schema = None;
+        }
+        self.refresh(cx);
+    }
+
+    /// Forgets the lists, and reads them again.
+    pub fn refresh(&self, cx: &mut App) {
+        self.0.lists.borrow_mut().clear();
+        self.preload(cx);
+    }
+}
+
+impl Inner {
+    /// The schemas whose objects need no schema: the window's, then public.
+    fn search_schemas(&self) -> Vec<String> {
+        let current = self.location.borrow().schema.clone();
+        let mut schemas = vec![current.unwrap_or_else(|| "public".into())];
+        if schemas[0] != "public" {
+            schemas.push("public".into());
+        }
+        schemas
+    }
+
+    fn base_lists(&self) -> Vec<List> {
+        let mut lists = vec![List::Keywords, List::Schemas];
+        lists.extend(self.search_schemas().into_iter().map(List::Objects));
+        lists
+    }
+
+    fn list(&self, list: &List) -> Option<Names> {
+        self.lists.borrow().get(list).cloned()
+    }
+
+    /// Reads the lists not read yet; a list that fails stays unread.
+    async fn load(self: &Rc<Self>, lists: Vec<List>, cx: &mut AsyncApp) {
+        let missing: Vec<List> = lists
+            .into_iter()
+            .filter(|list| self.list(list).is_none())
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let (server, database) = {
+            let location = self.location.borrow();
+            (location.server.clone(), location.database.clone())
+        };
+        let queries = missing.iter().map(List::query).collect();
+        let Ok(done) = self.servers.update(cx, |servers, _| {
+            servers.query_all(&server, &database, queries)
+        }) else {
+            return;
+        };
+        let Ok(results) = done.await else {
+            return;
+        };
+        if self.location.borrow().database != database {
+            return;
+        }
+        let text =
+            |row: &wds_catalog::Row, ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
+        let mut lists = self.lists.borrow_mut();
+        for (list, rows) in missing.into_iter().zip(results) {
+            let names = rows
+                .iter()
+                .map(|row| (text(row, 0), text(row, 1)))
+                .collect();
+            lists.insert(list, Rc::new(names));
+        }
+    }
+
+    fn schema_named(&self, name: &str) -> Option<String> {
+        self.list(&List::Schemas)?
+            .iter()
+            .map(|(schema, _)| schema)
+            .find(|schema| schema.eq_ignore_ascii_case(name))
+            .cloned()
+    }
+
+    fn object_named(&self, schema: &str, name: &str) -> Option<String> {
+        self.list(&List::Objects(schema.to_owned()))?
+            .iter()
+            .map(|(object, _)| object)
+            .find(|object| object.eq_ignore_ascii_case(name))
+            .cloned()
+    }
+
+    /// The schema and name of a table written as `name`, with or without its
+    /// schema. Lists not read yet are added to `wanted`.
+    fn table(&self, name: &[String], wanted: &mut Vec<List>) -> Option<(String, String)> {
+        match name {
+            [table] => {
+                let schemas = self.search_schemas();
+                wanted.extend(schemas.iter().cloned().map(List::Objects));
+                schemas.into_iter().find_map(|schema| {
+                    let table = self.object_named(&schema, table)?;
+                    Some((schema, table))
+                })
+            }
+            [schema, table] => {
+                let schema = self.schema_named(schema)?;
+                wanted.push(List::Objects(schema.clone()));
+                let table = self.object_named(&schema, table)?;
+                Some((schema, table))
+            }
+            _ => None,
+        }
+    }
+
+    /// The table `qualifier` stands for: an alias, a table the statement
+    /// names, or a table of the search schemas.
+    fn qualified_table(
+        &self,
+        qualifier: &str,
+        refs: &[TableRef],
+        wanted: &mut Vec<List>,
+    ) -> Option<(String, String)> {
+        let named = refs
+            .iter()
+            .find(|r| {
+                r.alias
+                    .as_deref()
+                    .is_some_and(|a| a.eq_ignore_ascii_case(qualifier))
+            })
+            .or_else(|| {
+                refs.iter().find(|r| {
+                    r.alias.is_none()
+                        && r.name
+                            .last()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(qualifier))
+                })
+            });
+        match named {
+            Some(r) => self.table(&r.name, wanted),
+            None => self.table(&[qualifier.to_owned()], wanted),
+        }
+    }
+
+    /// The offers for `context`, and the lists they need that are not read.
+    fn offers(&self, context: &Context, refs: &[TableRef]) -> (Vec<Offer>, Vec<List>) {
+        let mut wanted = Vec::new();
+        let mut offers = Vec::new();
+        let mut add = |list: &List, kind: Kind, wanted: &mut Vec<List>| {
+            wanted.push(list.clone());
+            if let Some(names) = self.list(list) {
+                offers.extend(names.iter().map(|(name, detail)| Offer {
+                    name: name.clone(),
+                    detail: match kind {
+                        Kind::Keyword => "keyword".into(),
+                        Kind::Schema => "schema".into(),
+                        _ => detail.clone(),
+                    },
+                    kind,
+                }));
+            }
+        };
+        match context.qualifiers.as_slice() {
+            [] => {
+                add(&List::Keywords, Kind::Keyword, &mut wanted);
+                add(&List::Schemas, Kind::Schema, &mut wanted);
+                for schema in self.search_schemas() {
+                    add(&List::Objects(schema), Kind::Object, &mut wanted);
+                }
+            }
+            [qualifier] => {
+                if let Some(schema) = self.schema_named(qualifier) {
+                    add(&List::Objects(schema), Kind::Object, &mut wanted);
+                }
+                if let Some((schema, table)) = self.qualified_table(qualifier, refs, &mut wanted) {
+                    add(&List::Columns(schema, table), Kind::Column, &mut wanted);
+                }
+            }
+            [schema, table] => {
+                if let Some((schema, table)) =
+                    self.table(&[schema.clone(), table.clone()], &mut wanted)
+                {
+                    add(&List::Columns(schema, table), Kind::Column, &mut wanted);
+                }
+            }
+            _ => {}
+        }
+        wanted.retain(|list| self.list(list).is_none());
+        (offers, wanted)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Keyword,
+    Schema,
+    Object,
+    Column,
+}
+
+struct Offer {
+    name: String,
+    detail: String,
+    kind: Kind,
+}
+
+/// How a name is inserted, by the Scripts › PostgreSQL options.
+struct Style {
+    quote_tables: Quote,
+    quote_columns: Quote,
+    case: String,
+}
+
+impl Style {
+    fn new(options: &Options) -> Self {
+        let quote = |key| match options.text(key).as_str() {
+            "Always" => Quote::Always,
+            _ => Quote::Needed,
+        };
+        Self {
+            quote_tables: quote(options::PG_QUOTE_TABLE_COMPLETION),
+            quote_columns: quote(options::PG_QUOTE_COLUMN_COMPLETION),
+            case: options.text(options::PG_COMPLETION_CASE),
+        }
+    }
+
+    fn text(&self, offer: &Offer) -> String {
+        let quote = match offer.kind {
+            Kind::Keyword => return offer.name.clone(),
+            Kind::Column => self.quote_columns,
+            Kind::Schema | Kind::Object => self.quote_tables,
+        };
+        let quoted = ddl::name(&offer.name, quote);
+        // A name that needs no quotes may change case: the server folds it.
+        if quoted != offer.name {
+            return quoted;
+        }
+        match self.case.as_str() {
+            "Upper" => offer.name.to_uppercase(),
+            "Lower" => offer.name.to_lowercase(),
+            _ => offer.name.clone(),
+        }
+    }
+}
+
+impl CompletionProvider for SqlCompletions {
+    fn completions(
+        &self,
+        text: &Rope,
+        offset: usize,
+        trigger: CompletionContext,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<CompletionResponse>> {
+        let none = || Task::ready(Ok(CompletionResponse::Array(Vec::new())));
+        let source = text.to_string();
+        let context = context_at(&source, offset);
+        let invoked = trigger.trigger_kind == CompletionTriggerKind::INVOKED;
+        if (context.qualifiers.is_empty() && context.word.is_empty() && !invoked)
+            || context.word.starts_with(|c: char| c.is_ascii_digit())
+            || in_literal_or_comment(&source, offset)
+        {
+            return none();
+        }
+        let refs = table_refs(&source, offset);
+        let range = Range::new(
+            text.offset_to_position(context.start),
+            text.offset_to_position(offset),
+        );
+        let style = Style::new(cx.global::<Options>());
+        let inner = self.0.clone();
+        cx.spawn(async move |cx| {
+            inner.load(inner.base_lists(), cx).await;
+            // Each list read can resolve a name that needs another one.
+            let mut offers = Vec::new();
+            for _ in 0..3 {
+                let (found, wanted) = inner.offers(&context, &refs);
+                offers = found;
+                if wanted.is_empty() {
+                    break;
+                }
+                inner.load(wanted, cx).await;
+            }
+            Ok(CompletionResponse::Array(items(
+                offers, &context, range, &style,
+            )))
+        })
+    }
+
+    fn is_completion_trigger(&self, _: usize, new_text: &str, cx: &mut App) -> bool {
+        !new_text.is_empty() && cx.global::<Options>().check(options::AUTO_COMPLETE)
+    }
+}
+
+fn items(
+    mut offers: Vec<Offer>,
+    context: &Context,
+    range: Range,
+    style: &Style,
+) -> Vec<CompletionItem> {
+    let word = context.word.to_lowercase();
+    offers.retain(|offer| offer.name.to_lowercase().starts_with(&word));
+    offers.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then((a.kind as u8).cmp(&(b.kind as u8)))
+    });
+    offers.dedup_by(|a, b| a.name == b.name && a.detail == b.detail);
+    offers.truncate(LIMIT);
+    offers
+        .into_iter()
+        .map(|offer| CompletionItem {
+            label: offer.name.clone(),
+            kind: Some(match offer.kind {
+                Kind::Keyword => CompletionItemKind::KEYWORD,
+                Kind::Schema => CompletionItemKind::MODULE,
+                Kind::Object => CompletionItemKind::CLASS,
+                Kind::Column => CompletionItemKind::FIELD,
+            }),
+            detail: Some(offer.detail.clone()),
+            filter_text: Some(context.word.clone()),
+            text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                range,
+                new_text: style.text(&offer),
+            })),
+            ..Default::default()
+        })
+        .collect()
+}

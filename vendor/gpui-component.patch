@@ -1,0 +1,395 @@
+diff -ruN a/src/highlighter/input_adapter.rs b/src/highlighter/input_adapter.rs
+--- a/src/highlighter/input_adapter.rs	2006-07-24 03:21:28.000000000 +0200
++++ b/src/highlighter/input_adapter.rs	2026-10-19 11:35:56.934014620 +0200
+@@ -1,3 +1,6 @@
++// Modified for Water Data Studio (Apache-2.0, section 4b): the highlighter
++// factory is public. Changes are marked "WDS patch".
++
+ use std::{
+     cell::RefCell,
+     ops::Range,
+@@ -19,7 +22,8 @@
+ 
+ use super::{LanguageRegistry, SyntaxHighlighter, highlighter::parse_input_bytes};
+ 
+-pub(crate) fn input_highlighter_factory() -> InputHighlighterFactory {
++/// WDS patch: public, was pub(crate).
++pub fn input_highlighter_factory() -> InputHighlighterFactory {
+     Rc::new(|language| {
+         LanguageRegistry::singleton().has_parser(language).then(|| {
+             Box::new(TreeSitterInputHighlighter::new(language)) as Box<dyn InputHighlighter>
+diff -ruN a/src/highlighter/mod.rs b/src/highlighter/mod.rs
+--- a/src/highlighter/mod.rs	2006-07-24 03:21:28.000000000 +0200
++++ b/src/highlighter/mod.rs	2026-10-19 11:35:56.933880916 +0200
+@@ -1,3 +1,7 @@
++// Modified for Water Data Studio (Apache-2.0, section 4b): the editor's
++// highlighter factory is public, so an app can wrap it. Changes are marked
++// "WDS patch".
++
+ mod language_name;
+ pub use gpui_base::input::{
+     Diagnostic, DiagnosticEntry, DiagnosticRelatedInformation, DiagnosticSet, DiagnosticSeverity,
+@@ -10,11 +14,12 @@
+ 
+ #[cfg(feature = "tree-sitter")]
+ mod input_adapter;
++// WDS patch: public, was pub(crate).
+ #[cfg(feature = "tree-sitter")]
+-pub(crate) use input_adapter::input_highlighter_factory;
++pub use input_adapter::input_highlighter_factory;
+ 
+ #[cfg(not(feature = "tree-sitter"))]
+-pub(crate) fn input_highlighter_factory() -> gpui_base::input::InputHighlighterFactory {
++pub fn input_highlighter_factory() -> gpui_base::input::InputHighlighterFactory {
+     std::rc::Rc::new(|_| None)
+ }
+ 
+diff -ruN a/src/input/popovers/completion_menu.rs b/src/input/popovers/completion_menu.rs
+--- a/src/input/popovers/completion_menu.rs	2006-07-24 03:21:28.000000000 +0200
++++ b/src/input/popovers/completion_menu.rs	2026-10-19 10:11:11.425146991 +0200
+@@ -1,3 +1,7 @@
++// Modified for Water Data Studio (Apache-2.0, section 4b): the completion
++// menu is as wide as the editor's configured width. Changes are marked
++// "WDS patch".
++
+ use std::rc::Rc;
+ 
+ use gpui::{
+@@ -389,8 +393,9 @@
+                     .child(
+                         editor_popover("completion-menu", cx)
+                             .test_support()
+-                            .max_w(max_width)
+-                            .min_w(px(120.))
++                            // WDS patch: a fixed width; the list keeps the
++                            // width it measured for the first items.
++                            .w(max_width)
+                             .child(List::new(&list).max_h(MAX_MENU_HEIGHT)),
+                     )
+                     .when_some(selected_documentation, |this, documentation| {
+diff -ruN a/src/menu/app_menu_bar.rs b/src/menu/app_menu_bar.rs
+--- a/src/menu/app_menu_bar.rs	2006-07-24 03:21:28.000000000 +0200
++++ b/src/menu/app_menu_bar.rs	2026-10-18 22:36:51.939671007 +0200
+@@ -1,3 +1,6 @@
++// Modified for Water Data Studio (Apache-2.0, section 4b): menu-bar menus may
++// use the window's height. Changes are marked "WDS patch".
++
+ use crate::{
+     InteractiveElementExt as _, Selectable, Sizable,
+     actions::{Cancel, SelectLeft, SelectRight},
+@@ -176,8 +179,11 @@
+         let popup_menu = match self.popup_menu.as_ref() {
+             None => {
+                 let items = self.menu.items.clone();
++                // WDS patch: room for long menus (the default limit is half the
++                // window, at most 450px).
++                let max_height = window.viewport_size().height - px(48.);
+                 let popup_menu = PopupMenu::build(window, cx, |menu, window, cx| {
+-                    menu.with_menu_items(items, window, cx)
++                    menu.with_menu_items(items, window, cx).max_h(max_height)
+                 });
+                 popup_menu.update(cx, |menu, cx| {
+                     menu.set_action_context(action_context.clone(), cx);
+diff -ruN a/src/root.rs b/src/root.rs
+--- a/src/root.rs	2006-07-24 03:21:28.000000000 +0200
++++ b/src/root.rs	2026-10-18 19:23:23.042597218 +0200
+@@ -1,3 +1,6 @@
++// Modified for Water Data Studio (Apache-2.0, section 4b): notifications paint
++// above dialogs. Changes are marked "WDS patch".
++
+ use crate::{
+     ActiveTheme, ElementExt, Placement,
+     dialog::{ANIMATION_DURATION, Dialog},
+@@ -11,8 +14,8 @@
+ };
+ use gpui::{
+     App, AppContext, Context, DefiniteLength, ElementId, Entity, FocusHandle, InteractiveElement,
+-    IntoElement, ParentElement as _, Render, RenderOnce, Styled, WeakFocusHandle, Window, div,
+-    prelude::FluentBuilder as _,
++    IntoElement, ParentElement as _, Render, RenderOnce, Styled, WeakFocusHandle, Window, deferred,
++    div, prelude::FluentBuilder as _,
+ };
+ use gpui_base::{TextSelection, TextSelectionScopeId};
+ use std::{any::TypeId, rc::Rc};
+@@ -493,6 +496,12 @@
+             .debug_selector(|| "root-layers".to_string())
+             .children(WindowState::sheet_layer(root.clone(), window, cx))
+             .children(WindowState::dialog_layer(&root, window, cx))
+-            .children(WindowState::notification_layer(&root, cx))
++            // WDS patch: dialogs paint deferred (priority 10 + layer), so
++            // notifications must too, or every open dialog hides them. 90 keeps
++            // them under popups (100) and tooltips (200).
++            .children(
++                WindowState::notification_layer(&root, cx)
++                    .map(|layer| deferred(layer).with_priority(90)),
++            )
+     }
+ }
+diff -ruN a/src/tab/tab_bar.rs b/src/tab/tab_bar.rs
+--- a/src/tab/tab_bar.rs	2006-07-24 03:21:28.000000000 +0200
++++ b/src/tab/tab_bar.rs	2026-10-19 07:51:09.728490591 +0200
+@@ -1,3 +1,6 @@
++// Modified for Water Data Studio (Apache-2.0, section 4b): the segmented
++// indicator uses the active tab colour. Changes are marked "WDS patch".
++
+ use std::{cell::RefCell, rc::Rc};
+ 
+ use gpui::{
+@@ -257,7 +260,8 @@
+                     div()
+                         .w_full()
+                         .h(inner_height)
+-                        .bg(cx.theme().tokens.background)
++                        // WDS patch: the theme's active tab colour, not the background.
++                        .bg(cx.theme().tokens.tab_active)
+                         .rounded(inner_radius)
+                         .shadow(raised_shadow()),
+                 ),
+diff -ruN a/src/table/data_table.rs b/src/table/data_table.rs
+--- a/src/table/data_table.rs	2006-07-24 03:21:28.000000000 +0200
++++ b/src/table/data_table.rs	2026-10-19 09:30:07.338280027 +0200
+@@ -1,3 +1,6 @@
++// Modified for Water Data Studio (Apache-2.0, section 4b): optional lines
++// between columns. Changes are marked "WDS patch".
++
+ use crate::{
+     ActiveTheme, Sizable, Size, ThemeStyled as _,
+     actions::{
+@@ -39,6 +42,8 @@
+     pub(super) size: Size,
+     /// Height of each header row. `None` uses [`Size::table_row_height`].
+     pub(super) header_row_height: Option<Pixels>,
++    /// WDS patch: lines between columns.
++    pub(super) column_lines: bool,
+ }
+ 
+ impl Default for TableOptions {
+@@ -49,6 +54,7 @@
+             bordered: true,
+             size: Size::default(),
+             header_row_height: None,
++            column_lines: false,
+         }
+     }
+ }
+@@ -120,6 +126,12 @@
+         self
+     }
+ 
++    /// WDS patch: draw a line between columns, default to false.
++    pub fn column_lines(mut self, column_lines: bool) -> Self {
++        self.options.column_lines = column_lines;
++        self
++    }
++
+     /// Set the height of each header row.
+     ///
+     /// Column-group rows use the same height, so the whole header is this
+diff -ruN a/src/table/state.rs b/src/table/state.rs
+--- a/src/table/state.rs	2006-07-24 03:21:28.000000000 +0200
++++ b/src/table/state.rs	2026-10-19 09:30:07.339267143 +0200
+@@ -1,3 +1,8 @@
++// Modified for Water Data Studio (Apache-2.0, section 4b): in cell selection,
++// the row header shows row numbers, and the selected cell's row number and
++// column header are highlighted; lines between columns. Changes are marked
++// "WDS patch".
++
+ use gpui_base::TestSupportExt as _;
+ use std::{ops::Range, rc::Rc, time::Duration};
+ 
+@@ -1394,7 +1399,7 @@
+         _row_ix: Option<usize>,
+         col_ix: usize,
+         _window: &mut Window,
+-        _cx: &mut Context<Self>,
++        cx: &mut Context<Self>,
+     ) -> Div {
+         let Some(col_group) = self.col_groups.get(col_ix) else {
+             return div();
+@@ -1410,6 +1415,10 @@
+             .overflow_hidden()
+             .whitespace_nowrap()
+             .table_cell_size(self.options.size)
++            // WDS patch: lines between columns.
++            .when(self.options.column_lines, |this| {
++                this.border_r_1().border_color(cx.theme().table_row_border)
++            })
+             .map(|this| match col_padding {
+                 Some(padding) => this
+                     .pl(padding.left)
+@@ -1599,9 +1608,11 @@
+         is_head: bool,
+         cx: &mut Context<Self>,
+     ) -> impl IntoElement {
++        // WDS patch: numbered, and highlighted for the selected cell's row.
++        let is_cell_row = !is_head && self.selected_cell().is_some_and(|(row, _)| row == row_ix);
+         div()
+             .id(("row-header", row_ix))
+-            .w_3()
++            .w(self.row_header_width(cx))
+             .h_full()
+             .border_r_1()
+             .border_color(cx.theme().table_row_border)
+@@ -1609,6 +1620,14 @@
+             .flex_shrink_0()
+             .table_cell_size(self.options.size)
+             .when(!is_head, |this| {
++                this.flex()
++                    .items_center()
++                    .justify_end()
++                    .text_color(cx.theme().muted_foreground)
++                    .child((row_ix + 1).to_string())
++            })
++            .when(is_cell_row, |this| this.bg(cx.theme().secondary_active))
++            .when(!is_head, |this| {
+                 this.when(self.row_selectable, |this| {
+                     this.on_click(cx.listener(move |table, _, _window, cx| {
+                         table.set_selected_row(row_ix, cx);
+@@ -1617,6 +1636,12 @@
+             })
+     }
+ 
++    /// WDS patch: wide enough for the last row's number.
++    fn row_header_width(&self, cx: &App) -> Pixels {
++        let digits = self.delegate.rows_count(cx).max(1).to_string().len();
++        px(digits as f32 * 8. + 20.)
++    }
++
+     fn render_sort_icon(
+         &self,
+         col_ix: usize,
+@@ -1674,11 +1699,14 @@
+         let movable = self.col_movable && col_group.column.movable;
+         let paddings = col_group.column.paddings;
+         let name = col_group.column.name.clone();
++        // WDS patch: the selected cell's column header is highlighted.
++        let is_cell_col = self.selected_cell().is_some_and(|(_, col)| col == col_ix);
+ 
+         h_flex()
+             .h_full()
+             .child(
+                 self.render_cell(None, col_ix, window, cx)
++                    .when(is_cell_col, |this| this.bg(cx.theme().secondary_active))
+                     .id(("col-header", col_ix))
+                     .test_support()
+                     .on_click(cx.listener(move |this, _, window, cx| {
+@@ -2098,13 +2126,10 @@
+                                                     .child(self.measure_render_td(
+                                                         row_ix, col_ix, window, cx,
+                                                     ))
++                                                    // WDS patch: a background, not an overlay
++                                                    // that would hide the text.
+                                                     .when(is_cell_selected, |this| {
+-                                                        this.child(
+-                                                            div()
+-                                                                .absolute()
+-                                                                .inset_0()
+-                                                                .bg(cx.theme().tokens.table_active),
+-                                                        )
++                                                        this.bg(cx.theme().tokens.table_active)
+                                                     })
+                                                     .when(
+                                                         is_cell_right_clicked && !is_cell_selected,
+@@ -2213,13 +2238,10 @@
+                                                         .child(table.measure_render_td(
+                                                             row_ix, col_ix, window, cx,
+                                                         ))
++                                                        // WDS patch: a background, not an
++                                                        // overlay that would hide the text.
+                                                         .when(is_cell_selected, |this| {
+-                                                            this.child(
+-                                                                div().absolute().inset_0().bg(cx
+-                                                                    .theme()
+-                                                                    .tokens
+-                                                                    .table_active),
+-                                                            )
++                                                            this.bg(cx.theme().tokens.table_active)
+                                                         })
+                                                         .when(
+                                                             is_cell_right_clicked
+@@ -2326,7 +2348,8 @@
+                     // Render empty row header cell for fake rows
+                     this.child(
+                         div()
+-                            .w(px(40.))
++                            // WDS patch: as wide as the numbered row headers.
++                            .w(self.row_header_width(cx))
+                             .h_full()
+                             .flex_shrink_0()
+                             .table_cell_size(self.options.size),
+diff -ruN a/src/tree.rs b/src/tree.rs
+--- a/src/tree.rs	2006-07-24 03:21:28.000000000 +0200
++++ b/src/tree.rs	2026-10-19 09:45:58.814230010 +0200
+@@ -1,3 +1,8 @@
++// Modified for Water Data Studio (Apache-2.0, section 4b): a context menu
++// builder gets the menu's context, so it can add submenus; the row renderer
++// decides whether a row looks selected, so an app can select several rows.
++// Changes are marked "WDS patch".
++
+ use std::rc::Rc;
+ 
+ use gpui::{
+@@ -23,8 +28,10 @@
+ }
+ 
+ type RenderItem = dyn Fn(usize, &TreeEntry, bool, &mut Window, &mut App) -> ListItem;
++// WDS patch: `Context<PopupMenu>` instead of `Context<TreeState>`; adding a
++// submenu needs the menu's context.
+ type ContextMenuBuilder =
+-    dyn Fn(usize, &TreeEntry, PopupMenu, &mut Window, &mut Context<TreeState>) -> PopupMenu;
++    dyn Fn(usize, &TreeEntry, PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu;
+ 
+ /// A styled tree view that preserves the legacy `gpui-component` API while
+ /// delegating tree behavior and interaction state to `gpui-base`.
+@@ -54,7 +61,8 @@
+     /// Add a context menu to the tree.
+     pub fn context_menu<F>(mut self, f: F) -> Self
+     where
+-        F: Fn(usize, &TreeEntry, PopupMenu, &mut Window, &mut Context<TreeState>) -> PopupMenu
++        // WDS patch: the menu's context, see `ContextMenuBuilder`.
++        F: Fn(usize, &TreeEntry, PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu
+             + 'static,
+     {
+         self.context_menu_builder = Some(Rc::new(f));
+@@ -86,9 +94,10 @@
+                         let id = entry.item().id.clone();
+                         let context_menu_builder = context_menu_builder.clone();
+                         let context_menu_state = state.clone();
++                        // WDS patch: `render_item` gets the selection and
++                        // sets it; it is not overridden here.
+                         let item = render_item(ix, entry, entry_state.is_selected(), window, cx)
+                             .disabled(entry.is_disabled())
+-                            .selected(entry_state.is_selected())
+                             .secondary_selected(entry_state.is_right_clicked());
+ 
+                         div()
+@@ -97,17 +106,18 @@
+                                 let Some(build) = context_menu_builder.as_ref() else {
+                                     return menu;
+                                 };
+-                                context_menu_state.update(cx, |state, cx| {
+-                                    let Some(entry) = state
+-                                        .entry(ix)
+-                                        .filter(|entry| entry.item().id == id)
+-                                        .filter(|entry| !entry.is_disabled())
+-                                        .cloned()
+-                                    else {
+-                                        return menu;
+-                                    };
+-                                    build(ix, &entry, menu, window, cx)
+-                                })
++                                // WDS patch: read the entry, then build in the
++                                // menu's context instead of inside a tree update.
++                                let Some(entry) = context_menu_state
++                                    .read(cx)
++                                    .entry(ix)
++                                    .filter(|entry| entry.item().id == id)
++                                    .filter(|entry| !entry.is_disabled())
++                                    .cloned()
++                                else {
++                                    return menu;
++                                };
++                                build(ix, &entry, menu, window, cx)
+                             })
+                             .into_any_element()
+                     })

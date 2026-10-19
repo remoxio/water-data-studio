@@ -1,0 +1,70 @@
+mod appearance;
+mod completion;
+mod grid;
+mod icons;
+mod index_form;
+mod login_dialog;
+mod menus;
+mod message;
+mod options;
+mod options_dialog;
+mod permissions;
+mod property_grid;
+mod query_window;
+mod register_dialog;
+mod registry;
+mod result_grid;
+mod schema_forms;
+mod server_info;
+mod servers;
+mod servers_panel;
+mod session;
+mod sql_highlighter;
+mod table_form;
+mod toolbar;
+mod tree_menu;
+mod tree_row;
+mod work_area;
+mod workspace;
+
+use std::borrow::Cow;
+
+use gpui_kit::{AppContext, AssetSource, Result, SharedString};
+
+use crate::registry::ServerRegistry;
+
+/// The app's icons, then the component library's own.
+struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        match icons::load(path) {
+            Some(svg) => Ok(Some(Cow::Borrowed(svg))),
+            None => gpui_kit::assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut paths = icons::list(path);
+        paths.extend(gpui_kit::assets::Assets.list(path)?);
+        Ok(paths)
+    }
+}
+
+fn main() {
+    gpui_kit::application().with_assets(AppAssets).run(|cx| {
+        gpui_kit::init(cx);
+        cx.set_global(options::Options::load());
+        menus::init(cx);
+
+        let (registry, load_error) = match ServerRegistry::load() {
+            Ok(registry) => (registry, None),
+            Err(err) => (
+                ServerRegistry::empty(),
+                Some(format!("Could not read the registered servers: {err}")),
+            ),
+        };
+        let registry = cx.new(|_| registry);
+        workspace::open(registry, load_error, cx);
+    });
+}

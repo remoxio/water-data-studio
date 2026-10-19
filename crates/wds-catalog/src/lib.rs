@@ -1,0 +1,524 @@
+//! The database object catalog behind the server tree: what each node stands
+//! for, what its children are, the queries that list them, and the
+//! statements that create and drop objects. One module per database family.
+//! It holds no connections: [`Expand::Query`] says which database a query
+//! must run in, and the caller runs it there.
+
+pub mod completion;
+pub mod index;
+pub mod postgres;
+pub mod table;
+
+/// Each statement is followed by the separator line; without a separator,
+/// statements end with `;`.
+pub fn script(statements: &[String], separator: &str) -> String {
+    statements
+        .iter()
+        .map(|statement| match separator {
+            "" => format!("{statement};\n"),
+            separator => format!("{statement}\n{separator}\n"),
+        })
+        .collect()
+}
+
+/// The batches of a script: the text between lines that hold only the
+/// separator (any case). Blank batches are dropped.
+pub fn batches(script: &str, separator: &str) -> Vec<String> {
+    let mut batches = vec![String::new()];
+    for line in script.lines() {
+        if !separator.is_empty() && line.trim().eq_ignore_ascii_case(separator) {
+            batches.push(String::new());
+        } else {
+            let batch = batches.last_mut().expect("never empty");
+            batch.push_str(line);
+            batch.push('\n');
+        }
+    }
+    batches
+        .into_iter()
+        .map(|batch| batch.trim().to_owned())
+        .filter(|batch| !batch.is_empty())
+        .collect()
+}
+
+/// A node in a server's object tree.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Node {
+    /// A registered server.
+    Server,
+    /// The server's databases.
+    Databases,
+    Database {
+        db: String,
+    },
+    Schema {
+        db: String,
+        schema: String,
+    },
+    /// One kind of object, as listed under a schema.
+    Folder {
+        db: String,
+        schema: String,
+        folder: Folder,
+    },
+    /// `schema` is the object's own schema. System objects are listed under
+    /// every schema, so it can differ from the schema node above.
+    Object {
+        db: String,
+        schema: String,
+        folder: Folder,
+        name: String,
+    },
+    /// Login roles ("Users") or roles without login ("Groups"), under a
+    /// database or, without one, under the server's Security node.
+    Roles {
+        db: Option<String>,
+        logins: bool,
+    },
+    Role {
+        name: String,
+        login: bool,
+    },
+    Storage,
+    Tablespaces,
+    Tablespace {
+        name: String,
+    },
+    Management,
+    CurrentActivity,
+    ProcessInfo,
+    /// A server process; `label` reads "pid - user".
+    Process {
+        pid: String,
+        label: String,
+    },
+    Security,
+    /// Columns, Constraints, … of a table.
+    TablePart {
+        db: String,
+        schema: String,
+        table: String,
+        part: TablePart,
+    },
+    /// Something listed under a table: a column, a constraint, a dependency,
+    /// …. Dependencies other than indexes and functions have their own
+    /// schema and name in `schema` and `table`; see [`Node::as_object`].
+    Item {
+        db: String,
+        schema: String,
+        table: String,
+        kind: Kind,
+        name: String,
+        label: String,
+    },
+    /// The objects that depend on a table.
+    ReferencedBy {
+        db: String,
+        schema: String,
+        table: String,
+    },
+    /// The columns of a constraint or index (`owner`) of a table.
+    KeyColumns {
+        db: String,
+        schema: String,
+        table: String,
+        owner_kind: Kind,
+        owner: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TablePart {
+    Columns,
+    Constraints,
+    Dependencies,
+    Indexes,
+    Rules,
+    Triggers,
+}
+
+impl TablePart {
+    pub const ALL: [TablePart; 6] = [
+        TablePart::Columns,
+        TablePart::Constraints,
+        TablePart::Dependencies,
+        TablePart::Indexes,
+        TablePart::Rules,
+        TablePart::Triggers,
+    ];
+
+    /// The parts of a table listed as a dependency: all but its own dependencies.
+    pub const DEPENDENCY: [TablePart; 5] = [
+        TablePart::Columns,
+        TablePart::Constraints,
+        TablePart::Indexes,
+        TablePart::Rules,
+        TablePart::Triggers,
+    ];
+
+    pub const VIEW: [TablePart; 2] = [TablePart::Columns, TablePart::Rules];
+
+    pub const MATERIALIZED_VIEW: [TablePart; 2] = [TablePart::Columns, TablePart::Indexes];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TablePart::Columns => "Columns",
+            TablePart::Constraints => "Constraints",
+            TablePart::Dependencies => "Dependencies",
+            TablePart::Indexes => "Indexes",
+            TablePart::Rules => "Rules",
+            TablePart::Triggers => "Triggers",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Column,
+    KeyColumn,
+    Constraint,
+    Index,
+    Rule,
+    Trigger,
+    Table,
+    View,
+    MaterializedView,
+    Sequence,
+    Type,
+    Domain,
+    Function,
+    Other,
+}
+
+impl Kind {
+    /// From the kind names the catalog queries return.
+    pub fn parse(name: &str) -> Kind {
+        match name {
+            "table" => Kind::Table,
+            "view" => Kind::View,
+            "materialized view" => Kind::MaterializedView,
+            "index" => Kind::Index,
+            "sequence" => Kind::Sequence,
+            "type" => Kind::Type,
+            "domain" => Kind::Domain,
+            "function" => Kind::Function,
+            _ => Kind::Other,
+        }
+    }
+}
+
+impl Node {
+    /// The database the node belongs to, for nodes inside one.
+    pub fn database(&self) -> Option<&str> {
+        match self {
+            Node::Database { db }
+            | Node::Schema { db, .. }
+            | Node::Folder { db, .. }
+            | Node::Object { db, .. }
+            | Node::TablePart { db, .. }
+            | Node::Item { db, .. }
+            | Node::ReferencedBy { db, .. }
+            | Node::KeyColumns { db, .. } => Some(db),
+            Node::Roles { db, .. } => db.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn schema(&self) -> Option<&str> {
+        match self {
+            Node::Schema { schema, .. }
+            | Node::Folder { schema, .. }
+            | Node::Object { schema, .. }
+            | Node::TablePart { schema, .. }
+            | Node::Item { schema, .. }
+            | Node::ReferencedBy { schema, .. }
+            | Node::KeyColumns { schema, .. } => Some(schema),
+            _ => None,
+        }
+    }
+
+    /// A dependency as the object it is, as listed in its schema's folder.
+    pub fn as_object(&self) -> Option<Node> {
+        let Node::Item {
+            db,
+            schema,
+            table,
+            kind,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let folder = match kind {
+            Kind::Table => Folder::Tables,
+            Kind::View => Folder::Views,
+            Kind::MaterializedView => Folder::MaterializedViews,
+            Kind::Sequence => Folder::Sequences,
+            Kind::Domain => Folder::Domains,
+            Kind::Type => Folder::Datatypes,
+            _ => return None,
+        };
+        Some(Node::Object {
+            db: db.clone(),
+            schema: schema.clone(),
+            folder,
+            name: table.clone(),
+        })
+    }
+
+    /// The text shown in the tree. A [`Node::Server`] shows its registration name instead.
+    pub fn label(&self) -> String {
+        match self {
+            Node::Server => "Server".into(),
+            Node::Databases => "Databases".into(),
+            Node::Database { db } => db.clone(),
+            Node::Schema { schema, .. } => schema.clone(),
+            Node::Folder { folder, .. } => folder.label().into(),
+            Node::Object {
+                schema,
+                folder,
+                name,
+                ..
+            } => {
+                if folder.qualifies_names() {
+                    format!("{schema}.{name}")
+                } else {
+                    name.clone()
+                }
+            }
+            Node::Roles { logins: true, .. } => "Users".into(),
+            Node::Roles { logins: false, .. } => "Groups".into(),
+            Node::Role { name, .. } | Node::Tablespace { name } => name.clone(),
+            Node::Storage => "Storage".into(),
+            Node::Tablespaces => "Tablespaces".into(),
+            Node::Management => "Management".into(),
+            Node::CurrentActivity => "Current Activity".into(),
+            Node::ProcessInfo => "Process Info".into(),
+            Node::Process { label, .. } => label.clone(),
+            Node::Security => "Security".into(),
+            Node::TablePart { part, .. } => part.label().into(),
+            Node::Item { label, .. } => label.clone(),
+            Node::ReferencedBy { .. } => "Referenced By".into(),
+            Node::KeyColumns { .. } => "Columns".into(),
+        }
+    }
+
+    /// Whether the node never has children.
+    pub fn is_leaf(&self) -> bool {
+        match self {
+            Node::Object { folder, .. } => *folder != Folder::Tables,
+            Node::Item { kind, .. } => !matches!(
+                kind,
+                Kind::Constraint | Kind::Index | Kind::Table | Kind::View | Kind::MaterializedView
+            ),
+            Node::Role { .. } | Node::Tablespace { .. } | Node::Process { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// A key unique among the node's siblings and stable across reloads.
+    pub fn key(&self) -> String {
+        match self {
+            Node::Server => "server".into(),
+            Node::Databases => "databases".into(),
+            Node::Database { db } => format!("db:{db}"),
+            Node::Schema { schema, .. } => format!("schema:{schema}"),
+            Node::Folder { folder, .. } => format!("folder:{folder:?}"),
+            Node::Object { schema, name, .. } => format!("object:{schema}.{name}"),
+            Node::Roles { logins, .. } => format!("roles:{logins}"),
+            Node::Role { name, .. } => format!("role:{name}"),
+            Node::Storage => "storage".into(),
+            Node::Tablespaces => "tablespaces".into(),
+            Node::Tablespace { name } => format!("tablespace:{name}"),
+            Node::Management => "management".into(),
+            Node::CurrentActivity => "activity".into(),
+            Node::ProcessInfo => "processes".into(),
+            Node::Process { pid, .. } => format!("process:{pid}"),
+            Node::Security => "security".into(),
+            Node::TablePart { part, .. } => format!("part:{part:?}"),
+            Node::Item { kind, name, .. } => format!("item:{kind:?}:{name}"),
+            Node::ReferencedBy { .. } => "referenced-by".into(),
+            Node::KeyColumns { .. } => "key-columns".into(),
+        }
+    }
+}
+
+/// The object folders shown under each schema, in display order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Folder {
+    Tables,
+    SystemTables,
+    MaterializedViews,
+    Views,
+    SystemViews,
+    Sequences,
+    Constraints,
+    Indexes,
+    Triggers,
+    Procedures,
+    Functions,
+    SystemFunctions,
+    Languages,
+    Aggregates,
+    Operators,
+    Rules,
+    Domains,
+    Datatypes,
+}
+
+impl Folder {
+    pub const ALL: [Folder; 18] = [
+        Folder::Tables,
+        Folder::SystemTables,
+        Folder::MaterializedViews,
+        Folder::Views,
+        Folder::SystemViews,
+        Folder::Sequences,
+        Folder::Constraints,
+        Folder::Indexes,
+        Folder::Triggers,
+        Folder::Procedures,
+        Folder::Functions,
+        Folder::SystemFunctions,
+        Folder::Languages,
+        Folder::Aggregates,
+        Folder::Operators,
+        Folder::Rules,
+        Folder::Domains,
+        Folder::Datatypes,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Folder::Tables => "Tables",
+            Folder::SystemTables => "System Tables",
+            Folder::MaterializedViews => "Materialized Views",
+            Folder::Views => "Views",
+            Folder::SystemViews => "System Views",
+            Folder::Sequences => "Sequences",
+            Folder::Constraints => "Constraints",
+            Folder::Indexes => "Indexes",
+            Folder::Triggers => "Triggers",
+            Folder::Procedures => "Procedures",
+            Folder::Functions => "Functions",
+            Folder::SystemFunctions => "System Functions",
+            Folder::Languages => "Languages",
+            Folder::Aggregates => "Aggregates",
+            Folder::Operators => "Operators",
+            Folder::Rules => "Rules",
+            Folder::Domains => "Domains",
+            Folder::Datatypes => "Datatypes",
+        }
+    }
+
+    /// What one object of the folder is called: "Table", "Materialized View".
+    pub fn singular(self) -> &'static str {
+        match self {
+            Folder::Tables => "Table",
+            Folder::SystemTables => "System Table",
+            Folder::MaterializedViews => "Materialized View",
+            Folder::Views => "View",
+            Folder::SystemViews => "System View",
+            Folder::Sequences => "Sequence",
+            Folder::Constraints => "Constraint",
+            Folder::Indexes => "Index",
+            Folder::Triggers => "Trigger",
+            Folder::Procedures => "Procedure",
+            Folder::Functions => "Function",
+            Folder::SystemFunctions => "System Function",
+            Folder::Languages => "Language",
+            Folder::Aggregates => "Aggregate",
+            Folder::Operators => "Operator",
+            Folder::Rules => "Rule",
+            Folder::Domains => "Domain",
+            Folder::Datatypes => "Datatype",
+        }
+    }
+
+    /// Folders of objects that come with the database, which are not
+    /// created, altered or dropped by hand.
+    pub fn is_system(self) -> bool {
+        matches!(
+            self,
+            Folder::SystemTables | Folder::SystemViews | Folder::SystemFunctions
+        )
+    }
+
+    /// Folders whose object names show their schema.
+    pub fn qualifies_names(self) -> bool {
+        matches!(
+            self,
+            Folder::Tables | Folder::SystemTables | Folder::SystemViews | Folder::Domains
+        )
+    }
+}
+
+/// A child node, and whether it is known to have no children itself (an
+/// empty folder, a database that accepts no connections): such nodes show
+/// no expander.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Child {
+    pub node: Node,
+    pub empty: bool,
+}
+
+impl Child {
+    /// A child that is empty only if it is a leaf.
+    pub fn new(node: Node) -> Self {
+        Self {
+            empty: node.is_leaf(),
+            node,
+        }
+    }
+}
+
+/// How to get a node's children.
+#[derive(Debug, Clone)]
+pub enum Expand {
+    /// Known without asking the server.
+    Fixed(Vec<Child>),
+    /// Listed by a query.
+    Query(Query),
+}
+
+/// A result row: one optional string per column.
+pub type Row = Vec<Option<String>>;
+
+/// A query listing a node's children.
+#[derive(Debug, Clone)]
+pub struct Query {
+    /// Database to run it in; `None` means the server's registered database.
+    pub database: Option<String>,
+    pub sql: &'static str,
+    /// Values for the `?` placeholders, in order.
+    pub params: Vec<String>,
+    /// Builds the children from the rows, given the parent node.
+    pub children: fn(&Node, &[Row]) -> Vec<Child>,
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn scripts_split_into_batches() {
+        let script = "SELECT 1;\n go \n\nSELECT 2;\nGO\n";
+        assert_eq!(super::batches(script, "GO"), ["SELECT 1;", "SELECT 2;"]);
+        assert_eq!(
+            super::batches(script, ""),
+            ["SELECT 1;\n go \n\nSELECT 2;\nGO"]
+        );
+        assert!(super::batches("GO\n\n", "GO").is_empty());
+    }
+
+    #[test]
+    fn scripts_separate_statements_with_go() {
+        let statements = ["CREATE SCHEMA a".to_owned(), "DROP SCHEMA b".to_owned()];
+        assert_eq!(
+            super::script(&statements, "GO"),
+            "CREATE SCHEMA a\nGO\nDROP SCHEMA b\nGO\n"
+        );
+        assert_eq!(
+            super::script(&statements, ""),
+            "CREATE SCHEMA a;\nDROP SCHEMA b;\n"
+        );
+    }
+}

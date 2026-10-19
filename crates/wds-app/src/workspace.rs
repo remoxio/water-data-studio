@@ -1,0 +1,1222 @@
+//! The main window: menu bar, the Servers / Files / Projects side panels and
+//! the work area.
+
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::AppMenuBar;
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::status_bar::StatusBar;
+use gpui_kit::component::{
+    ActiveTheme, Icon, Sizable, WindowExt, h_flex, h_resizable, resizable_panel, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+use wds_catalog::postgres::ddl::{self, Quote};
+use wds_catalog::postgres::script::{self, ColumnPrivilege, Extras, Index, ScriptOptions};
+use wds_catalog::{Folder, Kind, Node};
+
+use crate::appearance;
+use crate::icons::AppIcon;
+use crate::index_form::{self, IndexForm};
+use crate::menus::{
+    About, CloseWindow, Connect, Disconnect, Execute, Pending, QueryAnalyzer, Reconnect,
+    RegisterServer, RegisterServerClone, RestorePanelLayout, ServerProperties,
+    ServerSupportInformation, ShowOptions, ToggleAllPanels, ToggleFilePanel, ToggleProjectPanel,
+    ToggleServerPanel, UnregisterServer,
+};
+use crate::message::{Message, SQL_FAILED};
+use crate::options::{self, Options};
+use crate::options_dialog;
+use crate::query_window::QueryWindow;
+use crate::register_dialog::{self, Opening};
+use crate::registry::ServerRegistry;
+use crate::schema_forms;
+use crate::server_info;
+use crate::servers_panel::ServersPanel;
+use crate::table_form::{Lists, TableForm};
+use crate::tree_menu::{
+    AlterIndex, AlterTable, CreateIndex, CreateSchema, CreateTable, DropIndex, DropSchema,
+    IndexProperties, SchemaProperties, ScriptObject, ScriptingOptions, SelectTopRows,
+    TableProperties, Target, Verb,
+};
+use crate::work_area::WorkArea;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SidePanel {
+    Servers,
+    Files,
+    Projects,
+}
+
+const SIDE_TABS: [(SidePanel, &str, AppIcon); 3] = [
+    (SidePanel::Servers, "Servers", AppIcon::Server),
+    (SidePanel::Files, "Files", AppIcon::Files),
+    (SidePanel::Projects, "Projects", AppIcon::FolderKanban),
+];
+
+pub struct Workspace {
+    focus: FocusHandle,
+    menu_bar: Entity<AppMenuBar>,
+    registry: Entity<ServerRegistry>,
+    servers: Entity<ServersPanel>,
+    work_area: Entity<WorkArea>,
+    side: Option<SidePanel>,
+    /// The panel "Restore/Hide All Panels" brings back.
+    last_side: SidePanel,
+    /// Re-applies the desktop's look when it switches between light and dark.
+    _appearance: Subscription,
+    /// Menus with checked items follow the options.
+    _options: Subscription,
+}
+
+pub fn open(registry: Entity<ServerRegistry>, load_error: Option<String>, cx: &mut App) {
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(size(px(1400.), px(900.)), cx)),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Water Data Studio".into()),
+            ..Default::default()
+        }),
+        window_min_size: Some(size(px(800.), px(500.))),
+        app_id: Some("waterdatastudio".into()),
+        ..Default::default()
+    };
+    gpui_kit::open_window(options, cx, |window, cx| {
+        let workspace = cx.new(|cx| Workspace::new(registry, window, cx));
+        if let Some(err) = load_error {
+            window.push_notification(Notification::error(err).autohide(false), cx);
+        }
+        workspace
+    })
+    .expect("open the main window");
+}
+
+impl Workspace {
+    fn new(registry: Entity<ServerRegistry>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let appearance = appearance::follow_system(window, cx);
+        let menu_bar = AppMenuBar::new(cx);
+        let options = cx.observe_global::<Options>(|this, cx| {
+            this.menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx))
+        });
+        Self {
+            focus,
+            menu_bar,
+            servers: cx.new(|cx| ServersPanel::new(registry.clone(), window, cx)),
+            work_area: cx.new(|_| WorkArea::new()),
+            registry,
+            side: Some(SidePanel::Servers),
+            last_side: SidePanel::Servers,
+            _appearance: appearance,
+            _options: options,
+        }
+    }
+
+    /// Clicking the open panel's tab hides it, as in Aqua Data Studio.
+    fn toggle(&mut self, panel: SidePanel, cx: &mut Context<Self>) {
+        self.side = if self.side == Some(panel) {
+            None
+        } else {
+            Some(panel)
+        };
+        self.last_side = panel;
+        cx.notify();
+    }
+
+    fn toggle_all_panels(&mut self, _: &ToggleAllPanels, _: &mut Window, cx: &mut Context<Self>) {
+        self.side = match self.side {
+            Some(_) => None,
+            None => Some(self.last_side),
+        };
+        cx.notify();
+    }
+
+    fn restore_panel_layout(
+        &mut self,
+        _: &RestorePanelLayout,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.side = Some(SidePanel::Servers);
+        self.last_side = SidePanel::Servers;
+        cx.notify();
+    }
+
+    fn register_server(&mut self, _: &RegisterServer, window: &mut Window, cx: &mut Context<Self>) {
+        register_dialog::open(self.registry.clone(), Opening::Register, window, cx);
+    }
+
+    fn server_properties(
+        &mut self,
+        _: &ServerProperties,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.servers.read(cx).selected_server(cx) {
+            Some(name) => {
+                register_dialog::open(self.registry.clone(), Opening::Edit(name), window, cx)
+            }
+            None => window.push_notification(
+                Notification::info("Select a server in the Servers panel first."),
+                cx,
+            ),
+        }
+    }
+
+    fn disconnect(&mut self, _: &Disconnect, window: &mut Window, cx: &mut Context<Self>) {
+        let servers = self.servers.clone();
+        match servers.read(cx).selected_server(cx) {
+            Some(name) => servers.update(cx, |panel, cx| panel.disconnect(&name, cx)),
+            None => window.push_notification(
+                Notification::info("Select a server in the Servers panel first."),
+                cx,
+            ),
+        }
+    }
+
+    /// The selected node's server, else a note to select one.
+    fn server_or_note(&self, window: &mut Window, cx: &mut App) -> Option<String> {
+        let name = self.servers.read(cx).selected_server(cx);
+        if name.is_none() {
+            window.push_notification(
+                Notification::info("Select a server in the Servers panel first."),
+                cx,
+            );
+        }
+        name
+    }
+
+    fn connect(&mut self, _: &Connect, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(name) = self.server_or_note(window, cx) {
+            self.servers
+                .update(cx, |panel, cx| panel.connect(&name, window, cx));
+        }
+    }
+
+    fn reconnect(&mut self, _: &Reconnect, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(name) = self.server_or_note(window, cx) {
+            self.servers
+                .update(cx, |panel, cx| panel.reconnect(&name, window, cx));
+        }
+    }
+
+    fn register_server_clone(
+        &mut self,
+        _: &RegisterServerClone,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(name) = self.server_or_note(window, cx) {
+            register_dialog::open(self.registry.clone(), Opening::Clone(name), window, cx);
+        }
+    }
+
+    /// Only with the server itself selected: Delete on its objects must not
+    /// unregister it.
+    fn unregister_server(
+        &mut self,
+        _: &UnregisterServer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Target {
+            server,
+            node: Node::Server,
+            ..
+        }) = self.servers.read(cx).selected_target(cx)
+        else {
+            return window.push_notification(
+                Notification::info(
+                    "Select the server itself in the Servers panel to unregister it.",
+                ),
+                cx,
+            );
+        };
+        let registry = self.registry.clone();
+        let question = format!("Are you sure you want to unregister the server {server}?");
+        Message::question("Unregister Server", question).ask(
+            window,
+            cx,
+            move |answer, window, cx| {
+                if answer != Some(0) {
+                    return;
+                }
+                let removed = registry.update(cx, |registry, cx| {
+                    let removed = registry.remove(&server);
+                    cx.notify();
+                    removed
+                });
+                if let Err(err) = removed {
+                    window.push_notification(Notification::error(err).autohide(false), cx);
+                }
+            },
+        );
+    }
+
+    fn server_support_information(
+        &mut self,
+        _: &ServerSupportInformation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(name) = self.server_or_note(window, cx) else {
+            return;
+        };
+        let Some(reg) = self.registry.read(cx).find(&name).cloned() else {
+            return;
+        };
+        let sql = match reg.server_type.as_str() {
+            "PostgreSQL" | "Greenplum" => Some(wds_catalog::postgres::VERSION),
+            _ => None,
+        };
+        let done = self
+            .servers
+            .update(cx, |servers, _| servers.server_info(&name, sql));
+        let driver_class = reg
+            .jdbc_url()
+            .and_then(|url| wds_jdbc::drivers::for_url(&url))
+            .map(|spec| spec.class.to_owned())
+            .unwrap_or_default();
+        window
+            .spawn(cx, async move |cx| {
+                let result = done.await;
+                let _ = cx.update(|window, cx| {
+                    let (info, description) = match result {
+                        Ok(found) => found,
+                        Err(err) => {
+                            return Message::error("Server Information", err).show(window, cx);
+                        }
+                    };
+                    let mut lines = vec![
+                        ("Registered Server Name", reg.name),
+                        ("Registered Server Type", reg.server_type),
+                        ("Server Product Name", info.product_name),
+                        ("Server Product Version", info.product_version),
+                        (
+                            "Server Product Major Version",
+                            info.major_version.to_string(),
+                        ),
+                        (
+                            "Server Product Minor Version",
+                            info.minor_version.to_string(),
+                        ),
+                        ("Driver Name", info.driver_name),
+                        ("Driver Version", info.driver_version),
+                        ("Driver Class", driver_class),
+                    ];
+                    if let Some(description) = description {
+                        lines.push(("Server Description", description));
+                    }
+                    server_info::open(lines, window, cx);
+                });
+            })
+            .detach();
+    }
+
+    fn pending(&mut self, action: &Pending, window: &mut Window, cx: &mut Context<Self>) {
+        window.push_notification(
+            Notification::info(format!(
+                "{} › {} is not available yet.",
+                action.menu, action.item
+            )),
+            cx,
+        );
+    }
+
+    fn about(&mut self, _: &About, window: &mut Window, cx: &mut Context<Self>) {
+        window.push_notification(
+            Notification::new()
+                .title("Water Data Studio")
+                .message(concat!("Version ", env!("CARGO_PKG_VERSION"))),
+            cx,
+        );
+    }
+
+    fn render_side_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        v_flex()
+            .w(px(68.))
+            .h_full()
+            .py_1()
+            .gap_1()
+            .border_r_1()
+            .border_color(theme.border)
+            .bg(theme.muted)
+            .children(SIDE_TABS.map(|(panel, label, icon)| {
+                let active = self.side == Some(panel);
+                v_flex()
+                    .id(label)
+                    .mx_1()
+                    .py_2()
+                    .gap_1()
+                    .items_center()
+                    .rounded(theme.radius)
+                    .cursor_pointer()
+                    .text_xs()
+                    .when(active, |el| el.bg(appearance::highlight(cx)))
+                    .when(!active, |el| el.text_color(theme.muted_foreground))
+                    .child(
+                        Icon::new(icon)
+                            .large()
+                            .when(active, |icon| icon.text_color(theme.primary)),
+                    )
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(panel, cx)))
+            }))
+    }
+
+    /// The panel under its title; closing it gives its room to the work area.
+    fn render_side_panel(&self, panel: SidePanel, cx: &mut Context<Self>) -> impl IntoElement {
+        let (_, title, _) = SIDE_TABS
+            .into_iter()
+            .find(|(side, _, _)| *side == panel)
+            .expect("every panel has a tab");
+        let content = match panel {
+            SidePanel::Servers => self.servers.clone().into_any_element(),
+            SidePanel::Files => {
+                placeholder_panel("Browsing local SQL files is not available yet.", cx)
+            }
+            SidePanel::Projects => placeholder_panel("Projects are not available yet.", cx),
+        };
+        let theme = cx.theme();
+        v_flex()
+            .size_full()
+            .child(
+                h_flex()
+                    .flex_none()
+                    .h(px(40.))
+                    .pl_3()
+                    .pr_1()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .bg(theme.muted)
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(div().flex_1().child(title))
+                    .child(
+                        Button::new("close-panel")
+                            .ghost()
+                            .icon(AppIcon::X)
+                            .tooltip("Close")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.side = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().child(content))
+    }
+
+    /// (server, database, schema)
+    fn selected_schema(&self, cx: &App) -> Option<(String, String, String)> {
+        match self.servers.read(cx).selected_target(cx)? {
+            Target {
+                server,
+                node: Node::Schema { db, schema },
+                ..
+            } => Some((server, db, schema)),
+            _ => None,
+        }
+    }
+
+    fn create_schema(&mut self, _: &CreateSchema, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+            return;
+        };
+        let Some(db) = target.node.database().map(str::to_owned) else {
+            return;
+        };
+        let servers = self.servers.downgrade();
+        let form =
+            cx.new(|cx| schema_forms::CreateForm::new(servers, target.server, db, window, cx));
+        self.work_area
+            .update(cx, |area, cx| area.open(form, window, cx));
+    }
+
+    fn drop_schema(&mut self, _: &DropSchema, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((server, db, schema)) = self.selected_schema(cx) else {
+            return;
+        };
+        let servers = self.servers.downgrade();
+        let question = format!("Are you sure you want to DROP the schema {schema}?");
+        Message::question("Drop Schema", question).ask(window, cx, move |answer, window, cx| {
+            if answer != Some(0) {
+                return;
+            }
+            let Ok(done) = servers.update(cx, |servers, _| {
+                servers.execute(&server, &db, ddl::drop_schema(&schema, Quote::Needed))
+            }) else {
+                return;
+            };
+            window
+                .spawn(cx, async move |cx| {
+                    let result = done.await;
+                    let _ = cx.update(|window, cx| match result {
+                        Ok(()) => {
+                            let database = Node::Database { db };
+                            let _ = servers.update(cx, |servers, cx| {
+                                servers.reload(&server, &database, window, cx)
+                            });
+                        }
+                        Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
+                    });
+                })
+                .detach();
+        });
+    }
+
+    /// On the selected node's server, database and schema.
+    fn query_analyzer(&mut self, _: &QueryAnalyzer, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+            return window.push_notification(
+                Notification::info("Select a server in the Servers panel first."),
+                cx,
+            );
+        };
+        let Some(reg) = self
+            .registry
+            .read(cx)
+            .servers()
+            .iter()
+            .find(|reg| reg.name == target.server)
+            .cloned()
+        else {
+            return;
+        };
+        let database = target.node.database().unwrap_or(&reg.database).to_owned();
+        let schema = target.node.schema().map(str::to_owned);
+        self.open_query(&target.server, database, schema, "", window, cx);
+    }
+
+    /// Opens the selected table or view's first rows' query, without running it.
+    fn select_top_rows(&mut self, _: &SelectTopRows, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Target {
+            server,
+            node: Node::Object {
+                db, schema, name, ..
+            },
+            ..
+        }) = self.servers.read(cx).selected_target(cx)
+        else {
+            return;
+        };
+        let options = cx.global::<Options>();
+        let qualify = options
+            .check(options::PG_QUALIFY)
+            .then_some(schema.as_str());
+        let select = ddl::select_top(qualify, &name, 1000, options.pg_quote());
+        let script = wds_catalog::script(&[select], &options.pg_separator());
+        self.open_query(&server, db, Some(schema), &script, window, cx);
+    }
+
+    fn create_table(&mut self, _: &CreateTable, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+            return;
+        };
+        let (Some(db), Some(schema)) = (target.node.database(), target.node.schema()) else {
+            return;
+        };
+        let (db, schema) = (db.to_owned(), schema.to_owned());
+        self.open_table_form(target.server, db, schema, None, false, window, cx);
+    }
+
+    fn alter_table(&mut self, _: &AlterTable, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Target {
+            server,
+            node: Node::Object {
+                db, schema, name, ..
+            },
+            ..
+        }) = self.servers.read(cx).selected_target(cx)
+        else {
+            return;
+        };
+        self.open_table_form(server, db, schema, Some(name), false, window, cx);
+    }
+
+    fn table_properties(
+        &mut self,
+        _: &TableProperties,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Target {
+            server,
+            node: Node::Object {
+                db, schema, name, ..
+            },
+            ..
+        }) = self.servers.read(cx).selected_target(cx)
+        else {
+            return;
+        };
+        self.open_table_form(server, db, schema, Some(name), true, window, cx);
+    }
+
+    /// Reads the dropdowns' choices and, to alter or show, the table; then
+    /// opens the form.
+    #[allow(clippy::too_many_arguments)]
+    fn open_table_form(
+        &mut self,
+        server: String,
+        db: String,
+        schema: String,
+        table: Option<String>,
+        read_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use wds_catalog::postgres::table as pg;
+        let mut queries = vec![
+            (pg::SCHEMAS, vec![]),
+            (pg::TABLESPACES, vec![]),
+            (pg::ROLES, vec![]),
+            (pg::DATA_TYPES, vec![schema.clone()]),
+            (pg::SERVER, vec![]),
+        ];
+        if let Some(name) = &table {
+            for sql in [pg::TABLE, pg::COLUMNS, pg::CONSTRAINTS, pg::GRANTS] {
+                queries.push((sql, vec![schema.clone(), name.clone()]));
+            }
+        }
+        let done = self
+            .servers
+            .update(cx, |servers, _| servers.query_all(&server, &db, queries));
+        let servers = self.servers.downgrade();
+        let work_area = self.work_area.downgrade();
+        window
+            .spawn(cx, async move |cx| {
+                let result = done.await;
+                let _ = cx.update(|window, cx| {
+                    let rows = match result {
+                        Ok(rows) => rows,
+                        Err(err) => return Message::error("Table", err).show(window, cx),
+                    };
+                    let text = |row: &wds_catalog::Row, ix: usize| {
+                        row.get(ix).cloned().flatten().unwrap_or_default()
+                    };
+                    let names = |rows: &[wds_catalog::Row]| -> Vec<SharedString> {
+                        rows.iter().map(|row| text(row, 0).into()).collect()
+                    };
+                    let lists = Lists {
+                        schemas: names(&rows[0]),
+                        tablespaces: names(&rows[1]),
+                        roles: rows[2]
+                            .iter()
+                            .map(|row| (text(row, 0).into(), text(row, 1) == "1"))
+                            .collect(),
+                        data_types: names(&rows[3]),
+                        named_not_null: rows[4].first().is_some_and(|row| text(row, 0) == "1"),
+                    };
+                    let original = table.map(|name| {
+                        pg::table_def(&schema, &name, &rows[5], &rows[6], &rows[7], &rows[8])
+                    });
+                    let form = cx.new(|cx| {
+                        TableForm::new(
+                            servers,
+                            work_area.clone(),
+                            server,
+                            db,
+                            schema,
+                            original,
+                            lists,
+                            read_only,
+                            window,
+                            cx,
+                        )
+                    });
+                    let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
+                });
+            })
+            .detach();
+    }
+
+    /// The selected index, or the schema of the selected Indexes folder.
+    fn selected_index(&self, cx: &App) -> Option<IndexTarget> {
+        let Target { server, node, .. } = self.servers.read(cx).selected_target(cx)?;
+        let (db, schema, table, index) = match node {
+            Node::Item {
+                db,
+                schema,
+                table,
+                kind: Kind::Index,
+                name,
+                ..
+            } => (db, schema, Some(table), Some(name)),
+            Node::Object {
+                db,
+                schema,
+                folder: Folder::Indexes,
+                name,
+            } => (db, schema, None, Some(name)),
+            Node::Folder {
+                db,
+                schema,
+                folder: Folder::Indexes,
+            } => (db, schema, None, None),
+            _ => return None,
+        };
+        Some(IndexTarget {
+            server,
+            db,
+            schema,
+            table,
+            index,
+        })
+    }
+
+    fn create_index(&mut self, _: &CreateIndex, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_index(cx) {
+            self.open_index_form(target, index_form::Mode::Create, window, cx);
+        }
+    }
+
+    fn alter_index(&mut self, _: &AlterIndex, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_index(cx) {
+            self.open_index_form(target, index_form::Mode::Alter, window, cx);
+        }
+    }
+
+    fn index_properties(
+        &mut self,
+        _: &IndexProperties,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self.selected_index(cx) {
+            self.open_index_form(target, index_form::Mode::Properties, window, cx);
+        }
+    }
+
+    /// Reads the dropdowns' choices and the index, then opens the form. A new
+    /// index is on the selected one's table, else on the schema's first.
+    fn open_index_form(
+        &mut self,
+        target: IndexTarget,
+        mode: index_form::Mode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use wds_catalog::postgres::{index as pg, table};
+        let IndexTarget {
+            server,
+            db,
+            schema,
+            table: table_name,
+            index,
+        } = target;
+        let mut queries = vec![
+            (table::SCHEMAS, vec![]),
+            (pg::TABLES, vec![schema.clone()]),
+            (table::TABLESPACES, vec![]),
+            (pg::METHODS, vec![]),
+            (pg::DEFAULT_TABLESPACE, vec![]),
+        ];
+        if let Some(name) = &index {
+            queries.push((pg::INDEX, vec![schema.clone(), name.clone()]));
+            queries.push((pg::INDEX_COLUMNS, vec![schema.clone(), name.clone()]));
+        }
+        let done = self
+            .servers
+            .update(cx, |servers, _| servers.query_all(&server, &db, queries));
+        let servers = self.servers.downgrade();
+        let work_area = self.work_area.downgrade();
+        window
+            .spawn(cx, async move |cx| {
+                let result = done.await;
+                let _ = cx.update(|window, cx| {
+                    let rows = match result {
+                        Ok(rows) => rows,
+                        Err(err) => return Message::error("Index", err).show(window, cx),
+                    };
+                    let text = |row: &wds_catalog::Row, ix: usize| {
+                        row.get(ix).cloned().flatten().unwrap_or_default()
+                    };
+                    let names = |rows: &[wds_catalog::Row]| -> Vec<SharedString> {
+                        rows.iter().map(|row| text(row, 0).into()).collect()
+                    };
+                    let original = match &index {
+                        Some(name) => pg::index_def(&schema, name, &rows[5], &rows[6]),
+                        None => None,
+                    };
+                    if original.is_none() && mode != index_form::Mode::Create {
+                        let name = index.unwrap_or_default();
+                        let text = format!("The index {schema}.{name} no longer exists.");
+                        return Message::error("Index", text).show(window, cx);
+                    }
+                    let lists = index_form::Lists {
+                        schemas: names(&rows[0]),
+                        tables: names(&rows[1]),
+                        tablespaces: names(&rows[2]),
+                        methods: names(&rows[3]),
+                        default_tablespace: rows[4]
+                            .first()
+                            .map(|row| text(row, 0))
+                            .unwrap_or_default(),
+                    };
+                    let table = table_name
+                        .or_else(|| original.as_ref().map(|def| def.table.clone()))
+                        .or_else(|| lists.tables.first().map(ToString::to_string))
+                        .unwrap_or_default();
+                    let original = original.filter(|_| mode != index_form::Mode::Create);
+                    let form = cx.new(|cx| {
+                        IndexForm::new(
+                            servers, server, db, schema, table, mode, original, lists, window, cx,
+                        )
+                    });
+                    let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
+                });
+            })
+            .detach();
+    }
+
+    fn drop_index(&mut self, _: &DropIndex, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(IndexTarget {
+            server,
+            db,
+            schema,
+            index: Some(name),
+            ..
+        }) = self.selected_index(cx)
+        else {
+            return;
+        };
+        let servers = self.servers.downgrade();
+        let question = format!("Are you sure you want to DROP the index {schema}.{name}?");
+        Message::question("Drop Index", question).ask(window, cx, move |answer, window, cx| {
+            if answer != Some(0) {
+                return;
+            }
+            let sql = wds_catalog::postgres::index::drop_index(&schema, &name, Quote::Needed);
+            let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql))
+            else {
+                return;
+            };
+            window
+                .spawn(cx, async move |cx| {
+                    let result = done.await;
+                    let _ = cx.update(|window, cx| match result {
+                        Ok(()) => {
+                            let _ = servers.update(cx, |servers, cx| {
+                                servers.reload_matching(
+                                    &server,
+                                    |node| index_form::lists_indexes(node, &db, &schema),
+                                    window,
+                                    cx,
+                                )
+                            });
+                        }
+                        Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
+                    });
+                })
+                .detach();
+        });
+    }
+
+    fn open_query(
+        &mut self,
+        server: &str,
+        database: String,
+        schema: Option<String>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((title, login)) = self.query_title(server, cx) else {
+            return;
+        };
+        let servers = self.servers.downgrade();
+        let server = server.to_owned();
+        let query = cx.new(|cx| {
+            QueryWindow::new(
+                servers, server, title, login, database, schema, text, window, cx,
+            )
+        });
+        self.work_area
+            .update(cx, |area, cx| area.open(query, window, cx));
+    }
+
+    fn scripting_options(
+        &mut self,
+        _: &ScriptingOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self.servers.read(cx).selected_target(cx);
+        let page = match target {
+            Some(target) if target.server_type == "PostgreSQL" => options::SCRIPTS_POSTGRES,
+            _ => options::GENERAL_SCRIPTING,
+        };
+        options_dialog::open(page, window, cx);
+    }
+
+    fn schema_properties(
+        &mut self,
+        _: &SchemaProperties,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, db, schema)) = self.selected_schema(cx) else {
+            return;
+        };
+        let form = cx.new(|cx| schema_forms::PropertiesForm::new(&db, &schema, window, cx));
+        self.work_area
+            .update(cx, |area, cx| area.open(form, window, cx));
+    }
+
+    /// Into the current query window, else into a new one.
+    fn script_object(
+        &mut self,
+        action: &ScriptObject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+            return;
+        };
+        let new_window = action.new_window;
+        match target.node {
+            Node::Schema { db, schema } => {
+                let options = cx.global::<Options>();
+                let quote = options.pg_quote();
+                let statements = match action.verb {
+                    Verb::Create if options.check(options::DROP_ON_CREATE) => vec![
+                        ddl::drop_schema(&schema, quote),
+                        ddl::create_schema(&schema, quote),
+                    ],
+                    Verb::Create => vec![ddl::create_schema(&schema, quote)],
+                    Verb::Drop => vec![ddl::drop_schema(&schema, quote)],
+                    _ => return,
+                };
+                let server = target.server;
+                self.show_script(&server, db, schema, &statements, new_window, window, cx);
+            }
+            Node::Object {
+                db,
+                schema,
+                folder: folder @ (Folder::Tables | Folder::SystemTables | Folder::MaterializedViews),
+                name,
+            } => {
+                let view = folder == Folder::MaterializedViews;
+                let table = (target.server, db, schema, name);
+                self.script_table(table, view, action.verb, new_window, window, cx);
+            }
+            Node::Item {
+                db,
+                schema,
+                kind: Kind::Index,
+                name,
+                ..
+            }
+            | Node::Object {
+                db,
+                schema,
+                folder: Folder::Indexes,
+                name,
+            } => {
+                let index = (target.server, db, schema, name);
+                self.script_index(index, action.verb, new_window, window, cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// Reads the index (server, database, schema, name), then scripts it.
+    fn script_index(
+        &mut self,
+        (server, db, schema, name): (String, String, String, String),
+        verb: Verb,
+        new_window: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use wds_catalog::postgres::index as pg;
+        let o = script_options(cx.global::<Options>());
+        let params = vec![schema.clone(), name.clone()];
+        let queries = vec![(pg::INDEX, params.clone()), (pg::INDEX_COLUMNS, params)];
+        let done = self
+            .servers
+            .update(cx, |servers, _| servers.query_all(&server, &db, queries));
+        cx.spawn_in(window, async move |this, cx| {
+            let result = done.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let def = match result {
+                    Ok(rows) => pg::index_def(&schema, &name, &rows[0], &rows[1]),
+                    Err(err) => return Message::error("Script Object", err).show(window, cx),
+                };
+                let Some(def) = def else {
+                    let text = format!("The index {schema}.{name} no longer exists.");
+                    return Message::error("Script Object", text).show(window, cx);
+                };
+                let statements = match verb {
+                    Verb::Create => script::create_index(&def, &o, false),
+                    Verb::CreateFull => script::create_index(&def, &o, true),
+                    Verb::Drop => vec![script::drop_index(&def, &o)],
+                    _ => return,
+                };
+                this.show_script(&server, db, schema, &statements, new_window, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Into the current query window, or a new one.
+    #[allow(clippy::too_many_arguments)]
+    fn show_script(
+        &mut self,
+        server: &str,
+        db: String,
+        schema: String,
+        statements: &[String],
+        new_window: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let script = wds_catalog::script(statements, &cx.global::<Options>().pg_separator());
+        let current = (!new_window)
+            .then(|| self.work_area.read(cx).current::<QueryWindow>())
+            .flatten();
+        if let Some(query) = current {
+            return query.update(cx, |query, cx| query.insert_script(&script, window, cx));
+        }
+        self.open_query(server, db, Some(schema), &script, window, cx);
+    }
+
+    /// Reads the table, or materialized `view`, (server, database, schema,
+    /// name), then scripts it.
+    fn script_table(
+        &mut self,
+        (server, db, schema, name): (String, String, String, String),
+        view: bool,
+        verb: Verb,
+        new_window: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use wds_catalog::postgres::table as pg;
+        let o = script_options(cx.global::<Options>());
+        let full = verb == Verb::CreateFull;
+        let create_view = view && verb == Verb::Create;
+        let privileged = matches!(verb, Verb::Grant | Verb::Revoke)
+            || (o.grants && matches!(verb, Verb::Create | Verb::CreateFull));
+        let mut sqls = vec![pg::TABLE, pg::COLUMNS, pg::CONSTRAINTS, pg::GRANTS];
+        let mut add = |wanted: bool, sql| {
+            wanted.then(|| {
+                sqls.push(sql);
+                sqls.len() - 1
+            })
+        };
+        let indexes_at = add(full || create_view, pg::INDEXES);
+        let triggers_at = add(full, pg::TRIGGERS);
+        let query_at = add(create_view, pg::MATERIALIZED_VIEW);
+        let privileges_at = add(privileged, pg::COLUMN_PRIVILEGES);
+        let params = vec![schema.clone(), name.clone()];
+        let queries: Vec<(&'static str, Vec<String>)> =
+            sqls.into_iter().map(|sql| (sql, params.clone())).collect();
+        let done = self
+            .servers
+            .update(cx, |servers, _| servers.query_all(&server, &db, queries));
+        cx.spawn_in(window, async move |this, cx| {
+            let result = done.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let rows = match result {
+                    Ok(rows) => rows,
+                    Err(err) => return Message::error("Script Object", err).show(window, cx),
+                };
+                let def = pg::table_def(&schema, &name, &rows[0], &rows[1], &rows[2], &rows[3]);
+                let at = |ix: Option<usize>| ix.map_or(&[][..], |ix| rows[ix].as_slice());
+                let privileges: Vec<ColumnPrivilege> = at(privileges_at)
+                    .iter()
+                    .filter_map(ColumnPrivilege::from_row)
+                    .collect();
+                let indexes: Vec<Index> = at(indexes_at).iter().map(Index::from_row).collect();
+                let statements = match verb {
+                    Verb::Create if view => {
+                        let text = |ix: usize| {
+                            at(query_at)
+                                .first()
+                                .and_then(|row| row.get(ix).cloned().flatten())
+                                .unwrap_or_default()
+                        };
+                        let populated = text(1) == "1";
+                        script::create_materialized_view(
+                            &def,
+                            &text(0),
+                            populated,
+                            &indexes,
+                            &o,
+                            &privileges,
+                        )
+                    }
+                    Verb::Drop if view => vec![script::drop_materialized_view(&def, &o)],
+                    Verb::SelectAll => vec![script::select_all(&def, &o)],
+                    Verb::Select => vec![script::select(&def, &o)],
+                    Verb::Insert => vec![script::insert(&def, &o)],
+                    Verb::Update => vec![script::update(&def, &o)],
+                    Verb::Delete => vec![script::delete(&def, &o)],
+                    Verb::Create => script::create(&def, &o, None, &privileges),
+                    Verb::CreateFull => {
+                        let extras = Extras {
+                            indexes,
+                            triggers: at(triggers_at)
+                                .iter()
+                                .filter_map(|row| row.first().cloned().flatten())
+                                .collect(),
+                        };
+                        script::create(&def, &o, Some(&extras), &privileges)
+                    }
+                    Verb::Drop => vec![script::drop(&def, &o)],
+                    Verb::Grant => script::grant(&def, &o, &privileges),
+                    Verb::Revoke => script::revoke(&def, &o, &privileges),
+                    Verb::Alter => vec![script::alter(&def, &o)],
+                };
+                let statements = if statements.is_empty() {
+                    vec![format!("/* No privileges are granted on {name} */")]
+                } else {
+                    statements
+                };
+                this.show_script(&server, db, schema, &statements, new_window, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// (title, login)
+    fn query_title(&self, server: &str, cx: &App) -> Option<(String, String)> {
+        let reg = self
+            .registry
+            .read(cx)
+            .servers()
+            .iter()
+            .find(|reg| reg.name == server)?;
+        let login = self.servers.read(cx).login_name(server)?;
+        Some((reg.tab_title(&login), login))
+    }
+}
+
+/// An index, or where to create one.
+struct IndexTarget {
+    server: String,
+    db: String,
+    schema: String,
+    /// Known when the index is listed under its table.
+    table: Option<String>,
+    index: Option<String>,
+}
+
+fn placeholder_panel(text: &'static str, cx: &App) -> AnyElement {
+    div()
+        .p_3()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
+        .into_any_element()
+}
+
+impl Focusable for Workspace {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let registered = self.registry.read(cx).servers().len();
+        let side = self.side;
+        v_flex()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::register_server))
+            .on_action(cx.listener(Self::server_properties))
+            .on_action(cx.listener(Self::disconnect))
+            .on_action(cx.listener(Self::connect))
+            .on_action(cx.listener(Self::reconnect))
+            .on_action(cx.listener(Self::register_server_clone))
+            .on_action(cx.listener(Self::unregister_server))
+            .on_action(cx.listener(Self::server_support_information))
+            .on_action(cx.listener(Self::create_schema))
+            .on_action(cx.listener(Self::drop_schema))
+            .on_action(cx.listener(Self::schema_properties))
+            .on_action(cx.listener(Self::script_object))
+            .on_action(cx.listener(|_, _: &ShowOptions, window, cx| {
+                options_dialog::open(options::GENERAL_SCRIPTING, window, cx)
+            }))
+            .on_action(cx.listener(Self::scripting_options))
+            .on_action(cx.listener(Self::query_analyzer))
+            .on_action(cx.listener(Self::select_top_rows))
+            .on_action(cx.listener(Self::create_table))
+            .on_action(cx.listener(Self::alter_table))
+            .on_action(cx.listener(Self::table_properties))
+            .on_action(cx.listener(Self::create_index))
+            .on_action(cx.listener(Self::alter_index))
+            .on_action(cx.listener(Self::drop_index))
+            .on_action(cx.listener(Self::index_properties))
+            .on_action(cx.listener(|_, _: &Execute, window, cx| {
+                window.push_notification(
+                    Notification::info("Open a Query Analyzer window to execute."),
+                    cx,
+                )
+            }))
+            .on_action(cx.listener(Self::pending))
+            .on_action(cx.listener(Self::about))
+            .on_action(cx.listener(Self::toggle_all_panels))
+            .on_action(cx.listener(Self::restore_panel_layout))
+            .on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))
+            .on_action(
+                cx.listener(|this, _: &ToggleServerPanel, _, cx| {
+                    this.toggle(SidePanel::Servers, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleFilePanel, _, cx| this.toggle(SidePanel::Files, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ToggleProjectPanel, _, cx| {
+                this.toggle(SidePanel::Projects, cx)
+            }))
+            .when(!cfg!(target_os = "macos"), |el| {
+                el.child(
+                    div()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(self.menu_bar.clone()),
+                )
+            })
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_side_tabs(cx))
+                    .child(
+                        h_resizable("workspace")
+                            .child(
+                                resizable_panel()
+                                    .size(px(300.))
+                                    .size_range(px(180.)..Pixels::MAX)
+                                    .visible(side.is_some())
+                                    .when_some(side, |panel, side| {
+                                        panel.child(self.render_side_panel(side, cx))
+                                    }),
+                            )
+                            .child(resizable_panel().child(self.work_area.clone())),
+                    ),
+            )
+            .child(StatusBar::new().left(format!("{registered} server(s) registered")))
+    }
+}
+
+/// File › Options › Scripting, for PostgreSQL.
+pub(crate) fn script_options(options: &Options) -> ScriptOptions {
+    ScriptOptions {
+        quote: options.pg_quote(),
+        qualify: options.check(options::PG_QUALIFY),
+        indent: options.text("scripting.indentation").parse().unwrap_or(4),
+        drop_first: options.check(options::DROP_ON_CREATE),
+        conditional_drop: options.check("scripting.conditional_drop_tables"),
+        grants: options.check("scripting.grant_on_create"),
+        format_select: options.check("scripting.format_select"),
+    }
+}

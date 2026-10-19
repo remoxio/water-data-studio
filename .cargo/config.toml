@@ -1,0 +1,4 @@
+# Development defaults for `cargo run`/`cargo test` (fill drivers/ with drivers/fetch.sh).
+# Release builds look for ./drivers next to the executable.
+[env]
+WDS_DRIVERS_DIR = { value = "drivers", relative = true }

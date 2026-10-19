@@ -1,0 +1,429 @@
+//! Privilege grids, and the column permissions of one grantee on a table.
+
+use std::collections::BTreeMap;
+
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use wds_catalog::postgres::table::{COLUMN_GRANTS, alter_column_grants, column_grants};
+use wds_catalog::table::{ColumnGrant, Privilege};
+
+use crate::appearance;
+use crate::grid::{EditGrid, GridState, label};
+use crate::icons::AppIcon;
+use crate::message::{Message, SQL_FAILED};
+use crate::options::Options;
+use crate::register_dialog::field;
+use crate::servers_panel::ServersPanel;
+use crate::sql_highlighter;
+use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
+
+pub const PRIVILEGE_WIDTH: f32 = 90.;
+
+/// Not granted, granted, granted with grant option, then not granted again.
+pub fn cycle(privileges: &mut BTreeMap<Privilege, bool>, privilege: Privilege) {
+    match privileges.get(&privilege).copied() {
+        None => {
+            privileges.insert(privilege, false);
+        }
+        Some(false) => {
+            privileges.insert(privilege, true);
+        }
+        Some(true) => {
+            privileges.remove(&privilege);
+        }
+    }
+}
+
+/// A privilege's cell content: `now` and `before` are `Some(with grant
+/// option)` when granted. Changed ones are highlighted.
+pub fn privilege_cell(
+    id: impl Into<ElementId>,
+    now: Option<bool>,
+    before: Option<bool>,
+    cx: &App,
+) -> Stateful<Div> {
+    let icon = match (now, before) {
+        (None, None) => AppIcon::SquareEmpty,
+        (None, Some(_)) => AppIcon::SquareX,
+        (Some(false), _) => AppIcon::SquareCheck,
+        (Some(true), _) => AppIcon::SquareCheckFilled,
+    };
+    h_flex()
+        .id(id)
+        .size_full()
+        .justify_center()
+        .cursor_pointer()
+        .when(now != before, |cell| cell.bg(appearance::highlight(cx)))
+        .child(
+            Icon::new(icon)
+                .small()
+                .when(icon == AppIcon::SquareEmpty, |icon| {
+                    icon.text_color(cx.theme().muted_foreground)
+                }),
+        )
+}
+
+/// What the cells' icons mean.
+pub fn legend(cx: &App) -> Div {
+    let item = |icon: AppIcon, label: &'static str, change: bool| {
+        h_flex()
+            .w(px(220.))
+            .gap_1()
+            .child(
+                div()
+                    .p_0p5()
+                    .when(change, |icon| icon.bg(appearance::highlight(cx)))
+                    .child(
+                        Icon::new(icon)
+                            .small()
+                            .when(icon == AppIcon::SquareEmpty, |icon| {
+                                icon.text_color(cx.theme().muted_foreground)
+                            }),
+                    ),
+            )
+            .child(label)
+    };
+    v_flex()
+        .gap_1()
+        .text_sm()
+        .child(
+            h_flex()
+                .child(item(AppIcon::SquareCheck, "Granted", false))
+                .child(item(
+                    AppIcon::SquareCheckFilled,
+                    "Granted with grant option",
+                    false,
+                ))
+                .child(item(AppIcon::SquareEmpty, "Not granted", false)),
+        )
+        .child(
+            h_flex()
+                .child(item(AppIcon::SquareCheck, "To grant", true))
+                .child(item(
+                    AppIcon::SquareCheckFilled,
+                    "To grant with grant option",
+                    true,
+                ))
+                .child(item(AppIcon::SquareX, "To revoke", true)),
+        )
+}
+
+/// Whose permissions on which table.
+pub struct Target {
+    pub server: String,
+    pub database: String,
+    pub schema: String,
+    pub table: String,
+    pub columns: Vec<String>,
+    pub grantee: String,
+    /// A user, else a group.
+    pub user: bool,
+}
+
+/// Reads the grantee's column privileges, then opens them in a new tab.
+pub fn open(
+    servers: WeakEntity<ServersPanel>,
+    work_area: WeakEntity<WorkArea>,
+    target: Target,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let params = vec![
+        target.schema.clone(),
+        target.table.clone(),
+        target.grantee.clone(),
+    ];
+    let Ok(done) = servers.update(cx, |servers, _| {
+        servers.query_all(
+            &target.server,
+            &target.database,
+            vec![(COLUMN_GRANTS, params)],
+        )
+    }) else {
+        return;
+    };
+    window
+        .spawn(cx, async move |cx| {
+            let result = done.await;
+            let _ = cx.update(|window, cx| {
+                let rows = match result {
+                    Ok(rows) => rows,
+                    Err(err) => return Message::error("Column Permissions", err).show(window, cx),
+                };
+                let original = column_grants(&rows[0]);
+                let form =
+                    cx.new(|cx| ColumnPermissionsForm::new(servers, target, original, window, cx));
+                let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
+            });
+        })
+        .detach();
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    General,
+    PreviewSql,
+}
+
+pub struct ColumnPermissionsForm {
+    servers: WeakEntity<ServersPanel>,
+    target: Target,
+    original: Vec<ColumnGrant>,
+    /// One per column, in the table's order.
+    grants: Vec<ColumnGrant>,
+    page: Page,
+    grid: Entity<GridState>,
+    grantee_field: Entity<InputState>,
+    table_field: Entity<InputState>,
+    preview: Entity<EditorState>,
+    running: bool,
+}
+
+impl ColumnPermissionsForm {
+    fn new(
+        servers: WeakEntity<ServersPanel>,
+        target: Target,
+        original: Vec<ColumnGrant>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let grants = target
+            .columns
+            .iter()
+            .map(|column| {
+                original
+                    .iter()
+                    .find(|grant| grant.column == *column)
+                    .cloned()
+                    .unwrap_or_else(|| ColumnGrant {
+                        column: column.clone(),
+                        ..Default::default()
+                    })
+            })
+            .collect();
+        let read_only = |value: String, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| InputState::new(window, cx).default_value(value))
+        };
+        let grantee_field = read_only(target.grantee.clone(), window, cx);
+        let table_field = read_only(format!("{}.{}", target.schema, target.table), window, cx);
+        let preview = cx.new(|cx| {
+            let mut editor = EditorState::new(window, cx).language("sql");
+            sql_highlighter::install(&mut editor, cx);
+            editor
+        });
+        Self {
+            servers,
+            target,
+            original,
+            grants,
+            page: Page::General,
+            grid: cx.new(|_| GridState::default()),
+            grantee_field,
+            table_field,
+            preview,
+            running: false,
+        }
+    }
+
+    fn statements(&self, cx: &App) -> Vec<String> {
+        let target = &self.target;
+        alter_column_grants(
+            &target.schema,
+            &target.table,
+            &target.grantee,
+            &self.original,
+            &self.grants,
+            cx.global::<Options>().pg_quote(),
+        )
+    }
+
+    fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = page;
+        if page == Page::PreviewSql {
+            let statements = self.statements(cx);
+            let sql = if statements.is_empty() {
+                "/* No changes have been made */".to_owned()
+            } else {
+                wds_catalog::script(&statements, &cx.global::<Options>().pg_separator())
+            };
+            self.preview
+                .update(cx, |preview, cx| preview.set_value(sql, window, cx));
+        }
+        cx.notify();
+    }
+
+    fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.running {
+            return;
+        }
+        let statements = self.statements(cx);
+        if statements.is_empty() {
+            return Message::warning(self.title(cx), "No changes have been made.").show(window, cx);
+        }
+        let (server, database) = (self.target.server.clone(), self.target.database.clone());
+        let Ok(done) = self.servers.update(cx, |servers, _| {
+            servers.execute_all(&server, &database, statements)
+        }) else {
+            return;
+        };
+        self.running = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = done.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.running = false;
+                cx.notify();
+                match result {
+                    Ok(()) => cx.emit(DocumentEvent::Done),
+                    Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn render_general(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut grid = EditGrid::new("columns", &self.grid)
+            .column("", 28.)
+            .column("Column", 200.);
+        for privilege in Privilege::COLUMN {
+            grid = grid.column(privilege.label(), PRIVILEGE_WIDTH);
+        }
+        let rows = self.grants.iter().enumerate().map(|(ix, grant)| {
+            let before = self
+                .original
+                .iter()
+                .find(|o| o.column == grant.column)
+                .map(|o| &o.privileges);
+            let mut cells = vec![
+                Icon::new(AppIcon::Columns3).small().into_any_element(),
+                label(grant.column.clone()).into_any_element(),
+            ];
+            for privilege in Privilege::COLUMN {
+                let now = grant.privileges.get(&privilege).copied();
+                let was = before.and_then(|privileges| privileges.get(&privilege).copied());
+                cells.push(
+                    privilege_cell(
+                        SharedString::from(format!("{ix}-{}", privilege.keyword())),
+                        now,
+                        was,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cycle(&mut this.grants[ix].privileges, privilege);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                );
+            }
+            cells
+        });
+        let grantee = if self.target.user { "User:" } else { "Group:" };
+        v_flex()
+            .size_full()
+            .gap_2()
+            .child(field(
+                grantee,
+                Input::new(&self.grantee_field).disabled(true),
+            ))
+            .child(field(
+                "Table:",
+                Input::new(&self.table_field).disabled(true),
+            ))
+            .child(grid.rows(rows).flex_1())
+            .child(h_flex().child(div().flex_1()).child(legend(cx)))
+            .into_any_element()
+    }
+}
+
+impl EventEmitter<DocumentEvent> for ColumnPermissionsForm {}
+
+impl Focusable for ColumnPermissionsForm {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.grantee_field.read(cx).focus_handle(cx)
+    }
+}
+
+impl Document for ColumnPermissionsForm {
+    fn title(&self, _: &App) -> SharedString {
+        format!(
+            "Alter: Column Permissions: {} on {}",
+            self.target.grantee, self.target.table
+        )
+        .into()
+    }
+
+    fn has_changes(&self, cx: &App) -> bool {
+        !self.statements(cx).is_empty()
+    }
+}
+
+impl Render for ColumnPermissionsForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = match self.page {
+            Page::General => self.render_general(cx),
+            Page::PreviewSql => v_flex()
+                .size_full()
+                .gap_1()
+                .child(div().text_sm().child("SQL Preview"))
+                .child(Editor::new(&self.preview).readonly(true).flex_1())
+                .into_any_element(),
+        };
+        v_flex()
+            .size_full()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .p_2()
+                    .gap_3()
+                    .child(
+                        TabBar::new("column-permission-pages")
+                            .underline()
+                            .selected_index(match self.page {
+                                Page::General => 0,
+                                Page::PreviewSql => 1,
+                            })
+                            .child(
+                                Tab::new()
+                                    .prefix(Icon::new(AppIcon::Shield).small())
+                                    .label("General"),
+                            )
+                            .child(
+                                Tab::new()
+                                    .prefix(Icon::new(AppIcon::FileCode).small())
+                                    .label("Preview SQL"),
+                            )
+                            .on_click(cx.listener(|this, ix: &usize, window, cx| {
+                                let page = if *ix == 0 {
+                                    Page::General
+                                } else {
+                                    Page::PreviewSql
+                                };
+                                this.show_page(page, window, cx);
+                            })),
+                    )
+                    .child(div().flex_1().min_h_0().child(page)),
+            )
+            .child(
+                button_bar(cx)
+                    .child(
+                        Button::new("run")
+                            .primary()
+                            .label("Alter")
+                            .loading(self.running)
+                            .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
+                    )
+                    .child(
+                        Button::new("close")
+                            .outline()
+                            .label("Close")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DocumentEvent::Close))),
+                    ),
+            )
+    }
+}

@@ -1,0 +1,574 @@
+//! The Register Server dialog, also used for Register Server Clone and
+//! Server Properties: a modal
+//! dialog centred on the main window. Laid out like Aqua Data Studio's: a tab
+//! per settings page, the server type list on the left of the General tab and
+//! the connection form on its right.
+
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::select::{SearchableVec, Select, SelectState};
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{ActiveTheme, Disableable, IndexPath, WindowExt, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use wds_jdbc::{JvmOptions, drivers, jvm};
+
+use crate::registry::ServerRegistry;
+use crate::servers::{Location, Registration, SERVER_TYPES, ServerType};
+use crate::session::Session;
+
+const TABS: [&str; 8] = [
+    "General",
+    "Filter",
+    "Advanced",
+    "Driver",
+    "Permissions",
+    "Script",
+    "Shell",
+    "Connection Monitor",
+];
+const GENERAL_TAB: usize = 0;
+const DRIVER_TAB: usize = 3;
+
+const ENVIRONMENTS: [&str; 4] = ["Production", "Development", "Test", "Staging"];
+const TAB_COLORS: [&str; 7] = ["None", "Red", "Orange", "Yellow", "Green", "Blue", "Purple"];
+const DEFAULT_TITLE_FORMAT: &str = "{0}@{1}";
+const LABEL_WIDTH: f32 = 140.;
+
+type Choice = Entity<SelectState<SearchableVec<&'static str>>>;
+
+const DIALOG_WIDTH: f32 = 1000.;
+/// Height of the dialog's content; a smaller window scrolls it.
+const BODY_HEIGHT: f32 = 720.;
+/// What the dialog frame adds around the content: title, gaps and padding.
+const FRAME_HEIGHT: f32 = 76.;
+
+pub enum Opening {
+    Register,
+    /// A new registration with the settings of this one.
+    Clone(String),
+    /// Server Properties.
+    Edit(String),
+}
+
+/// Opens the dialog as a modal child of `window`, centred on it.
+pub fn open(registry: Entity<ServerRegistry>, opening: Opening, window: &mut Window, cx: &mut App) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
+    let view = cx.new(|cx| RegisterDialog::new(registry, opening, window, cx));
+    // Rebuilt on every frame, so the dialog stays centred while the window
+    // is resized and the title follows the selected server type.
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let free = window.viewport_size().height - px(BODY_HEIGHT + FRAME_HEIGHT);
+        let confirm = view.clone();
+        dialog
+            .title(view.read(cx).title())
+            .width(px(DIALOG_WIDTH))
+            .margin_top((free / 2.).max(px(16.)))
+            .overlay_closable(false)
+            .child(view.clone())
+            // Enter saves, like the Save button; an invalid form stays open.
+            .on_ok(move |_, window, cx| confirm.update(cx, |this, cx| this.try_save(window, cx)))
+    });
+}
+
+pub struct RegisterDialog {
+    registry: Entity<ServerRegistry>,
+    /// Name of the registration being edited; `None` when registering.
+    editing: Option<String>,
+    type_ix: usize,
+    tab: usize,
+    name: Entity<InputState>,
+    environment: Choice,
+    tab_color: Choice,
+    title_format: Entity<InputState>,
+    auth: Choice,
+    login: Entity<InputState>,
+    password: Entity<InputState>,
+    remember_password: bool,
+    host: Entity<InputState>,
+    port: Entity<InputState>,
+    database: Entity<InputState>,
+    scripts_folder: Entity<InputState>,
+    testing: bool,
+}
+
+impl RegisterDialog {
+    fn new(
+        registry: Entity<ServerRegistry>,
+        opening: Opening,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (source, editing) = match opening {
+            Opening::Register => (None, None),
+            Opening::Clone(name) => (Some(name), None),
+            Opening::Edit(name) => (Some(name.clone()), Some(name)),
+        };
+        let existing = source.and_then(|name| registry.read(cx).find(&name).cloned());
+        let password = existing
+            .as_ref()
+            .and_then(ServerRegistry::password)
+            .unwrap_or_default();
+        let existing = existing.map(|reg| match editing {
+            Some(_) => reg,
+            None => Registration {
+                name: format!("Copy of {}", reg.name),
+                ..reg
+            },
+        });
+        let reg = existing.unwrap_or_else(|| Registration {
+            server_type: "PostgreSQL".into(),
+            environment: ENVIRONMENTS[0].into(),
+            tab_title_format: DEFAULT_TITLE_FORMAT.into(),
+            remember_password: true,
+            ..Default::default()
+        });
+        let type_ix = SERVER_TYPES
+            .iter()
+            .position(|t| t.name == reg.server_type)
+            .unwrap_or(0);
+        let ty = &SERVER_TYPES[type_ix];
+        let port = reg
+            .port
+            .or(default_port(ty))
+            .map(|p| p.to_string())
+            .unwrap_or_default();
+
+        Self {
+            name: text_input(reg.name, window, cx),
+            environment: choice(&ENVIRONMENTS, &reg.environment, window, cx),
+            tab_color: choice(&TAB_COLORS, &reg.tab_color, window, cx),
+            title_format: text_input(reg.tab_title_format, window, cx),
+            auth: auth_choice(ty, window, cx),
+            login: text_input(reg.login, window, cx),
+            password: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(true)
+                    .default_value(password)
+            }),
+            remember_password: reg.remember_password,
+            host: text_input(reg.host, window, cx),
+            port: text_input(port, window, cx),
+            database: text_input(reg.database, window, cx),
+            scripts_folder: text_input(reg.scripts_folder, window, cx),
+            registry,
+            editing,
+            type_ix,
+            tab: GENERAL_TAB,
+            testing: false,
+        }
+    }
+
+    fn server_type(&self) -> &'static ServerType {
+        &SERVER_TYPES[self.type_ix]
+    }
+
+    fn title(&self) -> String {
+        let types = self.server_type().title;
+        match &self.editing {
+            Some(name) => format!("Server Properties - [{types}] - [{name}]"),
+            None => format!("Register Server - [{types}]"),
+        }
+    }
+
+    fn select_type(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let old_default = default_port(self.server_type()).map(|p| p.to_string());
+        self.type_ix = ix;
+        let new_default = default_port(self.server_type()).map(|p| p.to_string());
+
+        // A port the user typed stays; one that was just the default follows the type.
+        let port = self.port.read(cx).value();
+        if port.trim().is_empty() || Some(port.trim()) == old_default.as_deref() {
+            self.port.update(cx, |input, cx| {
+                input.set_value(new_default.unwrap_or_default(), window, cx)
+            });
+        }
+        self.auth = auth_choice(self.server_type(), window, cx);
+        cx.notify();
+    }
+
+    fn registration(&self, cx: &App) -> Result<Registration, String> {
+        let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
+        let choice = |select: &Choice| {
+            select
+                .read(cx)
+                .selected_value()
+                .map(|v| v.to_string())
+                .unwrap_or_default()
+        };
+        let port = text(&self.port);
+        let port = match port.as_str() {
+            "" => None,
+            p => Some(
+                p.parse::<u16>()
+                    .map_err(|_| format!("\"{p}\" is not a valid port number."))?,
+            ),
+        };
+        Ok(Registration {
+            name: text(&self.name),
+            server_type: self.server_type().name.into(),
+            environment: choice(&self.environment),
+            tab_color: choice(&self.tab_color),
+            tab_title_format: text(&self.title_format),
+            login: text(&self.login),
+            password: self.password.read(cx).value().to_string(),
+            remember_password: self.remember_password,
+            host: text(&self.host),
+            port,
+            database: text(&self.database),
+            scripts_folder: text(&self.scripts_folder),
+        })
+    }
+
+    /// Saves the registration; false (with a notification) when it is invalid.
+    fn try_save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let reg = match self.registration(cx) {
+            Ok(reg) => reg,
+            Err(err) => {
+                window.push_notification(Notification::error(err), cx);
+                return false;
+            }
+        };
+        let previous = self.editing.clone();
+        let saved = self.registry.update(cx, |registry, cx| {
+            let saved = registry.save(previous.as_deref(), reg);
+            if saved.is_ok() {
+                cx.notify();
+            }
+            saved
+        });
+        match saved {
+            Ok(()) => true,
+            Err(err) => {
+                window.push_notification(Notification::error(err).autohide(false), cx);
+                false
+            }
+        }
+    }
+
+    fn test_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reg = match self.registration(cx) {
+            Ok(reg) => reg,
+            Err(err) => return window.push_notification(Notification::error(err), cx),
+        };
+        if matches!(self.server_type().location, Location::Network { .. }) && reg.host.is_empty() {
+            return window
+                .push_notification(Notification::error("Enter the server's host name."), cx);
+        }
+        let Some(options) = reg.connect_options(drivers::default_drivers_dir()) else {
+            return;
+        };
+
+        self.testing = true;
+        cx.notify();
+        // A session of its own: the connection closes when the session is dropped.
+        let session = Session::new();
+        let result = session.run(move |_| -> Result<String, String> {
+            jvm::start(&JvmOptions::default()).map_err(|e| e.to_string())?;
+            let conn = wds_jdbc::connect(&options).map_err(|e| e.to_string())?;
+            let info = conn.server_info().map_err(|e| e.to_string())?;
+            Ok(format!("{} {}", info.product_name, info.product_version))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = result
+                .await
+                .unwrap_or_else(|_| Err("The connection thread stopped unexpectedly.".into()));
+            drop(session);
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.testing = false;
+                let note = match result {
+                    Ok(server) => Notification::success(format!("Connected to {server}."))
+                        .title("Test Connection"),
+                    Err(err) => Notification::error(err)
+                        .title("Test Connection")
+                        .autohide(false),
+                };
+                window.push_notification(note, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn browse_scripts_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Select".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.scripts_folder.update(cx, |input, cx| {
+                        input.set_value(path.display().to_string(), window, cx)
+                    });
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn render_general(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let ty = self.server_type();
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_4()
+                    .items_start()
+                    .child(
+                        v_flex()
+                            .id("server-types")
+                            .w(px(280.))
+                            .h_full()
+                            .py_1()
+                            .border_1()
+                            .border_color(theme.border)
+                            .rounded(theme.radius)
+                            .overflow_y_scrollbar()
+                            // A registration keeps its type.
+                            .children(SERVER_TYPES.iter().enumerate().map(|(ix, t)| {
+                                let selected = ix == self.type_ix;
+                                let fixed = self.editing.is_some();
+                                div()
+                                    .id(("server-type", ix))
+                                    .px_2()
+                                    .py(px(1.))
+                                    .text_sm()
+                                    .when(selected, |el| el.bg(theme.list_active))
+                                    .when(fixed, |el| el.text_color(theme.muted_foreground))
+                                    .when(!fixed, |el| {
+                                        el.cursor_pointer()
+                                            .when(!selected, |el| el.hover(|el| el.bg(theme.muted)))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.select_type(ix, window, cx)
+                                            }))
+                                    })
+                                    .child(t.name)
+                            })),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .gap_2()
+                            .child(field("Name:", Input::new(&self.name)))
+                            .child(field("Type:", Select::new(&self.environment)))
+                            .child(field("Tab Color:", Select::new(&self.tab_color)))
+                            .child(field(
+                                "Tab Title Format:",
+                                h_flex()
+                                    .gap_2()
+                                    .child(div().flex_1().child(Input::new(&self.title_format)))
+                                    .child(Button::new("explain").outline().label("Explain").on_click(
+                                        |_, window, cx| {
+                                            window.push_notification(
+                                                Notification::info(
+                                                    "Tab titles use this format: {0} is the login name, {1} the server name.",
+                                                )
+                                                .title("Tab Title Format"),
+                                                cx,
+                                            )
+                                        },
+                                    )),
+                            ))
+                            .child(section("Authentication", cx))
+                            .child(field("Type:", Select::new(&self.auth)))
+                            .child(field("Login Name:", Input::new(&self.login)))
+                            .child(field("Password:", Input::new(&self.password).mask_toggle()))
+                            .child(field(
+                                "",
+                                Checkbox::new("remember-password")
+                                    .label("Remember Password")
+                                    .checked(self.remember_password)
+                                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                        this.remember_password = *checked;
+                                        cx.notify();
+                                    })),
+                            ))
+                            .child(section("Location", cx))
+                            .map(|form| match ty.location {
+                                Location::Network { default_port } => form
+                                    .child(field("Host:", Input::new(&self.host)))
+                                    .child(field(format!("Port: <{default_port}>"), Input::new(&self.port)))
+                                    .child(field("Database:", Input::new(&self.database))),
+                                Location::File => form.child(field("Database File:", Input::new(&self.database))),
+                            }),
+                    ),
+            )
+            .child(section("Mounted Scripts", cx))
+            .child(field(
+                "Folder:",
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.scripts_folder)))
+                    .child(
+                        Button::new("browse")
+                            .outline()
+                            .label("Browse")
+                            .on_click(cx.listener(|this, _, window, cx| this.browse_scripts_folder(window, cx))),
+                    ),
+            ))
+    }
+
+    fn render_driver(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let url = self.registration(cx).ok().and_then(|reg| reg.jdbc_url());
+        let spec = url.as_deref().and_then(drivers::for_url);
+        v_flex()
+            .flex_1()
+            .gap_2()
+            .text_sm()
+            .child(field("JDBC URL:", url.unwrap_or_default()))
+            .child(field("Driver Class:", spec.map(|s| s.class).unwrap_or("—")))
+            .child(field(
+                "Driver Jars:",
+                spec.map(|s| s.jars.join(", ")).unwrap_or_default(),
+            ))
+            .child(field(
+                "Drivers Folder:",
+                drivers::default_drivers_dir().display().to_string(),
+            ))
+    }
+}
+
+fn text_input(
+    value: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut Context<RegisterDialog>,
+) -> Entity<InputState> {
+    let value = value.into();
+    cx.new(|cx| InputState::new(window, cx).default_value(value))
+}
+
+fn choice(
+    items: &[&'static str],
+    current: &str,
+    window: &mut Window,
+    cx: &mut Context<RegisterDialog>,
+) -> Choice {
+    let selected = items.iter().position(|item| *item == current).unwrap_or(0);
+    cx.new(|cx| {
+        SelectState::new(
+            SearchableVec::new(items.to_vec()),
+            Some(IndexPath::new(selected)),
+            window,
+            cx,
+        )
+    })
+}
+
+fn auth_choice(ty: &ServerType, window: &mut Window, cx: &mut Context<RegisterDialog>) -> Choice {
+    choice(&[ty.auth], ty.auth, window, cx)
+}
+
+fn default_port(ty: &ServerType) -> Option<u16> {
+    match ty.location {
+        Location::Network { default_port } => Some(default_port),
+        Location::File => None,
+    }
+}
+
+/// A form row: label column on the left, the control filling the rest.
+pub(crate) fn field(label: impl Into<SharedString>, control: impl IntoElement) -> Div {
+    h_flex()
+        .gap_3()
+        .child(
+            div()
+                .w(px(LABEL_WIDTH))
+                .flex_none()
+                .text_sm()
+                .child(label.into()),
+        )
+        .child(div().flex_1().min_w_0().child(control))
+}
+
+/// A section title followed by a rule, like Aqua Data Studio's titled separators.
+fn section(title: &'static str, cx: &App) -> Div {
+    h_flex()
+        .pt_2()
+        .gap_2()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(title)
+        .child(div().flex_1().h(px(1.)).bg(cx.theme().border))
+}
+
+impl Render for RegisterDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = match self.tab {
+            GENERAL_TAB => self.render_general(cx).into_any_element(),
+            DRIVER_TAB => self.render_driver(cx).into_any_element(),
+            other => div()
+                .flex_1()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!(
+                    "The {} settings are not available yet.",
+                    TABS[other]
+                ))
+                .into_any_element(),
+        };
+        let theme = cx.theme();
+        v_flex()
+            .w_full()
+            .h(px(BODY_HEIGHT))
+            .gap_3()
+            .child(
+                TabBar::new("register-tabs")
+                    .underline()
+                    .selected_index(self.tab)
+                    .children(TABS.map(|label| Tab::new().label(label)))
+                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                        this.tab = *ix;
+                        cx.notify();
+                    })),
+            )
+            .child(page)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("save")
+                            .primary()
+                            .label("Save")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.try_save(window, cx) {
+                                    window.close_dialog(cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("cancel")
+                            .outline()
+                            .label("Cancel")
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("test-connection")
+                            .outline()
+                            .label("Test Connection")
+                            .loading(self.testing)
+                            .disabled(self.testing)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.test_connection(window, cx)),
+                            ),
+                    ),
+            )
+    }
+}
