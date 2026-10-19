@@ -1044,6 +1044,10 @@ impl Workspace {
             for sql in [pg::TABLE, pg::COLUMNS, pg::CONSTRAINTS, pg::GRANTS] {
                 queries.push((sql, vec![schema.clone(), name.clone()]));
             }
+            if read_only {
+                let dependents = wds_catalog::postgres::REFERENCED_BY;
+                queries.push((dependents, vec![schema.clone(), name.clone()]));
+            }
         }
         let done = self
             .servers
@@ -1090,6 +1094,7 @@ impl Workspace {
                             window,
                             cx,
                         )
+                        .with_dependencies(rows.get(9).map_or(&[][..], Vec::as_slice))
                     });
                     let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
                 });

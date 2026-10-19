@@ -7,6 +7,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::select::{Select, SelectEvent};
 use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -108,19 +109,23 @@ impl Shown {
 }
 
 /// A privilege's cell content: `now` and `before` are `Some(with grant
-/// option)` when granted.
+/// option)` when granted. Hovering it names the privilege and its state.
 pub fn privilege_cell(
     id: impl Into<ElementId>,
+    privilege: Privilege,
     now: Option<bool>,
     before: Option<bool>,
     cx: &App,
 ) -> Stateful<Div> {
+    let shown = Shown::of(now, before);
+    let hint = SharedString::from(format!("{}: {}", privilege.label(), shown.label()));
     h_flex()
         .id(id)
         .size_full()
         .justify_center()
         .cursor_pointer()
-        .child(Shown::of(now, before).icon(cx))
+        .child(shown.icon(cx))
+        .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
 }
 
 /// What the cells' icons mean.
@@ -273,6 +278,7 @@ impl Render for GrantsEditor {
                 cells.push(
                     privilege_cell(
                         SharedString::from(format!("{grantee}-{}", privilege.keyword())),
+                        privilege,
                         state(&self.grants, privilege),
                         state(&self.original, privilege),
                         cx,
@@ -530,6 +536,7 @@ impl ColumnPermissionsForm {
                 cells.push(
                     privilege_cell(
                         SharedString::from(format!("{ix}-{}", privilege.keyword())),
+                        privilege,
                         now,
                         was,
                         cx,

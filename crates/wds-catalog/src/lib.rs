@@ -193,6 +193,25 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Column => "Column",
+            Kind::KeyColumn => "Key Column",
+            Kind::Constraint => "Constraint",
+            Kind::Index => "Index",
+            Kind::Rule => "Rule",
+            Kind::Trigger => "Trigger",
+            Kind::Table => "Table",
+            Kind::View => "View",
+            Kind::MaterializedView => "Materialized View",
+            Kind::Sequence => "Sequence",
+            Kind::Type => "Type",
+            Kind::Domain => "Domain",
+            Kind::Function => "Function",
+            Kind::Other => "Other",
+        }
+    }
+
     /// From the kind names the catalog queries return.
     pub fn parse(name: &str) -> Kind {
         match name {

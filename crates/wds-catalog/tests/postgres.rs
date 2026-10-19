@@ -1109,3 +1109,18 @@ fn alters_and_drops_views() {
     assert_eq!(load("very_high"), None);
     run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
 }
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn identity_sequences_depend_on_their_table() {
+    let conn = connect("waterdata");
+    let dependents: Vec<String> = rows(
+        &conn,
+        postgres::REFERENCED_BY,
+        &["hydro", "maintenance_windows"],
+    )
+    .into_iter()
+    .map(|row| row[1].clone().unwrap_or_default())
+    .collect();
+    assert_eq!(dependents, ["hydro.maintenance_windows_window_id_seq"]);
+}

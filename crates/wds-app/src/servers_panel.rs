@@ -1144,7 +1144,7 @@ fn look(node: &TreeNode, quote: postgres::ddl::Quote) -> Look {
     }
 }
 
-fn item_icon(kind: CatalogKind) -> AppIcon {
+pub(crate) fn item_icon(kind: CatalogKind) -> AppIcon {
     match kind {
         CatalogKind::Column | CatalogKind::KeyColumn => AppIcon::Columns3,
         CatalogKind::Constraint => AppIcon::KeyRound,

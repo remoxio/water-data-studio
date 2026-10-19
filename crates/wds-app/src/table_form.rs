@@ -5,13 +5,13 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
 use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{Disableable, Icon, IndexPath, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, IndexPath, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use wds_catalog::Node;
 use wds_catalog::postgres::ddl::quote_ident;
 use wds_catalog::postgres::table::{alter_table, create_table};
 use wds_catalog::table::{ColumnDef, ConstraintDef, ConstraintKind, Privilege, TableDef};
+use wds_catalog::{Kind, Node, Row};
 
 use crate::grid::{EditGrid, GridState, label, section};
 use crate::icons::AppIcon;
@@ -20,7 +20,7 @@ use crate::options::Options;
 use crate::permissions::{self, GrantsEditor, Target};
 use crate::property_grid::{Property, PropertyGrid, PropertyGridState};
 use crate::register_dialog::field;
-use crate::servers_panel::ServersPanel;
+use crate::servers_panel::{ServersPanel, item_icon};
 use crate::sql_highlighter;
 use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
 
@@ -42,6 +42,7 @@ enum Page {
     General,
     Constraints,
     Storage,
+    Dependencies,
     Comments,
     Permissions,
     PreviewSql,
@@ -53,6 +54,7 @@ impl Page {
             Page::General => "General",
             Page::Constraints => "Constraints",
             Page::Storage => "Storage",
+            Page::Dependencies => "Dependencies",
             Page::Comments => "Comments",
             Page::Permissions => "Permissions",
             Page::PreviewSql => "Preview SQL",
@@ -64,6 +66,7 @@ impl Page {
             Page::General => AppIcon::Table,
             Page::Constraints => AppIcon::KeyRound,
             Page::Storage => AppIcon::HardDrive,
+            Page::Dependencies => AppIcon::Network,
             Page::Comments => AppIcon::ScrollText,
             Page::Permissions => AppIcon::Shield,
             Page::PreviewSql => AppIcon::FileCode,
@@ -147,6 +150,9 @@ pub struct TableForm {
     temporary: bool,
     comment: Entity<EditorState>,
     permissions: Entity<GrantsEditor>,
+    /// Table Properties: (kind, schema, name) of what depends on the table.
+    dependencies: Vec<(Kind, String, String)>,
+    dependencies_grid: Entity<GridState>,
     preview: Entity<EditorState>,
     running: bool,
 }
@@ -244,6 +250,8 @@ impl TableForm {
             temporary: def.temporary,
             comment,
             permissions,
+            dependencies: Vec::new(),
+            dependencies_grid: cx.new(|_| GridState::default()),
             preview,
             running: false,
         };
@@ -253,15 +261,28 @@ impl TableForm {
         for constraint in &def.constraints {
             this.add_constraint(constraint, window, cx);
         }
-        let form = cx.entity().downgrade();
-        this.permissions.update(cx, |permissions, _| {
-            permissions.on_columns(move |grantee, user, window, cx| {
-                let _ = form.update(cx, |this, cx| {
-                    this.open_column_permissions(grantee, user, window, cx)
-                });
-            })
-        });
+        // A new table has no columns to grant on yet.
+        if this.original.is_some() {
+            let form = cx.entity().downgrade();
+            this.permissions.update(cx, |permissions, _| {
+                permissions.on_columns(move |grantee, user, window, cx| {
+                    let _ = form.update(cx, |this, cx| {
+                        this.open_column_permissions(grantee, user, window, cx)
+                    });
+                })
+            });
+        }
         this
+    }
+
+    /// The objects that depend on the table, from REFERENCED_BY's rows.
+    pub fn with_dependencies(mut self, rows: &[Row]) -> Self {
+        let text = |row: &Row, ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
+        self.dependencies = rows
+            .iter()
+            .map(|row| (Kind::parse(&text(row, 0)), text(row, 2), text(row, 3)))
+            .collect();
+        self
     }
 
     fn is_create(&self) -> bool {
@@ -562,18 +583,15 @@ impl TableForm {
         cx.notify();
     }
 
+    /// Table Properties shows the dependent objects and changes nothing.
     fn pages(&self) -> Vec<Page> {
-        let mut pages = vec![
-            Page::General,
-            Page::Constraints,
-            Page::Storage,
-            Page::Comments,
-        ];
-        if !self.is_create() {
-            pages.push(Page::Permissions);
+        let mut pages = vec![Page::General, Page::Constraints, Page::Storage];
+        if self.read_only {
+            pages.push(Page::Dependencies);
         }
-        // Table Properties changes nothing.
+        pages.push(Page::Comments);
         if !self.read_only {
+            pages.push(Page::Permissions);
             pages.push(Page::PreviewSql);
         }
         pages
@@ -1011,6 +1029,43 @@ impl TableForm {
         );
     }
 
+    fn render_dependencies(&self, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.dependencies.iter().map(|(kind, schema, name)| {
+            vec![
+                Icon::new(item_icon(*kind)).small().into_any_element(),
+                label(self.database.clone()).into_any_element(),
+                label(schema.clone()).into_any_element(),
+                label(name.clone()).into_any_element(),
+                label(kind.label()).into_any_element(),
+            ]
+        });
+        let (schema, table) = self
+            .original
+            .as_ref()
+            .map(|def| (def.schema.as_str(), def.name.as_str()))
+            .unwrap_or_default();
+        v_flex()
+            .size_full()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("Objects that depend on {schema}.{table}")),
+            )
+            .child(
+                EditGrid::new("dependencies", &self.dependencies_grid)
+                    .column("", 28.)
+                    .column("Database", 140.)
+                    .column("Schema", 140.)
+                    .column("Object", 280.)
+                    .column("Object Type", 140.)
+                    .rows(rows)
+                    .flex_1(),
+            )
+            .into_any_element()
+    }
+
     fn render_preview(&self) -> AnyElement {
         v_flex()
             .size_full()
@@ -1061,6 +1116,7 @@ impl Render for TableForm {
             Page::General => self.render_general(cx),
             Page::Constraints => self.render_constraints(cx),
             Page::Storage => self.render_storage(cx),
+            Page::Dependencies => self.render_dependencies(cx),
             Page::Comments => self.render_comments(),
             Page::Permissions => self.permissions.clone().into_any_element(),
             Page::PreviewSql => self.render_preview(),

@@ -826,17 +826,17 @@ const DEPENDS_ON: &str = concat!(
     "order by 2"
 );
 
-/// What depends on the table: indexes, owned sequences, views, other
-/// tables' foreign keys. (kind, label, schema, name); indexes are not
-/// qualified.
-const REFERENCED_BY: &str = concat!(
+/// What depends on the table: indexes, owned sequences (identity ones are
+/// internal dependencies), views, other tables' foreign keys; not its TOAST
+/// table. (kind, label, schema, name); indexes are not qualified.
+pub const REFERENCED_BY: &str = concat!(
     "with t as (select ",
     table_oid!(),
     " as oid),\n",
     "deps as (\n",
     "  select d.classid, d.objid from pg_catalog.pg_depend d, t\n",
     "  where d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass\n",
-    "    and d.refobjid = t.oid and d.deptype in ('n', 'a')\n",
+    "    and d.refobjid = t.oid and d.deptype in ('n', 'a', 'i')\n",
     ")\n",
     "select kind, label, schema, name from (\n",
     "  select case c.relkind when 'i' then 'index' when 'I' then 'index' when 'S' then 'sequence'\n",
@@ -847,6 +847,7 @@ const REFERENCED_BY: &str = concat!(
     "  join pg_catalog.pg_class c\n",
     "    on d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass and c.oid = d.objid\n",
     "  join pg_catalog.pg_namespace n on n.oid = c.relnamespace\n",
+    "  where c.relkind <> 't'\n",
     "  union\n",
     "  select case c.relkind when 'm' then 'materialized view' else 'view' end,\n",
     "    n.nspname || '.' || c.relname, n.nspname, c.relname\n",
