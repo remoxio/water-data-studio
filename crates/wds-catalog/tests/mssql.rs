@@ -71,9 +71,7 @@ fn walks_the_server() {
     let databases = labels(&children(&conn, &Node::Databases));
     println!("databases: {databases:?}");
     assert!(databases.contains(&"waterdata".to_owned()));
-    for node in [Node::ProcessInfo] {
-        assert!(!children(&conn, &node).is_empty(), "{node:?}");
-    }
+    assert!(!children(&conn, &Node::ProcessInfo).is_empty());
     for roles in children(&conn, &Node::Security) {
         let listed = labels(&children(&conn, &roles.node));
         println!("Security/{}: {listed:?}", roles.node.label());
