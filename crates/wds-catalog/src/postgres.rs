@@ -130,7 +130,9 @@ impl Catalog for Postgres {
             | Folder::SystemProcedures
             | Folder::Defaults
             | Folder::Packages
-            | Folder::Events => (NONE, false),
+            | Folder::Events
+            | Folder::Tablespaces
+            | Folder::Processes => (NONE, false),
         }
     }
 

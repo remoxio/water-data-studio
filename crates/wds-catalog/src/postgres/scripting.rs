@@ -39,12 +39,15 @@ impl Scripts for Postgres {
             Some(Folder::Constraints) => &[&[Create, Drop]],
             Some(Folder::Triggers | Folder::Operators | Folder::Rules) => &[DDL],
             Some(Folder::Packages | Folder::Events) => &[],
+            Some(Folder::Tablespaces) => &[&[Create, Drop]],
+            Some(Folder::Processes) => &[&[Drop]],
         }
     }
 
     fn scripted(&self, folder: Option<Folder>) -> &'static [Verb] {
         match folder {
-            None | Some(Folder::Constraints) => &[Create, Drop],
+            None | Some(Folder::Constraints | Folder::Tablespaces) => &[Create, Drop],
+            Some(Folder::Processes) => &[Drop],
             Some(Folder::Tables) => &[
                 SelectAll, Select, Insert, Update, Delete, Create, CreateFull, Alter, Drop, Grant,
                 Revoke,
@@ -65,7 +68,11 @@ impl Scripts for Postgres {
             table,
         } = object;
         match folder {
-            None => vec![],
+            None | Some(Folder::Processes) => vec![],
+            Some(Folder::Tablespaces) if verb == Create => {
+                vec![(TABLESPACE, vec![name.clone()])]
+            }
+            Some(Folder::Tablespaces) => vec![],
             Some(Folder::Indexes) => {
                 let params = vec![schema.clone(), name.clone()];
                 vec![
@@ -130,10 +137,37 @@ impl Scripts for Postgres {
                     _ => script::create_constraint(&def, name, o).ok_or_else(gone)?,
                 }
             }
+            Some(Folder::Tablespaces) => match verb {
+                Drop => vec![format!("DROP TABLESPACE {}", ddl::name(name, o.quote))],
+                _ => {
+                    let row = rows[0]
+                        .first()
+                        .ok_or_else(|| format!("The tablespace {name} no longer exists."))?;
+                    let location = crate::tree::text(row, 1);
+                    if location.is_empty() {
+                        return Err(format!("The tablespace {name} comes with the server."));
+                    }
+                    vec![format!(
+                        "CREATE TABLESPACE {} OWNER {} LOCATION '{}'",
+                        ddl::name(name, o.quote),
+                        ddl::name(&crate::tree::text(row, 0), o.quote),
+                        location.replace('\'', "''")
+                    )]
+                }
+            },
+            Some(Folder::Processes) => vec![format!(
+                "SELECT pg_terminate_backend({})",
+                crate::mysql::process_id(name)?
+            )],
             Some(folder) => relation_script(*folder, verb, schema, name, rows, o),
         })
     }
 }
+
+/// One row: (owner, location) of a tablespace. Takes its name.
+const TABLESPACE: &str = "\
+select pg_get_userbyid(spcowner), pg_tablespace_location(oid)
+from pg_tablespace where spcname = ?";
 
 /// What a table or view's script reads, each taking its schema and name,
 /// with what the read is for.

@@ -1,3 +1,4 @@
+mod account_form;
 mod appearance;
 mod completion;
 mod database_form;

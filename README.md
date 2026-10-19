@@ -108,7 +108,9 @@ has focus. Ctrl and Shift click select several nodes; dragging them into a
 query window drops their names, comma separated, where they are dropped.
 The server tree, scripts, forms and auto completion work on PostgreSQL,
 SQL Server, MySQL and MariaDB; a MySQL or MariaDB database is a schema, so its
-folders sit right under it. Each dialect supplies its catalog queries, script verbs and
+folders sit right under it. On MySQL and MariaDB, Security lists roles with
+their members and users; Create, Alter and Drop of roles and users edit their
+roles, server and database privileges and object permissions. Each dialect supplies its catalog queries, script verbs and
 statements, and which form fields apply (`Catalog`, `Scripts` and `Forms` in
 `wds-catalog`); the tree, menus and forms are shared. Other server types run
 queries but cannot be browsed yet.

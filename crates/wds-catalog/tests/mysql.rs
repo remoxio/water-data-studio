@@ -65,7 +65,7 @@ fn walk(dialect: Dialect, conn: &Connection, node: &Node, depth: usize, out: &mu
                 "{:?} is counted empty",
                 child.node
             );
-        } else if !child.node.is_leaf() {
+        } else {
             walk(dialect, conn, &child.node, depth + 1, out);
         }
     }
@@ -155,17 +155,26 @@ fn walks_the_server() {
         let databases = labels(dialect, &children(dialect, &conn, &Node::Databases));
         println!("databases: {databases:?}");
         assert!(databases.contains(&"waterdata".to_owned()));
-        assert!(!children(dialect, &conn, &Node::ProcessInfo).is_empty());
-        for roles in children(dialect, &conn, &Node::Security) {
-            let listed = labels(dialect, &children(dialect, &conn, &roles.node));
-            println!("Security/{}: {listed:?}", roles.node.label());
-            assert!(!listed.is_empty());
-            assert!(
-                !listed
-                    .iter()
-                    .any(|l| l.starts_with("mysql.") || l == "mariadb.sys@localhost")
-            );
-        }
+        let processes = labels(dialect, &children(dialect, &conn, &Node::ProcessInfo));
+        println!("processes: {processes:?}");
+        assert!(processes.iter().any(|p| p.contains(" - root (")));
+        let security = children(dialect, &conn, &Node::Security);
+        assert_eq!(labels(dialect, &security), ["Roles", "Users"]);
+        let mut out = Vec::new();
+        walk(dialect, &conn, &security[0].node, 0, &mut out);
+        let roles = out.join("\n");
+        println!("Roles\n{roles}");
+        let (readers, writers) = match dialect {
+            Dialect::MariaDb => ("hydro_readers", "hydro_writers"),
+            _ => ("hydro_readers@%", "hydro_writers@%"),
+        };
+        assert!(roles.contains(&format!(
+            "{readers}\n  Role Members\n    {writers}\n  User Members\n    analyst@%"
+        )));
+        let users = labels(dialect, &children(dialect, &conn, &security[1].node));
+        println!("Users: {users:?}");
+        assert!(users.contains(&"analyst@%".to_owned()));
+        assert!(!users.contains(&readers.to_owned()));
         if dialect == Dialect::MySql {
             let tablespaces = labels(dialect, &children(dialect, &conn, &Node::Tablespaces));
             assert_eq!(tablespaces, ["hydro_ts"]);
@@ -691,5 +700,214 @@ fn completion_lists() {
         }
         let columns = rows(&conn, queries.columns, &["waterdata", "stations"]);
         assert_eq!(columns[2][1].as_deref(), Some("varchar(60)"));
+    }
+}
+
+/// Script Object of the server's tablespaces and sessions.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn scripts_tablespaces_and_sessions() {
+    use wds_catalog::scripts::{Scripted, Verb};
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    for dialect in DIALECTS {
+        let conn = connect(dialect, "mysql");
+        let scripts = dialect.scripts();
+        let o = options(false);
+        let script = |folder, name: &str, verb| {
+            let object = Scripted {
+                folder: Some(folder),
+                schema: String::new(),
+                name: name.into(),
+                table: String::new(),
+            };
+            let rows = read_all(&conn, &scripts.reads(&object, verb, &o));
+            scripts.script(&object, verb, &rows, &o).unwrap()
+        };
+        assert_eq!(script(Folder::Processes, "5", Verb::Drop), ["KILL 5"]);
+        if dialect == Dialect::MySql {
+            assert_eq!(
+                script(Folder::Tablespaces, "hydro_ts", Verb::Create),
+                ["CREATE TABLESPACE hydro_ts ADD DATAFILE 'hydro_ts.ibd' ENGINE=InnoDB"]
+            );
+            assert_eq!(
+                script(Folder::Tablespaces, "hydro_ts", Verb::Drop),
+                ["DROP TABLESPACE hydro_ts"]
+            );
+        }
+    }
+}
+
+/// A role and a user: created, read back, altered and dropped as the
+/// Security forms do it; the user logs in with its new password.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn accounts_create_alter_and_drop() {
+    use wds_catalog::accounts::{AccountDef, ObjectGrant};
+    use wds_catalog::table::Privilege::*;
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    for dialect in DIALECTS {
+        let conn = connect(dialect, "mysql");
+        let accounts = dialect.accounts().expect("accounts");
+        let quote = Quote::Needed;
+        let maria = dialect == Dialect::MariaDb;
+        // MariaDB grants a role only with its admin option, which the
+        // role's creator has: the test makes its own.
+        let (role, base) = if maria {
+            ("wds_role", "wds_base")
+        } else {
+            ("wds_role@%", "wds_base@%")
+        };
+        let user = "wds_user@%";
+        for (account, is_role) in [(user, false), (role, true), (base, true)] {
+            let exists = if is_role {
+                "ROLE IF EXISTS"
+            } else {
+                "USER IF EXISTS"
+            };
+            let name = wds_catalog::mysql::ddl::account(account);
+            run(&conn, &[format!("DROP {exists} {name}")]);
+        }
+        let load = |account: &str, is_role| {
+            let rows = read_all(&conn, &accounts.reads(account));
+            accounts.account_def(account, is_role, &rows)
+        };
+        run(
+            &conn,
+            &[format!(
+                "CREATE ROLE {}",
+                wds_catalog::mysql::ddl::account(base)
+            )],
+        );
+        let lists = read_all(&conn, &accounts.lists());
+        assert!(lists[0].iter().any(|r| r[0].as_deref() == Some(base)));
+        assert!(
+            lists[1]
+                .iter()
+                .any(|r| r[0].as_deref() == Some("waterdata"))
+        );
+
+        let def = AccountDef {
+            name: "wds_role".into(),
+            role: true,
+            roles: vec![base.into()],
+            access: [
+                (String::new(), [(Process, false)].into()),
+                (
+                    "waterdata".into(),
+                    [(Select, false), (ShowView, false)].into(),
+                ),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let created = accounts.create(&def, quote);
+        println!("{}", wds_catalog::script(&created, ""));
+        run(&conn, &created);
+        let loaded = load(role, true);
+        assert_eq!(loaded.account(), role);
+        assert_eq!(loaded.roles, def.roles);
+        assert_eq!(loaded.access, def.access);
+
+        let mut changed = loaded.clone();
+        changed.roles.clear();
+        changed.access.remove("");
+        changed
+            .access
+            .insert("waterdata".into(), [(Select, true)].into());
+        let altered = accounts.alter(&loaded, &changed, quote);
+        println!("{}", wds_catalog::script(&altered, ""));
+        run(&conn, &altered);
+        assert_eq!(load(role, true).access, changed.access);
+        assert!(load(role, true).roles.is_empty());
+
+        // Object privileges, table and procedure.
+        let grants = |kind| {
+            let rows = read_all(&conn, &accounts.object_reads(role, "waterdata", kind));
+            accounts.object_grants(&rows)
+        };
+        let tables = grants(Folder::Tables);
+        assert!(
+            tables
+                .iter()
+                .any(|g| g.object == "stations" && g.privileges.is_empty())
+        );
+        let mut new_tables = tables.clone();
+        let stations = new_tables
+            .iter_mut()
+            .find(|g| g.object == "stations")
+            .unwrap();
+        stations.privileges = [(Select, false), (Update, false)].into();
+        let statements = accounts.alter_objects(
+            role,
+            "waterdata",
+            Folder::Tables,
+            &tables,
+            &new_tables,
+            quote,
+        );
+        assert_eq!(statements.len(), 1, "{statements:?}");
+        run(&conn, &statements);
+        assert_eq!(grants(Folder::Tables), new_tables);
+        let procedure = vec![ObjectGrant {
+            object: "station_stats".into(),
+            privileges: [(Execute, false)].into(),
+        }];
+        let before = grants(Folder::Procedures);
+        run(
+            &conn,
+            &accounts.alter_objects(
+                role,
+                "waterdata",
+                Folder::Procedures,
+                &before,
+                &procedure,
+                quote,
+            ),
+        );
+        assert!(grants(Folder::Procedures).contains(&procedure[0]));
+
+        // A user with the role and a password, which it logs in with.
+        let def = AccountDef {
+            name: "wds_user".into(),
+            host: "%".into(),
+            password: "First_2026".into(),
+            roles: vec![role.into()],
+            ..Default::default()
+        };
+        run(&conn, &accounts.create(&def, quote));
+        let loaded = load(user, false);
+        assert_eq!(loaded.roles, [role]);
+        let renewed = AccountDef {
+            password: "Second_2026".into(),
+            ..loaded.clone()
+        };
+        run(&conn, &accounts.alter(&loaded, &renewed, quote));
+        let host = env::var("WDS_TESTENV_HOST").unwrap_or_else(|_| "192.168.122.60".into());
+        let port = if maria { 3307 } else { 3306 };
+        let login = wds_jdbc::connect(&ConnectOptions {
+            url: format!(
+                "jdbc:{}://{host}:{port}/",
+                if maria { "mariadb" } else { "mysql" }
+            ),
+            user: Some("wds_user".into()),
+            password: Some("Second_2026".into()),
+            drivers_dir: drivers::default_drivers_dir(),
+            ..Default::default()
+        });
+        if let Err(err) = &login {
+            panic!("the new password logs in: {err}");
+        }
+        drop(login);
+
+        run(
+            &conn,
+            &[
+                accounts.drop(user, false),
+                accounts.drop(role, true),
+                accounts.drop(base, true),
+            ],
+        );
+        let users = rows(&conn, dialect.catalog().roles(false, true), &[]);
+        assert!(!users.iter().any(|r| r[0].as_deref() == Some(user)));
     }
 }

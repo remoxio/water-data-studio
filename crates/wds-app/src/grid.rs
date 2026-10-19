@@ -150,6 +150,8 @@ pub struct GridState {
     widths: HashMap<usize, f32>,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    /// Columns wider than the grid scroll sideways, the header with them.
+    columns_scroll: ScrollHandle,
 }
 
 impl GridState {
@@ -159,6 +161,7 @@ impl GridState {
             widths: HashMap::new(),
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            columns_scroll: ScrollHandle::new(),
         }
     }
 
@@ -425,6 +428,8 @@ impl RenderOnce for EditGrid {
 
         let focus = self.state.read(cx).focus.clone();
         let scroll = self.state.read(cx).scroll.clone();
+        let columns_scroll = self.state.read(cx).columns_scroll.clone();
+        let total_width = ROW_HEADER_WIDTH + widths.iter().sum::<f32>();
         let texts: Rc<Vec<Vec<SharedString>>> = Rc::new(
             self.rows
                 .iter()
@@ -529,21 +534,42 @@ impl RenderOnce for EditGrid {
                 cx.stop_propagation();
             })
             .min_h_0()
+            .min_w_0()
             .border_1()
             .border_color(theme.border)
             .when(has_toolbar, |grid| {
                 grid.child(bar.border_b_1().border_color(theme.border))
             })
-            .child(header)
             .child(
-                v_flex()
-                    .id("rows")
+                div()
+                    .id("columns")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&scroll)
-                    .children(rows)
-                    .scrollbar(&scroll, ScrollbarAxis::Vertical),
+                    .overflow_x_scroll()
+                    .track_scroll(&columns_scroll)
+                    // Out of the flow: the columns' width does not widen the form.
+                    .child(
+                        v_flex()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .h_full()
+                            .w(px(total_width))
+                            .min_w_full()
+                            .child(header)
+                            .child(
+                                v_flex()
+                                    .id("rows")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&scroll)
+                                    .children(rows)
+                                    .scrollbar(&scroll, ScrollbarAxis::Vertical),
+                            ),
+                    )
+                    .scrollbar(&columns_scroll, ScrollbarAxis::Horizontal),
             )
             .refine_style(&self.style)
     }

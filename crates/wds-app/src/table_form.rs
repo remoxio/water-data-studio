@@ -1330,7 +1330,7 @@ pub(crate) fn choice(
     cx.new(|cx| SelectState::new(items, selected.map(IndexPath::new), window, cx))
 }
 
-fn picked(state: &Choice, cx: &App) -> String {
+pub(crate) fn picked(state: &Choice, cx: &App) -> String {
     state
         .read(cx)
         .selected_value()

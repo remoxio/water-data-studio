@@ -41,6 +41,15 @@ impl Dialect {
         }
     }
 
+    /// Users and roles, where the Security forms edit them.
+    pub fn accounts(self) -> Option<&'static dyn crate::accounts::Accounts> {
+        match self {
+            Dialect::MySql => Some(&mysql::MYSQL),
+            Dialect::MariaDb => Some(&mysql::MARIADB),
+            Dialect::Postgres | Dialect::SqlServer => None,
+        }
+    }
+
     pub fn completion(self) -> crate::completion::Queries {
         match self {
             Dialect::Postgres => postgres::completion::QUERIES,

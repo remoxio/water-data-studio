@@ -111,7 +111,9 @@ impl Catalog for SqlServer {
             | Folder::Operators
             | Folder::Domains
             | Folder::Packages
-            | Folder::Events => (NONE, false),
+            | Folder::Events
+            | Folder::Tablespaces
+            | Folder::Processes => (NONE, false),
         }
     }
 

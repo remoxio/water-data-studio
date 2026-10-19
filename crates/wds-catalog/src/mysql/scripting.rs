@@ -28,13 +28,18 @@ impl Scripts for MySql {
             Some(Folder::Sequences | Folder::Events) => &[&[Create, Alter, Drop]],
             Some(Folder::Indexes) => &[&[Create, Drop]],
             Some(Folder::Constraints | Folder::Triggers) => &[&[Create, Drop]],
+            Some(Folder::Tablespaces) => &[&[Create, Drop]],
+            Some(Folder::Processes) => &[&[Drop]],
             _ => &[],
         }
     }
 
     fn scripted(&self, folder: Option<Folder>) -> &'static [Verb] {
         match folder {
-            None | Some(Folder::Constraints | Folder::Indexes) => &[Create, Drop],
+            None | Some(Folder::Constraints | Folder::Indexes | Folder::Tablespaces) => {
+                &[Create, Drop]
+            }
+            Some(Folder::Processes) => &[Drop],
             Some(Folder::Tables) => &[
                 SelectAll, Select, Insert, Update, Delete, Create, CreateFull, Alter, Drop, Grant,
                 Revoke,
@@ -61,7 +66,11 @@ impl Scripts for MySql {
             table,
         } = object;
         match folder {
-            None => vec![],
+            None | Some(Folder::Processes) => vec![],
+            Some(Folder::Tablespaces) if verb == Create => {
+                vec![(TABLESPACE_FILE, vec![name.clone()])]
+            }
+            Some(Folder::Tablespaces) => vec![],
             Some(Folder::Indexes) => {
                 vec![(
                     self.indexes(),
@@ -147,8 +156,38 @@ impl Scripts for MySql {
                     _ => script::create_constraint(&def, name, &indexes, o).ok_or_else(gone)?,
                 }
             }
+            Some(Folder::Tablespaces) => match verb {
+                Drop => vec![format!("DROP TABLESPACE {}", ddl::name(name, o.quote))],
+                _ => {
+                    let row = rows[0]
+                        .first()
+                        .ok_or_else(|| format!("The tablespace {name} no longer exists."))?;
+                    let file = text(row, 0);
+                    vec![format!(
+                        "CREATE TABLESPACE {} ADD DATAFILE {} ENGINE={}",
+                        ddl::name(name, o.quote),
+                        table::literal(file.trim_start_matches("./")),
+                        text(row, 1)
+                    )]
+                }
+            },
+            Some(Folder::Processes) => vec![format!("KILL {}", process_id(name)?)],
             Some(folder) => self.relation_script(*folder, verb, schema, name, rows, o)?,
         })
+    }
+}
+
+/// One row: (data file, engine) of a general tablespace. Takes its name.
+const TABLESPACE_FILE: &str = "\
+select file_name, engine from information_schema.files
+where tablespace_name = ? and file_type = 'TABLESPACE'";
+
+/// A session's id, which scripts write as they read it.
+pub(crate) fn process_id(id: &str) -> Result<&str, String> {
+    if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) {
+        Ok(id)
+    } else {
+        Err(format!("{id} is not a session id."))
     }
 }
 

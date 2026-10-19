@@ -557,7 +557,12 @@ impl ColumnPermissionsForm {
             }
             cells
         });
-        let grantee = if self.target.user { "User:" } else { "Group:" };
+        let roles = self.target.dialect.catalog().roles_label(false, false);
+        let grantee = if self.target.user {
+            "User:".to_owned()
+        } else {
+            format!("{}:", roles.trim_end_matches('s'))
+        };
         v_flex()
             .size_full()
             .gap_2()

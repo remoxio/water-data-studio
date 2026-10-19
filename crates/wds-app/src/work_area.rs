@@ -235,8 +235,11 @@ impl Render for WorkArea {
                     )
             })
             .collect();
+        // A document wider than the area scrolls inside it.
         v_flex()
             .size_full()
+            .min_w_0()
+            .overflow_hidden()
             .bg(cx.theme().background)
             .when(!tabs.is_empty(), |el| {
                 let area = cx.entity().downgrade();
@@ -256,7 +259,7 @@ impl Render for WorkArea {
                 )
             })
             .when_some(content, |el, content| {
-                el.child(div().flex_1().min_h_0().child(content))
+                el.child(div().flex_1().min_h_0().min_w_0().child(content))
             })
     }
 }

@@ -6,12 +6,14 @@
 use crate::tree::{Catalog, Parts};
 use crate::{Folder, Node, TablePart};
 
+mod accounts;
 mod alter;
 pub mod completion;
 pub mod ddl;
 mod forms;
 pub mod script;
 mod scripting;
+pub(crate) use scripting::process_id;
 pub mod table;
 
 pub struct MySql {
@@ -95,6 +97,19 @@ impl Catalog for MySql {
 
     fn tablespaces(&self) -> &'static str {
         if self.maria { NONE } else { TABLESPACES }
+    }
+
+    fn roles_label(&self, _: bool, logins: bool) -> &'static str {
+        if logins { "Users" } else { "Roles" }
+    }
+
+    fn role_members(&self, roles: bool) -> Option<&'static str> {
+        Some(match (self.maria, roles) {
+            (false, true) => MYSQL_ROLE_MEMBERS,
+            (false, false) => MYSQL_USER_MEMBERS,
+            (true, true) => MARIADB_ROLE_MEMBERS,
+            (true, false) => MARIADB_USER_MEMBERS,
+        })
     }
 
     fn processes(&self) -> &'static str {
@@ -183,41 +198,92 @@ select schema_name, '1' from information_schema.schemata
 order by schema_name";
 
 /// MySQL marks a role by locking it with an expired, empty password; one
-/// granted to someone is a role in any case. The `mysql.*` accounts are
-/// the server's own.
-const MYSQL_ROLES: &str = "\
-select concat(u.user, '@', u.host) from mysql.user u
-where (u.account_locked = 'Y' and u.password_expired = 'Y' and u.authentication_string = '')
-or exists (select 1 from mysql.role_edges r where r.from_user = u.user and r.from_host = u.host)
-order by u.user, u.host";
+/// granted to someone is a role in any case.
+macro_rules! is_role {
+    ($u:literal) => {
+        concat!(
+            "((",
+            $u,
+            ".account_locked = 'Y' and ",
+            $u,
+            ".password_expired = 'Y' and ",
+            $u,
+            ".authentication_string = '')\n",
+            "  or exists (select 1 from mysql.role_edges x where x.from_user = ",
+            $u,
+            ".user and x.from_host = ",
+            $u,
+            ".host))"
+        )
+    };
+}
 
-const MYSQL_USERS: &str = "\
-select concat(u.user, '@', u.host) from mysql.user u
-where not (u.account_locked = 'Y' and u.password_expired = 'Y' and u.authentication_string = '')
-and not exists (select 1 from mysql.role_edges r where r.from_user = u.user and r.from_host = u.host)
-and u.user not like 'mysql.%'
-order by u.user, u.host";
+const MYSQL_ROLES: &str = concat!(
+    "select concat(u.user, '@', u.host) from mysql.user u\nwhere ",
+    is_role!("u"),
+    "\norder by u.user, u.host"
+);
+
+const MYSQL_USERS: &str = concat!(
+    "select concat(u.user, '@', u.host) from mysql.user u\nwhere not ",
+    is_role!("u"),
+    "\norder by u.user, u.host"
+);
+
+/// The accounts a role is granted to. Takes the role.
+macro_rules! mysql_members {
+    ($roles:literal) => {
+        concat!(
+            "select concat(r.to_user, '@', r.to_host) from mysql.role_edges r\n",
+            "join mysql.user u on u.user = r.to_user and u.host = r.to_host\n",
+            "where concat(r.from_user, '@', r.from_host) = ? and ",
+            $roles,
+            is_role!("u"),
+            "\norder by 1"
+        )
+    };
+}
+
+const MYSQL_ROLE_MEMBERS: &str = mysql_members!("");
+const MYSQL_USER_MEMBERS: &str = mysql_members!("not ");
 
 const MARIADB_ROLES: &str = "\
 select user from mysql.user where is_role = 'Y' order by user";
 
 const MARIADB_USERS: &str = "\
 select concat(user, '@', host) from mysql.user
-where is_role = 'N' and user <> 'mariadb.sys'
+where is_role = 'N'
 order by user, host";
+
+/// Roles are granted to roles without a host.
+const MARIADB_ROLE_MEMBERS: &str = "\
+select user from mysql.roles_mapping where role = ? and host = '' order by 1";
+
+const MARIADB_USER_MEMBERS: &str = "\
+select concat(user, '@', host) from mysql.roles_mapping where role = ? and host <> ''
+order by 1";
 
 const TABLESPACES: &str = "\
 select name from information_schema.innodb_tablespaces
 where space_type = 'General' and name <> 'mysql'
 order by name";
 
-const MYSQL_PROCESSES: &str = "\
-select cast(id as char), concat(id, ' - ', coalesce(user, '?')) from performance_schema.processlist
-order by id";
+/// (id, "id - user (host) - command").
+macro_rules! processes {
+    ($table:literal) => {
+        concat!(
+            "select cast(id as char), concat(id, ' - ', coalesce(user, '?'),\n",
+            "  case when coalesce(host, '') = '' then '' else concat(' (', host, ')') end,\n",
+            "  ' - ', coalesce(command, ''))\n",
+            "from ",
+            $table,
+            "\norder by id"
+        )
+    };
+}
 
-const MARIADB_PROCESSES: &str = "\
-select cast(id as char), concat(id, ' - ', coalesce(user, '?')) from information_schema.processlist
-order by id";
+const MYSQL_PROCESSES: &str = processes!("performance_schema.processlist");
+const MARIADB_PROCESSES: &str = processes!("information_schema.processlist");
 
 /// The tables of a database of the given types.
 macro_rules! tables {

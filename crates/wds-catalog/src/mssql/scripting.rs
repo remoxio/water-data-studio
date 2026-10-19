@@ -36,8 +36,10 @@ impl Scripts for SqlServer {
                 | Folder::Operators
                 | Folder::Domains
                 | Folder::Packages
-                | Folder::Events,
+                | Folder::Events
+                | Folder::Tablespaces,
             ) => &[],
+            Some(Folder::Processes) => &[&[Drop]],
         }
     }
 
@@ -52,6 +54,7 @@ impl Scripts for SqlServer {
             Some(Folder::SystemViews) => &[SelectAll, Select],
             Some(Folder::Views) => &[Select, Create, Alter, Drop, Grant, Revoke],
             Some(Folder::Indexes) => &[Create, CreateFull, Drop],
+            Some(Folder::Processes) => &[Drop],
             _ => &[],
         }
     }
@@ -64,7 +67,7 @@ impl Scripts for SqlServer {
             table,
         } = object;
         match folder {
-            None => vec![],
+            None | Some(Folder::Processes) => vec![],
             Some(Folder::Indexes) => {
                 let params = vec![schema.clone(), table.clone(), name.clone()];
                 vec![
@@ -132,6 +135,9 @@ impl Scripts for SqlServer {
                     Drop => vec![script::drop_constraint(&def, name, o)],
                     _ => script::create_constraint(&def, name, o).ok_or_else(gone)?,
                 }
+            }
+            Some(Folder::Processes) => {
+                vec![format!("KILL {}", crate::mysql::process_id(name)?)]
             }
             Some(folder) => relation_script(*folder, verb, schema, name, rows, o)?,
         })

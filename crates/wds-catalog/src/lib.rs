@@ -4,6 +4,7 @@
 //! It holds no connections: [`Expand::Query`] says which database a query
 //! must run in, and the caller runs it there.
 
+pub mod accounts;
 pub mod completion;
 mod dialect;
 pub mod forms;
@@ -95,6 +96,11 @@ pub enum Node {
     Role {
         name: String,
         login: bool,
+    },
+    /// The roles (`roles`) or users a role is granted to.
+    Members {
+        role: String,
+        roles: bool,
     },
     Storage,
     Tablespaces,
@@ -315,6 +321,8 @@ impl Node {
             }
             Node::Roles { logins: true, .. } => "Users".into(),
             Node::Roles { logins: false, .. } => "Groups".into(),
+            Node::Members { roles: true, .. } => "Role Members".into(),
+            Node::Members { roles: false, .. } => "User Members".into(),
             Node::Role { name, .. } | Node::Tablespace { name } => name.clone(),
             Node::Storage => "Storage".into(),
             Node::Tablespaces => "Tablespaces".into(),
@@ -364,6 +372,7 @@ impl Node {
             } => format!("object:{schema}.{table}.{name}"),
             Node::Roles { logins, .. } => format!("roles:{logins}"),
             Node::Role { name, .. } => format!("role:{name}"),
+            Node::Members { roles, .. } => format!("members:{roles}"),
             Node::Storage => "storage".into(),
             Node::Tablespaces => "tablespaces".into(),
             Node::Tablespace { name } => format!("tablespace:{name}"),
@@ -406,6 +415,10 @@ pub enum Folder {
     Datatypes,
     Packages,
     Events,
+    /// Not listed under a schema: what Script Object scripts of the
+    /// server's tablespaces and sessions.
+    Tablespaces,
+    Processes,
 }
 
 impl Folder {
@@ -434,6 +447,8 @@ impl Folder {
             Folder::Datatypes => "Datatypes",
             Folder::Packages => "Packages",
             Folder::Events => "Events",
+            Folder::Tablespaces => "Tablespaces",
+            Folder::Processes => "Processes",
         }
     }
 
@@ -463,6 +478,8 @@ impl Folder {
             Folder::Datatypes => "Datatype",
             Folder::Packages => "Package",
             Folder::Events => "Event",
+            Folder::Tablespaces => "Tablespace",
+            Folder::Processes => "Process",
         }
     }
 

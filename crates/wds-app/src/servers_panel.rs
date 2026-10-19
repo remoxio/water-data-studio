@@ -126,8 +126,9 @@ impl TreeNode {
     }
 
     fn reset(&mut self) {
+        // Roles with members are leaves that have children.
         let leaf = matches!(&self.kind, Kind::Catalog { node, .. } if node.is_leaf());
-        if !leaf {
+        if !leaf || !self.children.is_empty() {
             self.load = Load::NotLoaded;
             self.children.clear();
         }
@@ -1126,7 +1127,8 @@ fn look(node: &TreeNode, naming: &Naming) -> Look {
             | Node::Tablespaces
             | Node::TablePart { .. }
             | Node::ReferencedBy { .. }
-            | Node::KeyColumns { .. } => AppIcon::FolderClosed,
+            | Node::KeyColumns { .. }
+            | Node::Members { .. } => AppIcon::FolderClosed,
             Node::Item { kind, .. } => item_icon(*kind),
             Node::Object { folder, .. } => object_icon(*folder),
             Node::Role { login: true, .. } => AppIcon::User,
@@ -1198,6 +1200,8 @@ fn object_icon(folder: Folder) -> AppIcon {
         Folder::Datatypes => AppIcon::Type,
         Folder::Packages => AppIcon::Package,
         Folder::Events => AppIcon::CalendarTime,
+        Folder::Tablespaces => AppIcon::Container,
+        Folder::Processes => AppIcon::Cpu,
     }
 }
 

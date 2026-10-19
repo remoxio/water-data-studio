@@ -148,6 +148,24 @@ pub enum Privilege {
     CreateView,
     ShowView,
     DeleteHistory,
+    AlterRoutine,
+    CreateRoutine,
+    CreateTemporaryTables,
+    LockTables,
+    Event,
+    Reload,
+    Shutdown,
+    Process,
+    File,
+    CreateUser,
+    ShowDatabases,
+    ReplicationClient,
+    ReplicationSlave,
+    Super,
+    CreateTablespace,
+    CreateRole,
+    DropRole,
+    ShowCreateRoutine,
 }
 
 impl Privilege {
@@ -201,6 +219,24 @@ impl Privilege {
             Privilege::CreateView => "CREATE VIEW",
             Privilege::ShowView => "SHOW VIEW",
             Privilege::DeleteHistory => "DELETE HISTORY",
+            Privilege::AlterRoutine => "ALTER ROUTINE",
+            Privilege::CreateRoutine => "CREATE ROUTINE",
+            Privilege::CreateTemporaryTables => "CREATE TEMPORARY TABLES",
+            Privilege::LockTables => "LOCK TABLES",
+            Privilege::Event => "EVENT",
+            Privilege::Reload => "RELOAD",
+            Privilege::Shutdown => "SHUTDOWN",
+            Privilege::Process => "PROCESS",
+            Privilege::File => "FILE",
+            Privilege::CreateUser => "CREATE USER",
+            Privilege::ShowDatabases => "SHOW DATABASES",
+            Privilege::ReplicationClient => "REPLICATION CLIENT",
+            Privilege::ReplicationSlave => "REPLICATION SLAVE",
+            Privilege::Super => "SUPER",
+            Privilege::CreateTablespace => "CREATE TABLESPACE",
+            Privilege::CreateRole => "CREATE ROLE",
+            Privilege::DropRole => "DROP ROLE",
+            Privilege::ShowCreateRoutine => "SHOW CREATE ROUTINE",
         }
     }
 
@@ -211,7 +247,7 @@ impl Privilege {
             .find(|p| p.keyword().eq_ignore_ascii_case(keyword))
     }
 
-    const EVERY: [Privilege; 19] = [
+    const EVERY: [Privilege; 37] = [
         Privilege::Select,
         Privilege::Insert,
         Privilege::Update,
@@ -231,6 +267,24 @@ impl Privilege {
         Privilege::CreateView,
         Privilege::ShowView,
         Privilege::DeleteHistory,
+        Privilege::AlterRoutine,
+        Privilege::CreateRoutine,
+        Privilege::CreateTemporaryTables,
+        Privilege::LockTables,
+        Privilege::Event,
+        Privilege::Reload,
+        Privilege::Shutdown,
+        Privilege::Process,
+        Privilege::File,
+        Privilege::CreateUser,
+        Privilege::ShowDatabases,
+        Privilege::ReplicationClient,
+        Privilege::ReplicationSlave,
+        Privilege::Super,
+        Privilege::CreateTablespace,
+        Privilege::CreateRole,
+        Privilege::DropRole,
+        Privilege::ShowCreateRoutine,
     ];
 
     pub fn label(self) -> &'static str {
@@ -254,6 +308,24 @@ impl Privilege {
             Privilege::CreateView => "Create View",
             Privilege::ShowView => "Show View",
             Privilege::DeleteHistory => "Delete History",
+            Privilege::AlterRoutine => "Alter Routine",
+            Privilege::CreateRoutine => "Create Routine",
+            Privilege::CreateTemporaryTables => "Create Temporary Tables",
+            Privilege::LockTables => "Lock Tables",
+            Privilege::Event => "Event",
+            Privilege::Reload => "Reload",
+            Privilege::Shutdown => "Shutdown",
+            Privilege::Process => "Process",
+            Privilege::File => "File",
+            Privilege::CreateUser => "Create User",
+            Privilege::ShowDatabases => "Show Databases",
+            Privilege::ReplicationClient => "Replication Client",
+            Privilege::ReplicationSlave => "Replication Slave",
+            Privilege::Super => "Super",
+            Privilege::CreateTablespace => "Create Tablespace",
+            Privilege::CreateRole => "Create Role",
+            Privilege::DropRole => "Drop Role",
+            Privilege::ShowCreateRoutine => "Show Create Routine",
         }
     }
 }

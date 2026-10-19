@@ -194,7 +194,7 @@ pub fn alter_table(old: &TableDef, new: &TableDef, quote: Quote) -> Vec<String> 
 
 /// GRANT and REVOKE turning `before` into `after` for one grantee;
 /// `column` makes them column privileges.
-fn grant_changes(
+pub(super) fn grant_changes(
     object: &str,
     grantee: &str,
     before: &BTreeMap<Privilege, bool>,

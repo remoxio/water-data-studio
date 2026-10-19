@@ -21,6 +21,15 @@ pub trait Catalog: Sync {
     /// The users (`logins`) or roles of a database, or of the server.
     fn roles(&self, in_database: bool, logins: bool) -> &'static str;
     fn tablespaces(&self) -> &'static str;
+    /// What the role folders are called, in a database or on the server.
+    fn roles_label(&self, _in_database: bool, logins: bool) -> &'static str {
+        if logins { "Users" } else { "Groups" }
+    }
+    /// The roles (`roles`) or users a role is granted to; takes the role.
+    /// `None` when roles list no members.
+    fn role_members(&self, _roles: bool) -> Option<&'static str> {
+        None
+    }
     /// (id, label) of the server's sessions.
     fn processes(&self) -> &'static str;
     /// The folders under a schema, in order.
@@ -157,15 +166,42 @@ pub fn expand(dialect: Dialect, node: &Node) -> Expand {
         }
         Node::Roles { db, logins } => {
             let sql = catalog.roles(db.is_some(), *logins);
-            query(db.as_ref(), sql, vec![], |_, parent, rows| {
-                let Node::Roles { logins, .. } = parent else {
+            query(db.as_ref(), sql, vec![], |dialect, parent, rows| {
+                let Node::Roles { db, logins } = parent else {
                     unreachable!("roles are listed under a role folder");
+                };
+                let members =
+                    db.is_none() && !logins && dialect.catalog().role_members(true).is_some();
+                rows.iter()
+                    .map(|row| Child {
+                        node: Node::Role {
+                            name: text(row, 0),
+                            login: *logins,
+                        },
+                        empty: !members,
+                    })
+                    .collect()
+            })
+        }
+        Node::Role { name, login: false } if catalog.role_members(true).is_some() => fixed(
+            [true, false]
+                .map(|roles| Node::Members {
+                    role: name.clone(),
+                    roles,
+                })
+                .into(),
+        ),
+        Node::Members { role, roles } => {
+            let sql = catalog.role_members(*roles).unwrap_or(NO_ROWS);
+            query(None, sql, vec![role.clone()], |_, parent, rows| {
+                let Node::Members { roles, .. } = parent else {
+                    unreachable!("members are listed under a role");
                 };
                 rows.iter()
                     .map(|row| {
                         Child::new(Node::Role {
                             name: text(row, 0),
-                            login: *logins,
+                            login: !roles,
                         })
                     })
                     .collect()
@@ -489,6 +525,10 @@ pub fn sql_name(dialect: Dialect, node: &Node, quote: Quote) -> Option<String> {
 /// without one.
 pub fn label(dialect: Dialect, node: &Node) -> String {
     match node {
+        Node::Roles { db, logins } => dialect
+            .catalog()
+            .roles_label(db.is_some(), *logins)
+            .to_owned(),
         Node::Object { name, table, .. } if !dialect.has_schemas() => {
             if table.is_empty() {
                 name.clone()
@@ -542,6 +582,8 @@ fn counts(dialect: Dialect, counted: Counted) -> &'static str {
         Box::leak(sql.into_boxed_str())
     })
 }
+
+const NO_ROWS: &str = "select '' where 1 = 0";
 
 /// Some servers allow no ORDER BY in a derived table.
 fn unordered(sql: &str) -> &str {

@@ -14,6 +14,7 @@ use gpui_kit::*;
 use wds_catalog::scripts::{ScriptOptions, Scripted};
 use wds_catalog::{Dialect, Folder, Kind, Node};
 
+use crate::account_form::{self, AccountForm, Place as AccountPlace};
 use crate::appearance;
 use crate::database_form::DatabaseForm;
 use crate::icons::AppIcon;
@@ -40,10 +41,10 @@ use crate::servers_panel::error_text;
 use crate::session::{self, Session};
 use crate::table_form::{Lists, TableForm};
 use crate::tree_menu::{
-    AlterIndex, AlterTable, AlterView, CreateDatabase, CreateIndex, CreateSchema, CreateTable,
-    CreateView, DatabaseProperties, DropConstraint, DropDatabase, DropIndex, DropSchema, DropView,
-    IndexProperties, SchemaProperties, ScriptObject, ScriptingOptions, SelectTopRows,
-    TableProperties, Target,
+    AlterAccount, AlterIndex, AlterTable, AlterView, CreateDatabase, CreateIndex, CreateRole,
+    CreateSchema, CreateTable, CreateUser, CreateView, DatabaseProperties, DropAccount,
+    DropConstraint, DropDatabase, DropIndex, DropSchema, DropView, IndexProperties,
+    SchemaProperties, ScriptObject, ScriptingOptions, SelectTopRows, TableProperties, Target,
 };
 use crate::view_form::{self, ViewForm};
 use crate::work_area::{MoveTab, WorkArea};
@@ -1500,6 +1501,140 @@ impl Workspace {
 
     /// Reads what the dialect needs, then puts the script into the current
     /// query window, else into a new one.
+    /// Where the Security forms of the selected server work.
+    fn account_place(&self, target: &Target, cx: &App) -> Option<AccountPlace> {
+        let dialect = target.dialect().filter(|d| d.accounts().is_some())?;
+        let reg = self.registry.read(cx).find(&target.server)?;
+        Some(AccountPlace {
+            servers: self.servers.downgrade(),
+            work_area: self.work_area.downgrade(),
+            dialect,
+            server: target.server.clone(),
+            database: reg.database.clone(),
+        })
+    }
+
+    fn create_role(&mut self, _: &CreateRole, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_account(true, None, window, cx);
+    }
+
+    fn create_user(&mut self, _: &CreateUser, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_account(false, None, window, cx);
+    }
+
+    fn alter_account(&mut self, _: &AlterAccount, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Target {
+            node: Node::Role { name, login },
+            ..
+        }) = self.servers.read(cx).selected_target(cx)
+        else {
+            return;
+        };
+        self.open_account(!login, Some(name), window, cx);
+    }
+
+    /// Reads the roles, databases and the account, then opens its form.
+    fn open_account(
+        &mut self,
+        role: bool,
+        account: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+            return;
+        };
+        let Some(place) = self.account_place(&target, cx) else {
+            return;
+        };
+        let accounts = place.dialect.accounts().expect("checked by account_place");
+        let mut reads = accounts.lists();
+        if let Some(account) = &account {
+            reads.extend(accounts.reads(account));
+        }
+        let done = self.servers.update(cx, |servers, _| {
+            servers.query_all(&place.server, &place.database, reads)
+        });
+        window
+            .spawn(cx, async move |cx| {
+                let result = done.await;
+                let _ = cx.update(|window, cx| {
+                    let rows = match result {
+                        Ok(rows) => rows,
+                        Err(err) => return Message::error("Security", err).show(window, cx),
+                    };
+                    let (roles, databases) = account_form::lists(&rows[..2]);
+                    let original = account.map(|a| accounts.account_def(&a, role, &rows[2..]));
+                    let form = cx.new(|cx| {
+                        AccountForm::new(
+                            place.clone(),
+                            role,
+                            original,
+                            roles,
+                            databases,
+                            window,
+                            cx,
+                        )
+                    });
+                    let _ = place
+                        .work_area
+                        .update(cx, |area, cx| area.open(form, window, cx));
+                });
+            })
+            .detach();
+    }
+
+    fn drop_account(&mut self, _: &DropAccount, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+            return;
+        };
+        let Node::Role { name, login } = target.node.clone() else {
+            return;
+        };
+        let Some(place) = self.account_place(&target, cx) else {
+            return;
+        };
+        let kind = if login { "user" } else { "role" };
+        let question = format!("Are you sure you want to DROP the {kind} {name}?");
+        let title = if login { "Drop User" } else { "Drop Role" };
+        Message::question(title, question).ask(window, cx, move |answer, window, cx| {
+            if answer != Some(0) {
+                return;
+            }
+            let accounts = place.dialect.accounts().expect("checked by account_place");
+            let sql = accounts.drop(&name, !login);
+            let Ok(done) = place.servers.update(cx, |servers, _| {
+                servers.execute(&place.server, &place.database, sql)
+            }) else {
+                return;
+            };
+            let place = place.clone();
+            window
+                .spawn(cx, async move |cx| {
+                    let result = done.await;
+                    let _ = cx.update(|window, cx| match result {
+                        Ok(()) => {
+                            let _ = place.servers.update(cx, |servers, cx| {
+                                servers.reload_matching(
+                                    &place.server,
+                                    |node| {
+                                        matches!(
+                                            node,
+                                            Node::Roles { db: None, .. } | Node::Members { .. }
+                                        )
+                                    },
+                                    window,
+                                    cx,
+                                )
+                            });
+                        }
+                        Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
+                    });
+                })
+                .detach();
+        });
+    }
+
     fn script_object(
         &mut self,
         action: &ScriptObject,
@@ -1512,9 +1647,15 @@ impl Workspace {
         let Some(dialect) = target.dialect() else {
             return;
         };
-        let Some((db, object)) = scripted(&target.node) else {
+        let Some((mut db, object)) = scripted(&target.node) else {
             return;
         };
+        if db.is_empty() {
+            let Some(reg) = self.registry.read(cx).find(&target.server) else {
+                return;
+            };
+            db = reg.database.clone();
+        }
         let (verb, new_window) = (action.verb, action.new_window);
         let o = script_options(cx.global::<Options>(), dialect);
         let reads = dialect.scripts().reads(&object, verb, &o);
@@ -1690,6 +1831,10 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::drop_index))
             .on_action(cx.listener(Self::index_properties))
             .on_action(cx.listener(Self::drop_constraint))
+            .on_action(cx.listener(Self::create_role))
+            .on_action(cx.listener(Self::create_user))
+            .on_action(cx.listener(Self::alter_account))
+            .on_action(cx.listener(Self::drop_account))
             .on_action(cx.listener(|_, _: &Execute, window, cx| {
                 window.push_notification(
                     Notification::info("Open a Query Analyzer window to execute."),
@@ -1793,6 +1938,21 @@ fn scripted(node: &Node) -> Option<(String, Scripted)> {
             name,
             table,
         } => object(db, Some(*folder), schema, name, table),
+        // Of the server: run in the registered database.
+        Node::Tablespace { name } => object(
+            &String::new(),
+            Some(Folder::Tablespaces),
+            &String::new(),
+            name,
+            &String::new(),
+        ),
+        Node::Process { pid, .. } => object(
+            &String::new(),
+            Some(Folder::Processes),
+            &String::new(),
+            pid,
+            &String::new(),
+        ),
         _ => None,
     }
 }

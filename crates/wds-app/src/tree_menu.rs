@@ -34,7 +34,11 @@ actions!(
         DatabaseProperties,
         CreateView,
         AlterView,
-        DropView
+        DropView,
+        CreateRole,
+        CreateUser,
+        AlterAccount,
+        DropAccount
     ]
 );
 
@@ -113,8 +117,55 @@ pub fn build(
             kind: Kind::Constraint,
             ..
         } => constraint_menu(target, menu, window, cx),
+        Node::Roles { db: None, logins } if has_accounts(target) => roles_menu(*logins, menu),
+        Node::Role { login, .. } if has_accounts(target) => account_menu(*login, menu),
+        Node::Process { .. } => {
+            let menu = scripting(menu, "Process", Some(Folder::Processes), target, window, cx);
+            server_menu(menu.separator())
+        }
+        Node::Tablespace { .. } => {
+            let menu = scripting(
+                menu,
+                "Tablespace",
+                Some(Folder::Tablespaces),
+                target,
+                window,
+                cx,
+            );
+            server_menu(menu.separator())
+        }
         _ => server_menu(menu),
     }
+}
+
+fn has_accounts(target: &Target) -> bool {
+    target.dialect().is_some_and(|d| d.accounts().is_some())
+}
+
+/// The server's users or roles.
+fn roles_menu(logins: bool, menu: PopupMenu) -> PopupMenu {
+    let (label, action): (_, Box<dyn Action>) = if logins {
+        ("Create User", Box::new(CreateUser))
+    } else {
+        ("Create Role", Box::new(CreateRole))
+    };
+    refresh(queries(menu.menu_icon(label, AppIcon::Plus, action)).separator())
+}
+
+fn account_menu(login: bool, menu: PopupMenu) -> PopupMenu {
+    let kind = if login { "User" } else { "Role" };
+    let menu = menu
+        .menu_icon(
+            format!("Alter {kind}"),
+            AppIcon::Pencil,
+            Box::new(AlterAccount),
+        )
+        .menu_icon(
+            format!("Drop {kind}"),
+            AppIcon::Trash,
+            Box::new(DropAccount),
+        );
+    refresh(queries(menu).separator())
 }
 
 fn database_menu(
