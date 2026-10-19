@@ -18,6 +18,7 @@ pub(crate) use crate::tree::text;
 
 pub mod completion;
 pub mod ddl;
+mod forms;
 pub mod index;
 pub mod script;
 mod scripting;

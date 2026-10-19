@@ -283,12 +283,12 @@ impl Options {
         self.check(script_keys(dialect).qualify)
     }
 
-    pub fn pg_separator(&self) -> String {
-        self.separator(Dialect::Postgres)
-    }
-
-    pub fn pg_quote(&self) -> Quote {
-        self.quote(Dialect::Postgres)
+    /// The general separator without a dialect.
+    pub fn separator_for(&self, dialect: Option<Dialect>) -> String {
+        match dialect {
+            Some(dialect) => self.separator(dialect),
+            None => self.text(SEPARATOR),
+        }
     }
 
     pub fn set(&mut self, key: &str, value: Value) {

@@ -10,6 +10,9 @@ use wds_catalog::{Child, Dialect, Expand, Folder, Kind, Node};
 const DIALECT: Dialect = Dialect::SqlServer;
 use wds_jdbc::{ConnectOptions, Connection, JvmOptions, drivers, jvm};
 
+/// The tests change the sample database, so they take turns.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn connect(db: &str) -> Connection {
     jvm::start(&JvmOptions::default()).expect("JVM starts");
     let host = env::var("WDS_TESTENV_HOST").unwrap_or_else(|_| "192.168.122.60".into());
@@ -63,6 +66,7 @@ fn walk(conn: &Connection, node: &Node, depth: usize, out: &mut Vec<String>) {
 #[test]
 #[ignore = "needs the test VM, see testenv/README.md"]
 fn walks_the_server() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let conn = connect("master");
     assert_eq!(
         labels(&children(&conn, &Node::Server)),
@@ -82,6 +86,7 @@ fn walks_the_server() {
 #[test]
 #[ignore = "needs the test VM, see testenv/README.md"]
 fn sample_database_fills_every_folder() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let conn = connect("waterdata");
     let db = Node::Database {
         db: "waterdata".into(),
@@ -109,6 +114,7 @@ fn sample_database_fills_every_folder() {
 #[test]
 #[ignore = "needs the test VM, see testenv/README.md"]
 fn walks_the_sample_tables() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let conn = connect("waterdata");
     let tables = Node::Folder {
         db: "waterdata".into(),
@@ -214,6 +220,7 @@ fn scripts_and_recreates_every_table() {
     use wds_catalog::mssql::{script, table};
     use wds_catalog::scripts::ScriptOptions;
     const COPY: &str = "wds_copy";
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let conn = connect("waterdata");
     drop_schema(&conn, COPY);
     run(&conn, &[format!("create schema {COPY}")]);
@@ -284,6 +291,7 @@ fn scripts_and_recreates_every_table() {
 fn scripts_every_object() {
     use wds_catalog::Quote;
     use wds_catalog::scripts::{ScriptOptions, Scripted};
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let conn = connect("waterdata");
     let scripts = DIALECT.scripts();
     let o = ScriptOptions {
@@ -365,4 +373,282 @@ fn scripts_every_object() {
     assert!(statements[0].to_lowercase().contains("alter view"));
     // Running the ALTER VIEW leaves the view as it was.
     run(&conn, &statements[..1]);
+}
+
+/// What the forms run: CREATE, ALTER and DROP of a table, its index and a
+/// view, and column grants, each read back.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn forms_create_alter_and_drop() {
+    use std::collections::BTreeMap;
+    use wds_catalog::Quote;
+    use wds_catalog::index::{IndexColumn, IndexDef};
+    use wds_catalog::table::{
+        ColumnDef, ColumnGrant, ConstraintDef, ConstraintKind, Grant, Privilege, TableDef,
+    };
+    const SCHEMA: &str = "wds_form_test";
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect("waterdata");
+    let forms = DIALECT.forms();
+    let quote = Quote::Needed;
+    let load = |name: &str| {
+        let rows: Vec<Vec<wds_catalog::Row>> = forms
+            .table_reads(SCHEMA, name)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        forms.table_def(SCHEMA, name, &rows)
+    };
+    drop_schema(&conn, SCHEMA);
+    run(&conn, &[forms.create_schema(SCHEMA, quote)]);
+
+    let column = |name: &str, data_type: &str| ColumnDef {
+        name: name.into(),
+        data_type: data_type.into(),
+        ..Default::default()
+    };
+    let def = TableDef {
+        schema: SCHEMA.into(),
+        name: "gauges".into(),
+        columns: vec![
+            ColumnDef {
+                default: "IDENTITY(1, 1)".into(),
+                ..column("id", "int")
+            },
+            ColumnDef {
+                length: "10".into(),
+                default: "N'none'".into(),
+                default_name: "gauges_code_default".into(),
+                comment: "Gauge code".into(),
+                ..column("code", "nvarchar")
+            },
+            ColumnDef {
+                precision: "7".into(),
+                scale: "1".into(),
+                nullable: true,
+                ..column("level", "decimal")
+            },
+            ColumnDef {
+                nullable: true,
+                ..column("station_id", "int")
+            },
+        ],
+        constraints: vec![
+            ConstraintDef {
+                name: "gauges_pk".into(),
+                kind: ConstraintKind::PrimaryKey,
+                columns: vec!["id".into()],
+                index_type: "CLUSTERED".into(),
+                ..Default::default()
+            },
+            ConstraintDef {
+                name: "gauges_level_check".into(),
+                kind: ConstraintKind::Check,
+                check: "level >= 0".into(),
+                ..Default::default()
+            },
+        ],
+        comment: "Water gauges".into(),
+        ..Default::default()
+    };
+    let created = forms.create_table(&def, quote);
+    println!("{}", wds_catalog::script(&created, "GO"));
+    run(&conn, &created);
+    let loaded = load("gauges");
+    assert_eq!(loaded.comment, "Water gauges");
+    assert_eq!(loaded.columns[0].default, "IDENTITY(1, 1)");
+    assert_eq!(loaded.columns[1].default, "N'none'");
+    assert_eq!(loaded.columns[1].comment, "Gauge code");
+    assert_eq!(loaded.constraints.len(), 2);
+    assert!(forms.alter_table(&loaded, &loaded, quote).is_empty());
+
+    let mut new = loaded.clone();
+    new.name = "water_gauges".into();
+    new.columns[1].name = "gauge_code".into();
+    new.columns[1].length = "12".into();
+    new.columns[1].comment = "The gauge's code".into();
+    new.columns.push(ColumnDef {
+        nullable: true,
+        ..column("note", "nvarchar")
+    });
+    new.columns.last_mut().unwrap().length = "200".into();
+    new.constraints.retain(|c| c.kind != ConstraintKind::Check);
+    new.constraints.push(ConstraintDef {
+        name: "water_gauges_station_fk".into(),
+        kind: ConstraintKind::ForeignKey,
+        columns: vec!["station_id".into()],
+        ref_schema: "hydro".into(),
+        ref_table: "stations".into(),
+        ref_columns: vec!["station_id".into()],
+        on_delete: "SET NULL".into(),
+        ..Default::default()
+    });
+    new.comment = "Gauges on rivers".into();
+    new.grants = vec![Grant {
+        grantee: "analyst".into(),
+        privileges: [(Privilege::Select, false), (Privilege::Update, true)].into(),
+    }];
+    let altered = forms.alter_table(&loaded, &new, quote);
+    println!("{}", wds_catalog::script(&altered, "GO"));
+    run(&conn, &altered);
+    let reloaded = load("water_gauges");
+    assert_eq!(reloaded.comment, "Gauges on rivers");
+    assert_eq!(reloaded.columns[1].name, "gauge_code");
+    assert_eq!(reloaded.columns[1].length, "12");
+    assert_eq!(reloaded.columns[1].default, "N'none'");
+    assert_eq!(reloaded.columns[1].comment, "The gauge's code");
+    assert_eq!(reloaded.columns.len(), 5);
+    let fk = reloaded
+        .constraints
+        .iter()
+        .find(|c| c.kind == ConstraintKind::ForeignKey)
+        .expect("foreign key");
+    assert_eq!(fk.on_delete, "SET NULL");
+    assert!(
+        !reloaded
+            .constraints
+            .iter()
+            .any(|c| c.kind == ConstraintKind::Check)
+    );
+    assert_eq!(reloaded.grants, new.grants);
+    assert!(forms.alter_table(&reloaded, &reloaded, quote).is_empty());
+
+    // An index: created, renamed, moved and commented, dropped.
+    let index = IndexDef {
+        schema: SCHEMA.into(),
+        name: "gauges_code".into(),
+        table: "water_gauges".into(),
+        method: "NONCLUSTERED".into(),
+        columns: vec![IndexColumn {
+            name: "gauge_code".into(),
+            expression: false,
+            descending: true,
+        }],
+        include: vec!["level".into()],
+        predicate: "level > 0".into(),
+        ..Default::default()
+    };
+    run(&conn, &forms.create_index(&index, quote));
+    let index_rows = |name: &str| -> Vec<Vec<wds_catalog::Row>> {
+        forms
+            .index_reads(SCHEMA, "water_gauges", name)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect()
+    };
+    let loaded_index = forms
+        .index_def(
+            SCHEMA,
+            "water_gauges",
+            "gauges_code",
+            &index_rows("gauges_code"),
+        )
+        .expect("index");
+    assert_eq!(loaded_index.include, ["level"]);
+    assert!(loaded_index.columns[0].descending);
+    assert_eq!(loaded_index.predicate, "[level]>(0)");
+    let mut renamed = loaded_index.clone();
+    renamed.name = "water_gauges_code".into();
+    renamed.comment = "By code".into();
+    let statements = forms.alter_index(&loaded_index, &renamed, "PRIMARY", quote);
+    println!("{}", wds_catalog::script(&statements, "GO"));
+    run(&conn, &statements);
+    let after = forms
+        .index_def(
+            SCHEMA,
+            "water_gauges",
+            "water_gauges_code",
+            &index_rows("water_gauges_code"),
+        )
+        .expect("renamed index");
+    assert_eq!(after.comment, "By code");
+    run(
+        &conn,
+        &[forms.drop_index(SCHEMA, "water_gauges", "water_gauges_code", quote)],
+    );
+
+    // Column grants, to a role without table grants, which would cover them.
+    let granted = vec![ColumnGrant {
+        column: "level".into(),
+        privileges: BTreeMap::from([(Privilege::Select, false), (Privilege::Update, true)]),
+    }];
+    let statements = forms.alter_column_grants(
+        SCHEMA,
+        "water_gauges",
+        "hydro_readers",
+        &[],
+        &granted,
+        quote,
+    );
+    println!("{}", wds_catalog::script(&statements, "GO"));
+    run(&conn, &statements);
+    let read = rows(
+        &conn,
+        forms.column_grants(),
+        &[SCHEMA, "water_gauges", "hydro_readers"],
+    );
+    assert_eq!(forms.column_grant_list(&read), granted);
+    let revoked = forms.alter_column_grants(
+        SCHEMA,
+        "water_gauges",
+        "hydro_readers",
+        &granted,
+        &[],
+        quote,
+    );
+    run(&conn, &revoked);
+    assert!(
+        rows(
+            &conn,
+            forms.column_grants(),
+            &[SCHEMA, "water_gauges", "hydro_readers"]
+        )
+        .is_empty()
+    );
+
+    // A view: created, altered, renamed, commented, dropped.
+    let created = forms.create_view(
+        SCHEMA,
+        "high",
+        "AS\nSELECT id, level FROM wds_form_test.water_gauges WHERE level > 100",
+        "Above 100",
+        false,
+        quote,
+    );
+    run(&conn, &created);
+    let view_rows = |name: &str| -> Vec<Vec<wds_catalog::Row>> {
+        forms
+            .view_reads(SCHEMA, name)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect()
+    };
+    let view = forms
+        .view_def(SCHEMA, "high", &view_rows("high"), quote)
+        .expect("view");
+    assert_eq!(view.comment, "Above 100");
+    let mut changed = view.clone();
+    changed.source = view.source.replace("100", "200");
+    changed.name = "very_high".into();
+    changed.comment = "Above 200".into();
+    let statements = forms.alter_view(&view, &changed, quote);
+    println!("{}", wds_catalog::script(&statements, "GO"));
+    run(&conn, &statements);
+    let altered = forms
+        .view_def(SCHEMA, "very_high", &view_rows("very_high"), quote)
+        .expect("renamed view");
+    assert!(altered.source.contains("200"));
+    assert_eq!(altered.comment, "Above 200");
+    run(&conn, &[forms.drop_view(SCHEMA, "very_high", false, quote)]);
+
+    drop_schema(&conn, SCHEMA);
 }

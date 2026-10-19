@@ -19,6 +19,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use wds_catalog::Dialect;
 use wds_jdbc::{Connection, ResultTable, StatementResult};
 
 use crate::completion::{Location, SqlCompletions};
@@ -239,6 +240,8 @@ pub struct QueryWindow {
     messages: Vec<String>,
     /// A result's index, or `results.len()` for Messages.
     result_tab: usize,
+    /// The server's SQL; `None` for servers WDS cannot browse yet.
+    dialect: Option<Dialect>,
     /// PostgreSQL's auto completion.
     completions: Option<Rc<SqlCompletions>>,
     _subscriptions: [Subscription; 3],
@@ -259,11 +262,15 @@ impl QueryWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let dialect = servers
+            .upgrade()
+            .and_then(|servers| servers.read(cx).server_type(&server).map(str::to_owned))
+            .and_then(|ty| crate::servers::dialect(&ty));
         let editor = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
                 .language("sql")
                 .default_value(text.to_owned());
-            sql_highlighter::install(&mut editor, cx);
+            sql_highlighter::install(&mut editor, dialect, cx);
             let last_line = text.matches('\n').count() as u32;
             editor.set_cursor_position(Position::new(last_line, 0), window, cx);
             editor
@@ -273,11 +280,7 @@ impl QueryWindow {
                 cx.notify();
             }
         });
-        let postgres = servers
-            .upgrade()
-            .and_then(|servers| servers.read(cx).server_type(&server).map(str::to_owned))
-            .is_some_and(|ty| crate::servers::is_postgres(&ty));
-        let completions = postgres.then(|| {
+        let completions = (dialect == Some(Dialect::Postgres)).then(|| {
             let completions = Rc::new(SqlCompletions::new(
                 servers.clone(),
                 Location {
@@ -339,6 +342,7 @@ impl QueryWindow {
             results: Vec::new(),
             messages: Vec::new(),
             result_tab: 0,
+            dialect,
             completions,
             _subscriptions: [changes, picked, options],
         }
@@ -448,7 +452,8 @@ impl QueryWindow {
             Some(selection) if !selection.trim().is_empty() => selection.to_owned(),
             _ => text.to_string(),
         };
-        let batches = wds_catalog::batches(&script, &cx.global::<Options>().pg_separator());
+        let separator = cx.global::<Options>().separator_for(self.dialect);
+        let batches = wds_catalog::batches(&script, &separator);
         if batches.is_empty() {
             return;
         }

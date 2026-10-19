@@ -6,6 +6,7 @@
 
 pub mod completion;
 mod dialect;
+pub mod forms;
 pub mod index;
 pub mod mssql;
 pub mod postgres;

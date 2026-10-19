@@ -7,9 +7,9 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, Icon, IndexPath, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use wds_catalog::postgres::ddl::quote_ident;
-use wds_catalog::postgres::table::{alter_table, create_table};
-use wds_catalog::table::{ColumnDef, ConstraintDef, ConstraintKind, Privilege, TableDef};
+use wds_catalog::forms::TableFeatures;
+use wds_catalog::table::{ColumnDef, ConstraintDef, ConstraintKind, TableDef};
+use wds_catalog::{Dialect, Folder};
 use wds_catalog::{Kind, Node, Row};
 
 use crate::grid::{self, Cell, EditGrid, GridState, section};
@@ -25,15 +25,6 @@ use crate::storage_dialog;
 use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
 
 const DEFAULT_TABLESPACE: &str = "<DEFAULT>";
-// The first of each is the default.
-const ACTIONS: [&str; 5] = [
-    "NO ACTION",
-    "RESTRICT",
-    "CASCADE",
-    "SET NULL",
-    "SET DEFAULT",
-];
-const MATCHES: [&str; 2] = ["SIMPLE", "FULL"];
 const INITIALLY: [&str; 2] = ["IMMEDIATE", "DEFERRED"];
 
 /// Choices for the form's dropdowns, read from the server.
@@ -126,6 +117,8 @@ struct ConstraintRow {
     match_type: Choice,
     deferrable: bool,
     initially: Choice,
+    /// Clustered or not, for keys.
+    index_type: Choice,
 }
 
 /// A row of the Constraints page.
@@ -139,6 +132,8 @@ enum Slot {
 pub struct TableForm {
     servers: WeakEntity<ServersPanel>,
     work_area: WeakEntity<WorkArea>,
+    dialect: Dialect,
+    features: TableFeatures,
     server: String,
     database: String,
     /// The loaded table, for Alter.
@@ -179,6 +174,7 @@ impl TableForm {
     pub fn new(
         servers: WeakEntity<ServersPanel>,
         work_area: WeakEntity<WorkArea>,
+        dialect: Dialect,
         server: String,
         database: String,
         schema: String,
@@ -221,11 +217,13 @@ impl TableForm {
         let comment = cx.new(|cx| EditorState::new(window, cx).default_value(def.comment.clone()));
         let roles = lists.roles.clone();
         let grants = def.grants.clone();
-        let permissions =
-            cx.new(|cx| GrantsEditor::new(roles, &Privilege::ALL, grants, read_only, window, cx));
+        let permissions = cx.new(|cx| {
+            let privileges = dialect.forms().privileges(Folder::Tables);
+            GrantsEditor::new(roles, privileges, grants, read_only, window, cx)
+        });
         let preview = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx).language("sql");
-            sql_highlighter::install(&mut editor, cx);
+            sql_highlighter::install(&mut editor, Some(dialect), cx);
             editor
         });
         let first_row = |rows: bool, cx: &mut Context<GridState>| {
@@ -245,6 +243,8 @@ impl TableForm {
         let mut this = Self {
             servers,
             work_area,
+            dialect,
+            features: dialect.forms().table_features(),
             server,
             database,
             original,
@@ -342,7 +342,9 @@ impl TableForm {
     }
 
     fn add_constraint(&mut self, def: &ConstraintDef, window: &mut Window, cx: &mut Context<Self>) {
-        let kinds: Vec<SharedString> = ConstraintKind::EDITABLE
+        let features = &self.features;
+        let kinds: Vec<SharedString> = features
+            .constraint_kinds
             .iter()
             .map(|kind| kind.label().into())
             .collect();
@@ -358,20 +360,30 @@ impl TableForm {
                 key_row(column, referenced, window, cx)
             })
             .collect();
-        let check = if def.kind == ConstraintKind::Exclusion {
+        let check = if matches!(
+            def.kind,
+            ConstraintKind::Exclusion | ConstraintKind::Connection
+        ) {
             &def.definition
         } else {
             &def.check
         };
         let mut pick = |items: &[&str], value: &str| {
             let items: Vec<SharedString> = items.iter().map(|&item| item.into()).collect();
-            let value = if value.is_empty() { &items[0] } else { value };
+            let value = match items.first() {
+                Some(first) if value.is_empty() => first.as_ref(),
+                _ => value,
+            };
             choice(&items, value, window, cx)
         };
-        let on_delete = pick(&ACTIONS, &def.on_delete);
-        let on_update = pick(&ACTIONS, &def.on_update);
-        let match_type = pick(&MATCHES, &def.match_type);
+        let on_delete = pick(features.actions, &def.on_delete);
+        let on_update = pick(features.actions, &def.on_update);
+        let match_type = pick(features.match_types, &def.match_type);
         let initially = pick(&INITIALLY, INITIALLY[def.initially_deferred as usize]);
+        let index_types: Vec<&str> = std::iter::once(DEFAULT_TABLESPACE)
+            .chain(features.key_index_types.iter().copied())
+            .collect();
+        let index_type = pick(&index_types, &def.index_type);
         self.constraints.push(ConstraintRow {
             loaded: def.original.is_some().then(|| def.clone()),
             name,
@@ -396,6 +408,7 @@ impl TableForm {
             match_type,
             deferrable: def.deferrable,
             initially,
+            index_type,
         });
     }
 
@@ -531,15 +544,16 @@ impl TableForm {
                 }
                 let kind = Self::constraint_kind(row, cx);
                 let foreign = kind == ConstraintKind::ForeignKey;
-                let option = |state: &Choice, default: &str| {
+                // The default (first) choice is left out of the SQL.
+                let option = |state: &Choice, default: Option<&&str>| {
                     let value = picked(state);
-                    if foreign && value != default {
-                        value
-                    } else {
-                        String::new()
+                    match default {
+                        Some(default) if foreign && value != *default => value,
+                        _ => String::new(),
                     }
                 };
-                let deferrable = row.deferrable && kind != ConstraintKind::Check;
+                let deferrable =
+                    self.features.deferrable && row.deferrable && kind != ConstraintKind::Check;
                 let keys: Vec<&KeyRow> = row
                     .keys
                     .iter()
@@ -566,12 +580,15 @@ impl TableForm {
                     },
                     comment: text(&row.comment),
                     definition: String::new(),
-                    on_delete: option(&row.on_delete, ACTIONS[0]),
-                    on_update: option(&row.on_update, ACTIONS[0]),
-                    match_type: option(&row.match_type, MATCHES[0]),
+                    on_delete: option(&row.on_delete, self.features.actions.first()),
+                    on_update: option(&row.on_update, self.features.actions.first()),
+                    match_type: option(&row.match_type, self.features.match_types.first()),
                     deferrable,
                     initially_deferred: deferrable && picked(&row.initially) == INITIALLY[1],
-                    index_type: String::new(),
+                    index_type: match picked(&row.index_type) {
+                        default if default == DEFAULT_TABLESPACE => String::new(),
+                        index_type => index_type,
+                    },
                 }
             })
             .collect();
@@ -610,10 +627,11 @@ impl TableForm {
         if def.name.is_empty() {
             return Err("Required: Table name");
         }
-        let quote = cx.global::<Options>().pg_quote();
+        let quote = cx.global::<Options>().quote(self.dialect);
+        let forms = self.dialect.forms();
         Ok(match &self.original {
-            Some(original) => alter_table(original, &def, quote),
-            None => create_table(&def, quote),
+            Some(original) => forms.alter_table(original, &def, quote),
+            None => forms.create_table(&def, quote),
         })
     }
 
@@ -630,7 +648,7 @@ impl TableForm {
             }
         }
         if page == Page::PreviewSql {
-            let separator = cx.global::<Options>().pg_separator();
+            let separator = cx.global::<Options>().separator(self.dialect);
             let sql = match self.statements(cx) {
                 Err(missing) => format!("/* {missing} */"),
                 Ok(statements) if statements.is_empty() => "/* No changes have been made */".into(),
@@ -670,10 +688,11 @@ impl TableForm {
         if statements.is_empty() {
             return Message::warning(title, "No changes have been made.").show(window, cx);
         }
-        // The statements name the schema's own types without the schema.
-        let schema = quote_ident(&self.current(cx).schema);
         let mut statements = statements;
-        statements.insert(0, format!("SET LOCAL search_path TO {schema}, public"));
+        let schema = self.current(cx).schema;
+        if let Some(prelude) = self.dialect.forms().prelude(&schema) {
+            statements.insert(0, prelude);
+        }
         let (server, database) = (self.server.clone(), self.database.clone());
         let Ok(done) = self.servers.update(cx, |servers, _| {
             servers.execute_all(&server, &database, statements)
@@ -777,16 +796,19 @@ impl TableForm {
                     editor(selected.map(|row| &row.scale)),
                 ),
                 Property::new(
-                    "Array Dimension",
-                    "Empty for a single value, 1 for an array, 2 for an array of arrays.",
-                    editor(selected.map(|row| &row.array_dimensions)),
-                ),
-                Property::new(
                     "Comments",
                     "The column's comment.",
                     editor(selected.map(|row| &row.comment)),
                 ),
-            ],
+            ]
+            .into_iter()
+            .chain(self.features.arrays.then(|| {
+                Property::new(
+                    "Array Dimension",
+                    "Empty for a single value, 1 for an array, 2 for an array of arrays.",
+                    editor(selected.map(|row| &row.array_dimensions)),
+                )
+            })),
         );
         v_flex()
             .size_full()
@@ -923,8 +945,8 @@ impl TableForm {
             if kind == ConstraintKind::ForeignKey {
                 behavior.push(Property::new(
                     "On Delete",
-                    "What happens to the rows that refer to a deleted row: NO ACTION and \
-                     RESTRICT refuse the delete, CASCADE deletes them as well, SET NULL and \
+                    "What happens to the rows that refer to a deleted row: NO ACTION (and \
+                     RESTRICT) refuse the delete, CASCADE deletes them as well, SET NULL and \
                      SET DEFAULT change their key columns.",
                     grid::select(&constraint.on_delete, fixed, cx),
                 ));
@@ -936,7 +958,7 @@ impl TableForm {
                     grid::select(&constraint.on_update, fixed, cx),
                 ));
             }
-            if kind != ConstraintKind::Check {
+            if self.features.deferrable && kind != ConstraintKind::Check {
                 behavior.push(Property::new(
                     "Deferrable",
                     "A transaction can put off checking the constraint until it commits, \
@@ -958,7 +980,7 @@ impl TableForm {
                     grid::select(&constraint.initially, fixed || !constraint.deferrable, cx),
                 ));
             }
-            if kind == ConstraintKind::ForeignKey {
+            if kind == ConstraintKind::ForeignKey && !self.features.match_types.is_empty() {
                 behavior.push(Property::new(
                     "Match",
                     "How a key with null columns is checked: SIMPLE accepts it when any of \
@@ -966,13 +988,19 @@ impl TableForm {
                     grid::select(&constraint.match_type, fixed, cx),
                 ));
             }
+            let keys = matches!(kind, ConstraintKind::PrimaryKey | ConstraintKind::Unique);
+            if keys && !self.features.key_index_types.is_empty() {
+                behavior.push(Property::new(
+                    "Index",
+                    "How the key's index is stored: a clustered one holds the table's rows in \
+                     key order, one per table; a nonclustered one points to them.",
+                    grid::select(&constraint.index_type, fixed, cx),
+                ));
+            }
             let mut general = Vec::new();
-            if matches!(
-                kind,
-                ConstraintKind::PrimaryKey | ConstraintKind::Unique | ConstraintKind::Exclusion
-            ) {
+            if keys || kind == ConstraintKind::Exclusion {
                 general.push(Property::new(
-                    "Tablespace",
+                    self.features.tablespace,
                     "Where the index that enforces the constraint is stored.",
                     grid::select(&constraint.tablespace, fixed, cx),
                 ));
@@ -1022,34 +1050,44 @@ impl TableForm {
                         })),
                 )
             });
-        PropertyGrid::new("storage", &self.storage)
-            .group(
-                "General",
-                [
-                    Property::new(
-                        "Owner",
-                        "The role that owns the table. The owner can alter and drop the \
-                         table and grant privileges on it, and has all of them unless they \
-                         are revoked.",
-                        grid::select(&self.owner, ro, cx),
-                    ),
-                    Property::new(
-                        "Tablespace",
-                        "The tablespace that holds the table's data files; <DEFAULT> is the \
-                         database's default one. Moving an existing table copies all of its \
-                         data and locks the table until it is done.",
-                        grid::select(&self.tablespace, ro, cx),
-                    ),
-                    Property::new(
-                        "Storage Parameters",
-                        "How the table is stored and vacuumed, as name=value pairs \
-                         separated by commas, such as fillfactor=70, autovacuum_enabled=false. \
-                         The ... button lists every parameter with its meaning.",
-                        parameters,
-                    ),
-                ],
-            )
-            .group(
+        let features = &self.features;
+        let mut general = vec![
+            Property::new(
+                "Owner",
+                "Who owns the table: the owner can alter and drop it and grant privileges on \
+                 it.",
+                grid::select(&self.owner, ro, cx),
+            ),
+            Property::new(
+                features.tablespace,
+                "Where the table's data is stored; <DEFAULT> is the database's default. Moving \
+                 an existing table copies all of its data and locks the table until it is done.",
+                grid::select(
+                    &self.tablespace,
+                    ro || (!self.is_create() && !features.moves),
+                    cx,
+                ),
+            ),
+        ];
+        if features.storage_parameters {
+            general.push(Property::new(
+                "Storage Parameters",
+                "How the table is stored and vacuumed, as name=value pairs separated by \
+                 commas, such as fillfactor=70, autovacuum_enabled=false. The ... button lists \
+                 every parameter with its meaning.",
+                parameters,
+            ));
+        } else if !self.storage_parameters.read(cx).value().is_empty() {
+            general.push(Property::new(
+                "Table Options",
+                "The table's options, as CREATE TABLE writes them after WITH. They are set \
+                 when the table is created.",
+                grid::input(&self.storage_parameters, true, cx),
+            ));
+        }
+        let mut grid = PropertyGrid::new("storage", &self.storage).group("General", general);
+        if features.temporary {
+            grid = grid.group(
                 "Options",
                 [Property::new(
                     "Temporary",
@@ -1066,9 +1104,9 @@ impl TableForm {
                         }),
                     ),
                 )],
-            )
-            .size_full()
-            .into_any_element()
+            );
+        }
+        grid.size_full().into_any_element()
     }
 
     fn edit_storage_parameters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1100,6 +1138,7 @@ impl TableForm {
             return;
         };
         let target = Target {
+            dialect: self.dialect,
             server: self.server.clone(),
             database: self.database.clone(),
             schema: original.schema.clone(),

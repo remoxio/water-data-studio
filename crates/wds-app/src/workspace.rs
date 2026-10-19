@@ -11,7 +11,6 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use wds_catalog::postgres::ddl::{self, Quote};
 use wds_catalog::scripts::{ScriptOptions, Scripted};
 use wds_catalog::{Dialect, Folder, Kind, Node};
 
@@ -474,10 +473,10 @@ impl Workspace {
         let Some(reg) = self.registry.read(cx).find(&target.server).cloned() else {
             return;
         };
-        let queries = vec![
-            (wds_catalog::postgres::table::TABLESPACES, vec![]),
-            (wds_catalog::postgres::DATABASE_NAMES, vec![]),
-        ];
+        let Some(dialect) = target.dialect() else {
+            return;
+        };
+        let queries = dialect.forms().database_lists();
         let done = self.servers.update(cx, |servers, _| {
             servers.query_all(&reg.name, &reg.database, queries)
         });
@@ -493,18 +492,21 @@ impl Workspace {
                             return Message::error("Create: Database", err).show(window, cx);
                         }
                     };
-                    let names = |rows: &[wds_catalog::Row]| -> Vec<SharedString> {
-                        rows.iter()
+                    let names = |ix: usize| -> Vec<SharedString> {
+                        rows.get(ix)
+                            .into_iter()
+                            .flatten()
                             .map(|row| row.first().cloned().flatten().unwrap_or_default().into())
                             .collect()
                     };
                     let form = cx.new(|cx| {
                         DatabaseForm::new(
                             servers,
+                            dialect,
                             reg.name,
                             reg.database,
-                            names(&rows[0]),
-                            names(&rows[1]),
+                            names(0),
+                            names(1),
                             window,
                             cx,
                         )
@@ -521,18 +523,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(Target {
-            server,
-            node: Node::Database { db },
-            ..
-        }) = self.servers.read(cx).selected_target(cx)
-        else {
+        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+            return;
+        };
+        let Some(dialect) = target.dialect() else {
+            return;
+        };
+        let (server, Node::Database { db }) = (target.server, target.node) else {
             return;
         };
         let Some(reg) = self.registry.read(cx).find(&server).cloned() else {
             return;
         };
-        let queries = vec![(wds_catalog::postgres::DATABASE, vec![db.clone()])];
+        let queries = dialect.forms().database_reads(&db);
         let done = self.servers.update(cx, |servers, _| {
             servers.query_all(&server, &reg.database, queries)
         });
@@ -548,12 +551,15 @@ impl Workspace {
                             return Message::error("Database Properties", err).show(window, cx);
                         }
                     };
-                    let tablespace = rows[0]
+                    let tablespace = rows
                         .first()
+                        .and_then(|rows| rows.first())
                         .and_then(|row| row.first().cloned().flatten())
                         .unwrap_or_default();
                     let form = cx.new(|cx| {
-                        DatabaseForm::properties(servers, server, db, tablespace, window, cx)
+                        DatabaseForm::properties(
+                            servers, dialect, server, db, tablespace, window, cx,
+                        )
                     });
                     let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
                 });
@@ -564,31 +570,26 @@ impl Workspace {
     /// Runs on another database: the tree's own connection to this one
     /// closes first; other sessions on it make the server refuse.
     fn drop_database(&mut self, _: &DropDatabase, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Target {
-            server,
-            node: Node::Database { db },
-            ..
-        }) = self.servers.read(cx).selected_target(cx)
-        else {
+        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+            return;
+        };
+        let Some(dialect) = target.dialect() else {
+            return;
+        };
+        let (server, Node::Database { db }) = (target.server, target.node) else {
             return;
         };
         let Some(reg) = self.registry.read(cx).find(&server).cloned() else {
             return;
         };
-        let connect_to = if reg.database != db {
-            reg.database
-        } else if db != "postgres" {
-            "postgres".to_owned()
-        } else {
-            "template1".to_owned()
-        };
+        let connect_to = dialect.forms().other_database(&reg.database, &db);
         let servers = self.servers.downgrade();
         let question = format!("Are you sure you want to DROP the database {db}?");
         Message::question("Drop Database", question).ask(window, cx, move |answer, window, cx| {
             if answer != Some(0) {
                 return;
             }
-            let quote = cx.global::<Options>().pg_quote();
+            let quote = cx.global::<Options>().quote(dialect);
             let Ok(closed) = servers.update(cx, |servers, _| servers.close_database(&server, &db))
             else {
                 return;
@@ -596,7 +597,7 @@ impl Workspace {
             window
                 .spawn(cx, async move |cx| {
                     closed.await;
-                    let sql = ddl::drop_database(&db, quote);
+                    let sql = dialect.forms().drop_database(&db, quote);
                     let Ok(done) = cx.update(|_, cx| {
                         servers.update(cx, |servers, _| servers.execute(&server, &connect_to, sql))
                     }) else {
@@ -634,8 +635,11 @@ impl Workspace {
                 ..
             }
         );
+        let Some(dialect) = target.dialect() else {
+            return;
+        };
         let (server, db, schema) = (target.server, db.to_owned(), schema.to_owned());
-        let queries = vec![(wds_catalog::postgres::table::SCHEMAS, vec![])];
+        let queries = dialect.forms().table_lists(&schema)[..1].to_vec();
         let done = self
             .servers
             .update(cx, |servers, _| servers.query_all(&server, &db, queries));
@@ -656,6 +660,7 @@ impl Workspace {
                     let form = cx.new(|cx| {
                         ViewForm::create(
                             servers,
+                            dialect,
                             server,
                             db,
                             &schema,
@@ -671,47 +676,50 @@ impl Workspace {
             .detach();
     }
 
-    /// The selected view: (server, database, schema, name, materialized).
-    fn selected_view(&self, cx: &App) -> Option<(String, String, String, String, bool)> {
-        match self.servers.read(cx).selected_target(cx)? {
-            Target {
-                server,
-                node:
-                    Node::Object {
-                        db,
-                        schema,
-                        folder: folder @ (Folder::Views | Folder::MaterializedViews),
-                        name,
-                        ..
-                    },
+    /// The selected view.
+    fn selected_view(&self, cx: &App) -> Option<SelectedView> {
+        let target = self.servers.read(cx).selected_target(cx)?;
+        let dialect = target.dialect()?;
+        match target.node {
+            Node::Object {
+                db,
+                schema,
+                folder: folder @ (Folder::Views | Folder::MaterializedViews),
+                name,
                 ..
-            } => Some((
-                server,
+            } => Some(SelectedView {
+                server: target.server,
                 db,
                 schema,
                 name,
-                folder == Folder::MaterializedViews,
-            )),
+                materialized: folder == Folder::MaterializedViews,
+                dialect,
+            }),
             _ => None,
         }
     }
 
     /// Reads the view, its grants and the roles, then opens the form.
     fn alter_view(&mut self, _: &AlterView, window: &mut Window, cx: &mut Context<Self>) {
-        use wds_catalog::postgres::{table, view};
-        let Some((server, db, schema, name, _)) = self.selected_view(cx) else {
+        let Some(SelectedView {
+            server,
+            db,
+            schema,
+            name,
+            dialect,
+            ..
+        }) = self.selected_view(cx)
+        else {
             return;
         };
-        let params = vec![schema.clone(), name.clone()];
-        let queries = vec![
-            (view::VIEW, params.clone()),
-            (table::GRANTS, params),
-            (table::ROLES, vec![]),
-        ];
+        let forms = dialect.forms();
+        let mut queries = forms.view_reads(&schema, &name);
+        let reads = queries.len();
+        queries.push(forms.table_lists(&schema).swap_remove(2));
         let done = self
             .servers
             .update(cx, |servers, _| servers.query_all(&server, &db, queries));
-        let quote = cx.global::<Options>().pg_quote();
+        let quote = cx.global::<Options>().quote(dialect);
         let servers = self.servers.downgrade();
         let work_area = self.work_area.downgrade();
         window
@@ -722,7 +730,7 @@ impl Workspace {
                         Ok(rows) => rows,
                         Err(err) => return Message::error("Alter View", err).show(window, cx),
                     };
-                    let def = view::view_def(&schema, &name, &rows[0], &rows[1], quote);
+                    let def = forms.view_def(&schema, &name, &rows[..reads], quote);
                     let Some(def) = def else {
                         let text = format!("The view {schema}.{name} no longer exists.");
                         return Message::error("Alter View", text).show(window, cx);
@@ -730,12 +738,13 @@ impl Workspace {
                     let text = |row: &wds_catalog::Row, ix: usize| {
                         row.get(ix).cloned().flatten().unwrap_or_default()
                     };
-                    let roles = rows[2]
+                    let roles = rows[reads]
                         .iter()
                         .map(|row| (text(row, 0).into(), text(row, 1) == "1"))
                         .collect();
-                    let form =
-                        cx.new(|cx| ViewForm::alter(servers, server, db, def, roles, window, cx));
+                    let form = cx.new(|cx| {
+                        ViewForm::alter(servers, dialect, server, db, def, roles, window, cx)
+                    });
                     let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
                 });
             })
@@ -743,7 +752,15 @@ impl Workspace {
     }
 
     fn drop_view(&mut self, _: &DropView, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((server, db, schema, name, materialized)) = self.selected_view(cx) else {
+        let Some(SelectedView {
+            server,
+            db,
+            schema,
+            name,
+            materialized,
+            dialect,
+        }) = self.selected_view(cx)
+        else {
             return;
         };
         let servers = self.servers.downgrade();
@@ -757,8 +774,10 @@ impl Workspace {
             if answer != Some(0) {
                 return;
             }
-            let quote = cx.global::<Options>().pg_quote();
-            let sql = wds_catalog::postgres::view::drop_view(&schema, &name, materialized, quote);
+            let quote = cx.global::<Options>().quote(dialect);
+            let sql = dialect
+                .forms()
+                .drop_view(&schema, &name, materialized, quote);
             let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql))
             else {
                 return;
@@ -791,9 +810,13 @@ impl Workspace {
         let Some(db) = target.node.database().map(str::to_owned) else {
             return;
         };
+        let Some(dialect) = target.dialect() else {
+            return;
+        };
         let servers = self.servers.downgrade();
-        let form =
-            cx.new(|cx| schema_forms::CreateForm::new(servers, target.server, db, window, cx));
+        let form = cx.new(|cx| {
+            schema_forms::CreateForm::new(servers, dialect, target.server, db, window, cx)
+        });
         self.work_area
             .update(cx, |area, cx| area.open(form, window, cx));
     }
@@ -802,15 +825,24 @@ impl Workspace {
         let Some((server, db, schema)) = self.selected_schema(cx) else {
             return;
         };
+        let Some(dialect) = crate::servers::dialect(
+            self.servers
+                .read(cx)
+                .server_type(&server)
+                .unwrap_or_default(),
+        ) else {
+            return;
+        };
         let servers = self.servers.downgrade();
         let question = format!("Are you sure you want to DROP the schema {schema}?");
         Message::question("Drop Schema", question).ask(window, cx, move |answer, window, cx| {
             if answer != Some(0) {
                 return;
             }
-            let Ok(done) = servers.update(cx, |servers, _| {
-                servers.execute(&server, &db, ddl::drop_schema(&schema, Quote::Needed))
-            }) else {
+            let quote = cx.global::<Options>().quote(dialect);
+            let sql = dialect.forms().drop_schema(&schema, quote);
+            let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql))
+            else {
                 return;
             };
             window
@@ -1059,20 +1091,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use wds_catalog::postgres::table as pg;
-        let mut queries = vec![
-            (pg::SCHEMAS, vec![]),
-            (pg::TABLESPACES, vec![]),
-            (pg::ROLES, vec![]),
-            (pg::DATA_TYPES, vec![schema.clone()]),
-            (pg::SERVER, vec![]),
-        ];
+        let Some(dialect) = crate::servers::dialect(
+            self.servers
+                .read(cx)
+                .server_type(&server)
+                .unwrap_or_default(),
+        ) else {
+            return;
+        };
+        let forms = dialect.forms();
+        let mut queries = forms.table_lists(&schema);
+        let lists_len = queries.len();
+        let mut reads_len = 0;
         if let Some(name) = &table {
-            for sql in [pg::TABLE, pg::COLUMNS, pg::CONSTRAINTS, pg::GRANTS] {
-                queries.push((sql, vec![schema.clone(), name.clone()]));
-            }
+            let reads = forms.table_reads(&schema, name);
+            reads_len = reads.len();
+            queries.extend(reads);
             if read_only {
-                let dependents = wds_catalog::postgres::REFERENCED_BY;
+                let dependents = dialect.catalog().referenced_by();
                 queries.push((dependents, vec![schema.clone(), name.clone()]));
             }
         }
@@ -1105,13 +1141,16 @@ impl Workspace {
                         data_types: names(&rows[3]),
                         named_not_null: rows[4].first().is_some_and(|row| text(row, 0) == "1"),
                     };
-                    let original = table.map(|name| {
-                        pg::table_def(&schema, &name, &rows[5], &rows[6], &rows[7], &rows[8])
-                    });
+                    let reads = &rows[lists_len..lists_len + reads_len];
+                    let original = table.map(|name| forms.table_def(&schema, &name, reads));
+                    let dependents = rows
+                        .get(lists_len + reads_len)
+                        .map_or(&[][..], Vec::as_slice);
                     let form = cx.new(|cx| {
                         TableForm::new(
                             servers,
                             work_area.clone(),
+                            dialect,
                             server,
                             db,
                             schema,
@@ -1121,7 +1160,7 @@ impl Workspace {
                             window,
                             cx,
                         )
-                        .with_dependencies(rows.get(9).map_or(&[][..], Vec::as_slice))
+                        .with_dependencies(dependents)
                     });
                     let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
                 });
@@ -1201,7 +1240,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use wds_catalog::postgres::{index as pg, table};
         let IndexTarget {
             server,
             db,
@@ -1209,16 +1247,19 @@ impl Workspace {
             table: table_name,
             index,
         } = target;
-        let mut queries = vec![
-            (table::SCHEMAS, vec![]),
-            (pg::TABLES, vec![schema.clone()]),
-            (table::TABLESPACES, vec![]),
-            (pg::METHODS, vec![]),
-            (pg::DEFAULT_TABLESPACE, vec![]),
-        ];
+        let Some(dialect) = crate::servers::dialect(
+            self.servers
+                .read(cx)
+                .server_type(&server)
+                .unwrap_or_default(),
+        ) else {
+            return;
+        };
+        let forms = dialect.forms();
+        let mut queries = forms.index_lists(&schema);
         if let Some(name) = &index {
-            queries.push((pg::INDEX, vec![schema.clone(), name.clone()]));
-            queries.push((pg::INDEX_COLUMNS, vec![schema.clone(), name.clone()]));
+            let table = table_name.clone().unwrap_or_default();
+            queries.extend(forms.index_reads(&schema, &table, name));
         }
         let done = self
             .servers
@@ -1240,7 +1281,10 @@ impl Workspace {
                         rows.iter().map(|row| text(row, 0).into()).collect()
                     };
                     let original = match &index {
-                        Some(name) => pg::index_def(&schema, name, &rows[5], &rows[6]),
+                        Some(name) => {
+                            let table = table_name.clone().unwrap_or_default();
+                            forms.index_def(&schema, &table, name, &rows[5..])
+                        }
                         None => None,
                     };
                     if original.is_none() && mode != index_form::Mode::Create {
@@ -1265,7 +1309,8 @@ impl Workspace {
                     let original = original.filter(|_| mode != index_form::Mode::Create);
                     let form = cx.new(|cx| {
                         IndexForm::new(
-                            servers, server, db, schema, table, mode, original, lists, window, cx,
+                            servers, dialect, server, db, schema, table, mode, original, lists,
+                            window, cx,
                         )
                     });
                     let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
@@ -1301,6 +1346,14 @@ impl Workspace {
         let Some((server, db, schema, table, name)) = self.selected_constraint(cx) else {
             return;
         };
+        let Some(dialect) = crate::servers::dialect(
+            self.servers
+                .read(cx)
+                .server_type(&server)
+                .unwrap_or_default(),
+        ) else {
+            return;
+        };
         let servers = self.servers.downgrade();
         let question =
             format!("Are you sure you want to DROP the constraint {name} of {schema}.{table}?");
@@ -1311,12 +1364,10 @@ impl Workspace {
                 if answer != Some(0) {
                     return;
                 }
-                let sql = wds_catalog::postgres::table::drop_constraint(
-                    &schema,
-                    &table,
-                    &name,
-                    Quote::Needed,
-                );
+                let quote = cx.global::<Options>().quote(dialect);
+                let sql = dialect
+                    .forms()
+                    .drop_constraint(&schema, &table, &name, quote);
                 let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql))
                 else {
                     return;
@@ -1348,10 +1399,18 @@ impl Workspace {
             server,
             db,
             schema,
+            table,
             index: Some(name),
-            ..
         }) = self.selected_index(cx)
         else {
+            return;
+        };
+        let Some(dialect) = crate::servers::dialect(
+            self.servers
+                .read(cx)
+                .server_type(&server)
+                .unwrap_or_default(),
+        ) else {
             return;
         };
         let servers = self.servers.downgrade();
@@ -1360,7 +1419,9 @@ impl Workspace {
             if answer != Some(0) {
                 return;
             }
-            let sql = wds_catalog::postgres::index::drop_index(&schema, &name, Quote::Needed);
+            let quote = cx.global::<Options>().quote(dialect);
+            let table = table.clone().unwrap_or_default();
+            let sql = dialect.forms().drop_index(&schema, &table, &name, quote);
             let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql))
             else {
                 return;
@@ -1734,4 +1795,13 @@ fn scripted(node: &Node) -> Option<(String, Scripted)> {
         } => object(db, Some(*folder), schema, name, table),
         _ => None,
     }
+}
+
+struct SelectedView {
+    server: String,
+    db: String,
+    schema: String,
+    name: String,
+    materialized: bool,
+    dialect: Dialect,
 }

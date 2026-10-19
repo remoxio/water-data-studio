@@ -170,26 +170,9 @@ impl<'a> Script<'a> {
         format!("ALTER TABLE {}\n{}", self.table, lines.join("\n"))
     }
 
-    /// `sp_addextendedproperty` setting a description; `level2` is
-    /// (type, name) of a column, constraint or index.
     fn description(&self, kind: &str, level2: Option<(&str, &str)>, text: &str) -> String {
-        let mut sql = format!(
-            "EXEC sys.sp_addextendedproperty @name = N'MS_Description', @value = {},\n\
-             {i}@level0type = N'SCHEMA', @level0name = {},\n\
-             {i}@level1type = N'{kind}', @level1name = {}",
-            literal(text),
-            literal(&self.def.schema),
-            literal(&self.def.name),
-            i = self.indent
-        );
-        if let Some((kind, name)) = level2 {
-            sql.push_str(&format!(
-                ",\n{}@level2type = N'{kind}', @level2name = {}",
-                self.indent,
-                literal(name)
-            ));
-        }
-        sql
+        let object = (self.def.schema.as_str(), kind, self.def.name.as_str());
+        description("add", object, level2, Some(text), &self.indent)
     }
 
     /// The descriptions of the object, its columns and constraints.
@@ -213,8 +196,19 @@ impl<'a> Script<'a> {
     }
 }
 
+/// A column as CREATE TABLE and ALTER TABLE ADD write it, with its name.
+pub(super) fn column_definition(def: &TableDef, column: &ColumnDef, o: &ScriptOptions) -> String {
+    let s = Script::new(def, o);
+    format!("{} {}", s.name(&column.name), s.column(column))
+}
+
+/// A constraint's clauses after its name, on one line.
+pub(super) fn constraint_clause(def: &TableDef, c: &ConstraintDef, o: &ScriptOptions) -> String {
+    Script::new(def, o).constraint(c).join(" ")
+}
+
 /// Identity, computed and generated columns keep their clause in `default`.
-fn is_clause(default: &str) -> bool {
+pub(super) fn is_clause(default: &str) -> bool {
     default.starts_with("IDENTITY(")
         || default.starts_with("AS ")
         || default.starts_with("GENERATED ALWAYS")
@@ -236,6 +230,37 @@ pub(super) fn data_type(column: &ColumnDef, o: &ScriptOptions) -> String {
     } else {
         name
     }
+}
+
+/// `sp_addextendedproperty`, `sp_updateextendedproperty` (`action`
+/// "update") or `sp_dropextendedproperty` (no `text`) of a description.
+/// `object` is (schema, type, name) of a table or view; `level2` is (type,
+/// name) of its column, constraint or index.
+pub(super) fn description(
+    action: &str,
+    (schema, kind, name): (&str, &str, &str),
+    level2: Option<(&str, &str)>,
+    text: Option<&str>,
+    indent: &str,
+) -> String {
+    let action = if text.is_none() { "drop" } else { action };
+    let mut sql = format!("EXEC sys.sp_{action}extendedproperty @name = N'MS_Description'");
+    if let Some(text) = text {
+        sql.push_str(&format!(", @value = {}", literal(text)));
+    }
+    sql.push_str(&format!(
+        ",\n{indent}@level0type = N'SCHEMA', @level0name = {},\n\
+         {indent}@level1type = N'{kind}', @level1name = {}",
+        literal(schema),
+        literal(name)
+    ));
+    if let Some((kind, name)) = level2 {
+        sql.push_str(&format!(
+            ",\n{indent}@level2type = N'{kind}', @level2name = {}",
+            literal(name)
+        ));
+    }
+    sql
 }
 
 pub(super) fn literal(text: &str) -> String {
@@ -543,7 +568,7 @@ pub(super) fn grants(
         .collect()
 }
 
-fn keywords<'p>(privileges: impl Iterator<Item = &'p Privilege>) -> String {
+pub(super) fn keywords<'p>(privileges: impl Iterator<Item = &'p Privilege>) -> String {
     privileges
         .map(|p| p.keyword())
         .collect::<Vec<_>>()
@@ -622,15 +647,12 @@ pub fn create_index(index: &Index, o: &ScriptOptions, full: bool) -> Vec<String>
     }
     statements.push(sql);
     if full && !def.comment.is_empty() {
-        statements.push(format!(
-            "EXEC sys.sp_addextendedproperty @name = N'MS_Description', @value = {},\n\
-             {indent}@level0type = N'SCHEMA', @level0name = {},\n\
-             {indent}@level1type = N'TABLE', @level1name = {},\n\
-             {indent}@level2type = N'INDEX', @level2name = {}",
-            literal(&def.comment),
-            literal(&def.schema),
-            literal(&def.table),
-            literal(&def.name)
+        statements.push(description(
+            "add",
+            (&def.schema, "TABLE", &def.table),
+            Some(("INDEX", &def.name)),
+            Some(&def.comment),
+            &indent,
         ));
     }
     statements

@@ -8,9 +8,7 @@ use gpui_kit::component::{Icon, IndexPath, Sizable, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::index::{IndexColumn, IndexDef};
-use wds_catalog::postgres::index::{TABLES, alter_index, create_index};
-use wds_catalog::postgres::table::COLUMNS;
-use wds_catalog::{Folder, Node, Row, TablePart};
+use wds_catalog::{Dialect, Folder, Node, Row, TablePart};
 
 use crate::grid::{self, Cell, EditGrid, GridState, section};
 use crate::icons::AppIcon;
@@ -117,6 +115,7 @@ struct KeyRow {
 
 pub struct IndexForm {
     servers: WeakEntity<ServersPanel>,
+    dialect: Dialect,
     server: String,
     database: String,
     mode: Mode,
@@ -156,6 +155,7 @@ impl IndexForm {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         servers: WeakEntity<ServersPanel>,
+        dialect: Dialect,
         server: String,
         database: String,
         schema: String,
@@ -169,7 +169,7 @@ impl IndexForm {
         let def = original.clone().unwrap_or_else(|| IndexDef {
             schema,
             table,
-            method: "btree".into(),
+            method: dialect.forms().index_features().default_method.into(),
             ..Default::default()
         });
         let name = cx.new(|cx| {
@@ -186,11 +186,12 @@ impl IndexForm {
         };
         let preview = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx).language("sql");
-            sql_highlighter::install(&mut editor, cx);
+            sql_highlighter::install(&mut editor, Some(dialect), cx);
             editor
         });
         let mut this = Self {
             servers,
+            dialect,
             server,
             database_field: input(&database, window, cx),
             database,
@@ -256,7 +257,7 @@ impl IndexForm {
         self.schema.update(cx, |select, cx| {
             select.set_selected_value(&SharedString::from(schema.clone()), window, cx)
         });
-        let queries = vec![(TABLES, vec![schema])];
+        let queries = vec![(self.dialect.forms().index_tables(), vec![schema])];
         self.query(queries, window, cx, |this, rows, window, cx| {
             let tables: Vec<SharedString> = rows[0].iter().map(|row| text(row, 0).into()).collect();
             let first = (!tables.is_empty()).then(|| IndexPath::new(0));
@@ -279,7 +280,7 @@ impl IndexForm {
         if table.is_empty() {
             return self.set_columns(Vec::new(), window, cx);
         }
-        let queries = vec![(COLUMNS, vec![schema, table])];
+        let queries = vec![(self.dialect.forms().table_columns(), vec![schema, table])];
         self.query(queries, window, cx, move |this, rows, window, cx| {
             if this.columns_generation == generation {
                 let columns = rows[0]
@@ -456,12 +457,13 @@ impl IndexForm {
     /// What Create or Alter runs.
     fn statements(&self, cx: &App) -> Result<Vec<String>, String> {
         let def = self.current(cx)?;
-        let quote = cx.global::<Options>().pg_quote();
+        let quote = cx.global::<Options>().quote(self.dialect);
+        let forms = self.dialect.forms();
         Ok(match (&self.original, self.mode) {
             (Some(original), Mode::Alter) => {
-                alter_index(original, &def, &self.lists.default_tablespace, quote)
+                forms.alter_index(original, &def, &self.lists.default_tablespace, quote)
             }
-            _ => create_index(&def, quote),
+            _ => forms.create_index(&def, quote),
         })
     }
 
@@ -476,7 +478,7 @@ impl IndexForm {
     fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
         if page == Page::PreviewSql {
-            let separator = cx.global::<Options>().pg_separator();
+            let separator = cx.global::<Options>().separator(self.dialect);
             let sql = match self.statements(cx) {
                 Err(missing) => format!("/* {missing} */"),
                 Ok(statements) if statements.is_empty() => "/* No changes have been made */".into(),
@@ -577,6 +579,7 @@ impl IndexForm {
 
     fn render_options(&self, cx: &mut Context<Self>) -> AnyElement {
         let create = self.is_create();
+        let features = self.dialect.forms().index_features();
         PropertyGrid::new("index-options", &self.options)
             .group(
                 "General",
@@ -595,13 +598,12 @@ impl IndexForm {
                         ),
                     ),
                     Property::new(
-                        "Method",
-                        "The kind of index: btree for sorting and ranges, hash for equality, \
-                         gist, spgist, gin and brin for other searches.",
+                        features.method,
+                        features.method_hint,
                         grid::select(&self.method, !create, cx),
                     ),
                     Property::new(
-                        "Tablespace",
+                        features.tablespace,
                         "Where the index is stored.",
                         grid::select(&self.tablespace, self.mode == Mode::Properties, cx),
                     ),

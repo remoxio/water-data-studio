@@ -38,7 +38,7 @@ pub fn qualified(schema: &str, name: &str, quote: Quote) -> String {
 }
 
 /// Transact-SQL's reserved keywords, sorted.
-const RESERVED: &[&str] = &[
+pub const RESERVED: &[&str] = &[
     "ADD",
     "ALL",
     "ALTER",

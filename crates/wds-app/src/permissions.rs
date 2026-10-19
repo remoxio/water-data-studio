@@ -11,7 +11,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use wds_catalog::postgres::table::{COLUMN_GRANTS, alter_column_grants, column_grants};
+use wds_catalog::Dialect;
 use wds_catalog::table::{ColumnGrant, Grant, Privilege};
 
 use crate::grid::{Cell, EditGrid, GridState, tool_button};
@@ -345,6 +345,7 @@ impl Render for GrantsEditor {
 
 /// Whose permissions on which table.
 pub struct Target {
+    pub dialect: Dialect,
     pub server: String,
     pub database: String,
     pub schema: String,
@@ -372,7 +373,7 @@ pub fn open(
         servers.query_all(
             &target.server,
             &target.database,
-            vec![(COLUMN_GRANTS, params)],
+            vec![(target.dialect.forms().column_grants(), params)],
         )
     }) else {
         return;
@@ -385,7 +386,7 @@ pub fn open(
                     Ok(rows) => rows,
                     Err(err) => return Message::error("Column Permissions", err).show(window, cx),
                 };
-                let original = column_grants(&rows[0]);
+                let original = target.dialect.forms().column_grant_list(&rows[0]);
                 let form =
                     cx.new(|cx| ColumnPermissionsForm::new(servers, target, original, window, cx));
                 let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
@@ -443,7 +444,7 @@ impl ColumnPermissionsForm {
         let table_field = read_only(format!("{}.{}", target.schema, target.table), window, cx);
         let preview = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx).language("sql");
-            sql_highlighter::install(&mut editor, cx);
+            sql_highlighter::install(&mut editor, Some(target.dialect), cx);
             editor
         });
         Self {
@@ -462,13 +463,13 @@ impl ColumnPermissionsForm {
 
     fn statements(&self, cx: &App) -> Vec<String> {
         let target = &self.target;
-        alter_column_grants(
+        target.dialect.forms().alter_column_grants(
             &target.schema,
             &target.table,
             &target.grantee,
             &self.original,
             &self.grants,
-            cx.global::<Options>().pg_quote(),
+            cx.global::<Options>().quote(target.dialect),
         )
     }
 
@@ -479,7 +480,8 @@ impl ColumnPermissionsForm {
             let sql = if statements.is_empty() {
                 "/* No changes have been made */".to_owned()
             } else {
-                wds_catalog::script(&statements, &cx.global::<Options>().pg_separator())
+                let separator = cx.global::<Options>().separator(self.target.dialect);
+                wds_catalog::script(&statements, &separator)
             };
             self.preview
                 .update(cx, |preview, cx| preview.set_value(sql, window, cx));
@@ -521,7 +523,8 @@ impl ColumnPermissionsForm {
         let mut grid = EditGrid::new("columns", &self.grid)
             .column("", 28.)
             .column("Column", 200.);
-        for privilege in Privilege::COLUMN {
+        let privileges = self.target.dialect.forms().column_privileges();
+        for privilege in privileges {
             grid = grid.column(privilege.label(), PRIVILEGE_WIDTH);
         }
         let rows = self.grants.iter().enumerate().map(|(ix, grant)| {
@@ -534,7 +537,7 @@ impl ColumnPermissionsForm {
                 Cell::new(Icon::new(AppIcon::Columns3).small(), ""),
                 Cell::text(grant.column.clone()),
             ];
-            for privilege in Privilege::COLUMN {
+            for &privilege in privileges {
                 let now = grant.privileges.get(&privilege).copied();
                 let was = before.and_then(|privileges| privileges.get(&privilege).copied());
                 cells.push(Cell::new(

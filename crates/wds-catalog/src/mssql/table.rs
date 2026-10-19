@@ -335,16 +335,21 @@ fn data_space(name: &str, kind: &str, column: &str) -> String {
     }
 }
 
+/// Alias types are named with their schema, which unqualified type names
+/// do not resolve to.
 fn column_def(row: &Row) -> ColumnDef {
     let clause = [9, 10, 11]
         .into_iter()
         .map(|ix| text(row, ix))
         .find(|clause| !clause.is_empty());
+    let data_type = match text(row, 2) {
+        schema if schema.is_empty() => text(row, 1),
+        schema => format!("{}.{}", ddl::ident(&schema), ddl::ident(&text(row, 1))),
+    };
     ColumnDef {
         original: Some(text(row, 0)),
         name: text(row, 0),
-        data_type: text(row, 1),
-        type_schema: text(row, 2),
+        data_type,
         length: text(row, 3),
         precision: text(row, 4),
         scale: text(row, 5),

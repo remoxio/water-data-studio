@@ -4,7 +4,6 @@ use super::table::{alter_grants, grant_list, literal, qualified};
 use super::text;
 use crate::Row;
 use crate::postgres::ddl::{self, Quote};
-use crate::table::Grant;
 
 /// One row: the view's query, its options ("check_option=local, …"; "" for
 /// none) and its comment. Takes the schema and the view's name.
@@ -15,15 +14,7 @@ select pg_catalog.pg_get_viewdef(c.oid, true),
 from pg_catalog.pg_class c
 where c.oid = pg_catalog.to_regclass(pg_catalog.quote_ident(?) || '.' || pg_catalog.quote_ident(?))";
 
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ViewDef {
-    pub schema: String,
-    pub name: String,
-    /// The whole CREATE OR REPLACE VIEW statement, as Alter View edits it.
-    pub source: String,
-    pub comment: String,
-    pub grants: Vec<Grant>,
-}
+pub use crate::forms::ViewDef;
 
 /// From the rows of VIEW and GRANTS; `None` when there is no such view.
 pub fn view_def(
@@ -97,7 +88,7 @@ pub fn drop_view(schema: &str, name: &str, materialized: bool, quote: Quote) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::table::Privilege;
+    use crate::table::{Grant, Privilege};
 
     fn latest_levels() -> ViewDef {
         ViewDef {

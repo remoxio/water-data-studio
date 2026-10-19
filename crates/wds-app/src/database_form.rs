@@ -7,8 +7,7 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Icon, Sizable, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use wds_catalog::Node;
-use wds_catalog::postgres::ddl;
+use wds_catalog::{Dialect, Node};
 
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
@@ -25,6 +24,7 @@ const PREVIEW_SQL: usize = 1;
 
 pub struct DatabaseForm {
     servers: WeakEntity<ServersPanel>,
+    dialect: Dialect,
     server: String,
     /// Database Properties: the database's name, shown read only.
     existing: Option<String>,
@@ -40,8 +40,10 @@ pub struct DatabaseForm {
 
 impl DatabaseForm {
     /// `tablespaces` and `databases` are the dropdowns' choices.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         servers: WeakEntity<ServersPanel>,
+        dialect: Dialect,
         server: String,
         connect_to: String,
         tablespaces: Vec<SharedString>,
@@ -53,11 +55,12 @@ impl DatabaseForm {
         tablespace_items.extend(tablespaces);
         let preview = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx).language("sql");
-            sql_highlighter::install(&mut editor, cx);
+            sql_highlighter::install(&mut editor, Some(dialect), cx);
             editor
         });
         Self {
             servers,
+            dialect,
             server,
             existing: None,
             connect_to,
@@ -74,6 +77,7 @@ impl DatabaseForm {
     /// record the template a database was made from, so none is shown.
     pub fn properties(
         servers: WeakEntity<ServersPanel>,
+        dialect: Dialect,
         server: String,
         name: String,
         tablespace: String,
@@ -82,6 +86,7 @@ impl DatabaseForm {
     ) -> Self {
         let mut this = Self::new(
             servers,
+            dialect,
             server,
             String::new(),
             Vec::new(),
@@ -117,15 +122,21 @@ impl DatabaseForm {
             &tablespace
         };
         let template = Self::picked(&self.template, cx);
-        let quote = cx.global::<Options>().pg_quote();
-        Ok(ddl::create_database(&name, &template, tablespace, quote))
+        let quote = cx.global::<Options>().quote(self.dialect);
+        Ok(self
+            .dialect
+            .forms()
+            .create_database(&name, &template, tablespace, quote))
     }
 
     fn show_page(&mut self, page: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
         if page == PREVIEW_SQL {
             let sql = match self.statement(cx) {
-                Ok(sql) => wds_catalog::script(&[sql], &cx.global::<Options>().pg_separator()),
+                Ok(sql) => {
+                    let separator = cx.global::<Options>().separator(self.dialect);
+                    wds_catalog::script(&[sql], &separator)
+                }
                 Err(missing) => format!("/* {missing} */"),
             };
             self.preview
@@ -173,21 +184,26 @@ impl DatabaseForm {
 
     fn render_general(&self) -> AnyElement {
         let read_only = self.existing.is_some();
+        let features = self.dialect.forms().database_features();
         v_flex()
             .size_full()
             .gap_2()
             .child(field("Name:", Input::new(&self.name).disabled(read_only)))
-            .child(field(
-                "TableSpace:",
-                Select::new(&self.tablespace).disabled(read_only),
-            ))
-            .child(field(
-                "Template:",
-                // PostgreSQL does not record a database's template.
-                Select::new(&self.template)
-                    .placeholder("Not recorded")
-                    .disabled(read_only),
-            ))
+            .when_some(features.tablespace, |form, label| {
+                form.child(field(
+                    format!("{label}:"),
+                    Select::new(&self.tablespace).disabled(read_only),
+                ))
+            })
+            .when(features.template, |form| {
+                form.child(field(
+                    "Template:",
+                    // PostgreSQL does not record a database's template.
+                    Select::new(&self.template)
+                        .placeholder("Not recorded")
+                        .disabled(read_only),
+                ))
+            })
             .into_any_element()
     }
 

@@ -6,10 +6,8 @@ use gpui_kit::component::select::Select;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Icon, Sizable, v_flex};
 use gpui_kit::*;
-use wds_catalog::postgres::ddl::{self, quote_ident};
-use wds_catalog::postgres::view::{ViewDef, alter_view};
-use wds_catalog::table::Privilege;
-use wds_catalog::{Folder, Node};
+use wds_catalog::forms::ViewDef;
+use wds_catalog::{Dialect, Folder, Node};
 
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
@@ -20,9 +18,6 @@ use crate::servers_panel::ServersPanel;
 use crate::sql_highlighter;
 use crate::table_form::{Choice, choice, input};
 use crate::work_area::{Document, DocumentEvent, button_bar};
-
-/// What a new view's source starts with.
-const SOURCE: &str = "AS\nSELECT * FROM ";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -54,6 +49,7 @@ impl Page {
 
 pub struct ViewForm {
     servers: WeakEntity<ServersPanel>,
+    dialect: Dialect,
     server: String,
     database: String,
     materialized: bool,
@@ -76,6 +72,7 @@ impl ViewForm {
     #[allow(clippy::too_many_arguments)]
     pub fn create(
         servers: WeakEntity<ServersPanel>,
+        dialect: Dialect,
         server: String,
         database: String,
         schema: &str,
@@ -93,11 +90,12 @@ impl ViewForm {
             database_field: input(&database, window, cx),
             schema: choice(&schemas, schema, window, cx),
             name: cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)),
-            source: sql_editor(SOURCE, window, cx),
+            source: sql_editor(dialect.forms().new_view_source(), dialect, window, cx),
             comment: cx.new(|cx| EditorState::new(window, cx)),
             permissions: None,
-            preview: sql_editor("", window, cx),
+            preview: sql_editor("", dialect, window, cx),
             servers,
+            dialect,
             server,
             database,
             materialized,
@@ -108,8 +106,10 @@ impl ViewForm {
     }
 
     /// `original` to alter; `roles` are names with whether they log in.
+    #[allow(clippy::too_many_arguments)]
     pub fn alter(
         servers: WeakEntity<ServersPanel>,
+        dialect: Dialect,
         server: String,
         database: String,
         original: ViewDef,
@@ -122,14 +122,16 @@ impl ViewForm {
             database_field: input(&database, window, cx),
             schema: choice(&[], &original.schema, window, cx),
             name: input(&original.name, window, cx),
-            source: sql_editor(&original.source, window, cx),
+            source: sql_editor(&original.source, dialect, window, cx),
             comment: cx
                 .new(|cx| EditorState::new(window, cx).default_value(original.comment.clone())),
-            permissions: Some(
-                cx.new(|cx| GrantsEditor::new(roles, &Privilege::VIEW, grants, false, window, cx)),
-            ),
-            preview: sql_editor("", window, cx),
+            permissions: Some(cx.new(|cx| {
+                let privileges = dialect.forms().privileges(Folder::Views);
+                GrantsEditor::new(roles, privileges, grants, false, window, cx)
+            })),
+            preview: sql_editor("", dialect, window, cx),
             servers,
+            dialect,
             server,
             database,
             materialized: false,
@@ -175,7 +177,8 @@ impl ViewForm {
             return Err("Required: Source");
         }
         let comment = self.comment.read(cx).value().trim().to_owned();
-        let quote = cx.global::<Options>().pg_quote();
+        let quote = cx.global::<Options>().quote(self.dialect);
+        let forms = self.dialect.forms();
         if let Some(original) = &self.original {
             let grants = self
                 .permissions
@@ -189,22 +192,10 @@ impl ViewForm {
                 grants,
                 ..original.clone()
             };
-            return Ok(alter_view(original, &current, quote));
+            return Ok(forms.alter_view(original, &current, quote));
         }
-        let view = format!(
-            "{}.{}",
-            ddl::name(&self.picked_schema(cx), quote),
-            ddl::name(&name, quote)
-        );
-        let kind = self.kind().to_uppercase();
-        let mut statements = vec![format!("CREATE {kind} {view}\n{source}")];
-        if !comment.is_empty() {
-            statements.push(format!(
-                "COMMENT ON {kind} {view} IS '{}'",
-                comment.replace('\'', "''")
-            ));
-        }
-        Ok(statements)
+        let schema = self.picked_schema(cx);
+        Ok(forms.create_view(&schema, &name, &source, &comment, self.materialized, quote))
     }
 
     fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
@@ -213,9 +204,10 @@ impl ViewForm {
             let sql = match self.statements(cx) {
                 Err(missing) => format!("/* {missing} */"),
                 Ok(statements) if statements.is_empty() => "/* No changes have been made */".into(),
-                Ok(statements) => {
-                    wds_catalog::script(&statements, &cx.global::<Options>().pg_separator())
-                }
+                Ok(statements) => wds_catalog::script(
+                    &statements,
+                    &cx.global::<Options>().separator(self.dialect),
+                ),
             };
             self.preview
                 .update(cx, |preview, cx| preview.set_value(sql, window, cx));
@@ -223,8 +215,7 @@ impl ViewForm {
         cx.notify();
     }
 
-    /// In one transaction, with the view's schema first on the search path
-    /// so the source can name its tables without the schema.
+    /// In one transaction, after the dialect's prelude.
     fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.running {
             return;
@@ -238,10 +229,9 @@ impl ViewForm {
             return Message::warning(title, "No changes have been made.").show(window, cx);
         }
         let schema = self.picked_schema(cx);
-        statements.insert(
-            0,
-            format!("SET LOCAL search_path TO {}, public", quote_ident(&schema)),
-        );
+        if let Some(prelude) = self.dialect.forms().prelude(&schema) {
+            statements.insert(0, prelude);
+        }
         let (server, database) = (self.server.clone(), self.database.clone());
         let Ok(done) = self.servers.update(cx, |servers, _| {
             servers.execute_all(&server, &database, statements)
@@ -320,13 +310,18 @@ pub fn lists_views(node: &Node, db: &str, schema: &str) -> bool {
     }
 }
 
-fn sql_editor(text: &str, window: &mut Window, cx: &mut App) -> Entity<EditorState> {
+fn sql_editor(
+    text: &str,
+    dialect: Dialect,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<EditorState> {
     let text = text.to_owned();
     cx.new(|cx| {
         let mut editor = EditorState::new(window, cx)
             .language("sql")
             .default_value(text);
-        sql_highlighter::install(&mut editor, cx);
+        sql_highlighter::install(&mut editor, Some(dialect), cx);
         editor
     })
 }
@@ -354,7 +349,8 @@ impl Document for ViewForm {
                 .map_or(true, |statements| !statements.is_empty()),
             None => {
                 !self.name.read(cx).value().trim().is_empty()
-                    || self.source.read(cx).value().trim() != SOURCE.trim()
+                    || self.source.read(cx).value().trim()
+                        != self.dialect.forms().new_view_source().trim()
                     || !self.comment.read(cx).value().trim().is_empty()
             }
         }

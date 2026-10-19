@@ -1,0 +1,173 @@
+//! What the object forms read and run, the same for every dialect: Create,
+//! Alter and Properties of databases, schemas, tables, indexes and views,
+//! and column permissions. A dialect's [`Forms`] supplies the queries, the
+//! statements and which fields apply.
+
+use crate::index::IndexDef;
+use crate::scripts::Reads;
+use crate::table::{ColumnGrant, ConstraintKind, Privilege, TableDef};
+use crate::{Folder, Quote, Row};
+
+/// A view as Alter View edits it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ViewDef {
+    pub schema: String,
+    pub name: String,
+    /// The whole statement that creates or replaces it, as Alter edits it.
+    pub source: String,
+    pub comment: String,
+    pub grants: Vec<crate::table::Grant>,
+}
+
+/// Which table fields apply.
+pub struct TableFeatures {
+    /// What a table's storage is called: "Tablespace", "Filegroup".
+    pub tablespace: &'static str,
+    /// Alter can move a table to another tablespace.
+    pub moves: bool,
+    /// Storage parameters (`WITH (…)`) can be edited, with the parameter
+    /// dialog of the dialect.
+    pub storage_parameters: bool,
+    pub temporary: bool,
+    /// Array columns.
+    pub arrays: bool,
+    /// The kinds a new constraint can be.
+    pub constraint_kinds: &'static [ConstraintKind],
+    /// A foreign key's actions; the first is the default.
+    pub actions: &'static [&'static str],
+    /// A foreign key's MATCH types; the first is the default. Empty: none.
+    pub match_types: &'static [&'static str],
+    pub deferrable: bool,
+    /// The index of a primary key or unique constraint: "CLUSTERED", ….
+    /// Empty: not chosen.
+    pub key_index_types: &'static [&'static str],
+}
+
+/// Which index fields apply.
+pub struct IndexFeatures {
+    /// What the kind of index is called: "Method", "Type".
+    pub method: &'static str,
+    /// What the kinds of index are for.
+    pub method_hint: &'static str,
+    pub default_method: &'static str,
+    /// What its storage is called.
+    pub tablespace: &'static str,
+    /// INCLUDE columns.
+    pub include: bool,
+    /// Index Properties shows the comment; Alter changes it.
+    pub comment: bool,
+}
+
+/// Which database fields apply.
+pub struct DatabaseFeatures {
+    /// The database is copied from a template.
+    pub template: bool,
+    /// What its storage is called; `None` when not chosen.
+    pub tablespace: Option<&'static str>,
+}
+
+pub trait Forms: Sync {
+    /// Runs first in a form's transaction: names in its statements, such as
+    /// a view's source, may leave out `schema`.
+    fn prelude(&self, schema: &str) -> Option<String>;
+
+    /// Where to drop `database` from: not itself.
+    fn other_database(&self, registered: &str, database: &str) -> String;
+    fn database_features(&self) -> DatabaseFeatures;
+    /// The dropdowns of Create Database: tablespaces and databases. No
+    /// parameters.
+    fn database_lists(&self) -> Reads;
+    /// What Database Properties shows: one row of its tablespace.
+    fn database_reads(&self, database: &str) -> Reads;
+    /// `template` and `tablespace` are left out when empty.
+    fn create_database(
+        &self,
+        database: &str,
+        template: &str,
+        tablespace: &str,
+        quote: Quote,
+    ) -> String;
+    fn drop_database(&self, database: &str, quote: Quote) -> String;
+
+    fn create_schema(&self, schema: &str, quote: Quote) -> String;
+    fn drop_schema(&self, schema: &str, quote: Quote) -> String;
+
+    fn table_features(&self) -> TableFeatures;
+    /// The dropdowns of the table form, in order: schemas, tablespaces,
+    /// roles with whether they log in, data types of `schema`, and one row
+    /// of whether NOT NULL constraints have names.
+    fn table_lists(&self, schema: &str) -> Reads;
+    /// What [`Self::table_def`] reads.
+    fn table_reads(&self, schema: &str, name: &str) -> Reads;
+    fn table_def(&self, schema: &str, name: &str, rows: &[Vec<Row>]) -> TableDef;
+    /// (name, type) of a table's columns. Takes the schema and table.
+    fn table_columns(&self) -> &'static str;
+    fn create_table(&self, def: &TableDef, quote: Quote) -> Vec<String>;
+    fn alter_table(&self, old: &TableDef, new: &TableDef, quote: Quote) -> Vec<String>;
+    fn drop_constraint(&self, schema: &str, table: &str, name: &str, quote: Quote) -> String;
+
+    fn index_features(&self) -> IndexFeatures;
+    /// The dropdowns of the index form, in order: schemas, tables of
+    /// `schema`, tablespaces, methods, and one row of the default
+    /// tablespace.
+    fn index_lists(&self, schema: &str) -> Reads;
+    /// The tables of a schema. Takes the schema.
+    fn index_tables(&self) -> &'static str;
+    fn index_reads(&self, schema: &str, table: &str, name: &str) -> Reads;
+    fn index_def(
+        &self,
+        schema: &str,
+        table: &str,
+        name: &str,
+        rows: &[Vec<Row>],
+    ) -> Option<IndexDef>;
+    fn create_index(&self, def: &IndexDef, quote: Quote) -> Vec<String>;
+    fn alter_index(
+        &self,
+        old: &IndexDef,
+        new: &IndexDef,
+        default_tablespace: &str,
+        quote: Quote,
+    ) -> Vec<String>;
+    fn drop_index(&self, schema: &str, table: &str, name: &str, quote: Quote) -> String;
+
+    /// What a new view's source starts with.
+    fn new_view_source(&self) -> &'static str;
+    fn view_reads(&self, schema: &str, name: &str) -> Reads;
+    fn view_def(
+        &self,
+        schema: &str,
+        name: &str,
+        rows: &[Vec<Row>],
+        quote: Quote,
+    ) -> Option<ViewDef>;
+    fn create_view(
+        &self,
+        schema: &str,
+        name: &str,
+        source: &str,
+        comment: &str,
+        materialized: bool,
+        quote: Quote,
+    ) -> Vec<String>;
+    fn alter_view(&self, old: &ViewDef, new: &ViewDef, quote: Quote) -> Vec<String>;
+    fn drop_view(&self, schema: &str, name: &str, materialized: bool, quote: Quote) -> String;
+
+    /// What can be granted on an object of `folder`.
+    fn privileges(&self, folder: Folder) -> &'static [Privilege];
+    /// What can be granted on columns.
+    fn column_privileges(&self) -> &'static [Privilege];
+    /// (column, privilege, grantable) of one grantee. Takes the schema,
+    /// table and grantee.
+    fn column_grants(&self) -> &'static str;
+    fn column_grant_list(&self, rows: &[Row]) -> Vec<ColumnGrant>;
+    fn alter_column_grants(
+        &self,
+        schema: &str,
+        table: &str,
+        grantee: &str,
+        old: &[ColumnGrant],
+        new: &[ColumnGrant],
+        quote: Quote,
+    ) -> Vec<String>;
+}

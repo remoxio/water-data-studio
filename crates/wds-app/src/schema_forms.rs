@@ -6,8 +6,7 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Icon, Sizable, v_flex};
 use gpui_kit::*;
-use wds_catalog::Node;
-use wds_catalog::postgres::ddl::{self, Quote};
+use wds_catalog::{Dialect, Node, Quote};
 
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
@@ -23,6 +22,7 @@ const NAME_REQUIRED: &str = "/* Required: Schema name */";
 
 pub struct CreateForm {
     servers: WeakEntity<ServersPanel>,
+    dialect: Dialect,
     server: String,
     database: String,
     database_field: Entity<InputState>,
@@ -36,6 +36,7 @@ pub struct CreateForm {
 impl CreateForm {
     pub fn new(
         servers: WeakEntity<ServersPanel>,
+        dialect: Dialect,
         server: String,
         database: String,
         window: &mut Window,
@@ -47,7 +48,7 @@ impl CreateForm {
             let mut editor = EditorState::new(window, cx)
                 .language("sql")
                 .default_value(NAME_REQUIRED);
-            sql_highlighter::install(&mut editor, cx);
+            sql_highlighter::install(&mut editor, Some(dialect), cx);
             editor
         });
         let name_changes = cx.subscribe_in(&name, window, |this, _, event, window, cx| {
@@ -57,6 +58,7 @@ impl CreateForm {
         });
         Self {
             servers,
+            dialect,
             server,
             database,
             database_field,
@@ -74,7 +76,7 @@ impl CreateForm {
 
     fn statement(&self, cx: &App) -> Option<String> {
         let name = self.name(cx);
-        (!name.trim().is_empty()).then(|| ddl::create_schema(&name, Quote::Always))
+        (!name.trim().is_empty()).then(|| self.dialect.forms().create_schema(&name, Quote::Always))
     }
 
     fn update_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {

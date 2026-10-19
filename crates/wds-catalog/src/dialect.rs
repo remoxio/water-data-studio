@@ -1,5 +1,6 @@
 //! What differs between the database families WDS browses.
 
+use crate::forms::Forms;
 use crate::scripts::Scripts;
 use crate::tree::{self, Catalog};
 use crate::{Expand, Node, Quote, mssql, postgres};
@@ -12,6 +13,13 @@ pub enum Dialect {
 
 impl Dialect {
     pub fn catalog(self) -> &'static dyn Catalog {
+        match self {
+            Dialect::Postgres => &postgres::Postgres,
+            Dialect::SqlServer => &mssql::SqlServer,
+        }
+    }
+
+    pub fn forms(self) -> &'static dyn Forms {
         match self {
             Dialect::Postgres => &postgres::Postgres,
             Dialect::SqlServer => &mssql::SqlServer,

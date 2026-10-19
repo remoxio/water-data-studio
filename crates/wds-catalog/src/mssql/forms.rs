@@ -1,0 +1,325 @@
+//! The object forms for SQL Server.
+
+use super::table::{self, TABLE_PRIVILEGES};
+use super::{SqlServer, alter, ddl, script};
+use crate::forms::{DatabaseFeatures, Forms, IndexFeatures, TableFeatures, ViewDef};
+use crate::index::IndexDef;
+use crate::scripts::Reads;
+use crate::table::{ColumnGrant, ConstraintKind, Privilege, TableDef, grant_list, privilege_lists};
+use crate::tree::text;
+use crate::{Folder, Quote, Row};
+
+const SCHEMAS: &str = "\
+select name from sys.schemas
+where schema_id < 16384 or schema_id > 16399
+order by name";
+
+const FILEGROUPS: &str = "select name from sys.filegroups where type = 'FG' order by name";
+
+const DEFAULT_FILEGROUP: &str = "select name from sys.filegroups where is_default = 1";
+
+/// Users and roles that can own and be granted: (name, "1" for users).
+const PRINCIPALS: &str = "\
+select name, case when type = 'R' then '0' else '1' end
+from sys.database_principals
+where type in ('S', 'U', 'G', 'E', 'X', 'C', 'K', 'R')
+and name not in ('INFORMATION_SCHEMA', 'sys')
+order by name";
+
+/// System types, then alias types with their schema. Takes the schema, so
+/// it reads like PostgreSQL's.
+const DATA_TYPES: &str = "\
+select x.name from (
+  select case when t.is_user_defined = 1 then schema_name(t.schema_id) + '.' + t.name
+    else t.name end as name, t.is_user_defined
+  from sys.types t
+  where t.is_table_type = 0 and (? is not null)
+) x
+order by x.is_user_defined, x.name";
+
+/// NOT NULL constraints have no names.
+const SERVER: &str = "select '0'";
+
+/// Tables and views of a schema. Takes the schema.
+const TABLES: &str = "\
+select name from sys.objects
+where schema_id = schema_id(?) and type in ('U', 'V') and is_ms_shipped = 0
+order by name";
+
+const INDEX_TYPES: &str = "\
+select v from (values ('CLUSTERED'), ('NONCLUSTERED'), ('CLUSTERED COLUMNSTORE'),
+  ('NONCLUSTERED COLUMNSTORE')) as t(v)";
+
+/// One grantee's privileges on the columns of a table: (column, privilege,
+/// grantable). Takes the schema, table and grantee.
+const COLUMN_GRANTS: &str = "\
+select c.name, pe.permission_name, case when pe.state = 'W' then '1' else '0' end
+from sys.database_permissions pe
+join sys.database_principals pr on pr.principal_id = pe.grantee_principal_id
+join sys.columns c on c.object_id = pe.major_id and c.column_id = pe.minor_id
+where pe.class = 1 and pe.major_id = object_id(quotename(?) + '.' + quotename(?))
+  and pe.minor_id > 0 and pe.state in ('G', 'W') and pr.name = ?
+order by c.column_id, 2";
+
+const COLUMN_PRIVILEGES: [Privilege; 3] =
+    [Privilege::Select, Privilege::Update, Privilege::References];
+
+impl Forms for SqlServer {
+    fn prelude(&self, _: &str) -> Option<String> {
+        None
+    }
+
+    fn other_database(&self, registered: &str, database: &str) -> String {
+        if registered != database {
+            registered.to_owned()
+        } else {
+            "master".to_owned()
+        }
+    }
+
+    fn database_features(&self) -> DatabaseFeatures {
+        DatabaseFeatures {
+            template: false,
+            tablespace: None,
+        }
+    }
+
+    fn database_lists(&self) -> Reads {
+        vec![]
+    }
+
+    fn database_reads(&self, _: &str) -> Reads {
+        vec![]
+    }
+
+    fn create_database(&self, database: &str, _: &str, _: &str, quote: Quote) -> String {
+        format!("CREATE DATABASE {}", ddl::name(database, quote))
+    }
+
+    fn drop_database(&self, database: &str, quote: Quote) -> String {
+        ddl::drop_database(database, quote)
+    }
+
+    fn create_schema(&self, schema: &str, quote: Quote) -> String {
+        ddl::create_schema(schema, quote)
+    }
+
+    fn drop_schema(&self, schema: &str, quote: Quote) -> String {
+        ddl::drop_schema(schema, quote)
+    }
+
+    fn table_features(&self) -> TableFeatures {
+        TableFeatures {
+            tablespace: "Filegroup",
+            moves: false,
+            storage_parameters: false,
+            temporary: false,
+            arrays: false,
+            constraint_kinds: &ConstraintKind::EDITABLE,
+            actions: &["NO ACTION", "CASCADE", "SET NULL", "SET DEFAULT"],
+            match_types: &[],
+            deferrable: false,
+            key_index_types: &["CLUSTERED", "NONCLUSTERED"],
+        }
+    }
+
+    fn table_lists(&self, schema: &str) -> Reads {
+        vec![
+            (SCHEMAS, vec![]),
+            (FILEGROUPS, vec![]),
+            (PRINCIPALS, vec![]),
+            (DATA_TYPES, vec![schema.to_owned()]),
+            (SERVER, vec![]),
+        ]
+    }
+
+    fn table_reads(&self, schema: &str, name: &str) -> Reads {
+        [
+            table::TABLE,
+            table::COLUMNS,
+            table::CONSTRAINTS,
+            table::GRANTS,
+        ]
+        .into_iter()
+        .map(|sql| (sql, vec![schema.to_owned(), name.to_owned()]))
+        .collect()
+    }
+
+    fn table_def(&self, schema: &str, name: &str, rows: &[Vec<Row>]) -> TableDef {
+        table::table_def(schema, name, &rows[0], &rows[1], &rows[2], &rows[3])
+    }
+
+    fn table_columns(&self) -> &'static str {
+        table::COLUMNS
+    }
+
+    fn create_table(&self, def: &TableDef, quote: Quote) -> Vec<String> {
+        alter::create_table(def, quote)
+    }
+
+    fn alter_table(&self, old: &TableDef, new: &TableDef, quote: Quote) -> Vec<String> {
+        alter::alter_table(old, new, quote)
+    }
+
+    fn drop_constraint(&self, schema: &str, table: &str, name: &str, quote: Quote) -> String {
+        format!(
+            "ALTER TABLE {} DROP CONSTRAINT {}",
+            ddl::qualified(schema, table, quote),
+            ddl::name(name, quote)
+        )
+    }
+
+    fn index_features(&self) -> IndexFeatures {
+        IndexFeatures {
+            method: "Type",
+            method_hint: "How the index is stored: a clustered index holds the table's rows in \
+                          its key order, one per table; a nonclustered one points to them. \
+                          Columnstore indexes keep each column apart, for scans of many rows.",
+            default_method: "NONCLUSTERED",
+            tablespace: "Filegroup",
+            include: true,
+            comment: true,
+        }
+    }
+
+    fn index_lists(&self, schema: &str) -> Reads {
+        vec![
+            (SCHEMAS, vec![]),
+            (TABLES, vec![schema.to_owned()]),
+            (FILEGROUPS, vec![]),
+            (INDEX_TYPES, vec![]),
+            (DEFAULT_FILEGROUP, vec![]),
+        ]
+    }
+
+    fn index_tables(&self) -> &'static str {
+        TABLES
+    }
+
+    fn index_reads(&self, schema: &str, table: &str, name: &str) -> Reads {
+        let params = vec![schema.to_owned(), table.to_owned(), name.to_owned()];
+        vec![
+            (table::INDEXES, params.clone()),
+            (table::INDEX_KEYS, params),
+        ]
+    }
+
+    fn index_def(
+        &self,
+        schema: &str,
+        table: &str,
+        name: &str,
+        rows: &[Vec<Row>],
+    ) -> Option<IndexDef> {
+        table::indexes(schema, table, &rows[0], &rows[1])
+            .into_iter()
+            .find(|index| index.def.name == name)
+            .map(|index| index.def)
+    }
+
+    fn create_index(&self, def: &IndexDef, quote: Quote) -> Vec<String> {
+        alter::create_index(def, quote)
+    }
+
+    fn alter_index(
+        &self,
+        old: &IndexDef,
+        new: &IndexDef,
+        default_tablespace: &str,
+        quote: Quote,
+    ) -> Vec<String> {
+        alter::alter_index(old, new, default_tablespace, quote)
+    }
+
+    fn drop_index(&self, schema: &str, table: &str, name: &str, quote: Quote) -> String {
+        alter::drop_index(schema, table, name, quote)
+    }
+
+    fn new_view_source(&self) -> &'static str {
+        "AS\nSELECT * FROM "
+    }
+
+    fn view_reads(&self, schema: &str, name: &str) -> Reads {
+        let params = vec![schema.to_owned(), name.to_owned()];
+        vec![
+            (table::DEFINITION, params.clone()),
+            (table::TABLE, params.clone()),
+            (table::GRANTS, params),
+        ]
+    }
+
+    fn view_def(&self, schema: &str, name: &str, rows: &[Vec<Row>], _: Quote) -> Option<ViewDef> {
+        let source = text(rows[0].first()?, 0);
+        Some(ViewDef {
+            schema: schema.to_owned(),
+            name: name.to_owned(),
+            source: source.trim().to_owned(),
+            comment: rows[1].first().map(|row| text(row, 4)).unwrap_or_default(),
+            grants: grant_list(&rows[2], &TABLE_PRIVILEGES),
+        })
+    }
+
+    fn create_view(
+        &self,
+        schema: &str,
+        name: &str,
+        source: &str,
+        comment: &str,
+        _: bool,
+        quote: Quote,
+    ) -> Vec<String> {
+        let mut statements = vec![format!(
+            "CREATE VIEW {}\n{source}",
+            ddl::qualified(schema, name, quote)
+        )];
+        if !comment.is_empty() {
+            statements.push(script::description(
+                "add",
+                (schema, "VIEW", name),
+                None,
+                Some(comment),
+                "    ",
+            ));
+        }
+        statements
+    }
+
+    fn alter_view(&self, old: &ViewDef, new: &ViewDef, quote: Quote) -> Vec<String> {
+        alter::alter_view(old, new, quote)
+    }
+
+    fn drop_view(&self, schema: &str, name: &str, _: bool, quote: Quote) -> String {
+        format!("DROP VIEW {}", ddl::qualified(schema, name, quote))
+    }
+
+    fn privileges(&self, _: Folder) -> &'static [Privilege] {
+        &TABLE_PRIVILEGES
+    }
+
+    fn column_privileges(&self) -> &'static [Privilege] {
+        &COLUMN_PRIVILEGES
+    }
+
+    fn column_grants(&self) -> &'static str {
+        COLUMN_GRANTS
+    }
+
+    fn column_grant_list(&self, rows: &[Row]) -> Vec<ColumnGrant> {
+        privilege_lists(rows, &COLUMN_PRIVILEGES)
+            .into_iter()
+            .map(|(column, privileges)| ColumnGrant { column, privileges })
+            .collect()
+    }
+
+    fn alter_column_grants(
+        &self,
+        schema: &str,
+        table: &str,
+        grantee: &str,
+        old: &[ColumnGrant],
+        new: &[ColumnGrant],
+        quote: Quote,
+    ) -> Vec<String> {
+        alter::alter_column_grants(schema, table, grantee, old, new, quote)
+    }
+}

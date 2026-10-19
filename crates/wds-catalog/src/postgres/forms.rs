@@ -1,0 +1,268 @@
+//! The object forms for PostgreSQL.
+
+use super::{DATABASE, DATABASE_NAMES, Postgres, ddl, index, table, view};
+use crate::forms::{DatabaseFeatures, Forms, IndexFeatures, TableFeatures, ViewDef};
+use crate::index::IndexDef;
+use crate::scripts::Reads;
+use crate::table::{ColumnGrant, ConstraintKind, Privilege, TableDef};
+use crate::{Folder, Quote, Row};
+
+impl Forms for Postgres {
+    /// The schema first on the search path: the statements name the
+    /// schema's own types and tables without it.
+    fn prelude(&self, schema: &str) -> Option<String> {
+        Some(format!(
+            "SET LOCAL search_path TO {}, public",
+            ddl::quote_ident(schema)
+        ))
+    }
+
+    fn other_database(&self, registered: &str, database: &str) -> String {
+        if registered != database {
+            registered.to_owned()
+        } else if database != "postgres" {
+            "postgres".to_owned()
+        } else {
+            "template1".to_owned()
+        }
+    }
+
+    fn database_features(&self) -> DatabaseFeatures {
+        DatabaseFeatures {
+            template: true,
+            tablespace: Some("TableSpace"),
+        }
+    }
+
+    fn database_lists(&self) -> Reads {
+        vec![(table::TABLESPACES, vec![]), (DATABASE_NAMES, vec![])]
+    }
+
+    fn database_reads(&self, database: &str) -> Reads {
+        vec![(DATABASE, vec![database.to_owned()])]
+    }
+
+    fn create_database(
+        &self,
+        database: &str,
+        template: &str,
+        tablespace: &str,
+        quote: Quote,
+    ) -> String {
+        ddl::create_database(database, template, tablespace, quote)
+    }
+
+    fn drop_database(&self, database: &str, quote: Quote) -> String {
+        ddl::drop_database(database, quote)
+    }
+
+    fn create_schema(&self, schema: &str, quote: Quote) -> String {
+        ddl::create_schema(schema, quote)
+    }
+
+    fn drop_schema(&self, schema: &str, quote: Quote) -> String {
+        ddl::drop_schema(schema, quote)
+    }
+
+    fn table_features(&self) -> TableFeatures {
+        TableFeatures {
+            tablespace: "Tablespace",
+            moves: true,
+            storage_parameters: true,
+            temporary: true,
+            arrays: true,
+            constraint_kinds: &ConstraintKind::EDITABLE,
+            actions: &[
+                "NO ACTION",
+                "RESTRICT",
+                "CASCADE",
+                "SET NULL",
+                "SET DEFAULT",
+            ],
+            match_types: &["SIMPLE", "FULL"],
+            deferrable: true,
+            key_index_types: &[],
+        }
+    }
+
+    fn table_lists(&self, schema: &str) -> Reads {
+        vec![
+            (table::SCHEMAS, vec![]),
+            (table::TABLESPACES, vec![]),
+            (table::ROLES, vec![]),
+            (table::DATA_TYPES, vec![schema.to_owned()]),
+            (table::SERVER, vec![]),
+        ]
+    }
+
+    fn table_reads(&self, schema: &str, name: &str) -> Reads {
+        [
+            table::TABLE,
+            table::COLUMNS,
+            table::CONSTRAINTS,
+            table::GRANTS,
+        ]
+        .into_iter()
+        .map(|sql| (sql, vec![schema.to_owned(), name.to_owned()]))
+        .collect()
+    }
+
+    fn table_def(&self, schema: &str, name: &str, rows: &[Vec<Row>]) -> TableDef {
+        table::table_def(schema, name, &rows[0], &rows[1], &rows[2], &rows[3])
+    }
+
+    fn table_columns(&self) -> &'static str {
+        table::COLUMNS
+    }
+
+    fn create_table(&self, def: &TableDef, quote: Quote) -> Vec<String> {
+        table::create_table(def, quote)
+    }
+
+    fn alter_table(&self, old: &TableDef, new: &TableDef, quote: Quote) -> Vec<String> {
+        table::alter_table(old, new, quote)
+    }
+
+    fn drop_constraint(&self, schema: &str, table: &str, name: &str, quote: Quote) -> String {
+        table::drop_constraint(schema, table, name, quote)
+    }
+
+    fn index_features(&self) -> IndexFeatures {
+        IndexFeatures {
+            method: "Method",
+            method_hint: "The kind of index: btree for sorting and ranges, hash for equality, \
+                          gist, spgist, gin and brin for other searches.",
+            default_method: "btree",
+            tablespace: "Tablespace",
+            include: true,
+            comment: true,
+        }
+    }
+
+    fn index_lists(&self, schema: &str) -> Reads {
+        vec![
+            (table::SCHEMAS, vec![]),
+            (index::TABLES, vec![schema.to_owned()]),
+            (table::TABLESPACES, vec![]),
+            (index::METHODS, vec![]),
+            (index::DEFAULT_TABLESPACE, vec![]),
+        ]
+    }
+
+    fn index_tables(&self) -> &'static str {
+        index::TABLES
+    }
+
+    fn index_reads(&self, schema: &str, _: &str, name: &str) -> Reads {
+        let params = vec![schema.to_owned(), name.to_owned()];
+        vec![
+            (index::INDEX, params.clone()),
+            (index::INDEX_COLUMNS, params),
+        ]
+    }
+
+    fn index_def(&self, schema: &str, _: &str, name: &str, rows: &[Vec<Row>]) -> Option<IndexDef> {
+        index::index_def(schema, name, &rows[0], &rows[1])
+    }
+
+    fn create_index(&self, def: &IndexDef, quote: Quote) -> Vec<String> {
+        index::create_index(def, quote)
+    }
+
+    fn alter_index(
+        &self,
+        old: &IndexDef,
+        new: &IndexDef,
+        default_tablespace: &str,
+        quote: Quote,
+    ) -> Vec<String> {
+        index::alter_index(old, new, default_tablespace, quote)
+    }
+
+    fn drop_index(&self, schema: &str, _: &str, name: &str, quote: Quote) -> String {
+        index::drop_index(schema, name, quote)
+    }
+
+    fn new_view_source(&self) -> &'static str {
+        "AS\nSELECT * FROM "
+    }
+
+    fn view_reads(&self, schema: &str, name: &str) -> Reads {
+        let params = vec![schema.to_owned(), name.to_owned()];
+        vec![(view::VIEW, params.clone()), (table::GRANTS, params)]
+    }
+
+    fn view_def(
+        &self,
+        schema: &str,
+        name: &str,
+        rows: &[Vec<Row>],
+        quote: Quote,
+    ) -> Option<ViewDef> {
+        view::view_def(schema, name, &rows[0], &rows[1], quote)
+    }
+
+    fn create_view(
+        &self,
+        schema: &str,
+        name: &str,
+        source: &str,
+        comment: &str,
+        materialized: bool,
+        quote: Quote,
+    ) -> Vec<String> {
+        let kind = if materialized {
+            "MATERIALIZED VIEW"
+        } else {
+            "VIEW"
+        };
+        let view = table::qualified(schema, name, quote);
+        let mut statements = vec![format!("CREATE {kind} {view}\n{source}")];
+        if !comment.is_empty() {
+            statements.push(format!(
+                "COMMENT ON {kind} {view} IS {}",
+                table::literal(comment)
+            ));
+        }
+        statements
+    }
+
+    fn alter_view(&self, old: &ViewDef, new: &ViewDef, quote: Quote) -> Vec<String> {
+        view::alter_view(old, new, quote)
+    }
+
+    fn drop_view(&self, schema: &str, name: &str, materialized: bool, quote: Quote) -> String {
+        view::drop_view(schema, name, materialized, quote)
+    }
+
+    fn privileges(&self, folder: Folder) -> &'static [Privilege] {
+        match folder {
+            Folder::Tables => &Privilege::ALL,
+            _ => &Privilege::VIEW,
+        }
+    }
+
+    fn column_privileges(&self) -> &'static [Privilege] {
+        &Privilege::COLUMN
+    }
+
+    fn column_grants(&self) -> &'static str {
+        table::COLUMN_GRANTS
+    }
+
+    fn column_grant_list(&self, rows: &[Row]) -> Vec<ColumnGrant> {
+        table::column_grants(rows)
+    }
+
+    fn alter_column_grants(
+        &self,
+        schema: &str,
+        table: &str,
+        grantee: &str,
+        old: &[ColumnGrant],
+        new: &[ColumnGrant],
+        quote: Quote,
+    ) -> Vec<String> {
+        table::alter_column_grants(schema, table, grantee, old, new, quote)
+    }
+}

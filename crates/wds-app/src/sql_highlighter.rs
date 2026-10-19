@@ -12,11 +12,18 @@ use gpui_kit::component::input::{
 use gpui_kit::*;
 use tree_sitter::{Parser, TreeCursor};
 
+use wds_catalog::Dialect;
+
 use crate::options::Options;
 
-/// Has `editor` highlight the statement separator of the options.
-pub fn install(editor: &mut EditorState, cx: &mut Context<EditorState>) {
-    let separator = cx.global::<Options>().pg_separator();
+/// Has `editor` highlight the dialect's statement separator and reserved
+/// words; without a dialect, PostgreSQL's words and the general separator.
+pub fn install(editor: &mut EditorState, dialect: Option<Dialect>, cx: &mut Context<EditorState>) {
+    let separator = cx.global::<Options>().separator_for(dialect);
+    let reserved = match dialect {
+        Some(Dialect::SqlServer) => wds_catalog::mssql::ddl::RESERVED,
+        _ => RESERVED,
+    };
     let stock = input_highlighter_factory();
     editor.set_highlighter_factory(
         Rc::new(move |language| {
@@ -28,6 +35,7 @@ pub fn install(editor: &mut EditorState, cx: &mut Context<EditorState>) {
             Some(Box::new(BatchHighlighter {
                 inner,
                 separator: separator.clone(),
+                reserved,
                 was_masked: false,
                 parser,
                 keywords: Vec::new(),
@@ -40,6 +48,7 @@ pub fn install(editor: &mut EditorState, cx: &mut Context<EditorState>) {
 struct BatchHighlighter {
     inner: Box<dyn InputHighlighter>,
     separator: String,
+    reserved: &'static [&'static str],
     /// The last text the parser saw was masked.
     was_masked: bool,
     parser: Parser,
@@ -82,7 +91,7 @@ impl BatchHighlighter {
         if text.len() <= MAX_REPARSE
             && let Some(tree) = self.parser.parse(text, None)
         {
-            visit(&mut tree.walk(), text, false, &mut found);
+            visit(&mut tree.walk(), text, false, self.reserved, &mut found);
         }
         found
     }
@@ -91,13 +100,19 @@ impl BatchHighlighter {
 /// Beyond this size, keywords the grammar misses stay plain.
 const MAX_REPARSE: usize = 512 * 1024;
 
-fn visit(cursor: &mut TreeCursor, text: &str, in_error: bool, found: &mut Vec<Range<usize>>) {
+fn visit(
+    cursor: &mut TreeCursor,
+    text: &str,
+    in_error: bool,
+    reserved: &[&str],
+    found: &mut Vec<Range<usize>>,
+) {
     let node = cursor.node();
     let in_error = in_error || node.is_error();
     if node.child_count() == 0 {
         let quoted = text[node.byte_range()].starts_with(['"', '`', '[']);
         if node.is_error() || (node.kind() == "identifier" && !quoted) {
-            keywords_in(text, node.byte_range(), in_error, found);
+            keywords_in(text, node.byte_range(), in_error, reserved, found);
         }
         return;
     }
@@ -106,14 +121,14 @@ fn visit(cursor: &mut TreeCursor, text: &str, in_error: bool, found: &mut Vec<Ra
         let mut at = node.start_byte();
         let mut children = node.walk();
         for child in node.children(&mut children) {
-            keywords_in(text, at..child.start_byte(), true, found);
+            keywords_in(text, at..child.start_byte(), true, reserved, found);
             at = child.end_byte();
         }
-        keywords_in(text, at..node.end_byte(), true, found);
+        keywords_in(text, at..node.end_byte(), true, reserved, found);
     }
     if cursor.goto_first_child() {
         loop {
-            visit(cursor, text, in_error, found);
+            visit(cursor, text, in_error, reserved, found);
             if !cursor.goto_next_sibling() {
                 break;
             }
@@ -123,7 +138,13 @@ fn visit(cursor: &mut TreeCursor, text: &str, in_error: bool, found: &mut Vec<Ra
 }
 
 /// Reserved words anywhere; other keywords only where parsing failed.
-fn keywords_in(text: &str, range: Range<usize>, unparsed: bool, found: &mut Vec<Range<usize>>) {
+fn keywords_in(
+    text: &str,
+    range: Range<usize>,
+    unparsed: bool,
+    reserved: &[&str],
+    found: &mut Vec<Range<usize>>,
+) {
     let Some(part) = text.get(range.clone()) else {
         return;
     };
@@ -137,7 +158,7 @@ fn keywords_in(text: &str, range: Range<usize>, unparsed: bool, found: &mut Vec<
                 let quoted =
                     quote(part[..from].chars().next_back()) || quote(part[at..].chars().next());
                 if !quoted
-                    && (RESERVED.contains(&word.as_str())
+                    && (reserved.contains(&word.as_str())
                         || (unparsed && KEYWORDS.contains(&word.as_str())))
                 {
                     found.push(range.start + from..range.start + at);
@@ -432,7 +453,7 @@ mod tests {
                     SELECT data, \"on\" FROM t;\nREVOKE ALL ON a.b FROM c;\n";
         let tree = parser.parse(text, None).unwrap();
         let mut found = Vec::new();
-        super::visit(&mut tree.walk(), text, false, &mut found);
+        super::visit(&mut tree.walk(), text, false, RESERVED, &mut found);
         let words: Vec<&str> = found.iter().map(|range| &text[range.clone()]).collect();
         assert_eq!(words, ["MATERIALIZED", "GRANT", "ON", "REVOKE"]);
     }
@@ -440,7 +461,13 @@ mod tests {
     #[test]
     fn keyword_words() {
         let mut found = Vec::new();
-        keywords_in("on hydro_on, TO data \"on\"", 0..25, false, &mut found);
+        keywords_in(
+            "on hydro_on, TO data \"on\"",
+            0..25,
+            false,
+            RESERVED,
+            &mut found,
+        );
         assert_eq!(found, [0..2, 13..15]);
         let words = RESERVED.iter().chain(KEYWORDS);
         assert!(words.clone().all(|word| word.to_uppercase() == *word));
