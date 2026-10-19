@@ -30,7 +30,8 @@ actions!(
         IndexProperties,
         DropConstraint,
         CreateDatabase,
-        DropDatabase
+        DropDatabase,
+        DatabaseProperties
     ]
 );
 
@@ -176,9 +177,15 @@ fn database_menu(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let menu = menu
+        .menu_icon("Create Schema", AppIcon::Plus, Box::new(CreateSchema))
+        .separator()
         .menu_icon("Drop Database", AppIcon::Trash, Box::new(DropDatabase))
         .separator()
-        .menu_icon("Create Schema", AppIcon::Plus, Box::new(CreateSchema));
+        .menu_icon(
+            "Database Properties",
+            AppIcon::SlidersHorizontal,
+            Box::new(DatabaseProperties),
+        );
     let menu = tools(menu, target, window, cx);
     refresh(queries(menu).separator())
 }

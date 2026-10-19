@@ -16,7 +16,7 @@ use wds_catalog::postgres::script::{self, ColumnPrivilege, Extras, Index, Script
 use wds_catalog::{Folder, Kind, Node};
 
 use crate::appearance;
-use crate::database_form::CreateDatabaseForm;
+use crate::database_form::DatabaseForm;
 use crate::icons::AppIcon;
 use crate::index_form::{self, IndexForm};
 use crate::login_dialog::{self, Login};
@@ -41,9 +41,9 @@ use crate::servers_panel::error_text;
 use crate::session::{self, Session};
 use crate::table_form::{Lists, TableForm};
 use crate::tree_menu::{
-    AlterIndex, AlterTable, CreateDatabase, CreateIndex, CreateSchema, CreateTable, DropConstraint,
-    DropDatabase, DropIndex, DropSchema, IndexProperties, SchemaProperties, ScriptObject,
-    ScriptingOptions, SelectTopRows, TableProperties, Target, Verb,
+    AlterIndex, AlterTable, CreateDatabase, CreateIndex, CreateSchema, CreateTable,
+    DatabaseProperties, DropConstraint, DropDatabase, DropIndex, DropSchema, IndexProperties,
+    SchemaProperties, ScriptObject, ScriptingOptions, SelectTopRows, TableProperties, Target, Verb,
 };
 use crate::work_area::{MoveTab, WorkArea};
 
@@ -498,7 +498,7 @@ impl Workspace {
                             .collect()
                     };
                     let form = cx.new(|cx| {
-                        CreateDatabaseForm::new(
+                        DatabaseForm::new(
                             servers,
                             reg.name,
                             reg.database,
@@ -507,6 +507,52 @@ impl Workspace {
                             window,
                             cx,
                         )
+                    });
+                    let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
+                });
+            })
+            .detach();
+    }
+
+    fn database_properties(
+        &mut self,
+        _: &DatabaseProperties,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Target {
+            server,
+            node: Node::Database { db },
+            ..
+        }) = self.servers.read(cx).selected_target(cx)
+        else {
+            return;
+        };
+        let Some(reg) = self.registry.read(cx).find(&server).cloned() else {
+            return;
+        };
+        let queries = vec![(wds_catalog::postgres::DATABASE, vec![db.clone()])];
+        let done = self.servers.update(cx, |servers, _| {
+            servers.query_all(&server, &reg.database, queries)
+        });
+        let servers = self.servers.downgrade();
+        let work_area = self.work_area.downgrade();
+        window
+            .spawn(cx, async move |cx| {
+                let result = done.await;
+                let _ = cx.update(|window, cx| {
+                    let rows = match result {
+                        Ok(rows) => rows,
+                        Err(err) => {
+                            return Message::error("Database Properties", err).show(window, cx);
+                        }
+                    };
+                    let tablespace = rows[0]
+                        .first()
+                        .and_then(|row| row.first().cloned().flatten())
+                        .unwrap_or_default();
+                    let form = cx.new(|cx| {
+                        DatabaseForm::properties(servers, server, db, tablespace, window, cx)
                     });
                     let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
                 });
@@ -1589,6 +1635,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::create_schema))
             .on_action(cx.listener(Self::create_database))
             .on_action(cx.listener(Self::drop_database))
+            .on_action(cx.listener(Self::database_properties))
             .on_action(cx.listener(Self::drop_schema))
             .on_action(cx.listener(Self::schema_properties))
             .on_action(cx.listener(Self::script_object))

@@ -528,6 +528,12 @@ static FOLDER_COUNTS: LazyLock<String> = LazyLock::new(|| {
 /// One row: the server's description of itself. No parameters.
 pub const VERSION: &str = "select pg_catalog.version()";
 
+/// One row: the database's tablespace. Takes the database name.
+pub const DATABASE: &str = "\
+select ts.spcname from pg_catalog.pg_database d
+join pg_catalog.pg_tablespace ts on ts.oid = d.dattablespace
+where d.datname = ?";
+
 /// Every database's name, for picking a template. No parameters.
 pub const DATABASE_NAMES: &str = "select datname from pg_catalog.pg_database order by 1";
 
