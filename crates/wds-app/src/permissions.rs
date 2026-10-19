@@ -7,13 +7,12 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::select::{Select, SelectEvent};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::postgres::table::{COLUMN_GRANTS, alter_column_grants, column_grants};
 use wds_catalog::table::{ColumnGrant, Grant, Privilege};
 
-use crate::appearance;
 use crate::grid::{EditGrid, GridState, label, tool_button};
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
@@ -22,6 +21,7 @@ use crate::register_dialog::field;
 use crate::servers_panel::ServersPanel;
 use crate::sql_highlighter;
 use crate::table_form::{Choice, choice};
+use crate::toolbar;
 use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
 
 pub const PRIVILEGE_WIDTH: f32 = 90.;
@@ -41,77 +41,112 @@ pub fn cycle(privileges: &mut BTreeMap<Privilege, bool>, privilege: Privilege) {
     }
 }
 
+/// What a privilege's cell shows: granted or not, and what Alter changes.
+#[derive(Clone, Copy, PartialEq)]
+enum Shown {
+    Granted,
+    GrantedWithOption,
+    NotGranted,
+    ToGrant,
+    ToGrantWithOption,
+    ToRevoke,
+}
+
+impl Shown {
+    const ALL: [Shown; 6] = [
+        Shown::Granted,
+        Shown::GrantedWithOption,
+        Shown::NotGranted,
+        Shown::ToGrant,
+        Shown::ToGrantWithOption,
+        Shown::ToRevoke,
+    ];
+
+    /// `now` and `before` are `Some(with grant option)` when granted.
+    /// Dropping only the grant option counts as To grant.
+    fn of(now: Option<bool>, before: Option<bool>) -> Self {
+        match (now, before) {
+            (None, None) => Shown::NotGranted,
+            (None, Some(_)) => Shown::ToRevoke,
+            (Some(option), before) if Some(option) == before => {
+                if option {
+                    Shown::GrantedWithOption
+                } else {
+                    Shown::Granted
+                }
+            }
+            (Some(true), _) => Shown::ToGrantWithOption,
+            (Some(false), _) => Shown::ToGrant,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Shown::Granted => "Granted",
+            Shown::GrantedWithOption => "Granted with grant option",
+            Shown::NotGranted => "Not granted",
+            Shown::ToGrant => "To grant",
+            Shown::ToGrantWithOption => "To grant with grant option",
+            Shown::ToRevoke => "To revoke",
+        }
+    }
+
+    fn icon(self, cx: &App) -> Icon {
+        let theme = cx.theme();
+        let (icon, color) = match self {
+            Shown::Granted => (AppIcon::ShieldCheck, theme.green),
+            Shown::GrantedWithOption => (AppIcon::ShieldStar, theme.cyan),
+            Shown::NotGranted => (AppIcon::ShieldOff, theme.muted_foreground),
+            Shown::ToGrant => (AppIcon::ShieldPlus, theme.blue),
+            Shown::ToGrantWithOption => (AppIcon::ShieldUp, theme.blue),
+            Shown::ToRevoke => (AppIcon::ShieldX, theme.red),
+        };
+        Icon::new(icon)
+            .with_size(Size::Size(px(toolbar::ICON)))
+            .text_color(color)
+    }
+}
+
 /// A privilege's cell content: `now` and `before` are `Some(with grant
-/// option)` when granted. Changed ones are highlighted.
+/// option)` when granted.
 pub fn privilege_cell(
     id: impl Into<ElementId>,
     now: Option<bool>,
     before: Option<bool>,
     cx: &App,
 ) -> Stateful<Div> {
-    let icon = match (now, before) {
-        (None, None) => AppIcon::SquareEmpty,
-        (None, Some(_)) => AppIcon::SquareX,
-        (Some(false), _) => AppIcon::SquareCheck,
-        (Some(true), _) => AppIcon::SquareCheckFilled,
-    };
     h_flex()
         .id(id)
         .size_full()
         .justify_center()
         .cursor_pointer()
-        .when(now != before, |cell| cell.bg(appearance::highlight(cx)))
-        .child(
-            Icon::new(icon)
-                .small()
-                .when(icon == AppIcon::SquareEmpty, |icon| {
-                    icon.text_color(cx.theme().muted_foreground)
-                }),
-        )
+        .child(Shown::of(now, before).icon(cx))
 }
 
 /// What the cells' icons mean.
 pub fn legend(cx: &App) -> Div {
-    let item = |icon: AppIcon, label: &'static str, change: bool| {
+    let item = |shown: Shown| {
         h_flex()
             .w(px(220.))
             .gap_1()
-            .child(
-                div()
-                    .p_0p5()
-                    .when(change, |icon| icon.bg(appearance::highlight(cx)))
-                    .child(
-                        Icon::new(icon)
-                            .small()
-                            .when(icon == AppIcon::SquareEmpty, |icon| {
-                                icon.text_color(cx.theme().muted_foreground)
-                            }),
-                    ),
-            )
-            .child(label)
+            .child(shown.icon(cx))
+            .child(shown.label())
     };
+    let [granted, option, none, grant, grant_option, revoke] = Shown::ALL;
     v_flex()
         .gap_1()
         .text_sm()
         .child(
             h_flex()
-                .child(item(AppIcon::SquareCheck, "Granted", false))
-                .child(item(
-                    AppIcon::SquareCheckFilled,
-                    "Granted with grant option",
-                    false,
-                ))
-                .child(item(AppIcon::SquareEmpty, "Not granted", false)),
+                .child(item(granted))
+                .child(item(option))
+                .child(item(none)),
         )
         .child(
             h_flex()
-                .child(item(AppIcon::SquareCheck, "To grant", true))
-                .child(item(
-                    AppIcon::SquareCheckFilled,
-                    "To grant with grant option",
-                    true,
-                ))
-                .child(item(AppIcon::SquareX, "To revoke", true)),
+                .child(item(grant))
+                .child(item(grant_option))
+                .child(item(revoke)),
         )
 }
 
