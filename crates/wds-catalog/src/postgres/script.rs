@@ -23,7 +23,7 @@ pub struct ScriptOptions {
     pub drop_first: bool,
     /// DROP … IF EXISTS.
     pub conditional_drop: bool,
-    /// CREATE ends with the GRANTs.
+    /// CREATE ends with the GRANTs; CREATE (Full) always does.
     pub grants: bool,
     /// SELECT lists one column per line.
     pub format_select: bool,
@@ -37,6 +37,7 @@ pub struct Extras {
 }
 
 /// A row of [`super::table::COLUMN_PRIVILEGES`].
+#[derive(Clone)]
 pub struct ColumnPrivilege {
     pub column: String,
     pub grantee: String,
@@ -482,6 +483,21 @@ pub fn grant(def: &TableDef, o: &ScriptOptions, privileges: &[ColumnPrivilege]) 
     statements
 }
 
+/// The GRANTs a CREATE script ends with: those to others than the owner,
+/// who has every privilege on what it creates.
+fn grants_on_create(
+    def: &TableDef,
+    o: &ScriptOptions,
+    privileges: &[ColumnPrivilege],
+) -> Vec<String> {
+    let others: Vec<ColumnPrivilege> = privileges
+        .iter()
+        .filter(|p| p.grantee != def.owner)
+        .cloned()
+        .collect();
+    grant(def, o, &others)
+}
+
 /// A REVOKE per column and grantee; then what is granted on the whole table.
 pub fn revoke(def: &TableDef, o: &ScriptOptions, privileges: &[ColumnPrivilege]) -> Vec<String> {
     let s = Script::new(def, o);
@@ -505,8 +521,8 @@ pub fn revoke(def: &TableDef, o: &ScriptOptions, privileges: &[ColumnPrivilege])
 }
 
 /// CREATE TABLE with its primary key, then the other constraints and the
-/// owner. `full` adds storage, comments, indexes and triggers; the options
-/// can add the GRANTs.
+/// owner. `full` adds storage, comments, indexes, triggers and the GRANTs;
+/// the options can add the GRANTs to the plain one too.
 pub fn create(
     def: &TableDef,
     o: &ScriptOptions,
@@ -590,8 +606,8 @@ pub fn create(
         statements.extend(extras.indexes.iter().map(|sql| index(sql, &s.indent)));
         statements.extend(extras.triggers.iter().cloned());
     }
-    if o.grants {
-        statements.extend(grant(def, o, privileges));
+    if o.grants || full.is_some() {
+        statements.extend(grants_on_create(def, o, privileges));
     }
     // So is the plain script's blank first line.
     if full.is_none() {
@@ -654,7 +670,7 @@ pub fn create_materialized_view(
         ));
     }
     if o.grants {
-        statements.extend(grant(def, o, privileges));
+        statements.extend(grants_on_create(def, o, privileges));
     }
     statements
 }
@@ -924,12 +940,14 @@ mod tests {
             "{}",
             full[0]
         );
+        // Full has the GRANTs whatever the options say.
         assert_eq!(
             full[4..],
             [
                 "COMMENT ON CONSTRAINT alerts_level_check ON hydro.alerts IS 'Some level'",
                 "CREATE INDEX alerts_open\n    ON hydro.alerts USING btree (alert_no int4_ops)\n    \
                  WHERE (NOT x)",
+                "GRANT SELECT ON hydro.alerts TO analyst",
             ]
         );
         let granting = ScriptOptions {

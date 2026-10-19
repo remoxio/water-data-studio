@@ -1605,8 +1605,8 @@ impl Workspace {
         let o = script_options(cx.global::<Options>());
         let full = verb == Verb::CreateFull;
         let create_view = view && verb == Verb::Create;
-        let privileged = matches!(verb, Verb::Grant | Verb::Revoke)
-            || (o.grants && matches!(verb, Verb::Create | Verb::CreateFull));
+        let privileged = matches!(verb, Verb::Grant | Verb::Revoke | Verb::CreateFull)
+            || (o.grants && verb == Verb::Create);
         let mut sqls = vec![pg::TABLE, pg::COLUMNS, pg::CONSTRAINTS, pg::GRANTS];
         let mut add = |wanted: bool, sql| {
             wanted.then(|| {
