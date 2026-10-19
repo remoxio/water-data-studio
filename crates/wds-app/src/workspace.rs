@@ -16,6 +16,7 @@ use wds_catalog::postgres::script::{self, ColumnPrivilege, Extras, Index, Script
 use wds_catalog::{Folder, Kind, Node};
 
 use crate::appearance;
+use crate::database_form::CreateDatabaseForm;
 use crate::icons::AppIcon;
 use crate::index_form::{self, IndexForm};
 use crate::login_dialog::{self, Login};
@@ -40,9 +41,9 @@ use crate::servers_panel::error_text;
 use crate::session::{self, Session};
 use crate::table_form::{Lists, TableForm};
 use crate::tree_menu::{
-    AlterIndex, AlterTable, CreateIndex, CreateSchema, CreateTable, DropConstraint, DropIndex,
-    DropSchema, IndexProperties, SchemaProperties, ScriptObject, ScriptingOptions, SelectTopRows,
-    TableProperties, Target, Verb,
+    AlterIndex, AlterTable, CreateDatabase, CreateIndex, CreateSchema, CreateTable, DropConstraint,
+    DropDatabase, DropIndex, DropSchema, IndexProperties, SchemaProperties, ScriptObject,
+    ScriptingOptions, SelectTopRows, TableProperties, Target, Verb,
 };
 use crate::work_area::{MoveTab, WorkArea};
 
@@ -462,6 +463,113 @@ impl Workspace {
             } => Some((server, db, schema)),
             _ => None,
         }
+    }
+
+    /// Reads the dropdowns' choices, then opens the form.
+    fn create_database(&mut self, _: &CreateDatabase, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+            return;
+        };
+        let Some(reg) = self.registry.read(cx).find(&target.server).cloned() else {
+            return;
+        };
+        let queries = vec![
+            (wds_catalog::postgres::table::TABLESPACES, vec![]),
+            (wds_catalog::postgres::DATABASE_NAMES, vec![]),
+        ];
+        let done = self.servers.update(cx, |servers, _| {
+            servers.query_all(&reg.name, &reg.database, queries)
+        });
+        let servers = self.servers.downgrade();
+        let work_area = self.work_area.downgrade();
+        window
+            .spawn(cx, async move |cx| {
+                let result = done.await;
+                let _ = cx.update(|window, cx| {
+                    let rows = match result {
+                        Ok(rows) => rows,
+                        Err(err) => {
+                            return Message::error("Create: Database", err).show(window, cx);
+                        }
+                    };
+                    let names = |rows: &[wds_catalog::Row]| -> Vec<SharedString> {
+                        rows.iter()
+                            .map(|row| row.first().cloned().flatten().unwrap_or_default().into())
+                            .collect()
+                    };
+                    let form = cx.new(|cx| {
+                        CreateDatabaseForm::new(
+                            servers,
+                            reg.name,
+                            reg.database,
+                            names(&rows[0]),
+                            names(&rows[1]),
+                            window,
+                            cx,
+                        )
+                    });
+                    let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
+                });
+            })
+            .detach();
+    }
+
+    /// Runs on another database: the tree's own connection to this one
+    /// closes first; other sessions on it make the server refuse.
+    fn drop_database(&mut self, _: &DropDatabase, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Target {
+            server,
+            node: Node::Database { db },
+            ..
+        }) = self.servers.read(cx).selected_target(cx)
+        else {
+            return;
+        };
+        let Some(reg) = self.registry.read(cx).find(&server).cloned() else {
+            return;
+        };
+        let connect_to = if reg.database != db {
+            reg.database
+        } else if db != "postgres" {
+            "postgres".to_owned()
+        } else {
+            "template1".to_owned()
+        };
+        let servers = self.servers.downgrade();
+        let question = format!("Are you sure you want to DROP the database {db}?");
+        Message::question("Drop Database", question).ask(window, cx, move |answer, window, cx| {
+            if answer != Some(0) {
+                return;
+            }
+            let quote = cx.global::<Options>().pg_quote();
+            let Ok(closed) = servers.update(cx, |servers, _| servers.close_database(&server, &db))
+            else {
+                return;
+            };
+            window
+                .spawn(cx, async move |cx| {
+                    closed.await;
+                    let sql = ddl::drop_database(&db, quote);
+                    let Ok(done) = cx.update(|_, cx| {
+                        servers.update(cx, |servers, _| servers.execute(&server, &connect_to, sql))
+                    }) else {
+                        return;
+                    };
+                    let Ok(done) = done else {
+                        return;
+                    };
+                    let result = done.await;
+                    let _ = cx.update(|window, cx| match result {
+                        Ok(()) => {
+                            let _ = servers.update(cx, |servers, cx| {
+                                servers.reload(&server, &Node::Databases, window, cx)
+                            });
+                        }
+                        Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
+                    });
+                })
+                .detach();
+        });
     }
 
     fn create_schema(&mut self, _: &CreateSchema, window: &mut Window, cx: &mut Context<Self>) {
@@ -1479,6 +1587,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::unregister_server))
             .on_action(cx.listener(Self::server_support_information))
             .on_action(cx.listener(Self::create_schema))
+            .on_action(cx.listener(Self::create_database))
+            .on_action(cx.listener(Self::drop_database))
             .on_action(cx.listener(Self::drop_schema))
             .on_action(cx.listener(Self::schema_properties))
             .on_action(cx.listener(Self::script_object))

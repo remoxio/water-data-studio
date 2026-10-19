@@ -3,10 +3,9 @@
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{Select, SelectEvent};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, IndexPath, Sizable, v_flex};
+use gpui_kit::component::{Disableable, Icon, IndexPath, Sizable, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::index::{IndexColumn, IndexDef};
@@ -17,7 +16,7 @@ use wds_catalog::{Folder, Node, Row, TablePart};
 
 use crate::grid::{EditGrid, GridState, label, section};
 use crate::icons::AppIcon;
-use crate::message::Message;
+use crate::message::{Message, SQL_FAILED};
 use crate::options::Options;
 use crate::property_grid::{Property, PropertyGrid, PropertyGridState};
 use crate::register_dialog::field;
@@ -76,17 +75,15 @@ enum Page {
     IncludeColumns,
     Comments,
     PreviewSql,
-    Messages,
 }
 
 impl Page {
-    const ALL: [Page; 6] = [
+    const ALL: [Page; 5] = [
         Page::General,
         Page::Options,
         Page::IncludeColumns,
         Page::Comments,
         Page::PreviewSql,
-        Page::Messages,
     ];
 
     fn label(self) -> &'static str {
@@ -96,7 +93,6 @@ impl Page {
             Page::IncludeColumns => "Include Columns",
             Page::Comments => "Comments",
             Page::PreviewSql => "Preview SQL",
-            Page::Messages => "Messages",
         }
     }
 
@@ -107,7 +103,6 @@ impl Page {
             Page::IncludeColumns => AppIcon::Columns3,
             Page::Comments => AppIcon::ScrollText,
             Page::PreviewSql => AppIcon::FileCode,
-            Page::Messages => AppIcon::MessageSquare,
         }
     }
 }
@@ -153,7 +148,6 @@ pub struct IndexForm {
     predicate: Entity<InputState>,
     comment: Entity<EditorState>,
     preview: Entity<EditorState>,
-    messages: Vec<SharedString>,
     running: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -221,7 +215,6 @@ impl IndexForm {
             predicate: input(&def.predicate, window, cx),
             comment: cx.new(|cx| EditorState::new(window, cx).default_value(def.comment.clone())),
             preview,
-            messages: Vec::new(),
             running: false,
             original,
             lists,
@@ -317,10 +310,7 @@ impl IndexForm {
             let result = rows.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(rows) => done(this, rows, window, cx),
-                Err(err) => {
-                    this.messages.push(err.into());
-                    cx.notify();
-                }
+                Err(err) => Message::error(this.title(cx), err).show(window, cx),
             });
         })
         .detach();
@@ -503,7 +493,7 @@ impl IndexForm {
     }
 
     /// Runs the statements in one transaction; on success the tab closes and
-    /// the tree lists the indexes again. Errors go to Messages.
+    /// the tree lists the indexes again.
     fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.running {
             return;
@@ -542,10 +532,7 @@ impl IndexForm {
                         });
                         cx.emit(DocumentEvent::Done);
                     }
-                    Err(err) => {
-                        this.messages.push(err.into());
-                        this.page = Page::Messages;
-                    }
+                    Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
                 }
                 cx.notify();
             });
@@ -718,29 +705,6 @@ impl IndexForm {
             .child(Editor::new(&self.preview).readonly(true).flex_1())
             .into_any_element()
     }
-
-    fn render_messages(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        v_flex()
-            .id("messages")
-            .size_full()
-            .p_2()
-            .gap_2()
-            .border_1()
-            .border_color(theme.border)
-            .overflow_y_scrollbar()
-            .text_sm()
-            .when(self.messages.is_empty(), |list| {
-                list.text_color(theme.muted_foreground)
-                    .child("No messages.")
-            })
-            .children(
-                self.messages
-                    .iter()
-                    .map(|message| div().text_color(cx.theme().danger).child(message.clone())),
-            )
-            .into_any_element()
-    }
 }
 
 fn text(row: &Row, ix: usize) -> String {
@@ -794,7 +758,6 @@ impl Render for IndexForm {
             Page::IncludeColumns => self.render_include(cx),
             Page::Comments => self.render_comments(),
             Page::PreviewSql => self.render_preview(),
-            Page::Messages => self.render_messages(cx),
         };
         let action = match self.mode {
             Mode::Create => Some("Create"),

@@ -28,7 +28,9 @@ actions!(
         AlterIndex,
         DropIndex,
         IndexProperties,
-        DropConstraint
+        DropConstraint,
+        CreateDatabase,
+        DropDatabase
     ]
 );
 
@@ -143,6 +145,7 @@ pub fn build(
     };
     match &target.node {
         Node::Server => server_node_menu(target, menu, window, cx),
+        Node::Databases => databases_menu(target, menu, window, cx),
         Node::Database { .. } => database_menu(target, menu, window, cx),
         Node::Schema { .. } => schema_menu(target, menu, window, cx),
         Node::Folder { folder, .. } => folder_menu(*folder, target, menu, window, cx),
@@ -172,12 +175,22 @@ fn database_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let owner = "Database";
-    let menu = menu.menu_icon(
-        "Create Database",
-        AppIcon::Plus,
-        pending(owner, "Create Database"),
-    );
+    let menu = menu
+        .menu_icon("Drop Database", AppIcon::Trash, Box::new(DropDatabase))
+        .separator()
+        .menu_icon("Create Schema", AppIcon::Plus, Box::new(CreateSchema));
+    let menu = tools(menu, target, window, cx);
+    refresh(queries(menu).separator())
+}
+
+/// The server's Databases folder.
+fn databases_menu(
+    target: &Target,
+    menu: PopupMenu,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let menu = menu.menu_icon("Create Database", AppIcon::Plus, Box::new(CreateDatabase));
     let menu = tools(menu, target, window, cx);
     refresh(queries(menu).separator())
 }

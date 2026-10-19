@@ -1,5 +1,6 @@
 mod appearance;
 mod completion;
+mod database_form;
 mod grid;
 mod icons;
 mod index_form;

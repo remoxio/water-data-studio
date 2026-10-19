@@ -137,6 +137,22 @@ pub fn name(name: &str, quote: Quote) -> String {
     }
 }
 
+/// `template` and `tablespace` are left out when empty.
+pub fn create_database(database: &str, template: &str, tablespace: &str, quote: Quote) -> String {
+    let mut sql = format!("CREATE DATABASE {}", name(database, quote));
+    if !template.is_empty() {
+        sql.push_str(&format!(" TEMPLATE {}", name(template, quote)));
+    }
+    if !tablespace.is_empty() {
+        sql.push_str(&format!(" TABLESPACE {}", name(tablespace, quote)));
+    }
+    sql
+}
+
+pub fn drop_database(database: &str, quote: Quote) -> String {
+    format!("DROP DATABASE {}", name(database, quote))
+}
+
 pub fn create_schema(schema: &str, quote: Quote) -> String {
     format!("CREATE SCHEMA {}", name(schema, quote))
 }
@@ -188,6 +204,22 @@ mod tests {
         assert_eq!(
             drop_schema("Sample", Quote::Needed),
             "DROP SCHEMA \"Sample\" RESTRICT"
+        );
+    }
+
+    #[test]
+    fn database_statements() {
+        assert_eq!(
+            create_database("river_data", "template0", "", Quote::Needed),
+            "CREATE DATABASE river_data TEMPLATE template0"
+        );
+        assert_eq!(
+            create_database("Rivers", "", "fast", Quote::Needed),
+            "CREATE DATABASE \"Rivers\" TABLESPACE fast"
+        );
+        assert_eq!(
+            drop_database("river_data", Quote::Needed),
+            "DROP DATABASE river_data"
         );
     }
 

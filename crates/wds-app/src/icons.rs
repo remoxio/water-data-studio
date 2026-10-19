@@ -81,7 +81,6 @@ icons! {
     ListTree => "tabler/list-tree.svg",
     ListX => "tabler/row-remove.svg",
     Loader => "tabler/loader-2.svg",
-    MessageSquare => "tabler/message.svg",
     MonitorCog => "tabler/device-desktop-cog.svg",
     Network => "tabler/sitemap.svg",
     PenLine => "tabler/pencil-minus.svg",

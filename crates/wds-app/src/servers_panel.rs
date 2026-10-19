@@ -543,6 +543,23 @@ impl ServersPanel {
         self.rebuild(cx);
     }
 
+    /// Closes the tree's connection to `database`, so it can be dropped.
+    pub fn close_database(
+        &mut self,
+        server: &str,
+        database: &str,
+    ) -> impl Future<Output = ()> + use<> {
+        let closed = self
+            .sessions
+            .remove(&(server.to_owned(), database.to_owned()))
+            .map(|session| session.run(|conn| *conn = None));
+        async move {
+            if let Some(closed) = closed {
+                let _ = closed.await;
+            }
+        }
+    }
+
     fn close_sessions(&mut self, server: &str) {
         self.sessions.retain(|(name, _), _| name != server);
     }
