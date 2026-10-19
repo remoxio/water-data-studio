@@ -410,7 +410,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                     vec![
                         b.pending("Data Compare", ""),
                         b.pending("Schema Compare", ""),
-                        b.pending("Schema Synchronization", ""),
+                        b.pending("Database Synchronization", ""),
                         MenuItem::separator(),
                         b.pending("Tab Compare", ""),
                         b.pending("Directory Compare", ""),
