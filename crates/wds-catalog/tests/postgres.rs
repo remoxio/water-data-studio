@@ -1058,6 +1058,7 @@ fn alters_and_drops_views() {
             name,
             &rows(&conn, view::VIEW, &params),
             &rows(&conn, table::GRANTS, &params),
+            &rows(&conn, view::INDEXES, &params),
             Quote::Needed,
         )
     };
@@ -1104,9 +1105,51 @@ fn alters_and_drops_views() {
 
     run(
         &conn,
-        &[view::drop_view(SCHEMA, "very_high", Quote::Needed)],
+        &[view::drop_view(SCHEMA, "very_high", false, Quote::Needed)],
     );
     assert_eq!(load("very_high"), None);
+
+    run(
+        &conn,
+        &[
+            format!(
+                "CREATE MATERIALIZED VIEW {SCHEMA}.peaks AS \
+                 SELECT id, max(level) AS level FROM {SCHEMA}.gauges GROUP BY id"
+            ),
+            format!("CREATE UNIQUE INDEX peaks_id ON {SCHEMA}.peaks (id)"),
+            format!("COMMENT ON MATERIALIZED VIEW {SCHEMA}.peaks IS 'Peaks'"),
+            format!("GRANT SELECT ON {SCHEMA}.peaks TO analyst"),
+            format!("ALTER MATERIALIZED VIEW {SCHEMA}.peaks OWNER TO hydro_writers"),
+        ],
+    );
+    let old = load("peaks").expect("materialized view");
+    assert!(old.materialized);
+    assert!(
+        old.source
+            .starts_with(&format!("CREATE MATERIALIZED VIEW {SCHEMA}.peaks\nAS\n"))
+    );
+    assert!(old.source.ends_with("\nWITH DATA"), "{}", old.source);
+    let new = view::ViewDef {
+        source: old.source.replace("max(level)", "min(level)"),
+        ..old.clone()
+    };
+    run(&conn, &view::alter_view(&old, &new, Quote::Needed));
+    let altered = load("peaks").expect("re-created");
+    assert!(altered.source.contains("min(level)"), "{}", altered.source);
+    assert_eq!(
+        (
+            &altered.indexes,
+            &altered.owner,
+            &altered.comment,
+            &altered.grants
+        ),
+        (&old.indexes, &old.owner, &old.comment, &old.grants)
+    );
+    run(
+        &conn,
+        &[view::drop_view(SCHEMA, "peaks", true, Quote::Needed)],
+    );
+    assert_eq!(load("peaks"), None);
     run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
 }
 

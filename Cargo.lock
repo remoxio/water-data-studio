@@ -7368,6 +7368,8 @@ dependencies = [
  "lsp-types",
  "serde",
  "serde_json",
+ "tree-sitter",
+ "tree-sitter-sequel",
  "wds-catalog",
  "wds-desktop",
  "wds-jdbc",

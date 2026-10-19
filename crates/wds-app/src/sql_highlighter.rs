@@ -1,5 +1,6 @@
 //! SQL highlighting that copes with separator lines (GO) and `<name>`
-//! placeholders: the grammar gets them masked to the same length.
+//! placeholders: the grammar gets them masked to the same length. Keywords
+//! in what the grammar cannot parse, such as GRANT, are colored too.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -9,6 +10,7 @@ use gpui_kit::component::input::{
     EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope,
 };
 use gpui_kit::*;
+use tree_sitter::{Parser, TreeCursor};
 
 use crate::options::Options;
 
@@ -19,11 +21,16 @@ pub fn install(editor: &mut EditorState, cx: &mut Context<EditorState>) {
     editor.set_highlighter_factory(
         Rc::new(move |language| {
             let inner = stock(language)?;
+            let mut parser = Parser::new();
+            parser
+                .set_language(&tree_sitter_sequel::LANGUAGE.into())
+                .ok()?;
             Some(Box::new(BatchHighlighter {
                 inner,
                 separator: separator.clone(),
                 was_masked: false,
-                separators: Vec::new(),
+                parser,
+                keywords: Vec::new(),
             }) as Box<dyn InputHighlighter>)
         }),
         cx,
@@ -35,14 +42,15 @@ struct BatchHighlighter {
     separator: String,
     /// The last text the parser saw was masked.
     was_masked: bool,
-    separators: Vec<Range<usize>>,
+    parser: Parser,
+    /// Separators and unparsed keywords, sorted.
+    keywords: Vec<Range<usize>>,
 }
 
 impl BatchHighlighter {
     /// Separator lines as `;`, placeholders as ` name `, and where the
     /// separators are; `None` when there is nothing to mask.
-    fn masked(&self, text: &Rope) -> Option<(Rope, Vec<Range<usize>>)> {
-        let source = text.to_string();
+    fn masked(&self, source: &str) -> Option<(String, Vec<Range<usize>>)> {
         let mut masked = String::with_capacity(source.len());
         let mut separators = Vec::new();
         let mut found = false;
@@ -64,10 +72,224 @@ impl BatchHighlighter {
                 masked.push_str(line);
             }
         }
-        found.then(|| (Rope::from(masked.as_str()), separators))
+        found.then_some((masked, separators))
+    }
+
+    /// SQL keywords in `text`, which the grammar saw, that it did not parse
+    /// as keywords.
+    fn stray_keywords(&mut self, text: &str) -> Vec<Range<usize>> {
+        let mut found = Vec::new();
+        if text.len() <= MAX_REPARSE
+            && let Some(tree) = self.parser.parse(text, None)
+        {
+            visit(&mut tree.walk(), text, false, &mut found);
+        }
+        found
     }
 }
 
+/// Beyond this size, keywords the grammar misses stay plain.
+const MAX_REPARSE: usize = 512 * 1024;
+
+fn visit(cursor: &mut TreeCursor, text: &str, in_error: bool, found: &mut Vec<Range<usize>>) {
+    let node = cursor.node();
+    let in_error = in_error || node.is_error();
+    if node.child_count() == 0 {
+        let quoted = text[node.byte_range()].starts_with(['"', '`', '[']);
+        if node.is_error() || (node.kind() == "identifier" && !quoted) {
+            keywords_in(text, node.byte_range(), in_error, found);
+        }
+        return;
+    }
+    if node.is_error() {
+        // Its own text, between its children.
+        let mut at = node.start_byte();
+        let mut children = node.walk();
+        for child in node.children(&mut children) {
+            keywords_in(text, at..child.start_byte(), true, found);
+            at = child.end_byte();
+        }
+        keywords_in(text, at..node.end_byte(), true, found);
+    }
+    if cursor.goto_first_child() {
+        loop {
+            visit(cursor, text, in_error, found);
+            if !cursor.goto_next_sibling() {
+                break;
+            }
+        }
+        cursor.goto_parent();
+    }
+}
+
+/// Reserved words anywhere; other keywords only where parsing failed.
+fn keywords_in(text: &str, range: Range<usize>, unparsed: bool, found: &mut Vec<Range<usize>>) {
+    let Some(part) = text.get(range.clone()) else {
+        return;
+    };
+    let mut start = None;
+    for (at, c) in part.char_indices().chain([(part.len(), ' ')]) {
+        match (c.is_alphanumeric() || c == '_', start) {
+            (true, None) => start = Some(at),
+            (false, Some(from)) => {
+                let word = part[from..at].to_uppercase();
+                let quote = |c: Option<char>| matches!(c, Some('"' | '`'));
+                let quoted =
+                    quote(part[..from].chars().next_back()) || quote(part[at..].chars().next());
+                if !quoted
+                    && (RESERVED.contains(&word.as_str())
+                        || (unparsed && KEYWORDS.contains(&word.as_str())))
+                {
+                    found.push(range.start + from..range.start + at);
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Cannot name anything unquoted.
+const RESERVED: &[&str] = &[
+    "ALL",
+    "ANALYSE",
+    "ANALYZE",
+    "AND",
+    "ANY",
+    "ARRAY",
+    "AS",
+    "ASC",
+    "ASYMMETRIC",
+    "BOTH",
+    "CASE",
+    "CAST",
+    "CHECK",
+    "COLLATE",
+    "COLUMN",
+    "CONSTRAINT",
+    "CREATE",
+    "CURRENT_CATALOG",
+    "CURRENT_DATE",
+    "CURRENT_ROLE",
+    "CURRENT_TIME",
+    "CURRENT_TIMESTAMP",
+    "CURRENT_USER",
+    "DEFAULT",
+    "DEFERRABLE",
+    "DESC",
+    "DISTINCT",
+    "DO",
+    "ELSE",
+    "END",
+    "EXCEPT",
+    "FALSE",
+    "FETCH",
+    "FOR",
+    "FOREIGN",
+    "FROM",
+    "GRANT",
+    "GROUP",
+    "HAVING",
+    "IN",
+    "INITIALLY",
+    "INTERSECT",
+    "INTO",
+    "LATERAL",
+    "LEADING",
+    "LIMIT",
+    "LOCALTIME",
+    "LOCALTIMESTAMP",
+    "NOT",
+    "NULL",
+    "OFFSET",
+    "ON",
+    "ONLY",
+    "OR",
+    "ORDER",
+    "PLACING",
+    "PRIMARY",
+    "REFERENCES",
+    "RETURNING",
+    "SELECT",
+    "SESSION_USER",
+    "SOME",
+    "SYMMETRIC",
+    "SYSTEM_USER",
+    "TABLE",
+    "THEN",
+    "TO",
+    "TRAILING",
+    "TRUE",
+    "UNION",
+    "UNIQUE",
+    "USER",
+    "USING",
+    "VARIADIC",
+    "WHEN",
+    "WHERE",
+    "WINDOW",
+    "WITH",
+];
+
+const KEYWORDS: &[&str] = &[
+    "ADD",
+    "ALTER",
+    "AUTHORIZATION",
+    "BEGIN",
+    "BETWEEN",
+    "BY",
+    "CASCADE",
+    "COMMENT",
+    "COMMIT",
+    "CONCURRENTLY",
+    "CROSS",
+    "DATA",
+    "DATABASE",
+    "DEFERRED",
+    "DELETE",
+    "DROP",
+    "EXECUTE",
+    "EXISTS",
+    "FULL",
+    "FUNCTION",
+    "IF",
+    "ILIKE",
+    "IMMEDIATE",
+    "INDEX",
+    "INNER",
+    "INSERT",
+    "IS",
+    "JOIN",
+    "KEY",
+    "LEFT",
+    "LIKE",
+    "MATERIALIZED",
+    "NATURAL",
+    "NO",
+    "OF",
+    "OPTION",
+    "OUTER",
+    "OWNER",
+    "PRIVILEGES",
+    "PROCEDURE",
+    "PUBLIC",
+    "REFRESH",
+    "RENAME",
+    "RESTRICT",
+    "REVOKE",
+    "RIGHT",
+    "ROLLBACK",
+    "SCHEMA",
+    "SEQUENCE",
+    "SET",
+    "TABLESPACE",
+    "TEMPORARY",
+    "TRIGGER",
+    "TRUNCATE",
+    "UPDATE",
+    "VALUES",
+    "VIEW",
+];
 fn without_placeholders(line: &str) -> Option<String> {
     let mut bytes = line.as_bytes().to_vec();
     let mut found = false;
@@ -94,6 +316,21 @@ fn without_placeholders(line: &str) -> Option<String> {
         }
     }
     found.then(|| String::from_utf8(bytes).unwrap_or_else(|_| line.to_owned()))
+}
+
+/// Styles the grammar's captures that the theme has none for, or gives
+/// a non-keyword one.
+struct SqlStyles<'a>(&'a dyn HighlightStyleResolver);
+
+impl HighlightStyleResolver for SqlStyles<'_> {
+    fn style(&self, name: &str) -> Option<HighlightStyle> {
+        let name = match name {
+            "storageclass" | "conditional" | "type.qualifier" | "attribute" => "keyword",
+            "float" => "number",
+            name => name,
+        };
+        self.0.style(name)
+    }
 }
 
 /// `runs` with `style` over `marks`, which are sorted.
@@ -138,19 +375,24 @@ impl InputHighlighter for BatchHighlighter {
     ) {
         // A separator changes the text around an edit too, so the parser
         // starts over.
-        match self.masked(text) {
+        let source = text.to_string();
+        let (parsed, mut keywords) = match self.masked(&source) {
             Some((masked, separators)) => {
-                self.inner.update(None, &masked, folding, window, cx);
+                self.inner
+                    .update(None, &Rope::from(masked.as_str()), folding, window, cx);
                 self.was_masked = true;
-                self.separators = separators;
+                (masked, separators)
             }
             None => {
                 let edit = if self.was_masked { None } else { edit };
                 self.inner.update(edit, text, folding, window, cx);
                 self.was_masked = false;
-                self.separators.clear();
+                (source, Vec::new())
             }
-        }
+        };
+        keywords.extend(self.stray_keywords(&parsed));
+        keywords.sort_by_key(|range| range.start);
+        self.keywords = keywords;
     }
 
     fn styles(
@@ -158,18 +400,17 @@ impl InputHighlighter for BatchHighlighter {
         range: &Range<usize>,
         resolver: &dyn HighlightStyleResolver,
     ) -> Vec<(Range<usize>, HighlightStyle)> {
-        let runs = self.inner.styles(range, resolver);
+        let resolver = SqlStyles(resolver);
+        let runs = self.inner.styles(range, &resolver);
         match resolver.style("keyword") {
-            Some(keyword) if !self.separators.is_empty() => {
-                overlay(runs, &self.separators, keyword)
-            }
+            Some(keyword) if !self.keywords.is_empty() => overlay(runs, &self.keywords, keyword),
             _ => runs,
         }
     }
 
     fn fold_ranges(&self, text: &Rope) -> Vec<FoldRange> {
-        match self.masked(text) {
-            Some((masked, _)) => self.inner.fold_ranges(&masked),
+        match self.masked(&text.to_string()) {
+            Some((masked, _)) => self.inner.fold_ranges(&Rope::from(masked.as_str())),
             None => self.inner.fold_ranges(text),
         }
     }
@@ -177,8 +418,34 @@ impl InputHighlighter for BatchHighlighter {
 
 #[cfg(test)]
 mod tests {
-    use super::{overlay, without_placeholders};
+    use super::{KEYWORDS, RESERVED, keywords_in, overlay, without_placeholders};
     use gpui_kit::HighlightStyle;
+    use tree_sitter::Parser;
+
+    #[test]
+    fn finds_unparsed_keywords() {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_sequel::LANGUAGE.into())
+            .unwrap();
+        let text = "DROP MATERIALIZED VIEW a.b;\nGRANT SELECT ON a.b TO c;\n\
+                    SELECT data, \"on\" FROM t;\nREVOKE ALL ON a.b FROM c;\n";
+        let tree = parser.parse(text, None).unwrap();
+        let mut found = Vec::new();
+        super::visit(&mut tree.walk(), text, false, &mut found);
+        let words: Vec<&str> = found.iter().map(|range| &text[range.clone()]).collect();
+        assert_eq!(words, ["MATERIALIZED", "GRANT", "ON", "REVOKE"]);
+    }
+
+    #[test]
+    fn keyword_words() {
+        let mut found = Vec::new();
+        keywords_in("on hydro_on, TO data \"on\"", 0..25, false, &mut found);
+        assert_eq!(found, [0..2, 13..15]);
+        let words = RESERVED.iter().chain(KEYWORDS);
+        assert!(words.clone().all(|word| word.to_uppercase() == *word));
+        assert!(!KEYWORDS.iter().any(|word| RESERVED.contains(word)));
+    }
 
     #[test]
     fn masks_placeholders() {

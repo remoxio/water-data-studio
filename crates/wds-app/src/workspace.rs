@@ -628,6 +628,13 @@ impl Workspace {
         let (Some(db), Some(schema)) = (target.node.database(), target.node.schema()) else {
             return;
         };
+        let materialized = matches!(
+            target.node,
+            Node::Folder {
+                folder: Folder::MaterializedViews,
+                ..
+            }
+        );
         let (server, db, schema) = (target.server, db.to_owned(), schema.to_owned());
         let queries = vec![(wds_catalog::postgres::table::SCHEMAS, vec![])];
         let done = self
@@ -641,14 +648,23 @@ impl Workspace {
                 let _ = cx.update(|window, cx| {
                     let rows = match result {
                         Ok(rows) => rows,
-                        Err(err) => return Message::error("Create: View", err).show(window, cx),
+                        Err(err) => return Message::error("Create View", err).show(window, cx),
                     };
                     let schemas = rows[0]
                         .iter()
                         .map(|row| row.first().cloned().flatten().unwrap_or_default().into())
                         .collect();
                     let form = cx.new(|cx| {
-                        ViewForm::create(servers, server, db, &schema, schemas, window, cx)
+                        ViewForm::create(
+                            servers,
+                            server,
+                            db,
+                            &schema,
+                            schemas,
+                            materialized,
+                            window,
+                            cx,
+                        )
                     });
                     let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
                 });
@@ -656,8 +672,8 @@ impl Workspace {
             .detach();
     }
 
-    /// The selected view: (server, database, schema, name).
-    fn selected_view(&self, cx: &App) -> Option<(String, String, String, String)> {
+    /// The selected view: (server, database, schema, name, materialized).
+    fn selected_view(&self, cx: &App) -> Option<(String, String, String, String, bool)> {
         match self.servers.read(cx).selected_target(cx)? {
             Target {
                 server,
@@ -665,12 +681,18 @@ impl Workspace {
                     Node::Object {
                         db,
                         schema,
-                        folder: Folder::Views,
+                        folder: folder @ (Folder::Views | Folder::MaterializedViews),
                         name,
                         ..
                     },
                 ..
-            } => Some((server, db, schema, name)),
+            } => Some((
+                server,
+                db,
+                schema,
+                name,
+                folder == Folder::MaterializedViews,
+            )),
             _ => None,
         }
     }
@@ -678,13 +700,14 @@ impl Workspace {
     /// Reads the view, its grants and the roles, then opens the form.
     fn alter_view(&mut self, _: &AlterView, window: &mut Window, cx: &mut Context<Self>) {
         use wds_catalog::postgres::{table, view};
-        let Some((server, db, schema, name)) = self.selected_view(cx) else {
+        let Some((server, db, schema, name, _)) = self.selected_view(cx) else {
             return;
         };
         let params = vec![schema.clone(), name.clone()];
         let queries = vec![
             (view::VIEW, params.clone()),
-            (table::GRANTS, params),
+            (table::GRANTS, params.clone()),
+            (view::INDEXES, params),
             (table::ROLES, vec![]),
         ];
         let done = self
@@ -699,17 +722,17 @@ impl Workspace {
                 let _ = cx.update(|window, cx| {
                     let rows = match result {
                         Ok(rows) => rows,
-                        Err(err) => return Message::error("Alter: View", err).show(window, cx),
+                        Err(err) => return Message::error("Alter View", err).show(window, cx),
                     };
-                    let Some(def) = view::view_def(&schema, &name, &rows[0], &rows[1], quote)
-                    else {
+                    let def = view::view_def(&schema, &name, &rows[0], &rows[1], &rows[2], quote);
+                    let Some(def) = def else {
                         let text = format!("The view {schema}.{name} no longer exists.");
-                        return Message::error("Alter: View", text).show(window, cx);
+                        return Message::error("Alter View", text).show(window, cx);
                     };
                     let text = |row: &wds_catalog::Row, ix: usize| {
                         row.get(ix).cloned().flatten().unwrap_or_default()
                     };
-                    let roles = rows[2]
+                    let roles = rows[3]
                         .iter()
                         .map(|row| (text(row, 0).into(), text(row, 1) == "1"))
                         .collect();
@@ -722,17 +745,22 @@ impl Workspace {
     }
 
     fn drop_view(&mut self, _: &DropView, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((server, db, schema, name)) = self.selected_view(cx) else {
+        let Some((server, db, schema, name, materialized)) = self.selected_view(cx) else {
             return;
         };
         let servers = self.servers.downgrade();
-        let question = format!("Are you sure you want to DROP the view {schema}.{name}?");
-        Message::question("Drop View", question).ask(window, cx, move |answer, window, cx| {
+        let (title, kind) = if materialized {
+            ("Drop Materialized View", "materialized view")
+        } else {
+            ("Drop View", "view")
+        };
+        let question = format!("Are you sure you want to DROP the {kind} {schema}.{name}?");
+        Message::question(title, question).ask(window, cx, move |answer, window, cx| {
             if answer != Some(0) {
                 return;
             }
             let quote = cx.global::<Options>().pg_quote();
-            let sql = wds_catalog::postgres::view::drop_view(&schema, &name, quote);
+            let sql = wds_catalog::postgres::view::drop_view(&schema, &name, materialized, quote);
             let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql))
             else {
                 return;

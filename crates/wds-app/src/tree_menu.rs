@@ -114,7 +114,7 @@ fn verbs(folder: Option<Folder>) -> &'static [&'static [Verb]] {
         None => &[&[Create, Drop]],
         Some(Folder::Tables) => &[DATA, DDL_FULL, PRIVILEGES],
         Some(Folder::Views) => &[DATA, DDL, PRIVILEGES],
-        Some(Folder::MaterializedViews) => &[&[Create, Drop], PRIVILEGES],
+        Some(Folder::MaterializedViews) => &[READ, &[Create, Drop], PRIVILEGES],
         // DROP is scripted, not on the menu.
         Some(Folder::SystemTables) => &[READ, &[Create, Drop]],
         Some(Folder::SystemViews) => &[READ, &[Create]],
@@ -240,7 +240,7 @@ fn folder_menu(
         let create = format!("Create {}", folder.singular());
         let action: Box<dyn Action> = match folder {
             Folder::Tables => Box::new(CreateTable),
-            Folder::Views => Box::new(CreateView),
+            Folder::Views | Folder::MaterializedViews => Box::new(CreateView),
             Folder::Indexes => Box::new(CreateIndex),
             _ => pending(folder.label(), create.clone()),
         };
@@ -259,23 +259,15 @@ fn object_menu(
 ) -> PopupMenu {
     let owner = folder.singular();
     let mut menu = menu;
+    // Create is on the folder.
     if !folder.is_system() {
-        // A table is created from the Tables folder.
-        let creates = folder != Folder::Tables;
-        for (verb, icon) in [
-            ("Create", AppIcon::Plus),
-            ("Alter", AppIcon::Pencil),
-            ("Drop", AppIcon::Trash),
-        ]
-        .into_iter()
-        .filter(|(verb, _)| creates || *verb != "Create")
-        {
+        for (verb, icon) in [("Alter", AppIcon::Pencil), ("Drop", AppIcon::Trash)] {
             let label = format!("{verb} {owner}");
+            let views = matches!(folder, Folder::Views | Folder::MaterializedViews);
             let action: Box<dyn Action> = match (folder, verb) {
                 (Folder::Tables, "Alter") => Box::new(AlterTable),
-                (Folder::Views, "Create") => Box::new(CreateView),
-                (Folder::Views, "Alter") => Box::new(AlterView),
-                (Folder::Views, "Drop") => Box::new(DropView),
+                (_, "Alter") if views => Box::new(AlterView),
+                (_, "Drop") if views => Box::new(DropView),
                 _ => pending(owner, label.clone()),
             };
             menu = menu.menu_icon(label, icon, action);
@@ -320,7 +312,7 @@ fn object_menu(
             Revoke,
         ],
         Folder::SystemTables => &[SelectAll, Select, Create, Drop],
-        Folder::MaterializedViews => &[Create, Drop, Grant, Revoke],
+        Folder::MaterializedViews => &[SelectAll, Select, Create, Drop, Grant, Revoke],
         _ => &[],
     };
     let menu = scripting(menu, owner, verbs(Some(folder)), scripted, window, cx);

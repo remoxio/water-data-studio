@@ -1,4 +1,4 @@
-//! Create View and Alter View.
+//! Create and Alter of views and materialized views.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
@@ -56,6 +56,7 @@ pub struct ViewForm {
     servers: WeakEntity<ServersPanel>,
     server: String,
     database: String,
+    materialized: bool,
     /// The loaded view, for Alter.
     original: Option<ViewDef>,
     database_field: Entity<InputState>,
@@ -72,19 +73,26 @@ pub struct ViewForm {
 
 impl ViewForm {
     /// A new view in `schema`, one of `schemas`.
+    #[allow(clippy::too_many_arguments)]
     pub fn create(
         servers: WeakEntity<ServersPanel>,
         server: String,
         database: String,
         schema: &str,
         schemas: Vec<SharedString>,
+        materialized: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let placeholder = if materialized {
+            "<NEW_MATERIALIZED_VIEW_NAME>"
+        } else {
+            "<NEW_VIEW_NAME>"
+        };
         Self {
             database_field: input(&database, window, cx),
             schema: choice(&schemas, schema, window, cx),
-            name: cx.new(|cx| InputState::new(window, cx).placeholder("<NEW_VIEW_NAME>")),
+            name: cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)),
             source: sql_editor(SOURCE, window, cx),
             comment: cx.new(|cx| EditorState::new(window, cx)),
             permissions: None,
@@ -92,6 +100,7 @@ impl ViewForm {
             servers,
             server,
             database,
+            materialized,
             original: None,
             page: Page::General,
             running: false,
@@ -123,6 +132,7 @@ impl ViewForm {
             servers,
             server,
             database,
+            materialized: original.materialized,
             original: Some(original),
             page: Page::General,
             running: false,
@@ -136,6 +146,14 @@ impl ViewForm {
         }
         pages.push(Page::PreviewSql);
         pages
+    }
+
+    fn kind(&self) -> &'static str {
+        if self.materialized {
+            "Materialized View"
+        } else {
+            "View"
+        }
     }
 
     fn picked_schema(&self, cx: &App) -> String {
@@ -165,11 +183,11 @@ impl ViewForm {
                 .map(|permissions| permissions.read(cx).grants().to_vec())
                 .unwrap_or_default();
             let current = ViewDef {
-                schema: original.schema.clone(),
                 name,
                 source,
                 comment,
                 grants,
+                ..original.clone()
             };
             return Ok(alter_view(original, &current, quote));
         }
@@ -178,10 +196,11 @@ impl ViewForm {
             ddl::name(&self.picked_schema(cx), quote),
             ddl::name(&name, quote)
         );
-        let mut statements = vec![format!("CREATE VIEW {view}\n{source}")];
+        let kind = self.kind().to_uppercase();
+        let mut statements = vec![format!("CREATE {kind} {view}\n{source}")];
         if !comment.is_empty() {
             statements.push(format!(
-                "COMMENT ON VIEW {view} IS '{}'",
+                "COMMENT ON {kind} {view} IS '{}'",
                 comment.replace('\'', "''")
             ));
         }
@@ -294,7 +313,7 @@ pub fn lists_views(node: &Node, db: &str, schema: &str) -> bool {
         Node::Folder {
             db: d,
             schema: s,
-            folder: Folder::Views,
+            folder: Folder::Views | Folder::MaterializedViews,
         } => d == db && s == schema,
         Node::ReferencedBy { db: d, .. } => d == db,
         _ => false,
@@ -323,8 +342,8 @@ impl Focusable for ViewForm {
 impl Document for ViewForm {
     fn title(&self, _: &App) -> SharedString {
         match &self.original {
-            Some(view) => format!("Alter: View: {}", view.name).into(),
-            None => "Create: View".into(),
+            Some(view) => format!("Alter: {}: {}", self.kind(), view.name).into(),
+            None => format!("Create: {}", self.kind()).into(),
         }
     }
 
@@ -351,7 +370,14 @@ impl Render for ViewForm {
             .unwrap_or(0);
         let page = match self.page {
             Page::General => self.render_general(),
-            Page::Comments => self.render_editor("View Comments", &self.comment),
+            Page::Comments => self.render_editor(
+                if self.materialized {
+                    "Materialized View Comments"
+                } else {
+                    "View Comments"
+                },
+                &self.comment,
+            ),
             Page::Permissions => match &self.permissions {
                 Some(permissions) => permissions.clone().into_any_element(),
                 None => div().into_any_element(),
