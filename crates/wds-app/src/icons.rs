@@ -52,6 +52,7 @@ icons! {
     Dices => "tabler/dice-5.svg",
     Diff => "tabler/math-symbols.svg",
     Dot => "tabler/point.svg",
+    Dots => "tabler/dots.svg",
     Eye => "tabler/eye.svg",
     EyeOff => "tabler/eye-off.svg",
     FileCheck => "tabler/file-check.svg",

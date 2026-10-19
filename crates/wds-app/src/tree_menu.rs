@@ -115,7 +115,9 @@ fn verbs(folder: Option<Folder>) -> &'static [&'static [Verb]] {
         Some(Folder::Tables) => &[DATA, DDL_FULL, PRIVILEGES],
         Some(Folder::Views) => &[DATA, DDL, PRIVILEGES],
         Some(Folder::MaterializedViews) => &[&[Create, Drop], PRIVILEGES],
-        Some(Folder::SystemTables | Folder::SystemViews) => &[READ, &[Create]],
+        // DROP is scripted, not on the menu.
+        Some(Folder::SystemTables) => &[READ, &[Create, Drop]],
+        Some(Folder::SystemViews) => &[READ, &[Create]],
         Some(Folder::SystemFunctions) => &[&[Create]],
         Some(
             Folder::Sequences
@@ -317,7 +319,7 @@ fn object_menu(
             SelectAll, Select, Insert, Update, Delete, Create, CreateFull, Alter, Drop, Grant,
             Revoke,
         ],
-        Folder::SystemTables => &[SelectAll, Select, Create],
+        Folder::SystemTables => &[SelectAll, Select, Create, Drop],
         Folder::MaterializedViews => &[Create, Drop, Grant, Revoke],
         _ => &[],
     };

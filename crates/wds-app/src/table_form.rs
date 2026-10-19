@@ -999,7 +999,7 @@ impl TableForm {
             .when(!ro, |row| {
                 row.child(
                     Button::new("storage-parameters")
-                        .label("...")
+                        .icon(AppIcon::Dots)
                         .xsmall()
                         .outline()
                         .tooltip("Edit the parameters one by one")
