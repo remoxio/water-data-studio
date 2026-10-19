@@ -1,0 +1,478 @@
+//! SQL Server: the object tree and its catalog queries, laid out like
+//! PostgreSQL's. The server has Databases, Management and Security (logins
+//! and server roles); each database its schemas, users and roles. System
+//! folders list the `sys` and `INFORMATION_SCHEMA` objects under every
+//! schema.
+
+use crate::tree::{Catalog, Parts};
+use crate::{Folder, Node, TablePart};
+
+pub mod ddl;
+
+const FOLDERS: [Folder; 16] = [
+    Folder::Tables,
+    Folder::SystemTables,
+    Folder::Views,
+    Folder::SystemViews,
+    Folder::Synonyms,
+    Folder::Sequences,
+    Folder::Constraints,
+    Folder::Indexes,
+    Folder::Triggers,
+    Folder::Procedures,
+    Folder::SystemProcedures,
+    Folder::Functions,
+    Folder::SystemFunctions,
+    Folder::Rules,
+    Folder::Defaults,
+    Folder::Datatypes,
+];
+
+const TABLE_PARTS: [TablePart; 5] = [
+    TablePart::Columns,
+    TablePart::Constraints,
+    TablePart::Dependencies,
+    TablePart::Indexes,
+    TablePart::Triggers,
+];
+
+const DEPENDENCY_PARTS: [TablePart; 4] = [
+    TablePart::Columns,
+    TablePart::Constraints,
+    TablePart::Indexes,
+    TablePart::Triggers,
+];
+
+const VIEW_PARTS: [TablePart; 3] = [TablePart::Columns, TablePart::Indexes, TablePart::Triggers];
+
+pub struct SqlServer;
+
+impl Catalog for SqlServer {
+    fn server_nodes(&self) -> Vec<Node> {
+        vec![Node::Databases, Node::Management, Node::Security]
+    }
+
+    fn databases(&self) -> &'static str {
+        DATABASES
+    }
+
+    fn schemas(&self) -> &'static str {
+        SCHEMAS
+    }
+
+    fn roles(&self, in_database: bool, logins: bool) -> &'static str {
+        match (in_database, logins) {
+            (true, true) => USERS,
+            (true, false) => ROLES,
+            (false, true) => LOGINS,
+            (false, false) => SERVER_ROLES,
+        }
+    }
+
+    fn tablespaces(&self) -> &'static str {
+        NONE
+    }
+
+    fn processes(&self) -> &'static str {
+        PROCESSES
+    }
+
+    fn folders(&self) -> &'static [Folder] {
+        &FOLDERS
+    }
+
+    fn folder_query(&self, folder: Folder) -> (&'static str, bool) {
+        match folder {
+            Folder::Tables => (TABLES, true),
+            Folder::SystemTables => (SYSTEM_TABLES, false),
+            Folder::Views => (VIEWS, true),
+            Folder::SystemViews => (SYSTEM_VIEWS, false),
+            Folder::Synonyms => (SYNONYMS, true),
+            Folder::Sequences => (SEQUENCES, true),
+            Folder::Constraints => (CONSTRAINTS, true),
+            Folder::Indexes => (INDEXES, true),
+            Folder::Triggers => (TRIGGERS, true),
+            Folder::Procedures => (PROCEDURES, true),
+            Folder::SystemProcedures => (SYSTEM_PROCEDURES, false),
+            Folder::Functions => (FUNCTIONS, true),
+            Folder::SystemFunctions => (SYSTEM_FUNCTIONS, false),
+            Folder::Rules => (RULES, true),
+            Folder::Defaults => (DEFAULTS, true),
+            Folder::Datatypes => (DATATYPES, true),
+            Folder::MaterializedViews
+            | Folder::Languages
+            | Folder::Aggregates
+            | Folder::Operators
+            | Folder::Domains => (NONE, false),
+        }
+    }
+
+    fn parts(&self, of: Parts) -> &'static [TablePart] {
+        match of {
+            Parts::Table => &TABLE_PARTS,
+            Parts::DependencyTable => &DEPENDENCY_PARTS,
+            Parts::View | Parts::MaterializedView => &VIEW_PARTS,
+        }
+    }
+
+    fn part_query(&self, part: TablePart) -> Option<&'static str> {
+        match part {
+            TablePart::Columns => Some(TABLE_COLUMNS),
+            TablePart::Constraints => Some(TABLE_CONSTRAINTS),
+            TablePart::Dependencies => None,
+            TablePart::Indexes => Some(TABLE_INDEXES),
+            TablePart::Rules => Some(NONE),
+            TablePart::Triggers => Some(TABLE_TRIGGERS),
+        }
+    }
+
+    fn depends_on(&self) -> &'static str {
+        DEPENDS_ON
+    }
+
+    fn referenced_by(&self) -> &'static str {
+        REFERENCED_BY
+    }
+
+    fn index_columns(&self) -> &'static str {
+        INDEX_COLUMNS
+    }
+
+    fn constraint_columns(&self) -> &'static str {
+        CONSTRAINT_COLUMNS
+    }
+}
+
+pub const VERSION: &str = "select @@version";
+
+/// Nothing; for folders SQL Server does not have.
+const NONE: &str = "select '' as s, '' as n where 1 = 0";
+
+/// Offline databases and those the login cannot use are not browsed.
+const DATABASES: &str = "\
+select name, case when state = 0 and has_dbaccess(name) = 1 then '1' else '0' end
+from sys.databases
+order by name";
+
+/// Leaves out the schemas of the fixed database roles.
+const SCHEMAS: &str = "\
+select name from sys.schemas
+where schema_id < 16384 or schema_id > 16399
+order by name";
+
+const ROLES: &str = "\
+select name from sys.database_principals where type = 'R' order by name";
+
+const USERS: &str = "\
+select name from sys.database_principals
+where type in ('S', 'U', 'G', 'E', 'X', 'C', 'K')
+order by name";
+
+const SERVER_ROLES: &str = "\
+select name from sys.server_principals where type = 'R' and name not like '##%'
+order by name";
+
+/// Leaves out the internal logins (`##…##`).
+const LOGINS: &str = "\
+select name from sys.server_principals
+where type in ('S', 'U', 'G', 'E', 'X', 'C', 'K') and name not like '##%'
+order by name";
+
+const PROCESSES: &str = "\
+select cast(session_id as varchar(10)),
+  cast(session_id as varchar(10)) + ' - ' + coalesce(nullif(login_name, ''), program_name, '?')
+from sys.dm_exec_sessions
+order by session_id";
+
+/// The schema's own objects of the given types.
+macro_rules! own_objects {
+    ($types:literal) => {
+        concat!(
+            "select s.name as schema_name, o.name as object_name from sys.objects o\n",
+            "join sys.schemas s on s.schema_id = o.schema_id\n",
+            "where s.name = ? and o.type in (",
+            $types,
+            ") and o.is_ms_shipped = 0\n",
+            "order by o.name"
+        )
+    };
+}
+
+/// The system objects of the given types, in `sys` and `INFORMATION_SCHEMA`.
+macro_rules! system_objects {
+    ($types:literal) => {
+        concat!(
+            "select s.name as schema_name, o.name as object_name from sys.system_objects o\n",
+            "join sys.schemas s on s.schema_id = o.schema_id\n",
+            "where o.type in (",
+            $types,
+            ")\n",
+            "order by s.name, o.name"
+        )
+    };
+}
+
+const TABLES: &str = own_objects!("'U'");
+/// System base tables, readable only over the dedicated admin connection.
+const SYSTEM_TABLES: &str = "\
+select s.name as schema_name, o.name as object_name from sys.objects o
+join sys.schemas s on s.schema_id = o.schema_id
+where o.type = 'S'
+order by s.name, o.name";
+const VIEWS: &str = own_objects!("'V'");
+const SYSTEM_VIEWS: &str = system_objects!("'V'");
+const SYNONYMS: &str = own_objects!("'SN'");
+const SEQUENCES: &str = own_objects!("'SO'");
+const PROCEDURES: &str = own_objects!("'P', 'PC', 'X', 'RF'");
+const SYSTEM_PROCEDURES: &str = system_objects!("'P', 'PC', 'X', 'RF'");
+const FUNCTIONS: &str = own_objects!("'FN', 'IF', 'TF', 'FS', 'FT'");
+const SYSTEM_FUNCTIONS: &str = system_objects!("'FN', 'IF', 'TF', 'FS', 'FT'");
+const RULES: &str = own_objects!("'R'");
+
+/// Bound defaults (CREATE DEFAULT), not the default constraints of columns.
+const DEFAULTS: &str = "\
+select s.name as schema_name, o.name as object_name from sys.objects o
+join sys.schemas s on s.schema_id = o.schema_id
+where s.name = ? and o.type = 'D' and o.parent_object_id = 0
+order by o.name";
+
+/// Constraints of the schema's tables, defaults included.
+const CONSTRAINTS: &str = "\
+select s.name as schema_name, o.name as object_name, t.name as table_name from sys.objects o
+join sys.objects t on t.object_id = o.parent_object_id
+join sys.schemas s on s.schema_id = o.schema_id
+where s.name = ? and o.type in ('PK', 'UQ', 'F', 'C', 'D', 'EC') and t.is_ms_shipped = 0
+order by o.name, t.name";
+
+/// Indexes of the schema's tables and views; heaps have none.
+const INDEXES: &str = "\
+select s.name as schema_name, i.name as object_name, t.name as table_name from sys.indexes i
+join sys.objects t on t.object_id = i.object_id
+join sys.schemas s on s.schema_id = t.schema_id
+where s.name = ? and i.type > 0 and i.is_hypothetical = 0
+and t.type in ('U', 'V') and t.is_ms_shipped = 0
+order by i.name, t.name";
+
+/// DML triggers; database and server triggers have no schema.
+const TRIGGERS: &str = "\
+select s.name as schema_name, o.name as object_name from sys.triggers tr
+join sys.objects o on o.object_id = tr.object_id
+join sys.schemas s on s.schema_id = o.schema_id
+where s.name = ? and tr.parent_class = 1 and tr.is_ms_shipped = 0
+order by o.name";
+
+/// Alias and table types.
+const DATATYPES: &str = "\
+select s.name as schema_name, t.name as object_name from sys.types t
+join sys.schemas s on s.schema_id = t.schema_id
+where s.name = ? and t.is_user_defined = 1
+order by t.name";
+
+/// The object named by the two parameters, schema and name.
+macro_rules! object_id {
+    () => {
+        "object_id(quotename(?) + '.' + quotename(?))"
+    };
+}
+
+/// A column's type as written in a column list: the alias type's name, or
+/// the system type with its length, precision or scale.
+macro_rules! column_type {
+    () => {
+        concat!(
+            "case\n",
+            "  when ty.is_user_defined = 1 then ty.name\n",
+            "  when ty.name in ('varchar', 'char', 'varbinary', 'binary')\n",
+            "    then ty.name + '(' + case when c.max_length = -1 then 'max'\n",
+            "      else cast(c.max_length as varchar(10)) end + ')'\n",
+            "  when ty.name in ('nvarchar', 'nchar')\n",
+            "    then ty.name + '(' + case when c.max_length = -1 then 'max'\n",
+            "      else cast(c.max_length / 2 as varchar(10)) end + ')'\n",
+            "  when ty.name in ('decimal', 'numeric')\n",
+            "    then ty.name + '(' + cast(c.precision as varchar(10)) + ', '\n",
+            "      + cast(c.scale as varchar(10)) + ')'\n",
+            "  when ty.name in ('datetime2', 'time', 'datetimeoffset')\n",
+            "    then ty.name + '(' + cast(c.scale as varchar(10)) + ')'\n",
+            "  else ty.name\n",
+            "end"
+        )
+    };
+}
+
+const TABLE_COLUMNS: &str = concat!(
+    "select c.name as item, c.name + ' (' + ",
+    column_type!(),
+    " + ')' as label\n",
+    "from sys.columns c\n",
+    "join sys.types ty on ty.user_type_id = c.user_type_id\n",
+    "where c.object_id = ",
+    object_id!(),
+    " and c.is_hidden = 0\n",
+    "order by c.column_id"
+);
+
+const TABLE_CONSTRAINTS: &str = concat!(
+    "select o.name as item, o.name as label from sys.objects o\n",
+    "where o.parent_object_id = ",
+    object_id!(),
+    " and o.type in ('PK', 'UQ', 'F', 'C', 'D', 'EC')\n",
+    "order by o.name"
+);
+
+const TABLE_INDEXES: &str = concat!(
+    "select i.name as item, i.name as label from sys.indexes i\n",
+    "where i.object_id = ",
+    object_id!(),
+    " and i.type > 0 and i.is_hypothetical = 0\n",
+    "order by i.name"
+);
+
+const TABLE_TRIGGERS: &str = concat!(
+    "select o.name as item, o.name as label from sys.triggers tr\n",
+    "join sys.objects o on o.object_id = tr.object_id\n",
+    "where tr.parent_id = ",
+    object_id!(),
+    "\norder by o.name"
+);
+
+/// Takes the schema, table and constraint name: the key columns of a
+/// primary key or unique constraint, the referencing columns of a foreign
+/// key, the column of a column check or default.
+const CONSTRAINT_COLUMNS: &str = concat!(
+    "with t as (select ",
+    object_id!(),
+    " as id, cast(? as sysname) as name)\n",
+    "select name, name from (\n",
+    "  select c.name, ic.key_ordinal as ord from sys.key_constraints k\n",
+    "  join t on k.parent_object_id = t.id and k.name = t.name\n",
+    "  join sys.index_columns ic on ic.object_id = k.parent_object_id and ic.index_id = k.unique_index_id\n",
+    "  join sys.columns c on c.object_id = ic.object_id and c.column_id = ic.column_id\n",
+    "  where ic.is_included_column = 0\n",
+    "  union all\n",
+    "  select c.name, fc.constraint_column_id from sys.foreign_keys f\n",
+    "  join t on f.parent_object_id = t.id and f.name = t.name\n",
+    "  join sys.foreign_key_columns fc on fc.constraint_object_id = f.object_id\n",
+    "  join sys.columns c on c.object_id = fc.parent_object_id and c.column_id = fc.parent_column_id\n",
+    "  union all\n",
+    "  select c.name, 1 from sys.check_constraints k\n",
+    "  join t on k.parent_object_id = t.id and k.name = t.name\n",
+    "  join sys.columns c on c.object_id = k.parent_object_id and c.column_id = k.parent_column_id\n",
+    "  union all\n",
+    "  select c.name, 1 from sys.default_constraints k\n",
+    "  join t on k.parent_object_id = t.id and k.name = t.name\n",
+    "  join sys.columns c on c.object_id = k.parent_object_id and c.column_id = k.parent_column_id\n",
+    ") x\n",
+    "order by ord"
+);
+
+/// Takes the schema, table and index name. Columnstore indexes have no key
+/// order; their columns follow the index.
+const INDEX_COLUMNS: &str = concat!(
+    "select cast(ic.index_column_id as varchar(10)), c.name\n",
+    "  + case when ic.is_descending_key = 1 then ' (DESC)' else ' (ASC)' end\n",
+    "from sys.indexes i\n",
+    "join sys.index_columns ic on ic.object_id = i.object_id and ic.index_id = i.index_id\n",
+    "join sys.columns c on c.object_id = ic.object_id and c.column_id = ic.column_id\n",
+    "where i.object_id = ",
+    object_id!(),
+    " and i.name = ? and (ic.is_included_column = 0 or i.type in (5, 6))\n",
+    "order by case when ic.key_ordinal = 0 then ic.index_column_id else ic.key_ordinal end"
+);
+
+/// The kind names [`Kind::parse`] reads, by `sys.objects` type.
+macro_rules! object_kind {
+    ($o:literal) => {
+        concat!(
+            "case ",
+            $o,
+            ".type when 'U' then 'table' when 'V' then 'view' when 'SO' then 'sequence'\n",
+            "    when 'SN' then 'synonym' when 'TR' then 'trigger'\n",
+            "    when 'P' then 'procedure' when 'PC' then 'procedure'\n",
+            "    when 'FN' then 'function' when 'IF' then 'function' when 'TF' then 'function'\n",
+            "    when 'FS' then 'function' when 'FT' then 'function' else 'other' end"
+        )
+    };
+}
+
+/// What the table, its computed columns and its constraints use: tables
+/// its foreign keys reference, functions, sequences and alias types.
+/// (kind, label, schema, name)
+const DEPENDS_ON: &str = concat!(
+    "with t as (select ",
+    object_id!(),
+    " as id),\n",
+    "own as (select id from t union all select o.object_id from sys.objects o, t where o.parent_object_id = t.id)\n",
+    "select kind, label, schema_name, name from (\n",
+    "  select ",
+    object_kind!("o"),
+    " as kind,\n",
+    "    s.name + '.' + o.name as label, s.name as schema_name, o.name as name\n",
+    "  from sys.sql_expression_dependencies d\n",
+    "  join own on own.id = d.referencing_id\n",
+    "  join sys.objects o on o.object_id = d.referenced_id\n",
+    "  join sys.schemas s on s.schema_id = o.schema_id\n",
+    "  where o.object_id <> (select id from t)\n",
+    "  union\n",
+    "  select 'table', s.name + '.' + o.name, s.name, o.name from sys.foreign_keys f\n",
+    "  join t on f.parent_object_id = t.id\n",
+    "  join sys.objects o on o.object_id = f.referenced_object_id\n",
+    "  join sys.schemas s on s.schema_id = o.schema_id\n",
+    "  where o.object_id <> t.id\n",
+    "  union\n",
+    "  select 'type', s.name + '.' + ty.name, s.name, ty.name from sys.columns c\n",
+    "  join t on c.object_id = t.id\n",
+    "  join sys.types ty on ty.user_type_id = c.user_type_id\n",
+    "  join sys.schemas s on s.schema_id = ty.schema_id\n",
+    "  where ty.is_user_defined = 1\n",
+    ") x\n",
+    "order by label"
+);
+
+/// What uses the table: its indexes, the views, routines and triggers that
+/// name it, synonyms for it and other tables' foreign keys. (kind, label,
+/// schema, name); indexes are not qualified.
+pub const REFERENCED_BY: &str = concat!(
+    "with t as (select ",
+    object_id!(),
+    " as id)\n",
+    "select kind, label, schema_name, name from (\n",
+    "  select 'index' as kind, i.name as label, '' as schema_name, i.name as name\n",
+    "  from sys.indexes i join t on i.object_id = t.id\n",
+    "  where i.type > 0 and i.is_hypothetical = 0\n",
+    "  union\n",
+    "  select ",
+    object_kind!("o"),
+    ",\n",
+    "    s.name + '.' + o.name, s.name, o.name\n",
+    "  from sys.sql_expression_dependencies d\n",
+    "  join t on d.referenced_id = t.id\n",
+    "  join sys.objects o on o.object_id = d.referencing_id\n",
+    "  join sys.schemas s on s.schema_id = o.schema_id\n",
+    "  where o.parent_object_id <> t.id and o.object_id <> t.id\n",
+    "  union\n",
+    "  select 'synonym', s.name + '.' + o.name, s.name, o.name from sys.synonyms o\n",
+    "  join sys.schemas s on s.schema_id = o.schema_id, t\n",
+    "  where object_id(o.base_object_name) = t.id\n",
+    "  union\n",
+    "  select 'table', s.name + '.' + o.name, s.name, o.name from sys.foreign_keys f\n",
+    "  join t on f.referenced_object_id = t.id\n",
+    "  join sys.objects o on o.object_id = f.parent_object_id\n",
+    "  join sys.schemas s on s.schema_id = o.schema_id\n",
+    "  where o.object_id <> t.id\n",
+    ") x\n",
+    "order by label"
+);
+
+#[cfg(test)]
+mod tests {
+    use crate::{Dialect, Expand, Node};
+
+    #[test]
+    fn server_nodes() {
+        let Expand::Fixed(children) = Dialect::SqlServer.expand(&Node::Server) else {
+            panic!("server children are fixed");
+        };
+        let labels: Vec<_> = children.iter().map(|c| c.node.label()).collect();
+        assert_eq!(labels, ["Databases", "Management", "Security"]);
+    }
+}

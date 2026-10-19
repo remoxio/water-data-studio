@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use wds_catalog::Dialect;
 use wds_jdbc::ConnectOptions;
 
 /// Where a server type's database lives.
@@ -44,10 +45,18 @@ const fn network(
     }
 }
 
-/// Whether the type's servers are PostgreSQL: they share its catalog,
-/// completion and scripts.
+/// The SQL dialect of the type's servers: their catalog, names and scripts.
+/// `None` for types WDS cannot browse yet.
+pub fn dialect(server_type: &str) -> Option<Dialect> {
+    match server_type {
+        "PostgreSQL" | "Apache Cloudberry" => Some(Dialect::Postgres),
+        "MS SQL Server" => Some(Dialect::SqlServer),
+        _ => None,
+    }
+}
+
 pub fn is_postgres(server_type: &str) -> bool {
-    matches!(server_type, "PostgreSQL" | "Apache Cloudberry")
+    dialect(server_type) == Some(Dialect::Postgres)
 }
 
 /// Sorted by name (case-sensitive), like the list in Aqua Data Studio.

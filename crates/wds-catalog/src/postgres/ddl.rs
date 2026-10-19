@@ -1,11 +1,6 @@
 //! DDL statements for PostgreSQL objects.
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Quote {
-    /// Only names that would not read back unchanged.
-    Needed,
-    Always,
-}
+pub use crate::Quote;
 
 pub fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))

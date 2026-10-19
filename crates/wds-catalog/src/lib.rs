@@ -5,9 +5,21 @@
 //! must run in, and the caller runs it there.
 
 pub mod completion;
+mod dialect;
 pub mod index;
+pub mod mssql;
 pub mod postgres;
 pub mod table;
+pub mod tree;
+
+pub use dialect::Dialect;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Quote {
+    /// Only names that would not read back unchanged.
+    Needed,
+    Always,
+}
 
 /// Each statement is followed by the separator line; without a separator,
 /// statements end with `;`.
@@ -140,28 +152,6 @@ pub enum TablePart {
 }
 
 impl TablePart {
-    pub const ALL: [TablePart; 6] = [
-        TablePart::Columns,
-        TablePart::Constraints,
-        TablePart::Dependencies,
-        TablePart::Indexes,
-        TablePart::Rules,
-        TablePart::Triggers,
-    ];
-
-    /// The parts of a table listed as a dependency: all but its own dependencies.
-    pub const DEPENDENCY: [TablePart; 5] = [
-        TablePart::Columns,
-        TablePart::Constraints,
-        TablePart::Indexes,
-        TablePart::Rules,
-        TablePart::Triggers,
-    ];
-
-    pub const VIEW: [TablePart; 2] = [TablePart::Columns, TablePart::Rules];
-
-    pub const MATERIALIZED_VIEW: [TablePart; 2] = [TablePart::Columns, TablePart::Indexes];
-
     pub fn label(self) -> &'static str {
         match self {
             TablePart::Columns => "Columns",
@@ -189,6 +179,8 @@ pub enum Kind {
     Type,
     Domain,
     Function,
+    Procedure,
+    Synonym,
     Other,
 }
 
@@ -208,6 +200,8 @@ impl Kind {
             Kind::Type => "Type",
             Kind::Domain => "Domain",
             Kind::Function => "Function",
+            Kind::Procedure => "Procedure",
+            Kind::Synonym => "Synonym",
             Kind::Other => "Other",
         }
     }
@@ -223,6 +217,9 @@ impl Kind {
             "type" => Kind::Type,
             "domain" => Kind::Domain,
             "function" => Kind::Function,
+            "procedure" => Kind::Procedure,
+            "synonym" => Kind::Synonym,
+            "trigger" => Kind::Trigger,
             _ => Kind::Other,
         }
     }
@@ -277,6 +274,8 @@ impl Node {
             Kind::Sequence => Folder::Sequences,
             Kind::Domain => Folder::Domains,
             Kind::Type => Folder::Datatypes,
+            Kind::Procedure => Folder::Procedures,
+            Kind::Synonym => Folder::Synonyms,
             _ => return None,
         };
         Some(Node::Object {
@@ -378,7 +377,7 @@ impl Node {
     }
 }
 
-/// The object folders shown under each schema, in display order.
+/// A kind of object listed under a schema; each dialect has its own list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Folder {
     Tables,
@@ -386,43 +385,25 @@ pub enum Folder {
     MaterializedViews,
     Views,
     SystemViews,
+    Synonyms,
     Sequences,
     Constraints,
     Indexes,
     Triggers,
     Procedures,
+    SystemProcedures,
     Functions,
     SystemFunctions,
     Languages,
     Aggregates,
     Operators,
     Rules,
+    Defaults,
     Domains,
     Datatypes,
 }
 
 impl Folder {
-    pub const ALL: [Folder; 18] = [
-        Folder::Tables,
-        Folder::SystemTables,
-        Folder::MaterializedViews,
-        Folder::Views,
-        Folder::SystemViews,
-        Folder::Sequences,
-        Folder::Constraints,
-        Folder::Indexes,
-        Folder::Triggers,
-        Folder::Procedures,
-        Folder::Functions,
-        Folder::SystemFunctions,
-        Folder::Languages,
-        Folder::Aggregates,
-        Folder::Operators,
-        Folder::Rules,
-        Folder::Domains,
-        Folder::Datatypes,
-    ];
-
     pub fn label(self) -> &'static str {
         match self {
             Folder::Tables => "Tables",
@@ -430,17 +411,20 @@ impl Folder {
             Folder::MaterializedViews => "Materialized Views",
             Folder::Views => "Views",
             Folder::SystemViews => "System Views",
+            Folder::Synonyms => "Synonyms",
             Folder::Sequences => "Sequences",
             Folder::Constraints => "Constraints",
             Folder::Indexes => "Indexes",
             Folder::Triggers => "Triggers",
             Folder::Procedures => "Procedures",
+            Folder::SystemProcedures => "System Procedures",
             Folder::Functions => "Functions",
             Folder::SystemFunctions => "System Functions",
             Folder::Languages => "Languages",
             Folder::Aggregates => "Aggregates",
             Folder::Operators => "Operators",
             Folder::Rules => "Rules",
+            Folder::Defaults => "Defaults",
             Folder::Domains => "Domains",
             Folder::Datatypes => "Datatypes",
         }
@@ -454,17 +438,20 @@ impl Folder {
             Folder::MaterializedViews => "Materialized View",
             Folder::Views => "View",
             Folder::SystemViews => "System View",
+            Folder::Synonyms => "Synonym",
             Folder::Sequences => "Sequence",
             Folder::Constraints => "Constraint",
             Folder::Indexes => "Index",
             Folder::Triggers => "Trigger",
             Folder::Procedures => "Procedure",
+            Folder::SystemProcedures => "System Procedure",
             Folder::Functions => "Function",
             Folder::SystemFunctions => "System Function",
             Folder::Languages => "Language",
             Folder::Aggregates => "Aggregate",
             Folder::Operators => "Operator",
             Folder::Rules => "Rule",
+            Folder::Defaults => "Default",
             Folder::Domains => "Domain",
             Folder::Datatypes => "Datatype",
         }
@@ -475,7 +462,10 @@ impl Folder {
     pub fn is_system(self) -> bool {
         matches!(
             self,
-            Folder::SystemTables | Folder::SystemViews | Folder::SystemFunctions
+            Folder::SystemTables
+                | Folder::SystemViews
+                | Folder::SystemProcedures
+                | Folder::SystemFunctions
         )
     }
 
@@ -528,7 +518,7 @@ pub struct Query {
     /// Values for the `?` placeholders, in order.
     pub params: Vec<String>,
     /// Builds the children from the rows, given the parent node.
-    pub children: fn(&Node, &[Row]) -> Vec<Child>,
+    pub children: tree::Lister,
 }
 
 #[cfg(test)]

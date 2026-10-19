@@ -8,7 +8,8 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::tree::{Tree, TreeEvent, TreeItem, TreeState};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::*;
-use wds_catalog::{Child, Expand, Folder, Kind as CatalogKind, Node, Query, Row, postgres};
+use wds_catalog::tree::Lister;
+use wds_catalog::{Child, Dialect, Expand, Folder, Kind as CatalogKind, Node, Query, Quote, Row};
 use wds_jdbc::{Connection, ServerInfo};
 
 use crate::icons::AppIcon;
@@ -158,7 +159,7 @@ struct Request {
     generation: u64,
     server: String,
     catalog: Node,
-    children: fn(&Node, &[Row]) -> Vec<Child>,
+    children: Lister,
 }
 
 #[derive(Clone)]
@@ -341,13 +342,12 @@ impl ServersPanel {
     ) -> impl Future<Output = Result<Vec<String>, String>> + use<> {
         let reg = self.known.get(server).cloned();
         let credentials = reg.as_ref().and_then(|reg| self.credentials_for(reg));
-        let query =
-            reg.as_ref()
-                .and_then(catalog_for)
-                .and_then(|expand| match expand(&Node::Databases) {
-                    Expand::Query(query) => Some(query),
-                    Expand::Fixed(_) => None,
-                });
+        let query = reg.as_ref().and_then(catalog_for).and_then(|dialect| {
+            match dialect.expand(&Node::Databases) {
+                Expand::Query(query) => Some(query),
+                Expand::Fixed(_) => None,
+            }
+        });
         let done = match (reg, credentials, query) {
             (Some(reg), Some(credentials), Some(query)) => {
                 let database = query.database.unwrap_or_else(|| reg.database.clone());
@@ -364,7 +364,7 @@ impl ServersPanel {
                 let (sql, params, children) = (query.sql, query.params, query.children);
                 Ok(session.run(move |conn| {
                     run_query(conn, reg, sql, &params)
-                        .map(|rows| children(&Node::Databases, &rows))
+                        .map(|rows| children.list(&Node::Databases, &rows))
                         .map_err(|err| err.message)
                 }))
             }
@@ -596,14 +596,14 @@ impl ServersPanel {
         let Some(reg) = self.known.get(&server).cloned() else {
             return;
         };
-        let Some(expand) = catalog_for(&reg) else {
+        let Some(dialect) = catalog_for(&reg) else {
             node.load = Load::Failed(format!(
                 "Browsing {} servers is not available yet.",
                 reg.server_type
             ));
             return self.rebuild(cx);
         };
-        let query = match expand(&catalog) {
+        let query = match dialect.expand(&catalog) {
             Expand::Fixed(children) => {
                 let parent_id = node.id.clone();
                 node.children = children
@@ -679,7 +679,9 @@ impl ServersPanel {
         }
         match rows {
             Ok(rows) => {
-                node.children = (request.children)(&request.catalog, &rows)
+                node.children = request
+                    .children
+                    .list(&request.catalog, &rows)
                     .into_iter()
                     .map(|child| TreeNode::catalog(&request.id, &request.server, child))
                     .collect();
@@ -946,8 +948,16 @@ impl ServersPanel {
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let mut looks = HashMap::new();
-        let quote = cx.global::<Options>().pg_quote();
-        let root = to_item(&self.root, quote, &mut looks);
+        let options = cx.global::<Options>();
+        let naming: Naming = self
+            .known
+            .iter()
+            .filter_map(|(name, reg)| {
+                let dialect = catalog_for(reg)?;
+                Some((name.clone(), (dialect, options.quote(dialect))))
+            })
+            .collect();
+        let root = to_item(&self.root, &naming, &mut looks);
         self.looks = Rc::new(looks);
         let selected = self
             .tree
@@ -974,11 +984,8 @@ fn server_of(id: &str) -> String {
     id.split(SEP).next().unwrap_or_default().to_owned()
 }
 
-fn catalog_for(reg: &Registration) -> Option<fn(&Node) -> Expand> {
-    match reg.server_type.as_str() {
-        ty if crate::servers::is_postgres(ty) => Some(postgres::expand),
-        _ => None,
-    }
+fn catalog_for(reg: &Registration) -> Option<Dialect> {
+    crate::servers::dialect(&reg.server_type)
 }
 
 fn same_connection(a: &Registration, b: &Registration) -> bool {
@@ -1037,17 +1044,16 @@ fn connect(conn: &mut Option<Connection>, reg: Registration) -> Result<(), LoadE
     })
 }
 
-fn to_item(
-    node: &TreeNode,
-    quote: postgres::ddl::Quote,
-    looks: &mut HashMap<SharedString, Look>,
-) -> TreeItem {
-    looks.insert(node.id.clone(), look(node, quote));
+/// Each server's dialect, and how its names are quoted.
+type Naming = HashMap<String, (Dialect, Quote)>;
+
+fn to_item(node: &TreeNode, naming: &Naming, looks: &mut HashMap<SharedString, Look>) -> TreeItem {
+    looks.insert(node.id.clone(), look(node, naming));
     let children: Vec<TreeItem> = match &node.load {
         Load::Loaded => node
             .children
             .iter()
-            .map(|child| to_item(child, quote, looks))
+            .map(|child| to_item(child, naming, looks))
             .collect(),
         // A placeholder child makes the node expandable before it is loaded.
         Load::NotLoaded | Load::Loading(_) => {
@@ -1103,7 +1109,7 @@ fn note(
     TreeItem::new(id, text.to_owned())
 }
 
-fn look(node: &TreeNode, quote: postgres::ddl::Quote) -> Look {
+fn look(node: &TreeNode, naming: &Naming) -> Look {
     let icon = match &node.kind {
         Kind::Root => AppIcon::ServerCog,
         Kind::Catalog { node, .. } => match node {
@@ -1135,7 +1141,10 @@ fn look(node: &TreeNode, quote: postgres::ddl::Quote) -> Look {
         Kind::Catalog {
             node: Node::Server, ..
         } => Some(node.label.clone()),
-        Kind::Catalog { node, .. } => postgres::sql_name(node, quote).map(Into::into),
+        Kind::Catalog { server, node } => naming
+            .get(server)
+            .and_then(|(dialect, quote)| dialect.sql_name(node, *quote))
+            .map(Into::into),
     };
     Look {
         icon,
@@ -1158,6 +1167,8 @@ pub(crate) fn item_icon(kind: CatalogKind) -> AppIcon {
         CatalogKind::Type => AppIcon::Type,
         CatalogKind::Domain => AppIcon::Box,
         CatalogKind::Function => AppIcon::SquareFunction,
+        CatalogKind::Procedure => AppIcon::SquareTerminal,
+        CatalogKind::Synonym => AppIcon::ArrowRightLeft,
         CatalogKind::Other => AppIcon::Dot,
     }
 }
@@ -1167,16 +1178,18 @@ fn object_icon(folder: Folder) -> AppIcon {
         Folder::Tables | Folder::SystemTables => AppIcon::Table,
         Folder::MaterializedViews => AppIcon::TableProperties,
         Folder::Views | Folder::SystemViews => AppIcon::Eye,
+        Folder::Synonyms => AppIcon::ArrowRightLeft,
         Folder::Sequences => AppIcon::ListOrdered,
         Folder::Constraints => AppIcon::KeyRound,
         Folder::Indexes => AppIcon::ListTree,
         Folder::Triggers => AppIcon::Zap,
-        Folder::Procedures => AppIcon::SquareTerminal,
+        Folder::Procedures | Folder::SystemProcedures => AppIcon::SquareTerminal,
         Folder::Functions | Folder::SystemFunctions => AppIcon::SquareFunction,
         Folder::Languages => AppIcon::Languages,
         Folder::Aggregates => AppIcon::Sigma,
         Folder::Operators => AppIcon::Diff,
         Folder::Rules => AppIcon::ScrollText,
+        Folder::Defaults => AppIcon::Variable,
         Folder::Domains => AppIcon::Box,
         Folder::Datatypes => AppIcon::Type,
     }

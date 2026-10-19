@@ -12,7 +12,9 @@ use wds_catalog::postgres::{index, table};
 use wds_catalog::table::{
     ColumnDef, ColumnGrant, ConstraintDef, ConstraintKind, Grant, Privilege, TableDef,
 };
-use wds_catalog::{Child, Expand, Folder, Node, postgres};
+use wds_catalog::{Child, Dialect, Expand, Folder, Node, postgres};
+
+const DIALECT: Dialect = Dialect::Postgres;
 use wds_jdbc::{ConnectOptions, Connection, JvmOptions, drivers, jvm};
 
 fn connect(db: &str) -> Connection {
@@ -31,14 +33,14 @@ fn connect(db: &str) -> Connection {
 
 /// Children of `node`, running its query in `conn` when it has one.
 fn children(conn: &Connection, node: &Node) -> Vec<Child> {
-    match postgres::expand(node) {
+    match DIALECT.expand(node) {
         Expand::Fixed(children) => children,
         Expand::Query(query) => {
             let params: Vec<&str> = query.params.iter().map(String::as_str).collect();
             let table = conn
                 .query(query.sql, &params)
                 .unwrap_or_else(|err| panic!("{node:?}: {err}"));
-            (query.children)(node, &table.rows)
+            query.children.list(node, &table.rows)
         }
     }
 }

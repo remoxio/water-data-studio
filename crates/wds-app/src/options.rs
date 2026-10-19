@@ -5,7 +5,7 @@ use std::{fs, io};
 
 use gpui_kit::Global;
 use serde_json::Value;
-use wds_catalog::postgres::ddl::Quote;
+use wds_catalog::{Dialect, Quote};
 
 use crate::registry::config_dir;
 
@@ -30,18 +30,47 @@ pub struct Page {
 
 pub const SEPARATOR: &str = "scripting.statement_separator";
 pub const DROP_ON_CREATE: &str = "scripting.drop_on_create";
-pub const PG_QUOTE: &str = "postgres.quote_identifier";
-pub const PG_SEPARATOR: &str = "postgres.statement_separator";
-pub const PG_QUALIFY: &str = "postgres.qualify_with_schema";
-pub const PG_QUOTE_TABLE_COMPLETION: &str = "postgres.quote_table_completion";
-pub const PG_QUOTE_COLUMN_COMPLETION: &str = "postgres.quote_column_completion";
-pub const PG_COMPLETION_CASE: &str = "postgres.completion_case";
+/// The settings every dialect's Scripts page has.
+pub struct ScriptKeys {
+    pub page: usize,
+    pub quote: &'static str,
+    pub qualify: &'static str,
+    pub separator: &'static str,
+    pub quote_table_completion: &'static str,
+    pub quote_column_completion: &'static str,
+    pub completion_case: &'static str,
+}
+
+pub fn script_keys(dialect: Dialect) -> ScriptKeys {
+    match dialect {
+        Dialect::Postgres => ScriptKeys {
+            page: SCRIPTS_POSTGRES,
+            quote: "postgres.quote_identifier",
+            qualify: "postgres.qualify_with_schema",
+            separator: "postgres.statement_separator",
+            quote_table_completion: "postgres.quote_table_completion",
+            quote_column_completion: "postgres.quote_column_completion",
+            completion_case: "postgres.completion_case",
+        },
+        Dialect::SqlServer => ScriptKeys {
+            page: SCRIPTS_SQL_SERVER,
+            quote: "sqlserver.quote_identifier",
+            qualify: "sqlserver.qualify_with_schema",
+            separator: "sqlserver.statement_separator",
+            quote_table_completion: "sqlserver.quote_table_completion",
+            quote_column_completion: "sqlserver.quote_column_completion",
+            completion_case: "sqlserver.completion_case",
+        },
+    }
+}
 pub const AUTO_COMPLETE: &str = "auto_completion.enabled";
 
 const QUOTE: &[&str] = &["None", "Always"];
 
 pub const GENERAL_SCRIPTING: usize = 0;
 pub const SCRIPTS_POSTGRES: usize = 2;
+pub const SCRIPTS_SQL_SERVER: usize = 3;
+const COMPLETION_CASE: &[&str] = &["Default", "Upper", "Lower"];
 
 pub const PAGES: &[Page] = &[
     Page {
@@ -106,7 +135,7 @@ pub const PAGES: &[Page] = &[
                 kind: Kind::Check(true),
             },
             Setting {
-                key: PG_QUOTE,
+                key: "postgres.quote_identifier",
                 label: "Quote Identifier",
                 kind: Kind::Choice(QUOTE),
             },
@@ -121,17 +150,17 @@ pub const PAGES: &[Page] = &[
                 kind: Kind::Check(true),
             },
             Setting {
-                key: PG_QUOTE_TABLE_COMPLETION,
+                key: "postgres.quote_table_completion",
                 label: "Quote Identifier for Table Completion",
                 kind: Kind::Choice(QUOTE),
             },
             Setting {
-                key: PG_QUOTE_COLUMN_COMPLETION,
+                key: "postgres.quote_column_completion",
                 label: "Quote Identifier for Column Completion",
                 kind: Kind::Choice(QUOTE),
             },
             Setting {
-                key: PG_SEPARATOR,
+                key: "postgres.statement_separator",
                 label: "Statement Separator",
                 kind: Kind::Text(""),
             },
@@ -141,14 +170,49 @@ pub const PAGES: &[Page] = &[
                 kind: Kind::Check(false),
             },
             Setting {
-                key: PG_COMPLETION_CASE,
+                key: "postgres.completion_case",
                 label: "Case for Auto Completion",
-                kind: Kind::Choice(&["Default", "Upper", "Lower"]),
+                kind: Kind::Choice(COMPLETION_CASE),
             },
             Setting {
                 key: "postgres.dollar_quote",
                 label: "Dollar Quoting Value",
                 kind: Kind::Text("$$"),
+            },
+        ],
+    },
+    Page {
+        path: ["Scripts", "SQL Server"],
+        settings: &[
+            Setting {
+                key: "sqlserver.quote_identifier",
+                label: "Quote Identifier",
+                kind: Kind::Choice(QUOTE),
+            },
+            Setting {
+                key: "sqlserver.qualify_with_schema",
+                label: "Qualify Object w/ Schema",
+                kind: Kind::Check(true),
+            },
+            Setting {
+                key: "sqlserver.quote_table_completion",
+                label: "Quote Identifier for Table Completion",
+                kind: Kind::Choice(QUOTE),
+            },
+            Setting {
+                key: "sqlserver.quote_column_completion",
+                label: "Quote Identifier for Column Completion",
+                kind: Kind::Choice(QUOTE),
+            },
+            Setting {
+                key: "sqlserver.statement_separator",
+                label: "Statement Separator",
+                kind: Kind::Text(""),
+            },
+            Setting {
+                key: "sqlserver.completion_case",
+                label: "Case for Auto Completion",
+                kind: Kind::Choice(COMPLETION_CASE),
             },
         ],
     },
@@ -199,19 +263,32 @@ impl Options {
         }
     }
 
-    /// PostgreSQL's own separator, else the general one.
-    pub fn pg_separator(&self) -> String {
-        match self.text(PG_SEPARATOR) {
-            pg if pg.is_empty() => self.text(SEPARATOR),
-            pg => pg,
+    /// The dialect's own separator, else the general one.
+    pub fn separator(&self, dialect: Dialect) -> String {
+        match self.text(script_keys(dialect).separator) {
+            own if own.is_empty() => self.text(SEPARATOR),
+            own => own,
         }
     }
 
-    pub fn pg_quote(&self) -> Quote {
-        match self.text(PG_QUOTE).as_str() {
+    pub fn quote(&self, dialect: Dialect) -> Quote {
+        match self.text(script_keys(dialect).quote).as_str() {
             "Always" => Quote::Always,
             _ => Quote::Needed,
         }
+    }
+
+    /// Whether scripts name objects with their schema.
+    pub fn qualify(&self, dialect: Dialect) -> bool {
+        self.check(script_keys(dialect).qualify)
+    }
+
+    pub fn pg_separator(&self) -> String {
+        self.separator(Dialect::Postgres)
+    }
+
+    pub fn pg_quote(&self) -> Quote {
+        self.quote(Dialect::Postgres)
     }
 
     pub fn set(&mut self, key: &str, value: Value) {
@@ -236,12 +313,31 @@ mod tests {
         let mut options = Options::default();
         assert_eq!(options.text(SEPARATOR), "GO");
         assert_eq!(options.text("scripting.indentation"), "4");
-        assert_eq!(options.text(PG_QUOTE), "None");
+        assert_eq!(options.text(script_keys(Dialect::Postgres).quote), "None");
+        assert!(options.qualify(Dialect::SqlServer));
         assert!(options.check("postgres.comment_block"));
         options.set(DROP_ON_CREATE, Value::Bool(true));
         options.set(SEPARATOR, Value::String(String::new()));
         assert!(options.check(DROP_ON_CREATE));
         assert_eq!(options.text(SEPARATOR), "");
+    }
+
+    #[test]
+    fn every_dialect_has_its_scripts_page() {
+        for dialect in [Dialect::Postgres, Dialect::SqlServer] {
+            let keys = script_keys(dialect);
+            let page = &PAGES[keys.page];
+            for key in [
+                keys.quote,
+                keys.qualify,
+                keys.separator,
+                keys.quote_table_completion,
+                keys.quote_column_completion,
+                keys.completion_case,
+            ] {
+                assert!(page.settings.iter().any(|s| s.key == key), "{key}");
+            }
+        }
     }
 
     #[test]

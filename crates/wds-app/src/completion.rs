@@ -14,6 +14,7 @@ use lsp_types::{
     CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit,
     CompletionTriggerKind, Range, TextEdit,
 };
+use wds_catalog::Dialect;
 use wds_catalog::completion::{Context, TableRef, context_at, in_literal_or_comment, table_refs};
 use wds_catalog::postgres::completion as queries;
 use wds_catalog::postgres::ddl::{self, Quote};
@@ -289,14 +290,15 @@ struct Style {
 
 impl Style {
     fn new(options: &Options) -> Self {
+        let keys = options::script_keys(Dialect::Postgres);
         let quote = |key| match options.text(key).as_str() {
             "Always" => Quote::Always,
             _ => Quote::Needed,
         };
         Self {
-            quote_tables: quote(options::PG_QUOTE_TABLE_COMPLETION),
-            quote_columns: quote(options::PG_QUOTE_COLUMN_COMPLETION),
-            case: options.text(options::PG_COMPLETION_CASE),
+            quote_tables: quote(keys.quote_table_completion),
+            quote_columns: quote(keys.quote_column_completion),
+            case: options.text(keys.completion_case),
         }
     }
 

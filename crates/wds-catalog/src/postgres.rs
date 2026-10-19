@@ -11,9 +11,10 @@
 //! and Operators include the system ones. A schema counts its folders when
 //! it is expanded, so empty folders show no expander.
 
-use std::sync::LazyLock;
+use crate::tree::{Catalog, Parts};
+use crate::{Folder, Node, TablePart};
 
-use crate::{Child, Expand, Folder, Kind, Node, Query, Row, TablePart};
+pub(crate) use crate::tree::text;
 
 pub mod completion;
 pub mod ddl;
@@ -22,509 +23,150 @@ pub mod script;
 pub mod table;
 pub mod view;
 
-pub fn expand(node: &Node) -> Expand {
-    if let Some(expand) = relation_parts(node) {
-        return expand;
-    }
-    match node {
-        Node::Server => fixed([
+/// The folders under a schema, in display order.
+const FOLDERS: [Folder; 18] = [
+    Folder::Tables,
+    Folder::SystemTables,
+    Folder::MaterializedViews,
+    Folder::Views,
+    Folder::SystemViews,
+    Folder::Sequences,
+    Folder::Constraints,
+    Folder::Indexes,
+    Folder::Triggers,
+    Folder::Procedures,
+    Folder::Functions,
+    Folder::SystemFunctions,
+    Folder::Languages,
+    Folder::Aggregates,
+    Folder::Operators,
+    Folder::Rules,
+    Folder::Domains,
+    Folder::Datatypes,
+];
+
+const TABLE_PARTS: [TablePart; 6] = [
+    TablePart::Columns,
+    TablePart::Constraints,
+    TablePart::Dependencies,
+    TablePart::Indexes,
+    TablePart::Rules,
+    TablePart::Triggers,
+];
+
+/// A table listed as a dependency: all but its own dependencies.
+const DEPENDENCY_PARTS: [TablePart; 5] = [
+    TablePart::Columns,
+    TablePart::Constraints,
+    TablePart::Indexes,
+    TablePart::Rules,
+    TablePart::Triggers,
+];
+
+const VIEW_PARTS: [TablePart; 2] = [TablePart::Columns, TablePart::Rules];
+
+const MATERIALIZED_VIEW_PARTS: [TablePart; 2] = [TablePart::Columns, TablePart::Indexes];
+
+pub struct Postgres;
+
+impl Catalog for Postgres {
+    fn server_nodes(&self) -> Vec<Node> {
+        vec![
             Node::Databases,
             Node::Storage,
             Node::Management,
             Node::Security,
-        ]),
-        Node::Databases => query(None, DATABASES, vec![], |_, rows| {
-            rows.iter()
-                .map(|row| Child {
-                    node: Node::Database { db: text(row, 0) },
-                    // Databases that accept no connections (template0) cannot be browsed.
-                    empty: text(row, 1) == "0",
-                })
-                .collect()
-        }),
-        Node::Database { db } => query(Some(db), SCHEMAS, vec![], |parent, rows| {
-            let Node::Database { db } = parent else {
-                unreachable!("schemas are listed under a database");
-            };
-            let schemas = rows.iter().map(|row| {
-                Child::new(Node::Schema {
-                    db: db.clone(),
-                    schema: text(row, 0),
-                })
-            });
-            let roles = [false, true].map(|logins| {
-                Child::new(Node::Roles {
-                    db: Some(db.clone()),
-                    logins,
-                })
-            });
-            schemas.chain(roles).collect()
-        }),
-        Node::Schema { db, schema } => {
-            let params = Folder::ALL
-                .into_iter()
-                .filter(|folder| folder_query(*folder).1)
-                .map(|_| schema.clone())
-                .collect();
-            query(Some(db), &FOLDER_COUNTS, params, |parent, rows| {
-                let Node::Schema { db, schema } = parent else {
-                    unreachable!("folders are listed under a schema");
-                };
-                Folder::ALL
-                    .into_iter()
-                    .enumerate()
-                    .map(|(ix, folder)| Child {
-                        node: Node::Folder {
-                            db: db.clone(),
-                            schema: schema.clone(),
-                            folder,
-                        },
-                        empty: rows.get(ix).is_some_and(|row| text(row, 1) == "0"),
-                    })
-                    .collect()
-            })
+        ]
+    }
+
+    fn databases(&self) -> &'static str {
+        DATABASES
+    }
+
+    fn schemas(&self) -> &'static str {
+        SCHEMAS
+    }
+
+    /// Roles belong to the server; a database lists them too.
+    fn roles(&self, _: bool, logins: bool) -> &'static str {
+        if logins { USERS } else { GROUPS }
+    }
+
+    fn tablespaces(&self) -> &'static str {
+        TABLESPACES
+    }
+
+    fn processes(&self) -> &'static str {
+        PROCESSES
+    }
+
+    fn folders(&self) -> &'static [Folder] {
+        &FOLDERS
+    }
+
+    fn folder_query(&self, folder: Folder) -> (&'static str, bool) {
+        match folder {
+            Folder::Tables => (TABLES, true),
+            Folder::SystemTables => (SYSTEM_TABLES, false),
+            Folder::MaterializedViews => (MATERIALIZED_VIEWS, true),
+            Folder::Views => (VIEWS, true),
+            Folder::SystemViews => (SYSTEM_VIEWS, false),
+            Folder::Sequences => (SEQUENCES, true),
+            Folder::Constraints => (CONSTRAINTS, true),
+            Folder::Indexes => (INDEXES, true),
+            Folder::Triggers => (TRIGGERS, true),
+            Folder::Procedures => (PROCEDURES, true),
+            Folder::Functions => (FUNCTIONS, true),
+            Folder::SystemFunctions => (SYSTEM_FUNCTIONS, false),
+            Folder::Languages => (LANGUAGES, false),
+            Folder::Aggregates => (AGGREGATES, true),
+            Folder::Operators => (OPERATORS, true),
+            Folder::Rules => (RULES, true),
+            Folder::Domains => (DOMAINS, true),
+            Folder::Datatypes => (DATATYPES, true),
+            Folder::Synonyms | Folder::SystemProcedures | Folder::Defaults => (NONE, false),
         }
-        Node::Folder { db, schema, folder } => {
-            let (sql, takes_schema) = folder_query(*folder);
-            let params = if takes_schema {
-                vec![schema.clone()]
-            } else {
-                vec![]
-            };
-            query(Some(db), sql, params, |parent, rows| {
-                let Node::Folder { db, folder, .. } = parent else {
-                    unreachable!("objects are listed under a folder");
-                };
-                rows.iter()
-                    .map(|row| {
-                        Child::new(Node::Object {
-                            db: db.clone(),
-                            schema: text(row, 0),
-                            folder: *folder,
-                            name: text(row, 1),
-                            table: text(row, 2),
-                        })
-                    })
-                    .collect()
-            })
+    }
+
+    fn parts(&self, of: Parts) -> &'static [TablePart] {
+        match of {
+            Parts::Table => &TABLE_PARTS,
+            Parts::DependencyTable => &DEPENDENCY_PARTS,
+            Parts::View => &VIEW_PARTS,
+            Parts::MaterializedView => &MATERIALIZED_VIEW_PARTS,
         }
-        Node::Roles { db, logins } => {
-            let sql = if *logins { USERS } else { GROUPS };
-            query(db.as_ref(), sql, vec![], |parent, rows| {
-                let Node::Roles { logins, .. } = parent else {
-                    unreachable!("roles are listed under a role folder");
-                };
-                rows.iter()
-                    .map(|row| {
-                        Child::new(Node::Role {
-                            name: text(row, 0),
-                            login: *logins,
-                        })
-                    })
-                    .collect()
-            })
+    }
+
+    fn part_query(&self, part: TablePart) -> Option<&'static str> {
+        match part {
+            TablePart::Columns => Some(TABLE_COLUMNS),
+            TablePart::Constraints => Some(TABLE_CONSTRAINTS),
+            TablePart::Dependencies => None,
+            TablePart::Indexes => Some(TABLE_INDEXES),
+            TablePart::Rules => Some(TABLE_RULES),
+            TablePart::Triggers => Some(TABLE_TRIGGERS),
         }
-        Node::Storage => fixed([Node::Tablespaces]),
-        Node::Tablespaces => query(None, TABLESPACES, vec![], |_, rows| {
-            rows.iter()
-                .map(|row| Child::new(Node::Tablespace { name: text(row, 0) }))
-                .collect()
-        }),
-        Node::Management => fixed([Node::CurrentActivity]),
-        Node::CurrentActivity => fixed([Node::ProcessInfo]),
-        Node::ProcessInfo => query(None, PROCESSES, vec![], |_, rows| {
-            rows.iter()
-                .map(|row| {
-                    Child::new(Node::Process {
-                        pid: text(row, 0),
-                        label: text(row, 1),
-                    })
-                })
-                .collect()
-        }),
-        Node::Security => fixed([
-            Node::Roles {
-                db: None,
-                logins: false,
-            },
-            Node::Roles {
-                db: None,
-                logins: true,
-            },
-        ]),
-        Node::TablePart {
-            db,
-            schema,
-            table,
-            part,
-        } => {
-            let params = vec![schema.clone(), table.clone()];
-            let Some(sql) = part_query(*part) else {
-                return query(Some(db), DEPENDS_ON, params, |parent, rows| {
-                    let Node::TablePart {
-                        db, schema, table, ..
-                    } = parent
-                    else {
-                        unreachable!("dependencies are listed under a table part");
-                    };
-                    let referenced_by = Child::new(Node::ReferencedBy {
-                        db: db.clone(),
-                        schema: schema.clone(),
-                        table: table.clone(),
-                    });
-                    let items = rows.iter().map(|row| dependency(parent, row));
-                    std::iter::once(referenced_by).chain(items).collect()
-                });
-            };
-            query(Some(db), sql, params, |parent, rows| {
-                let Node::TablePart {
-                    db,
-                    schema,
-                    table,
-                    part,
-                } = parent
-                else {
-                    unreachable!("items are listed under a table part");
-                };
-                let kind = match part {
-                    TablePart::Columns => Kind::Column,
-                    TablePart::Constraints => Kind::Constraint,
-                    TablePart::Indexes => Kind::Index,
-                    TablePart::Rules => Kind::Rule,
-                    TablePart::Triggers | TablePart::Dependencies => Kind::Trigger,
-                };
-                rows.iter()
-                    .map(|row| {
-                        Child::new(Node::Item {
-                            db: db.clone(),
-                            schema: schema.clone(),
-                            table: table.clone(),
-                            kind,
-                            name: text(row, 0),
-                            label: text(row, 1),
-                        })
-                    })
-                    .collect()
-            })
-        }
-        Node::ReferencedBy { db, schema, table } => query(
-            Some(db),
-            REFERENCED_BY,
-            vec![schema.clone(), table.clone()],
-            |parent, rows| rows.iter().map(|row| dependency(parent, row)).collect(),
-        ),
-        Node::Item {
-            db,
-            schema,
-            table,
-            kind: owner_kind @ (Kind::Constraint | Kind::Index),
-            name,
-            ..
-        } => fixed([Node::KeyColumns {
-            db: db.clone(),
-            schema: schema.clone(),
-            table: table.clone(),
-            owner_kind: *owner_kind,
-            owner: name.clone(),
-        }]),
-        Node::Object {
-            db,
-            schema,
-            folder: folder @ (Folder::Indexes | Folder::Constraints),
-            name,
-            table,
-        } if !table.is_empty() => fixed([Node::KeyColumns {
-            db: db.clone(),
-            schema: schema.clone(),
-            table: table.clone(),
-            owner_kind: if *folder == Folder::Indexes {
-                Kind::Index
-            } else {
-                Kind::Constraint
-            },
-            owner: name.clone(),
-        }]),
-        Node::KeyColumns {
-            db,
-            schema,
-            table,
-            owner_kind,
-            owner,
-        } => {
-            let (sql, params) = match owner_kind {
-                Kind::Index => (INDEX_COLUMNS, vec![schema.clone(), owner.clone()]),
-                _ => (
-                    CONSTRAINT_COLUMNS,
-                    vec![schema.clone(), table.clone(), owner.clone()],
-                ),
-            };
-            query(Some(db), sql, params, |parent, rows| {
-                let Node::KeyColumns {
-                    db, schema, table, ..
-                } = parent
-                else {
-                    unreachable!("key columns are listed under a constraint or index");
-                };
-                rows.iter()
-                    .map(|row| {
-                        Child::new(Node::Item {
-                            db: db.clone(),
-                            schema: schema.clone(),
-                            table: table.clone(),
-                            kind: Kind::KeyColumn,
-                            name: text(row, 0),
-                            label: text(row, 1),
-                        })
-                    })
-                    .collect()
-            })
-        }
-        Node::Object { .. }
-        | Node::Item { .. }
-        | Node::Role { .. }
-        | Node::Tablespace { .. }
-        | Node::Process { .. } => Expand::Fixed(vec![]),
+    }
+
+    fn depends_on(&self) -> &'static str {
+        DEPENDS_ON
+    }
+
+    fn referenced_by(&self) -> &'static str {
+        REFERENCED_BY
+    }
+
+    fn index_columns(&self) -> &'static str {
+        INDEX_COLUMNS
+    }
+
+    fn constraint_columns(&self) -> &'static str {
+        CONSTRAINT_COLUMNS
     }
 }
 
-/// The parts listed under a table or view: Columns, Indexes, …. Tables and
-/// views listed as dependencies have fewer.
-fn relation_parts(node: &Node) -> Option<Expand> {
-    let (db, schema, name) = match node {
-        Node::Object {
-            db,
-            schema,
-            folder: Folder::Tables,
-            name,
-            ..
-        } => (db, schema, name),
-        Node::Item {
-            db,
-            schema,
-            table,
-            kind: Kind::Table | Kind::View | Kind::MaterializedView,
-            ..
-        } => (db, schema, table),
-        _ => return None,
-    };
-    let (parts, counts) = parts_of(node);
-    let params = parts
-        .iter()
-        .filter_map(|part| part_query(*part))
-        .flat_map(|_| [schema.clone(), name.clone()])
-        .collect();
-    Some(query(Some(db), counts, params, |parent, rows| {
-        let (Node::Object {
-            db,
-            schema,
-            name: table,
-            ..
-        }
-        | Node::Item {
-            db, schema, table, ..
-        }) = parent
-        else {
-            unreachable!("parts are listed under a table or view");
-        };
-        parts_of(parent)
-            .0
-            .iter()
-            .enumerate()
-            .map(|(ix, part)| Child {
-                node: Node::TablePart {
-                    db: db.clone(),
-                    schema: schema.clone(),
-                    table: table.clone(),
-                    part: *part,
-                },
-                empty: rows.get(ix).is_some_and(|row| text(row, 1) == "0"),
-            })
-            .collect()
-    }))
-}
-
-/// The parts of a table or view node, and the query counting their items.
-fn parts_of(node: &Node) -> (&'static [TablePart], &'static str) {
-    match node {
-        Node::Item {
-            kind: Kind::Table, ..
-        } => (&TablePart::DEPENDENCY, &DEPENDENCY_PART_COUNTS),
-        Node::Item {
-            kind: Kind::View, ..
-        } => (&TablePart::VIEW, &VIEW_PART_COUNTS),
-        Node::Item {
-            kind: Kind::MaterializedView,
-            ..
-        } => (
-            &TablePart::MATERIALIZED_VIEW,
-            &MATERIALIZED_VIEW_PART_COUNTS,
-        ),
-        _ => (&TablePart::ALL, &TABLE_PART_COUNTS),
-    }
-}
-
-/// A row (kind, label, schema, name) of DEPENDS_ON or REFERENCED_BY, listed
-/// under `parent` of a table. Indexes keep their columns below them; tables
-/// and views their parts. An index stays its table's.
-fn dependency(parent: &Node, row: &Row) -> Child {
-    let (Node::TablePart {
-        db, schema, table, ..
-    }
-    | Node::ReferencedBy { db, schema, table }) = parent
-    else {
-        unreachable!("dependencies are listed under a table");
-    };
-    let kind = Kind::parse(&text(row, 0));
-    let (schema, table) = match kind {
-        Kind::Index | Kind::Function | Kind::Other => (schema.clone(), table.clone()),
-        _ => (text(row, 2), text(row, 3)),
-    };
-    let label = text(row, 1);
-    Child::new(Node::Item {
-        db: db.clone(),
-        schema,
-        table,
-        kind,
-        name: label.clone(),
-        label,
-    })
-}
-
-/// The node's name as SQL writes it, for dropping it into a query: tables
-/// with their schema when the tree shows it. `None` for nodes without one,
-/// such as folders.
-pub fn sql_name(node: &Node, quote: ddl::Quote) -> Option<String> {
-    let name = |text: &str| ddl::name(text, quote);
-    Some(match node {
-        Node::Database { db } => name(db),
-        Node::Schema { schema, .. } => name(schema),
-        Node::Object {
-            schema,
-            folder,
-            name: object,
-            ..
-        } => {
-            if folder.qualifies_names() {
-                format!("{}.{}", name(schema), name(object))
-            } else {
-                name(object)
-            }
-        }
-        Node::Item {
-            kind, name: item, ..
-        } => match kind {
-            Kind::Column
-            | Kind::KeyColumn
-            | Kind::Constraint
-            | Kind::Index
-            | Kind::Rule
-            | Kind::Trigger => name(item),
-            // Dependencies: already as the server writes them.
-            _ => item.clone(),
-        },
-        Node::Role { name: role, .. } | Node::Tablespace { name: role } => name(role),
-        _ => return None,
-    })
-}
-
-fn fixed<const N: usize>(nodes: [Node; N]) -> Expand {
-    Expand::Fixed(nodes.map(Child::new).into())
-}
-
-fn query(
-    database: Option<&String>,
-    sql: &'static str,
-    params: Vec<String>,
-    children: fn(&Node, &[Row]) -> Vec<Child>,
-) -> Expand {
-    Expand::Query(Query {
-        database: database.cloned(),
-        sql,
-        params,
-        children,
-    })
-}
-
-/// Column `ix` of a row as text; NULL becomes "".
-fn text(row: &Row, ix: usize) -> String {
-    row.get(ix).cloned().flatten().unwrap_or_default()
-}
-
-/// The query for a folder, and whether it takes the schema name as its
-/// parameter. Folder queries return the object's schema and name, and for
-/// indexes and constraints their table.
-fn folder_query(folder: Folder) -> (&'static str, bool) {
-    match folder {
-        Folder::Tables => (TABLES, true),
-        Folder::SystemTables => (SYSTEM_TABLES, false),
-        Folder::MaterializedViews => (MATERIALIZED_VIEWS, true),
-        Folder::Views => (VIEWS, true),
-        Folder::SystemViews => (SYSTEM_VIEWS, false),
-        Folder::Sequences => (SEQUENCES, true),
-        Folder::Constraints => (CONSTRAINTS, true),
-        Folder::Indexes => (INDEXES, true),
-        Folder::Triggers => (TRIGGERS, true),
-        Folder::Procedures => (PROCEDURES, true),
-        Folder::Functions => (FUNCTIONS, true),
-        Folder::SystemFunctions => (SYSTEM_FUNCTIONS, false),
-        Folder::Languages => (LANGUAGES, false),
-        Folder::Aggregates => (AGGREGATES, true),
-        Folder::Operators => (OPERATORS, true),
-        Folder::Rules => (RULES, true),
-        Folder::Domains => (DOMAINS, true),
-        Folder::Datatypes => (DATATYPES, true),
-    }
-}
-
-/// The query listing a table part, taking the schema and table; `None` for
-/// Dependencies, which always has its Referenced By folder.
-fn part_query(part: TablePart) -> Option<&'static str> {
-    match part {
-        TablePart::Columns => Some(TABLE_COLUMNS),
-        TablePart::Constraints => Some(TABLE_CONSTRAINTS),
-        TablePart::Dependencies => None,
-        TablePart::Indexes => Some(TABLE_INDEXES),
-        TablePart::Rules => Some(TABLE_RULES),
-        TablePart::Triggers => Some(TABLE_TRIGGERS),
-    }
-}
-
-/// How many items each part holds: one row per part, in order. Dependencies
-/// always has its Referenced By folder.
-fn part_counts(parts: &[TablePart]) -> String {
-    let counts: Vec<String> = parts
-        .iter()
-        .enumerate()
-        .map(|(ix, part)| match part_query(*part) {
-            Some(sql) => format!("select {ix} as ix, count(*) as n from ({sql}) as p{ix}"),
-            None => format!("select {ix} as ix, 1 as n"),
-        })
-        .collect();
-    format!("{}\norder by ix", counts.join("\nunion all\n"))
-}
-
-static TABLE_PART_COUNTS: LazyLock<String> = LazyLock::new(|| part_counts(&TablePart::ALL));
-static DEPENDENCY_PART_COUNTS: LazyLock<String> =
-    LazyLock::new(|| part_counts(&TablePart::DEPENDENCY));
-static VIEW_PART_COUNTS: LazyLock<String> = LazyLock::new(|| part_counts(&TablePart::VIEW));
-static MATERIALIZED_VIEW_PART_COUNTS: LazyLock<String> =
-    LazyLock::new(|| part_counts(&TablePart::MATERIALIZED_VIEW));
-
-/// How many objects each folder of a schema holds: one row per folder, in
-/// [`Folder::ALL`] order. Built from the folder queries so the two agree.
-static FOLDER_COUNTS: LazyLock<String> = LazyLock::new(|| {
-    let counts: Vec<String> = Folder::ALL
-        .into_iter()
-        .enumerate()
-        .map(|(ix, folder)| {
-            format!(
-                "select {ix} as ix, count(*) as n from ({}) as f{ix}",
-                folder_query(folder).0
-            )
-        })
-        .collect();
-    format!("{}\norder by ix", counts.join("\nunion all\n"))
-});
+/// Nothing; for folders PostgreSQL does not have.
+const NONE: &str = "select '', '' where false";
 
 /// One row: the server's description of itself. No parameters.
 pub const VERSION: &str = "select pg_catalog.version()";
@@ -768,19 +410,20 @@ const CONSTRAINT_COLUMNS: &str = concat!(
     "order by k.ord"
 );
 
-/// Takes the schema and index name. Expressions show their definition.
-const INDEX_COLUMNS: &str = concat!(
-    "select k.ord::text, coalesce(a.attname, pg_catalog.pg_get_indexdef(x.indexrelid, k.ord::int, true))\n",
-    "  || case when (x.indoption[(k.ord - 1)::int] & 1) = 1 then ' (DESC)' else ' (ASC)' end\n",
-    "from pg_catalog.pg_index x\n",
-    "cross join lateral pg_catalog.unnest(x.indkey::pg_catalog.int2[]) with ordinality as k(attnum, ord)\n",
-    "left join pg_catalog.pg_attribute a\n",
-    "  on a.attrelid = x.indrelid and a.attnum = k.attnum and k.attnum > 0\n",
-    "where x.indexrelid = ",
-    table_oid!(),
-    " and k.ord <= x.indnkeyatts\n",
-    "order by k.ord"
-);
+/// Takes the schema, table and index name. Expressions show their
+/// definition.
+const INDEX_COLUMNS: &str = "\
+with p(schema_name, table_name, index_name) as (select ?, ?, ?)
+select k.ord::text, coalesce(a.attname, pg_catalog.pg_get_indexdef(x.indexrelid, k.ord::int, true))
+  || case when (x.indoption[(k.ord - 1)::int] & 1) = 1 then ' (DESC)' else ' (ASC)' end
+from p, pg_catalog.pg_index x
+cross join lateral pg_catalog.unnest(x.indkey::pg_catalog.int2[]) with ordinality as k(attnum, ord)
+left join pg_catalog.pg_attribute a
+  on a.attrelid = x.indrelid and a.attnum = k.attnum and k.attnum > 0
+where x.indexrelid = pg_catalog.to_regclass(
+    pg_catalog.quote_ident(p.schema_name) || '.' || pg_catalog.quote_ident(p.index_name))
+  and k.ord <= x.indnkeyatts
+order by k.ord";
 
 /// What the table, its defaults and its constraints depend on: (kind,
 /// label, schema, name).
@@ -871,62 +514,15 @@ pub const REFERENCED_BY: &str = concat!(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    fn row(cells: &[&str]) -> Row {
-        cells.iter().map(|c| Some((*c).to_owned())).collect()
-    }
+    use crate::{Dialect, Expand, Folder, Node};
 
     #[test]
     fn server_has_the_four_top_nodes() {
-        let Expand::Fixed(children) = expand(&Node::Server) else {
+        let Expand::Fixed(children) = Dialect::Postgres.expand(&Node::Server) else {
             panic!("server children are fixed");
         };
         let labels: Vec<_> = children.iter().map(|c| c.node.label()).collect();
         assert_eq!(labels, ["Databases", "Storage", "Management", "Security"]);
-    }
-
-    #[test]
-    fn databases_that_refuse_connections_are_empty() {
-        let Expand::Query(query) = expand(&Node::Databases) else {
-            panic!("databases are queried");
-        };
-        let children = (query.children)(
-            &Node::Databases,
-            &[row(&["postgres", "1"]), row(&["template0", "0"])],
-        );
-        assert!(!children[0].empty);
-        assert!(children[1].empty);
-    }
-
-    #[test]
-    fn schema_folders_know_whether_they_are_empty() {
-        let schema = Node::Schema {
-            db: "postgres".into(),
-            schema: "public".into(),
-        };
-        let Expand::Query(query) = expand(&schema) else {
-            panic!("folders are counted");
-        };
-        let counts: Vec<Row> = (0..18)
-            .map(|ix| row(&[&ix.to_string(), if ix == 1 { "64" } else { "0" }]))
-            .collect();
-        let children = (query.children)(&schema, &counts);
-        assert_eq!(children.len(), 18);
-        assert_eq!(children[1].node.label(), "System Tables");
-        assert!(!children[1].empty);
-        assert!(children[0].empty);
-    }
-
-    #[test]
-    fn folder_counts_bind_the_schema_for_each_placeholder() {
-        let Expand::Query(query) = expand(&Node::Schema {
-            db: "postgres".into(),
-            schema: "public".into(),
-        }) else {
-            panic!("folders are counted");
-        };
-        assert_eq!(query.sql.matches('?').count(), query.params.len());
     }
 
     #[test]
@@ -947,46 +543,5 @@ mod tests {
             table: "alerts".into(),
         };
         assert_eq!(index.label(), "alerts_open [hydro.alerts]");
-    }
-
-    #[test]
-    fn sql_names() {
-        use ddl::Quote;
-        let table = Node::Object {
-            db: "waterdata".into(),
-            schema: "hydro".into(),
-            folder: Folder::Tables,
-            name: "Gauges".into(),
-            table: String::new(),
-        };
-        assert_eq!(
-            sql_name(&table, Quote::Needed).as_deref(),
-            Some("hydro.\"Gauges\"")
-        );
-        let column = Node::Item {
-            db: "waterdata".into(),
-            schema: "hydro".into(),
-            table: "alerts".into(),
-            kind: Kind::Column,
-            name: "alert_no".into(),
-            label: "alert_no (integer)".into(),
-        };
-        assert_eq!(
-            sql_name(&column, Quote::Always).as_deref(),
-            Some("\"alert_no\"")
-        );
-        let dependency = Node::Item {
-            db: "waterdata".into(),
-            schema: "hydro".into(),
-            table: "alerts".into(),
-            kind: Kind::Table,
-            name: "hydro.stations".into(),
-            label: "hydro.stations".into(),
-        };
-        assert_eq!(
-            sql_name(&dependency, Quote::Needed).as_deref(),
-            Some("hydro.stations")
-        );
-        assert_eq!(sql_name(&Node::Databases, Quote::Needed), None);
     }
 }

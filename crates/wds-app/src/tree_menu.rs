@@ -51,6 +51,12 @@ pub struct Target {
     pub server_type: String,
 }
 
+impl Target {
+    pub fn dialect(&self) -> Option<wds_catalog::Dialect> {
+        crate::servers::dialect(&self.server_type)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Verb {
     SelectAll,
@@ -121,7 +127,9 @@ fn verbs(folder: Option<Folder>) -> &'static [&'static [Verb]] {
         // DROP is scripted, not on the menu.
         Some(Folder::SystemTables) => &[READ, &[Create, Drop]],
         Some(Folder::SystemViews) => &[READ, &[Create]],
-        Some(Folder::SystemFunctions) => &[&[Create]],
+        Some(Folder::SystemFunctions | Folder::SystemProcedures) => &[&[Create]],
+        Some(Folder::Synonyms) => &[&[Create, Drop], PRIVILEGES],
+        Some(Folder::Defaults) => &[&[Create, Drop]],
         Some(
             Folder::Sequences
             | Folder::Procedures

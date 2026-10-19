@@ -13,7 +13,7 @@ use gpui_kit::*;
 
 use wds_catalog::postgres::ddl::{self, Quote};
 use wds_catalog::postgres::script::{self, ColumnPrivilege, Extras, Index, ScriptOptions};
-use wds_catalog::{Folder, Kind, Node};
+use wds_catalog::{Dialect, Folder, Kind, Node};
 
 use crate::appearance;
 use crate::database_form::DatabaseForm;
@@ -278,8 +278,7 @@ impl Workspace {
         let Some(reg) = self.registry.read(cx).find(&name).cloned() else {
             return;
         };
-        let sql =
-            crate::servers::is_postgres(&reg.server_type).then_some(wds_catalog::postgres::VERSION);
+        let sql = crate::servers::dialect(&reg.server_type).map(Dialect::version);
         let done = self
             .servers
             .update(cx, |servers, _| servers.server_info(&name, sql));
@@ -983,22 +982,23 @@ impl Workspace {
 
     /// Opens the selected table or view's first rows' query, without running it.
     fn select_top_rows(&mut self, _: &SelectTopRows, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Target {
-            server,
-            node: Node::Object {
-                db, schema, name, ..
-            },
-            ..
-        }) = self.servers.read(cx).selected_target(cx)
+        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+            return;
+        };
+        let Some(dialect) = target.dialect() else {
+            return;
+        };
+        let Node::Object {
+            db, schema, name, ..
+        } = target.node
         else {
             return;
         };
+        let server = target.server;
         let options = cx.global::<Options>();
-        let qualify = options
-            .check(options::PG_QUALIFY)
-            .then_some(schema.as_str());
-        let select = ddl::select_top(qualify, &name, 1000, options.pg_quote());
-        let script = wds_catalog::script(&[select], &options.pg_separator());
+        let qualify = options.qualify(dialect).then_some(schema.as_str());
+        let select = dialect.select_top(qualify, &name, 1000, options.quote(dialect));
+        let script = wds_catalog::script(&[select], &options.separator(dialect));
         self.open_query(&server, db, Some(schema), &script, window, cx);
     }
 
@@ -1416,11 +1416,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let target = self.servers.read(cx).selected_target(cx);
-        let page = match target {
-            Some(target) if crate::servers::is_postgres(&target.server_type) => {
-                options::SCRIPTS_POSTGRES
-            }
-            _ => options::GENERAL_SCRIPTING,
+        let page = match target.and_then(|target| target.dialect()) {
+            Some(dialect) => options::script_keys(dialect).page,
+            None => options::GENERAL_SCRIPTING,
         };
         options_dialog::open(page, window, cx);
     }
@@ -1530,7 +1528,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         use wds_catalog::postgres::table as pg;
-        let o = script_options(cx.global::<Options>());
+        let o = script_options(cx.global::<Options>(), Dialect::Postgres);
         let params = vec![schema.clone(), table.clone()];
         let queries = vec![(pg::COLUMNS, params.clone()), (pg::CONSTRAINTS, params)];
         let done = self
@@ -1569,7 +1567,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         use wds_catalog::postgres::index as pg;
-        let o = script_options(cx.global::<Options>());
+        let o = script_options(cx.global::<Options>(), Dialect::Postgres);
         let params = vec![schema.clone(), name.clone()];
         let queries = vec![(pg::INDEX, params.clone()), (pg::INDEX_COLUMNS, params)];
         let done = self
@@ -1632,7 +1630,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         use wds_catalog::postgres::table as pg;
-        let o = script_options(cx.global::<Options>());
+        let o = script_options(cx.global::<Options>(), Dialect::Postgres);
         let full = verb == Verb::CreateFull;
         let view = folder == Folder::Views;
         let materialized = folder == Folder::MaterializedViews;
@@ -1893,10 +1891,10 @@ impl Render for Workspace {
 }
 
 /// File › Options › Scripting, for PostgreSQL.
-fn script_options(options: &Options) -> ScriptOptions {
+fn script_options(options: &Options, dialect: Dialect) -> ScriptOptions {
     ScriptOptions {
-        quote: options.pg_quote(),
-        qualify: options.check(options::PG_QUALIFY),
+        quote: options.quote(dialect),
+        qualify: options.qualify(dialect),
         indent: options.text("scripting.indentation").parse().unwrap_or(4),
         drop_first: options.check(options::DROP_ON_CREATE),
         conditional_drop: options.check("scripting.conditional_drop_tables"),
