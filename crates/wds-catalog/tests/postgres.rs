@@ -129,6 +129,43 @@ fn sample_database_fills_every_folder() {
             folder.node.label()
         );
     }
+    let folder = |folder: Folder| Node::Folder {
+        db: "waterdata".into(),
+        schema: "hydro".into(),
+        folder,
+    };
+    let columns_of = |list: &[Child], label: &str| {
+        let item = list
+            .iter()
+            .find(|c| c.node.label() == label)
+            .unwrap_or_else(|| panic!("{label}"));
+        assert!(!item.empty, "{label} expands");
+        labels(&children(&conn, &children(&conn, &item.node)[0].node))
+    };
+    let index_list = children(&conn, &folder(Folder::Indexes));
+    assert_eq!(
+        columns_of(&index_list, "alerts_open [hydro.alerts]"),
+        ["station_id (ASC)"]
+    );
+    let constraint_list = children(&conn, &folder(Folder::Constraints));
+    assert_eq!(
+        columns_of(
+            &constraint_list,
+            "alerts_acknowledged_not_null [hydro.alerts]"
+        ),
+        ["acknowledged"]
+    );
+    let constraints = labels(&constraint_list);
+    for expected in [
+        "alarm_above_warning [hydro.stations]",
+        "alerts_acknowledged_not_null [hydro.alerts]",
+        "alerts_pkey [hydro.alerts]",
+    ] {
+        assert!(
+            constraints.contains(&expected.to_owned()),
+            "{constraints:?}"
+        );
+    }
 }
 
 #[test]
@@ -140,6 +177,7 @@ fn table_subtree_of_the_sample_alerts() {
         schema: "hydro".into(),
         folder: Folder::Tables,
         name: "alerts".into(),
+        table: String::new(),
     };
     assert_eq!(table.label(), "hydro.alerts");
     let parts = children(&conn, &table);
@@ -947,5 +985,62 @@ fn creates_alters_and_scripts_indexes() {
     run(&conn, &script);
     let recreated = load(SCHEMA, "readings_newest").expect("recreated");
     assert_eq!(recreated.definition, altered.definition);
+    run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
+}
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn scripts_and_drops_constraints() {
+    use postgres::script::{self, ScriptOptions};
+    const SCHEMA: &str = "wds_constraint_test";
+    let conn = connect("waterdata");
+    run(
+        &conn,
+        &[
+            format!("DROP SCHEMA IF EXISTS {SCHEMA} CASCADE"),
+            format!("CREATE SCHEMA {SCHEMA}"),
+            format!(
+                "CREATE TABLE {SCHEMA}.gauges (id integer, code text CONSTRAINT gauges_code_nn NOT NULL, \
+                 low numeric, high numeric, CONSTRAINT gauges_pkey PRIMARY KEY (id), \
+                 CONSTRAINT high_above_low CHECK (high > low))"
+            ),
+        ],
+    );
+    let def = load_table(&conn, SCHEMA, "gauges");
+    let options = ScriptOptions {
+        quote: Quote::Needed,
+        qualify: true,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: false,
+        grants: false,
+        format_select: false,
+    };
+    assert_eq!(
+        script::create_constraint(&def, "high_above_low", &options).unwrap(),
+        [format!(
+            "ALTER TABLE {SCHEMA}.gauges\n    ADD CONSTRAINT high_above_low\n    CHECK (high > low)"
+        )]
+    );
+    assert_eq!(
+        script::drop_constraint(&def, "high_above_low", &options),
+        format!("ALTER TABLE {SCHEMA}.gauges\n    DROP CONSTRAINT high_above_low CASCADE")
+    );
+    for name in ["high_above_low", "gauges_pkey", "gauges_code_nn"] {
+        let create = script::create_constraint(&def, name, &options).expect(name);
+        run(
+            &conn,
+            &[table::drop_constraint(
+                SCHEMA,
+                "gauges",
+                name,
+                Quote::Needed,
+            )],
+        );
+        let dropped = load_table(&conn, SCHEMA, "gauges");
+        assert_ne!(dropped, def, "{name} dropped");
+        run(&conn, &create);
+        assert_eq!(load_table(&conn, SCHEMA, "gauges"), def, "{name} recreated");
+    }
     run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
 }

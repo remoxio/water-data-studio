@@ -306,6 +306,23 @@ impl ServersPanel {
         Some(&self.known.get(server)?.server_type)
     }
 
+    /// The registration with another login than the panel's.
+    pub fn registration_as(
+        &self,
+        server: &str,
+        database: &str,
+        login: &str,
+        password: &str,
+    ) -> Option<Registration> {
+        let reg = self.known.get(server)?.clone();
+        Some(Registration {
+            database: database.to_owned(),
+            login: login.to_owned(),
+            password: password.to_owned(),
+            ..reg
+        })
+    }
+
     pub fn registration_for(&mut self, server: &str, database: &str) -> Option<Registration> {
         let reg = self.known.get(server)?.clone();
         let credentials = self.credentials_for(&reg)?;
@@ -942,7 +959,7 @@ fn server_of(id: &str) -> String {
 
 fn catalog_for(reg: &Registration) -> Option<fn(&Node) -> Expand> {
     match reg.server_type.as_str() {
-        "PostgreSQL" | "Greenplum" => Some(postgres::expand),
+        ty if crate::servers::is_postgres(ty) => Some(postgres::expand),
         _ => None,
     }
 }

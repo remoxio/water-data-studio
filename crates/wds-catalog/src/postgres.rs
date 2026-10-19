@@ -1,4 +1,4 @@
-//! PostgreSQL (and Greenplum): the object tree and its catalog queries.
+//! PostgreSQL (and Apache Cloudberry): the object tree and its catalog queries.
 //!
 //! Server: Databases, Storage (tablespaces), Management (server processes)
 //! and Security (roles). PostgreSQL connects to one database at a time, so
@@ -101,6 +101,7 @@ pub fn expand(node: &Node) -> Expand {
                             schema: text(row, 0),
                             folder: *folder,
                             name: text(row, 1),
+                            table: text(row, 2),
                         })
                     })
                     .collect()
@@ -225,6 +226,23 @@ pub fn expand(node: &Node) -> Expand {
             owner_kind: *owner_kind,
             owner: name.clone(),
         }]),
+        Node::Object {
+            db,
+            schema,
+            folder: folder @ (Folder::Indexes | Folder::Constraints),
+            name,
+            table,
+        } if !table.is_empty() => fixed([Node::KeyColumns {
+            db: db.clone(),
+            schema: schema.clone(),
+            table: table.clone(),
+            owner_kind: if *folder == Folder::Indexes {
+                Kind::Index
+            } else {
+                Kind::Constraint
+            },
+            owner: name.clone(),
+        }]),
         Node::KeyColumns {
             db,
             schema,
@@ -277,6 +295,7 @@ fn relation_parts(node: &Node) -> Option<Expand> {
             schema,
             folder: Folder::Tables,
             name,
+            ..
         } => (db, schema, name),
         Node::Item {
             db,
@@ -431,7 +450,8 @@ fn text(row: &Row, ix: usize) -> String {
 }
 
 /// The query for a folder, and whether it takes the schema name as its
-/// parameter. Folder queries return the object's schema and name.
+/// parameter. Folder queries return the object's schema and name, and for
+/// indexes and constraints their table.
 fn folder_query(folder: Folder) -> (&'static str, bool) {
     match folder {
         Folder::Tables => (TABLES, true),
@@ -571,17 +591,24 @@ const MATERIALIZED_VIEWS: &str = own_relations!("'m'");
 const VIEWS: &str = own_relations!("'v'");
 const SYSTEM_VIEWS: &str = system_relations!("'v'");
 const SEQUENCES: &str = own_relations!("'S'");
-const INDEXES: &str = own_relations!("'i', 'I'");
-
-/// Table constraints: check, foreign key, primary key, unique and exclusion.
-/// NOT NULL constraints (stored here since PostgreSQL 18) are column
-/// properties, and domain checks belong to their domain.
-const CONSTRAINTS: &str = "\
-select n.nspname, con.conname from pg_catalog.pg_constraint con
-join pg_catalog.pg_namespace n on n.oid = con.connamespace
-where n.nspname = ? and con.contype in ('c', 'f', 'p', 'u', 'x') and con.conrelid <> 0
+const INDEXES: &str = "\
+select n.nspname, c.relname, t.relname from pg_catalog.pg_class c
+join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+join pg_catalog.pg_index x on x.indexrelid = c.oid
+join pg_catalog.pg_class t on t.oid = x.indrelid
+where n.nspname = ? and c.relkind in ('i', 'I')
 and n.nspname not in ('pg_catalog', 'information_schema')
-order by 2";
+order by 2, 3";
+
+/// Table constraints, with the NOT NULL ones PostgreSQL 18 names. Domain
+/// checks belong to their domain.
+const CONSTRAINTS: &str = "\
+select n.nspname, con.conname, t.relname from pg_catalog.pg_constraint con
+join pg_catalog.pg_namespace n on n.oid = con.connamespace
+join pg_catalog.pg_class t on t.oid = con.conrelid
+where n.nspname = ? and con.contype in ('c', 'f', 'n', 'p', 'u', 'x')
+and n.nspname not in ('pg_catalog', 'information_schema')
+order by 2, 3";
 
 const TRIGGERS: &str = "\
 select n.nspname, t.tgname from pg_catalog.pg_trigger t
@@ -898,8 +925,17 @@ mod tests {
             schema: "pg_catalog".into(),
             folder: Folder::SystemTables,
             name: "pg_class".into(),
+            table: String::new(),
         };
         assert_eq!(object.label(), "pg_catalog.pg_class");
+        let index = Node::Object {
+            db: "waterdata".into(),
+            schema: "hydro".into(),
+            folder: Folder::Indexes,
+            name: "alerts_open".into(),
+            table: "alerts".into(),
+        };
+        assert_eq!(index.label(), "alerts_open [hydro.alerts]");
     }
 
     #[test]
@@ -910,6 +946,7 @@ mod tests {
             schema: "hydro".into(),
             folder: Folder::Tables,
             name: "Gauges".into(),
+            table: String::new(),
         };
         assert_eq!(
             sql_name(&table, Quote::Needed).as_deref(),

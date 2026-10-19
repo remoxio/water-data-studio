@@ -127,69 +127,6 @@ pub const BUILTIN: &[DriverSpec] = &[
         jars: &["mongodb-jdbc.jar"],
         example_url: "jdbc:mongodb://localhost:27017/test?authSource=admin",
     },
-    DriverSpec {
-        id: "voltdb",
-        url_prefix: "jdbc:voltdb:",
-        class: "org.voltdb.jdbc.Driver",
-        jars: &[
-            "voltdbclient.jar",
-            "guava.jar",
-            "failureaccess.jar",
-            "netty-buffer.jar",
-            "netty-codec.jar",
-            "netty-common.jar",
-            "netty-handler.jar",
-            "netty-resolver.jar",
-            "netty-transport.jar",
-            "netty-transport-native-unix-common.jar",
-            "netty-tcnative-classes.jar",
-        ],
-        example_url: "jdbc:voltdb://localhost:21212",
-    },
-    DriverSpec {
-        id: "interbase",
-        url_prefix: "jdbc:interbase:",
-        // Embarcadero InterClient, copied from an InterBase install.
-        class: "interbase.interclient.Driver",
-        jars: &["interclient.jar"],
-        example_url: "jdbc:interbase://localhost/path/to/db.gdb",
-    },
-    DriverSpec {
-        id: "as400",
-        url_prefix: "jdbc:as400:",
-        class: "com.ibm.as400.access.AS400JDBCDriver",
-        jars: &["jt400.jar"],
-        example_url: "jdbc:as400://host",
-    },
-    DriverSpec {
-        id: "redshift",
-        url_prefix: "jdbc:redshift:",
-        class: "com.amazon.redshift.Driver",
-        jars: &["redshift-jdbc42.jar"],
-        example_url: "jdbc:redshift://cluster.region.redshift.amazonaws.com:5439/dev",
-    },
-    DriverSpec {
-        id: "snowflake",
-        url_prefix: "jdbc:snowflake:",
-        class: "net.snowflake.client.api.driver.SnowflakeDriver",
-        jars: &["snowflake-jdbc.jar"],
-        example_url: "jdbc:snowflake://account.snowflakecomputing.com/?db=DB&warehouse=WH",
-    },
-    DriverSpec {
-        id: "athena",
-        url_prefix: "jdbc:athena:",
-        class: "com.amazon.athena.jdbc.AthenaDriver",
-        jars: &["athena-jdbc.jar"],
-        example_url: "jdbc:athena://Region=eu-central-1;OutputLocation=s3://bucket/path",
-    },
-    DriverSpec {
-        // Copied from the vendor's (Actian's) distribution.
-        id: "paraccel",
-        url_prefix: "jdbc:paraccel:",
-        class: "com.paraccel.Driver",
-        jars: &["paraccel-jdbc.jar"],
-        example_url: "jdbc:paraccel://localhost:5439/dev",
-    },
 ];
 
 pub fn for_url(url: &str) -> Option<&'static DriverSpec> {

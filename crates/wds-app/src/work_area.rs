@@ -3,8 +3,9 @@
 use std::collections::HashMap;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -28,8 +29,16 @@ pub enum DocumentEvent {
     Done,
 }
 
+/// The user moves a tab to another window; the owner takes it.
+pub struct MoveTab(pub EntityId);
+
 pub trait Document: Render + Focusable + EventEmitter<DocumentEvent> {
     fn title(&self, cx: &App) -> SharedString;
+
+    /// Whether the tab can move to another window.
+    fn movable(&self) -> bool {
+        false
+    }
 
     fn has_changes(&self, _: &App) -> bool {
         false
@@ -45,6 +54,7 @@ trait DocumentHandle {
     fn view(&self) -> AnyView;
     fn title(&self, cx: &App) -> SharedString;
     fn has_changes(&self, cx: &App) -> bool;
+    fn movable(&self, cx: &App) -> bool;
     fn discard_text(&self, cx: &App) -> &'static str;
     fn focus(&self, window: &mut Window, cx: &mut App);
 }
@@ -66,6 +76,10 @@ impl<T: Document> DocumentHandle for Entity<T> {
         self.read(cx).has_changes(cx)
     }
 
+    fn movable(&self, cx: &App) -> bool {
+        self.read(cx).movable()
+    }
+
     fn discard_text(&self, cx: &App) -> &'static str {
         self.read(cx).discard_text()
     }
@@ -79,15 +93,39 @@ pub struct WorkArea {
     tabs: Vec<Box<dyn DocumentHandle>>,
     active: usize,
     subscriptions: HashMap<EntityId, [Subscription; 2]>,
+    /// The tab menu's item that moves a tab to the other window.
+    move_label: &'static str,
+    /// The tab last right-clicked, which its menu acts on.
+    menu_tab: Option<EntityId>,
 }
 
+impl EventEmitter<MoveTab> for WorkArea {}
+
 impl WorkArea {
-    pub fn new() -> Self {
+    pub fn new(move_label: &'static str) -> Self {
         Self {
             tabs: Vec::new(),
             active: 0,
             subscriptions: HashMap::new(),
+            move_label,
+            menu_tab: None,
         }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tabs.is_empty()
+    }
+
+    /// Removes the tab without asking, to move it elsewhere.
+    pub fn take(
+        &mut self,
+        id: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyView> {
+        let view = self.tabs.iter().find(|tab| tab.id() == id)?.view();
+        self.close(id, window, cx);
+        Some(view)
     }
 
     pub fn open<T: Document>(
@@ -118,10 +156,11 @@ impl WorkArea {
     }
 
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(ix) else {
+            return;
+        };
         self.active = ix;
-        if let Some(tab) = self.tabs.get(ix) {
-            tab.focus(window, cx);
-        }
+        tab.focus(window, cx);
         cx.notify();
     }
 
@@ -178,13 +217,19 @@ impl Render for WorkArea {
                         MouseButton::Middle,
                         cx.listener(move |this, _, window, cx| this.ask_close(id, window, cx)),
                     )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _, _, _| this.menu_tab = Some(id)),
+                    )
                     .child(div().text_sm().child(title))
                     .suffix(
                         Button::new(("close-tab", ix))
                             .ghost()
                             .xsmall()
                             .icon(AppIcon::X)
+                            // Not a click on the tab too, which would select it.
                             .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
                                 this.ask_close(id, window, cx)
                             })),
                     )
@@ -194,19 +239,60 @@ impl Render for WorkArea {
             .size_full()
             .bg(cx.theme().background)
             .when(!tabs.is_empty(), |el| {
+                let area = cx.entity().downgrade();
                 el.child(
-                    TabBar::new("documents")
-                        .segmented()
-                        .large()
-                        .selected_index(self.active)
-                        .children(tabs)
-                        .on_click(cx.listener(|this, ix: &usize, window, cx| {
-                            this.activate(*ix, window, cx)
-                        })),
+                    div()
+                        .child(
+                            TabBar::new("documents")
+                                .segmented()
+                                .large()
+                                .selected_index(self.active)
+                                .children(tabs)
+                                .on_click(cx.listener(|this, ix: &usize, window, cx| {
+                                    this.activate(*ix, window, cx)
+                                })),
+                        )
+                        .context_menu(move |menu, _, cx| tab_menu(&area, menu, cx)),
                 )
             })
             .when_some(content, |el, content| {
                 el.child(div().flex_1().min_h_0().child(content))
             })
     }
+}
+
+/// The right-clicked tab's menu: move it to the other window, close it.
+fn tab_menu(area: &WeakEntity<WorkArea>, menu: PopupMenu, cx: &mut App) -> PopupMenu {
+    let Some(this) = area.upgrade() else {
+        return menu;
+    };
+    let (label, tab) = {
+        let this = this.read(cx);
+        let tab = this
+            .menu_tab
+            .and_then(|id| this.tabs.iter().find(|tab| tab.id() == id));
+        (this.move_label, tab.map(|tab| (tab.id(), tab.movable(cx))))
+    };
+    let Some((id, movable)) = tab else {
+        return menu;
+    };
+    let mover = area.clone();
+    let closer = area.clone();
+    menu.when(movable, |menu| {
+        menu.item(
+            PopupMenuItem::new(label)
+                .icon(Icon::new(AppIcon::AppWindow))
+                .on_click(move |_, _, cx| {
+                    let _ = mover.update(cx, |_, cx| cx.emit(MoveTab(id)));
+                }),
+        )
+        .separator()
+    })
+    .item(
+        PopupMenuItem::new("Close")
+            .icon(Icon::new(AppIcon::X))
+            .on_click(move |_, window, cx| {
+                let _ = closer.update(cx, |this, cx| this.ask_close(id, window, cx));
+            }),
+    )
 }

@@ -1,5 +1,6 @@
-//! The login prompt: asks for a server's password when none is saved, as a
-//! modal dialog centred on the window.
+//! The login prompt: asks for a server's password when none is saved, or
+//! for another login to the server (Query Analyzer as ...), as a modal
+//! dialog centred on the window.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -37,15 +38,46 @@ pub fn open(
     cx: &mut App,
     done: impl FnOnce(Option<Login>, &mut Window, &mut App) + 'static,
 ) {
+    show(reg, error, false, window, cx, done);
+}
+
+/// Asks for a login name and password to use instead of the registered
+/// ones, starting with `reg`'s login name; nothing is remembered.
+pub fn authenticate(
+    reg: &Registration,
+    error: Option<String>,
+    window: &mut Window,
+    cx: &mut App,
+    done: impl FnOnce(Option<Login>, &mut Window, &mut App) + 'static,
+) {
+    show(reg, error, true, window, cx, done);
+}
+
+fn show(
+    reg: &Registration,
+    error: Option<String>,
+    authenticate: bool,
+    window: &mut Window,
+    cx: &mut App,
+    done: impl FnOnce(Option<Login>, &mut Window, &mut App) + 'static,
+) {
     let done: Rc<RefCell<Option<Done>>> = Rc::new(RefCell::new(Some(Box::new(done))));
-    let view = cx.new(|cx| LoginDialog::new(reg, error, done.clone(), window, cx));
-    let password = view.read(cx).password.clone();
+    let view = cx.new(|cx| LoginDialog::new(reg, error, authenticate, done.clone(), window, cx));
+    let first = if authenticate && reg.login.is_empty() {
+        view.read(cx).login.clone()
+    } else {
+        view.read(cx).password.clone()
+    };
     window.open_dialog(cx, move |dialog, window, _| {
         let done = done.clone();
         let confirm = view.clone();
         let free = window.viewport_size().height - px(HEIGHT);
         dialog
-            .title("Login")
+            .title(if authenticate {
+                "Authenticate"
+            } else {
+                "Login"
+            })
             .width(px(WIDTH))
             .margin_top((free / 2.).max(px(16.)))
             .overlay_closable(false)
@@ -62,9 +94,9 @@ pub fn open(
                 }
             })
     });
-    // The dialog takes focus when it opens; hand it to the password field.
+    // The dialog takes focus when it opens; hand it to the first empty field.
     window.defer(cx, move |window, cx| {
-        password.update(cx, |input, cx| input.focus(window, cx));
+        first.update(cx, |input, cx| input.focus(window, cx));
     });
 }
 
@@ -75,6 +107,8 @@ struct LoginDialog {
     login: Entity<InputState>,
     password: Entity<InputState>,
     remember: bool,
+    /// Another login than the registered one.
+    authenticate: bool,
     done: Rc<RefCell<Option<Done>>>,
 }
 
@@ -82,6 +116,7 @@ impl LoginDialog {
     fn new(
         reg: &Registration,
         error: Option<String>,
+        authenticate: bool,
         done: Rc<RefCell<Option<Done>>>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -98,7 +133,8 @@ impl LoginDialog {
             error,
             login,
             password,
-            remember: reg.remember_password,
+            remember: reg.remember_password && !authenticate,
+            authenticate,
             done,
         }
     }
@@ -133,7 +169,11 @@ impl Render for LoginDialog {
                 v_flex()
                     .gap_1()
                     .text_sm()
-                    .child(format!("Enter the password to connect to {}.", self.server))
+                    .child(if self.authenticate {
+                        format!("Log in to {} as another user.", self.server)
+                    } else {
+                        format!("Enter the password to connect to {}.", self.server)
+                    })
                     .child(
                         div()
                             .text_color(theme.muted_foreground)
@@ -145,16 +185,18 @@ impl Render for LoginDialog {
             })
             .child(field("Login Name:", Input::new(&self.login)))
             .child(field("Password:", Input::new(&self.password).mask_toggle()))
-            .child(field(
-                "",
-                Checkbox::new("login-remember")
-                    .label("Remember Password")
-                    .checked(self.remember)
-                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                        this.remember = *checked;
-                        cx.notify();
-                    })),
-            ))
+            .when(!self.authenticate, |el| {
+                el.child(field(
+                    "",
+                    Checkbox::new("login-remember")
+                        .label("Remember Password")
+                        .checked(self.remember)
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            this.remember = *checked;
+                            cx.notify();
+                        })),
+                ))
+            })
             .child(
                 h_flex()
                     .gap_2()
@@ -163,7 +205,7 @@ impl Render for LoginDialog {
                     .child(
                         Button::new("login-connect")
                             .primary()
-                            .label("Connect")
+                            .label(if self.authenticate { "OK" } else { "Connect" })
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.close(true, window, cx)),
                             ),

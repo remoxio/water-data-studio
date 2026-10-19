@@ -663,6 +663,43 @@ pub fn drop_materialized_view(def: &TableDef, o: &ScriptOptions) -> String {
     format!("DROP MATERIALIZED VIEW {}", Script::new(def, o).table)
 }
 
+/// `ALTER TABLE … ADD CONSTRAINT` for the table's constraint `name`, a
+/// NOT NULL one too; `None` when the table has no such constraint.
+pub fn create_constraint(def: &TableDef, name: &str, o: &ScriptOptions) -> Option<Vec<String>> {
+    let s = Script::new(def, o);
+    let create = match def.constraints.iter().find(|c| c.name == name) {
+        Some(constraint) => s.add_constraint(constraint)?,
+        None => {
+            let column = def.columns.iter().find(|c| c.not_null_name == name)?;
+            format!(
+                "ALTER TABLE {}\n{i}ADD CONSTRAINT {}\n{i}NOT NULL {}",
+                s.table,
+                s.name(name),
+                s.name(&column.name),
+                i = s.indent
+            )
+        }
+    };
+    let mut statements = Vec::new();
+    if o.drop_first {
+        statements.push(drop_constraint(def, name, o));
+    }
+    statements.push(create);
+    Some(statements)
+}
+
+/// Also drops what depends on the constraint, such as other tables'
+/// foreign keys on a primary key.
+pub fn drop_constraint(def: &TableDef, name: &str, o: &ScriptOptions) -> String {
+    let s = Script::new(def, o);
+    format!(
+        "ALTER TABLE {}\n{}DROP CONSTRAINT {} CASCADE",
+        s.table,
+        s.indent,
+        s.name(name)
+    )
+}
+
 /// The server's CREATE INDEX, laid out like in CREATE (Full). `full` adds
 /// the default operator classes, the tablespace and the comment.
 pub fn create_index(def: &IndexDef, o: &ScriptOptions, full: bool) -> Vec<String> {
@@ -1018,6 +1055,29 @@ mod tests {
             )),
             "CREATE INDEX ix ON t USING btree (a text_ops DESC NULLS LAST, b text_pattern_ops, \
              ((c + 1)) int4_ops, lower(\"D, e\") text_ops) INCLUDE (f) WHERE (g > 0)"
+        );
+    }
+
+    #[test]
+    fn constraint_scripts() {
+        let def = alerts();
+        let o = options();
+        assert_eq!(
+            create_constraint(&def, "alerts_pkey", &o).unwrap(),
+            [
+                "ALTER TABLE hydro.alerts\n    ADD CONSTRAINT alerts_pkey\n    PRIMARY KEY (alert_no)"
+            ]
+        );
+        assert_eq!(
+            create_constraint(&def, "alerts_level_not_null", &o).unwrap(),
+            [
+                "ALTER TABLE hydro.alerts\n    ADD CONSTRAINT alerts_level_not_null\n    NOT NULL level"
+            ]
+        );
+        assert_eq!(create_constraint(&def, "no_such_constraint", &o), None);
+        assert_eq!(
+            drop_constraint(&def, "alerts_pkey", &o),
+            "ALTER TABLE hydro.alerts\n    DROP CONSTRAINT alerts_pkey CASCADE"
         );
     }
 

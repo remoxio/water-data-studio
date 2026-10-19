@@ -5,10 +5,12 @@
 //! Shortcuts use `secondary` (Ctrl, or Cmd on macOS) for Aqua Data Studio's Ctrl.
 
 use gpui_kit::component::GlobalState;
+use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{
     Copy, Cut, Paste, Redo, Replace, Search, SelectAll, ShowCompletions, Undo,
 };
-use gpui_kit::{Action, App, KeyBinding, Menu, MenuItem, SharedString, actions};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::{Action, App, KeyBinding, Menu, MenuItem, SharedString, Window, actions};
 use serde_json::Value;
 
 use crate::options::{self, Options};
@@ -27,6 +29,8 @@ actions!(
         Refresh,
         ShowOptions,
         QueryAnalyzer,
+        QueryAnalyzerAs,
+        QueryAnalyzerWindow,
         Execute,
         ToLowerCase,
         ToUpperCase,
@@ -52,6 +56,19 @@ pub struct Pending {
     /// Menu path, e.g. "File" or "File › New".
     pub menu: SharedString,
     pub item: SharedString,
+}
+
+impl Pending {
+    /// Says the item is not available yet.
+    pub fn notify(&self, window: &mut Window, cx: &mut App) {
+        window.push_notification(
+            Notification::info(format!(
+                "{} › {} is not available yet.",
+                self.menu, self.item
+            )),
+            cx,
+        );
+    }
 }
 
 /// The server tree's key context.
@@ -158,26 +175,16 @@ fn menu(
 }
 
 /// Database types with their own DBA Tools submenu.
-const DBA_TOOLS: [&str; 19] = [
-    "Amazon Redshift",
+const DBA_TOOLS: [&str; 9] = [
+    "Apache Cloudberry",
     "DB2 - LUW",
-    "Greenplum",
     "Informix",
     "MS SQL Server",
     "MariaDB 10.x",
     "MySQL",
-    "Netezza",
     "Oracle",
-    "ParAccel",
     "PostgreSQL",
-    "SingleStore (MemSQL)",
-    "Snowflake",
     "Sybase ASE",
-    "Sybase Anywhere",
-    "Sybase IQ",
-    "Teradata Aster Database",
-    "Teradata Database",
-    "Vertica",
 ];
 
 /// DBA Tools › PostgreSQL, in groups. The server tree's menus offer the same.
@@ -297,11 +304,15 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.action("Query Analyzer", "secondary-q", QueryAnalyzer),
                 b.pending("Query Analyzer Clone", "secondary-shift-q"),
                 b.pending("Query Analyzer Clone with Content", ""),
-                b.pending("Query Analyzer Window", "secondary-shift-w"),
+                b.action(
+                    "Query Analyzer Window",
+                    "secondary-shift-w",
+                    QueryAnalyzerWindow,
+                ),
                 b.pending("Query Builder", "secondary-alt-q"),
                 b.pending("Shell", "secondary-shift-f"),
                 sep(),
-                b.pending("Execute", "f5"),
+                b.action("Execute", "f5", Execute),
             ]
         }),
         menu(b, "Query", |b| {
@@ -422,7 +433,9 @@ fn build(b: &mut Builder) -> Vec<Menu> {
         }),
         menu(b, "DBA Tools", |b| {
             Vec::from(DBA_TOOLS.map(|db| match db {
-                "PostgreSQL" => b.submenu(db, |b| b.grouped(POSTGRES_DBA_TOOLS)),
+                "PostgreSQL" | "Apache Cloudberry" => {
+                    b.submenu(db, |b| b.grouped(POSTGRES_DBA_TOOLS))
+                }
                 _ => b.pending_submenu(db),
             }))
         }),

@@ -1,12 +1,11 @@
 //! Every built-in driver loads from its jars and claims its example URL.
-//! Needs no database server; covers drivers the test VM cannot host
-//! (cloud services, IBM i, VoltDB, ...).
+//! Needs no database server.
 
 use wds_jdbc::{ConnectOptions, JvmOptions, drivers, jvm};
 
 /// Drivers with no public download, which `drivers/fetch.sh` copies from
 /// the vendor's installation when it is there.
-const FROM_INSTALL: [&str; 3] = ["sybase", "interbase", "paraccel"];
+const FROM_INSTALL: [&str; 1] = ["sybase"];
 
 #[test]
 fn every_builtin_driver_loads() {

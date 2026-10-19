@@ -44,21 +44,27 @@ const fn network(
     }
 }
 
+/// Whether the type's servers are PostgreSQL: they share its catalog,
+/// completion and scripts.
+pub fn is_postgres(server_type: &str) -> bool {
+    matches!(server_type, "PostgreSQL" | "Apache Cloudberry")
+}
+
 /// Sorted by name (case-sensitive), like the list in Aqua Data Studio.
 pub const SERVER_TYPES: &[ServerType] = &[
-    network(
-        "Amazon Redshift",
-        "Amazon Redshift",
-        "jdbc:redshift://{host}:{port}/{database}",
-        5439,
-        "Redshift Authentication",
-    ),
     network(
         "Apache Cassandra",
         "Apache Cassandra",
         "jdbc:cassandra://{host}:{port}/{database}?localdatacenter=datacenter1",
         9042,
         "Cassandra Authentication",
+    ),
+    network(
+        "Apache Cloudberry",
+        "Apache Cloudberry",
+        "jdbc:postgresql://{host}:{port}/{database}",
+        5432,
+        "Cloudberry Authentication",
     ),
     network(
         "Apache Derby",
@@ -89,32 +95,11 @@ pub const SERVER_TYPES: &[ServerType] = &[
         "DB2 Authentication",
     ),
     network(
-        "DB2 - iSeries",
-        "DB2 - iSeries (AS/400)",
-        "jdbc:as400://{host}/{database}",
-        8471,
-        "iSeries Authentication",
-    ),
-    network(
-        "Greenplum",
-        "Greenplum",
-        "jdbc:postgresql://{host}:{port}/{database}",
-        5432,
-        "Greenplum Authentication",
-    ),
-    network(
         "Informix",
         "Informix",
         "jdbc:informix-sqli://{host}:{port}/{database}:INFORMIXSERVER=informix",
         9088,
         "Informix Authentication",
-    ),
-    network(
-        "InterBase",
-        "InterBase",
-        "jdbc:interbase://{host}/{database}",
-        3050,
-        "InterBase Authentication",
     ),
     network(
         "MS SQL Server",
@@ -152,13 +137,6 @@ pub const SERVER_TYPES: &[ServerType] = &[
         "Oracle Authentication",
     ),
     network(
-        "ParAccel Analytic Platform",
-        "ParAccel Analytic Platform",
-        "jdbc:paraccel://{host}:{port}/{database}",
-        5439,
-        "ParAccel Authentication",
-    ),
-    network(
         "PostgreSQL",
         "PostgreSQL/Aurora PostgreSQL/Google PostgreSQL/AWS RDS PostgreSQL",
         "jdbc:postgresql://{host}:{port}/{database}",
@@ -173,25 +151,11 @@ pub const SERVER_TYPES: &[ServerType] = &[
         auth: "No Authentication",
     },
     network(
-        "Snowflake",
-        "Snowflake",
-        "jdbc:snowflake://{host}/?db={database}",
-        443,
-        "Snowflake Authentication",
-    ),
-    network(
         "Sybase ASE 11/12/15/16",
         "Sybase ASE 11/12/15/16",
         "jdbc:sybase:Tds:{host}:{port}/{database}",
         5000,
         "Sybase Authentication",
-    ),
-    network(
-        "VoltDB",
-        "VoltDB",
-        "jdbc:voltdb://{host}:{port}",
-        21212,
-        "VoltDB Authentication",
     ),
 ];
 
@@ -262,7 +226,7 @@ mod tests {
 
     #[test]
     fn types_are_sorted_and_have_drivers() {
-        // Case-sensitive, as in Aqua Data Studio ("DB2 - LUW" before "DB2 - iSeries").
+        // Case-sensitive, as in Aqua Data Studio ("MS SQL Server" before "MariaDB").
         let names: Vec<_> = SERVER_TYPES.iter().map(|t| t.name).collect();
         let mut sorted = names.clone();
         sorted.sort();

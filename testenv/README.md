@@ -101,13 +101,10 @@ Informix `informix`).
   by MongoDB's SQL Schema Builder: the `mongo-schema` service does that for
   the `wds` database (`docker compose run --rm mongo-schema` after changing
   collections). `mongo/init.js` seeds both servers with sample data.
-- **VoltDB**: the community edition was withdrawn (no image, no public source).
-- **InterBase**: Embarcadero's free developer edition needs a registered
-  download and a manual install.
-- **Cloud services** (Amazon Redshift, Amazon Athena, Snowflake, Google
-  BigQuery, Azure SQL): need real accounts. Azure SQL uses the SQL Server driver.
-- **IBM i / AS400** (jt400.jar): needs real IBM i hardware or a hosted system.
-- **ParAccel**: discontinued product.
+- **Postponed databases** (InterBase, Db2 for IBM i, Amazon Redshift,
+  Snowflake, Amazon Athena, VoltDB): no local server; see the main README.
+- **Apache Cloudberry**: supported through the PostgreSQL driver, not in the
+  VM yet.
 - **Vertica, Teradata, Netezza, SAP HANA/IQ/SQL Anywhere, Impala, Phoenix**:
   not supported yet. Vertica, SAP HANA Express, Impala and Phoenix have
   container images if we decide to support them.

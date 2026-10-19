@@ -8,9 +8,9 @@ use wds_catalog::{Folder, Kind, Node};
 
 use crate::icons::AppIcon;
 use crate::menus::{
-    Connect, Disconnect, POSTGRES_DBA_TOOLS, Pending, QueryAnalyzer, Reconnect, Refresh,
-    RegisterServer, RegisterServerClone, ServerProperties, ServerSupportInformation,
-    UnregisterServer,
+    Connect, Disconnect, POSTGRES_DBA_TOOLS, Pending, QueryAnalyzer, QueryAnalyzerAs,
+    QueryAnalyzerWindow, Reconnect, Refresh, RegisterServer, RegisterServerClone, ServerProperties,
+    ServerSupportInformation, UnregisterServer,
 };
 
 actions!(
@@ -27,7 +27,8 @@ actions!(
         CreateIndex,
         AlterIndex,
         DropIndex,
-        IndexProperties
+        IndexProperties,
+        DropConstraint
     ]
 );
 
@@ -94,7 +95,7 @@ impl Verb {
             Create => AppIcon::Plus,
             CreateFull => AppIcon::CopyPlus,
             Alter => AppIcon::Pencil,
-            Drop => AppIcon::X,
+            Drop => AppIcon::Trash,
             Grant => AppIcon::ShieldCheck,
             Revoke => AppIcon::ShieldX,
         }
@@ -120,7 +121,8 @@ fn verbs(folder: Option<Folder>) -> &'static [&'static [Verb]] {
             | Folder::Datatypes,
         ) => &[DDL, PRIVILEGES],
         Some(Folder::Indexes) => &[&[Create, CreateFull, Drop]],
-        Some(Folder::Constraints | Folder::Triggers | Folder::Operators | Folder::Rules) => &[DDL],
+        Some(Folder::Constraints) => &[&[Create, Drop]],
+        Some(Folder::Triggers | Folder::Operators | Folder::Rules) => &[DDL],
     }
 }
 
@@ -147,11 +149,19 @@ pub fn build(
         Node::Object {
             folder: Folder::Indexes,
             ..
-        } => refresh(index_menu(target, menu, window, cx).separator()),
+        } => index_menu(target, menu, window, cx),
+        Node::Object {
+            folder: Folder::Constraints,
+            ..
+        } => constraint_menu(target, menu, window, cx),
         Node::Object { folder, .. } => object_menu(*folder, target, menu, window, cx),
         Node::Item {
             kind: Kind::Index, ..
         } => index_menu(target, menu, window, cx),
+        Node::Item {
+            kind: Kind::Constraint,
+            ..
+        } => constraint_menu(target, menu, window, cx),
         _ => server_menu(menu),
     }
 }
@@ -169,7 +179,7 @@ fn database_menu(
         pending(owner, "Create Database"),
     );
     let menu = tools(menu, target, window, cx);
-    refresh(queries(menu, owner).separator())
+    refresh(queries(menu).separator())
 }
 
 fn schema_menu(
@@ -181,7 +191,7 @@ fn schema_menu(
     let owner = "Schema";
     let menu = menu
         .menu_icon("Create Schema", AppIcon::Plus, Box::new(CreateSchema))
-        .menu_icon("Drop Schema", AppIcon::X, Box::new(DropSchema))
+        .menu_icon("Drop Schema", AppIcon::Trash, Box::new(DropSchema))
         .separator()
         .menu_icon(
             "Schema Properties",
@@ -190,7 +200,7 @@ fn schema_menu(
         );
     let menu = scripting(menu, owner, verbs(None), &[Create, Drop], window, cx);
     let menu = tools(menu, target, window, cx);
-    queries(menu, owner)
+    queries(menu)
 }
 
 fn folder_menu(
@@ -213,7 +223,7 @@ fn folder_menu(
         menu.menu_icon(create, AppIcon::Plus, action).separator()
     };
     let menu = tools(menu, target, window, cx);
-    refresh(queries(menu, owner).separator())
+    refresh(queries(menu).separator())
 }
 
 fn object_menu(
@@ -229,7 +239,7 @@ fn object_menu(
         for (verb, icon) in [
             ("Create", AppIcon::Plus),
             ("Alter", AppIcon::Pencil),
-            ("Drop", AppIcon::X),
+            ("Drop", AppIcon::Trash),
         ] {
             let label = format!("{verb} {owner}");
             let action: Box<dyn Action> = match (folder, verb) {
@@ -281,7 +291,22 @@ fn object_menu(
     };
     let menu = scripting(menu, owner, verbs(Some(folder)), scripted, window, cx);
     let menu = tools(menu, target, window, cx);
-    refresh(queries(menu, owner).separator())
+    refresh(queries(menu).separator())
+}
+
+/// A constraint, under its schema or its table.
+fn constraint_menu(
+    target: &Target,
+    menu: PopupMenu,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let owner = Folder::Constraints.singular();
+    let menu = menu.menu_icon("Drop Constraint", AppIcon::Trash, Box::new(DropConstraint));
+    let verbs = verbs(Some(Folder::Constraints));
+    let menu = scripting(menu, owner, verbs, verbs[0], window, cx);
+    let menu = tools(menu, target, window, cx);
+    queries(menu)
 }
 
 /// An index, under its schema or its table.
@@ -295,7 +320,7 @@ fn index_menu(
     let menu = menu
         .menu_icon("Create Index", AppIcon::Plus, Box::new(CreateIndex))
         .menu_icon("Alter Index", AppIcon::Pencil, Box::new(AlterIndex))
-        .menu_icon("Drop Index", AppIcon::X, Box::new(DropIndex))
+        .menu_icon("Drop Index", AppIcon::Trash, Box::new(DropIndex))
         .separator()
         .menu_icon(
             "Index Properties",
@@ -305,7 +330,7 @@ fn index_menu(
     let verbs = verbs(Some(Folder::Indexes));
     let menu = scripting(menu, owner, verbs, verbs[0], window, cx);
     let menu = tools(menu, target, window, cx);
-    queries(menu, owner)
+    queries(menu)
 }
 
 /// A registered server.
@@ -338,7 +363,7 @@ fn server_node_menu(
             Box::new(ServerSupportInformation),
         );
     let menu = tools(menu, target, window, cx);
-    refresh(queries(menu, "Server").separator())
+    refresh(queries(menu).separator())
 }
 
 /// The other nodes: the server's folders, roles, ….
@@ -407,7 +432,7 @@ fn tools(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let dba_path: SharedString = format!("DBA Tools › {}", target.server_type).into();
-    let postgres = target.server_type == "PostgreSQL";
+    let postgres = crate::servers::is_postgres(&target.server_type);
     let compare = !matches!(target.node, Node::Server | Node::Database { .. });
     menu.separator()
         .submenu("Tools", window, cx, move |menu, _, _| {
@@ -493,7 +518,7 @@ fn dba_icon(tool: &str) -> AppIcon {
     }
 }
 
-fn queries(menu: PopupMenu, owner: &str) -> PopupMenu {
+fn queries(menu: PopupMenu) -> PopupMenu {
     menu.separator()
         .menu_icon(
             "Query Analyzer",
@@ -503,12 +528,12 @@ fn queries(menu: PopupMenu, owner: &str) -> PopupMenu {
         .menu_icon(
             "Query Analyzer as ...",
             AppIcon::UserCog,
-            pending(owner, "Query Analyzer as ..."),
+            Box::new(QueryAnalyzerAs),
         )
         .menu_icon(
             "Query Analyzer Window",
             AppIcon::AppWindow,
-            pending("Server", "Query Analyzer Window"),
+            Box::new(QueryAnalyzerWindow),
         )
         .menu_icon(
             "Query Builder",

@@ -48,11 +48,30 @@ drivers/fetch.sh
 ```
 
 It downloads each driver's current release from its vendor's official channel
-(Maven Central, GitHub releases, AWS) and checks the pinned SHA-256 sums. SAP
-jConnect (Sybase ASE), Embarcadero InterClient (InterBase) and the ParAccel
-driver have no public download: set `SYBASE`, `INTERBASE` or `PARACCEL` to the
-vendor's installation and the script copies the jar from there. Every database
+(Maven Central, GitHub releases) and checks the pinned SHA-256 sums. SAP
+jConnect (Sybase ASE) has no public download: set `SYBASE` to an SAP ASE or SAP
+ASE SDK installation and the script copies the jar from there. Every database
 is reached through a JDBC jar.
+
+## Databases
+
+Supported, and tested against the servers of the test VM (`testenv/`) or
+local files: PostgreSQL, Apache Cloudberry (through the PostgreSQL driver),
+MySQL, MariaDB, SQL Server, Oracle, Db2 LUW, Informix, SAP ASE (Sybase),
+Apache Derby (network and embedded), Apache Hive, Apache Cassandra, MongoDB
+(Enterprise and Atlas; MongoDB's driver refuses Community servers) and SQLite.
+
+Postponed, to be decided later, because no local test server is available:
+
+| Database | Why |
+|---|---|
+| InterBase | Embarcadero's developer edition needs a registered download and a manual install; its driver (InterClient) ships only with it |
+| Db2 for IBM i (iSeries, AS/400) | Needs IBM i hardware or a hosted system (such as PUB400.com); driver: JTOpen `net.sf.jt400:jt400` |
+| Amazon Redshift, Snowflake, Amazon Athena | Cloud services that need accounts; drivers: `com.amazon.redshift:redshift-jdbc42`, `net.snowflake:snowflake-jdbc`, AWS's Athena JDBC 3.x |
+| VoltDB | The community edition was withdrawn; driver: `org.voltdb:voltdbclient` with Guava and Netty |
+
+Dropped: ParAccel (discontinued). Greenplum's open-source edition was archived;
+Apache Cloudberry, its open-source successor, takes its place.
 
 ```sh
 # Postgres
@@ -102,7 +121,11 @@ objects listed as a table's dependencies expand and have their own menus. A
 server's menu connects, disconnects, reconnects, clones and unregisters it,
 and shows what the server and its driver report (Server Support
 Information). Forms and query windows open as
-tabs in the work area; closing one with unsaved input asks first.
+tabs in the work area; closing one with unsaved input asks first. Query
+Analyzer Window (Ctrl+Shift+W) opens a query window in a window of its own;
+a tab's right-click menu moves a query window between that window and the
+main one, with its connection, text and results. Query Analyzer as … opens one
+logged in as another user. F5 or Ctrl+E runs the query.
 File › Options (Ctrl+,) is saved to `options.json` next to `servers.json`.
 Icons are [Tabler](https://tabler.io/icons) (MIT) and, where Tabler has none,
 [Material Design Icons](https://pictogrammers.com/library/mdi/) (Apache-2.0),

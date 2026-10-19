@@ -18,28 +18,33 @@ use wds_catalog::{Folder, Kind, Node};
 use crate::appearance;
 use crate::icons::AppIcon;
 use crate::index_form::{self, IndexForm};
+use crate::login_dialog::{self, Login};
 use crate::menus::{
-    About, CloseWindow, Connect, Disconnect, Execute, Pending, QueryAnalyzer, Reconnect,
-    RegisterServer, RegisterServerClone, RestorePanelLayout, ServerProperties,
-    ServerSupportInformation, ShowOptions, ToggleAllPanels, ToggleFilePanel, ToggleProjectPanel,
-    ToggleServerPanel, UnregisterServer,
+    About, CloseWindow, Connect, Disconnect, Execute, Pending, QueryAnalyzer, QueryAnalyzerAs,
+    QueryAnalyzerWindow, Reconnect, RegisterServer, RegisterServerClone, RestorePanelLayout,
+    ServerProperties, ServerSupportInformation, ShowOptions, ToggleAllPanels, ToggleFilePanel,
+    ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
 };
 use crate::message::{Message, SQL_FAILED};
 use crate::options::{self, Options};
 use crate::options_dialog;
-use crate::query_window::QueryWindow;
+use crate::query_analyzer_window;
+use crate::query_window::{Moving, QueryWindow};
 use crate::register_dialog::{self, Opening};
 use crate::registry::ServerRegistry;
 use crate::schema_forms;
 use crate::server_info;
+use crate::servers::Registration;
 use crate::servers_panel::ServersPanel;
+use crate::servers_panel::error_text;
+use crate::session::{self, Session};
 use crate::table_form::{Lists, TableForm};
 use crate::tree_menu::{
-    AlterIndex, AlterTable, CreateIndex, CreateSchema, CreateTable, DropIndex, DropSchema,
-    IndexProperties, SchemaProperties, ScriptObject, ScriptingOptions, SelectTopRows,
+    AlterIndex, AlterTable, CreateIndex, CreateSchema, CreateTable, DropConstraint, DropIndex,
+    DropSchema, IndexProperties, SchemaProperties, ScriptObject, ScriptingOptions, SelectTopRows,
     TableProperties, Target, Verb,
 };
-use crate::work_area::WorkArea;
+use crate::work_area::{MoveTab, WorkArea};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SidePanel {
@@ -67,6 +72,8 @@ pub struct Workspace {
     _appearance: Subscription,
     /// Menus with checked items follow the options.
     _options: Subscription,
+    /// Tabs moving to their own window.
+    _detach: Subscription,
 }
 
 pub fn open(registry: Entity<ServerRegistry>, load_error: Option<String>, cx: &mut App) {
@@ -99,16 +106,19 @@ impl Workspace {
         let options = cx.observe_global::<Options>(|this, cx| {
             this.menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx))
         });
+        let work_area = cx.new(|_| WorkArea::new("Detach to New Window"));
+        let detach = cx.subscribe_in(&work_area, window, Self::detach);
         Self {
             focus,
             menu_bar,
             servers: cx.new(|cx| ServersPanel::new(registry.clone(), window, cx)),
-            work_area: cx.new(|_| WorkArea::new()),
+            work_area,
             registry,
             side: Some(SidePanel::Servers),
             last_side: SidePanel::Servers,
             _appearance: appearance,
             _options: options,
+            _detach: detach,
         }
     }
 
@@ -265,10 +275,8 @@ impl Workspace {
         let Some(reg) = self.registry.read(cx).find(&name).cloned() else {
             return;
         };
-        let sql = match reg.server_type.as_str() {
-            "PostgreSQL" | "Greenplum" => Some(wds_catalog::postgres::VERSION),
-            _ => None,
-        };
+        let sql =
+            crate::servers::is_postgres(&reg.server_type).then_some(wds_catalog::postgres::VERSION);
         let done = self
             .servers
             .update(cx, |servers, _| servers.server_info(&name, sql));
@@ -314,13 +322,49 @@ impl Workspace {
     }
 
     fn pending(&mut self, action: &Pending, window: &mut Window, cx: &mut Context<Self>) {
-        window.push_notification(
-            Notification::info(format!(
-                "{} › {} is not available yet.",
-                action.menu, action.item
-            )),
+        action.notify(window, cx);
+    }
+
+    /// Moves the tab to a Query Analyzer window of its own.
+    fn detach(
+        &mut self,
+        area: &Entity<WorkArea>,
+        MoveTab(id): &MoveTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = area.update(cx, |area, cx| area.take(*id, window, cx)) else {
+            return;
+        };
+        let Ok(query) = view.downcast::<QueryWindow>() else {
+            return;
+        };
+        let state = query.update(cx, |query, cx| query.take_state(cx));
+        let servers = self.servers.downgrade();
+        self.open_query_window(
+            move |window, cx| QueryWindow::moved(servers, state, window, cx),
+            window,
             cx,
         );
+    }
+
+    /// Takes a tab back from a Query Analyzer window.
+    pub fn attach(&mut self, state: Moving, window: &mut Window, cx: &mut Context<Self>) {
+        let servers = self.servers.downgrade();
+        let query = cx.new(|cx| QueryWindow::moved(servers, state, window, cx));
+        self.work_area
+            .update(cx, |area, cx| area.open(query, window, cx));
+        window.activate_window();
+    }
+
+    fn open_query_window(
+        &self,
+        build: impl FnOnce(&mut Window, &mut Context<QueryWindow>) -> QueryWindow + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let main = cx.entity().downgrade();
+        query_analyzer_window::open(main, window.window_handle(), build, cx);
     }
 
     fn about(&mut self, _: &About, window: &mut Window, cx: &mut Context<Self>) {
@@ -467,26 +511,153 @@ impl Workspace {
     }
 
     /// On the selected node's server, database and schema.
-    fn query_analyzer(&mut self, _: &QueryAnalyzer, window: &mut Window, cx: &mut Context<Self>) {
+    /// Where a query window opened on the selected node connects.
+    fn query_place(&self, window: &mut Window, cx: &mut App) -> Option<Place> {
         let Some(target) = self.servers.read(cx).selected_target(cx) else {
-            return window.push_notification(
+            window.push_notification(
                 Notification::info("Select a server in the Servers panel first."),
                 cx,
             );
+            return None;
         };
-        let Some(reg) = self
-            .registry
-            .read(cx)
-            .servers()
-            .iter()
-            .find(|reg| reg.name == target.server)
-            .cloned()
-        else {
+        let reg = self.registry.read(cx).find(&target.server)?.clone();
+        Some(Place {
+            database: target.node.database().unwrap_or(&reg.database).to_owned(),
+            schema: target.node.schema().map(str::to_owned),
+            reg,
+        })
+    }
+
+    /// On the selected node's server, database and schema.
+    fn query_analyzer(&mut self, _: &QueryAnalyzer, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(place) = self.query_place(window, cx) {
+            self.open_query(
+                &place.reg.name,
+                place.database,
+                place.schema,
+                "",
+                window,
+                cx,
+            );
+        }
+    }
+
+    /// The same, in a window of its own.
+    fn query_analyzer_window(
+        &mut self,
+        _: &QueryAnalyzerWindow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(place) = self.query_place(window, cx) else {
             return;
         };
-        let database = target.node.database().unwrap_or(&reg.database).to_owned();
-        let schema = target.node.schema().map(str::to_owned);
-        self.open_query(&target.server, database, schema, "", window, cx);
+        let Some((title, login)) = self.query_title(&place.reg.name, cx) else {
+            return;
+        };
+        let servers = self.servers.downgrade();
+        self.open_query_window(
+            move |window, cx| {
+                QueryWindow::new(
+                    servers,
+                    place.reg.name,
+                    title,
+                    login,
+                    place.database,
+                    place.schema,
+                    "",
+                    window,
+                    cx,
+                )
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The same, logged in as another user.
+    fn query_analyzer_as(
+        &mut self,
+        _: &QueryAnalyzerAs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(place) = self.query_place(window, cx) {
+            self.authenticate(place, String::new(), None, window, cx);
+        }
+    }
+
+    /// Asks for the login, starting with `login`; `error` says why the last
+    /// one failed.
+    fn authenticate(
+        &mut self,
+        place: Place,
+        login: String,
+        error: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.entity().downgrade();
+        let reg = Registration {
+            database: place.database.clone(),
+            login,
+            ..place.reg.clone()
+        };
+        login_dialog::authenticate(&reg, error, window, cx, move |login, window, cx| {
+            if let Some(login) = login {
+                let _ = this.update(cx, |this, cx| this.connect_as(place, login, window, cx));
+            }
+        });
+    }
+
+    /// Connects with the login first, so a wrong one is asked again.
+    fn connect_as(
+        &mut self,
+        place: Place,
+        login: Login,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let reg = Registration {
+            database: place.database.clone(),
+            login: login.login.clone(),
+            password: login.password.clone(),
+            ..place.reg.clone()
+        };
+        let session = Session::new();
+        let done = session.run(move |conn| {
+            session::connect(conn, &reg).map_err(|err| error_text(&err.to_string()))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = done
+                .await
+                .unwrap_or_else(|_| Err("The connection thread stopped unexpectedly.".into()));
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(()) => {
+                    let servers = this.servers.downgrade();
+                    let title = place.reg.tab_title(&login.login);
+                    let query = cx.new(|cx| {
+                        let mut query = QueryWindow::new(
+                            servers,
+                            place.reg.name,
+                            title,
+                            login.login,
+                            place.database,
+                            place.schema,
+                            "",
+                            window,
+                            cx,
+                        );
+                        query.run_as(login.password, session);
+                        query
+                    });
+                    this.work_area
+                        .update(cx, |area, cx| area.open(query, window, cx));
+                }
+                Err(err) => this.authenticate(place, login.login, Some(err), window, cx),
+            });
+        })
+        .detach();
     }
 
     /// Opens the selected table or view's first rows' query, without running it.
@@ -649,7 +820,13 @@ impl Workspace {
                 schema,
                 folder: Folder::Indexes,
                 name,
-            } => (db, schema, None, Some(name)),
+                table,
+            } => (
+                db,
+                schema,
+                Some(table).filter(|t| !t.is_empty()),
+                Some(name),
+            ),
             Node::Folder {
                 db,
                 schema,
@@ -771,6 +948,75 @@ impl Workspace {
             .detach();
     }
 
+    /// The selected constraint: (server, database, schema, table, name).
+    fn selected_constraint(&self, cx: &App) -> Option<(String, String, String, String, String)> {
+        let Target { server, node, .. } = self.servers.read(cx).selected_target(cx)?;
+        match node {
+            Node::Item {
+                db,
+                schema,
+                table,
+                kind: Kind::Constraint,
+                name,
+                ..
+            }
+            | Node::Object {
+                db,
+                schema,
+                folder: Folder::Constraints,
+                name,
+                table,
+            } if !table.is_empty() => Some((server, db, schema, table, name)),
+            _ => None,
+        }
+    }
+
+    fn drop_constraint(&mut self, _: &DropConstraint, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((server, db, schema, table, name)) = self.selected_constraint(cx) else {
+            return;
+        };
+        let servers = self.servers.downgrade();
+        let question =
+            format!("Are you sure you want to DROP the constraint {name} of {schema}.{table}?");
+        Message::question("Drop Constraint", question).ask(
+            window,
+            cx,
+            move |answer, window, cx| {
+                if answer != Some(0) {
+                    return;
+                }
+                let sql = wds_catalog::postgres::table::drop_constraint(
+                    &schema,
+                    &table,
+                    &name,
+                    Quote::Needed,
+                );
+                let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql))
+                else {
+                    return;
+                };
+                window
+                    .spawn(cx, async move |cx| {
+                        let result = done.await;
+                        let _ = cx.update(|window, cx| match result {
+                            Ok(()) => {
+                                let _ = servers.update(cx, |servers, cx| {
+                                    servers.reload_matching(
+                                        &server,
+                                        |node| lists_constraints(node, &db, &schema, &table),
+                                        window,
+                                        cx,
+                                    )
+                                });
+                            }
+                            Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
+                        });
+                    })
+                    .detach();
+            },
+        );
+    }
+
     fn drop_index(&mut self, _: &DropIndex, window: &mut Window, cx: &mut Context<Self>) {
         let Some(IndexTarget {
             server,
@@ -845,7 +1091,9 @@ impl Workspace {
     ) {
         let target = self.servers.read(cx).selected_target(cx);
         let page = match target {
-            Some(target) if target.server_type == "PostgreSQL" => options::SCRIPTS_POSTGRES,
+            Some(target) if crate::servers::is_postgres(&target.server_type) => {
+                options::SCRIPTS_POSTGRES
+            }
             _ => options::GENERAL_SCRIPTING,
         };
         options_dialog::open(page, window, cx);
@@ -897,6 +1145,7 @@ impl Workspace {
                 schema,
                 folder: folder @ (Folder::Tables | Folder::SystemTables | Folder::MaterializedViews),
                 name,
+                ..
             } => {
                 let view = folder == Folder::MaterializedViews;
                 let table = (target.server, db, schema, name);
@@ -914,12 +1163,71 @@ impl Workspace {
                 schema,
                 folder: Folder::Indexes,
                 name,
+                ..
             } => {
                 let index = (target.server, db, schema, name);
                 self.script_index(index, action.verb, new_window, window, cx);
             }
+            Node::Item {
+                db,
+                schema,
+                table,
+                kind: Kind::Constraint,
+                name,
+                ..
+            }
+            | Node::Object {
+                db,
+                schema,
+                folder: Folder::Constraints,
+                name,
+                table,
+            } => {
+                let constraint = (target.server, db, schema, table, name);
+                self.script_constraint(constraint, action.verb, new_window, window, cx);
+            }
             _ => {}
         }
+    }
+
+    /// Reads the constraint's table (server, database, schema, table, name),
+    /// then scripts the constraint.
+    fn script_constraint(
+        &mut self,
+        (server, db, schema, table, name): (String, String, String, String, String),
+        verb: Verb,
+        new_window: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use wds_catalog::postgres::table as pg;
+        let o = script_options(cx.global::<Options>());
+        let params = vec![schema.clone(), table.clone()];
+        let queries = vec![(pg::COLUMNS, params.clone()), (pg::CONSTRAINTS, params)];
+        let done = self
+            .servers
+            .update(cx, |servers, _| servers.query_all(&server, &db, queries));
+        cx.spawn_in(window, async move |this, cx| {
+            let result = done.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let def = match result {
+                    Ok(rows) => pg::table_def(&schema, &table, &[], &rows[0], &rows[1], &[]),
+                    Err(err) => return Message::error("Script Object", err).show(window, cx),
+                };
+                let statements = match verb {
+                    Verb::Create => script::create_constraint(&def, &name, &o),
+                    Verb::Drop => Some(vec![script::drop_constraint(&def, &name, &o)]),
+                    _ => return,
+                };
+                let Some(statements) = statements else {
+                    let text =
+                        format!("The constraint {name} of {schema}.{table} no longer exists.");
+                    return Message::error("Script Object", text).show(window, cx);
+                };
+                this.show_script(&server, db, schema, &statements, new_window, window, cx);
+            });
+        })
+        .detach();
     }
 
     /// Reads the index (server, database, schema, name), then scripts it.
@@ -1095,6 +1403,30 @@ impl Workspace {
     }
 }
 
+/// Whether `node` lists the constraints of `table`, or what dropping one
+/// changes: its index, its column's NOT NULL.
+fn lists_constraints(node: &Node, db: &str, schema: &str, table: &str) -> bool {
+    match node {
+        Node::Folder {
+            db: d,
+            schema: s,
+            folder: Folder::Constraints | Folder::Indexes,
+        } => d == db && s == schema,
+        Node::TablePart {
+            db: d,
+            schema: s,
+            table: t,
+            ..
+        }
+        | Node::ReferencedBy {
+            db: d,
+            schema: s,
+            table: t,
+        } => d == db && s == schema && t == table,
+        _ => false,
+    }
+}
+
 /// An index, or where to create one.
 struct IndexTarget {
     server: String,
@@ -1103,6 +1435,14 @@ struct IndexTarget {
     /// Known when the index is listed under its table.
     table: Option<String>,
     index: Option<String>,
+}
+
+/// Where a new query window connects.
+#[derive(Clone)]
+struct Place {
+    reg: Registration,
+    database: String,
+    schema: Option<String>,
 }
 
 fn placeholder_panel(text: &'static str, cx: &App) -> AnyElement {
@@ -1147,6 +1487,8 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(Self::scripting_options))
             .on_action(cx.listener(Self::query_analyzer))
+            .on_action(cx.listener(Self::query_analyzer_window))
+            .on_action(cx.listener(Self::query_analyzer_as))
             .on_action(cx.listener(Self::select_top_rows))
             .on_action(cx.listener(Self::create_table))
             .on_action(cx.listener(Self::alter_table))
@@ -1155,6 +1497,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::alter_index))
             .on_action(cx.listener(Self::drop_index))
             .on_action(cx.listener(Self::index_properties))
+            .on_action(cx.listener(Self::drop_constraint))
             .on_action(cx.listener(|_, _: &Execute, window, cx| {
                 window.push_notification(
                     Notification::info("Open a Query Analyzer window to execute."),

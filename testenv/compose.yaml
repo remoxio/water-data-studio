@@ -171,9 +171,6 @@ services:
     ports: ["10000:10000", "10002:10002"]
     restart: unless-stopped
 
-# Not included: VoltDB. Its community edition was withdrawn (no image, no
-# public source), so it can only be tested against a licensed server.
-
 volumes:
   postgres:
   mysql:

@@ -1,5 +1,6 @@
 //! Query Analyzer: toolbars, an SQL editor, and the results of a run.
 
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -192,6 +193,25 @@ enum Outcome {
     },
 }
 
+/// A query window's state on its way to another window.
+pub struct Moving {
+    title: String,
+    server: String,
+    login: String,
+    password: Option<String>,
+    database: String,
+    schema: Option<String>,
+    text: String,
+    selection: Range<usize>,
+    max_results: String,
+    session: Option<Session>,
+    status: Option<SharedString>,
+    /// (title, summary, rows)
+    results: Vec<(SharedString, SharedString, ResultTable)>,
+    messages: Vec<String>,
+    result_tab: usize,
+}
+
 struct ResultView {
     title: SharedString,
     summary: SharedString,
@@ -205,6 +225,8 @@ pub struct QueryWindow {
     database: String,
     schema: Option<String>,
     login: String,
+    /// Set when the window logs in as another user than the Servers panel.
+    password: Option<String>,
     /// The server's databases; picking one connects the next run to it.
     databases: Entity<SelectState<Vec<SharedString>>>,
     editor: Entity<EditorState>,
@@ -254,7 +276,7 @@ impl QueryWindow {
         let postgres = servers
             .upgrade()
             .and_then(|servers| servers.read(cx).server_type(&server).map(str::to_owned))
-            .is_some_and(|ty| ty == "PostgreSQL" || ty == "Greenplum");
+            .is_some_and(|ty| crate::servers::is_postgres(&ty));
         let completions = postgres.then(|| {
             let completions = Rc::new(SqlCompletions::new(
                 servers.clone(),
@@ -307,6 +329,7 @@ impl QueryWindow {
             database,
             schema,
             login,
+            password: None,
             databases,
             editor,
             max_results: cx.new(|cx| InputState::new(window, cx).placeholder("Max Results")),
@@ -319,6 +342,85 @@ impl QueryWindow {
             completions,
             _subscriptions: [changes, picked, options],
         }
+    }
+
+    /// Runs as `self.login` with `password` instead of the Servers panel's
+    /// login, on `session`, which is logged in already.
+    pub fn run_as(&mut self, password: String, session: Session) {
+        self.password = Some(password);
+        self.session = Some(session);
+    }
+
+    /// Hands the window's state over to its copy in another window; this
+    /// one is left without its connection.
+    pub fn take_state(&mut self, cx: &mut Context<Self>) -> Moving {
+        let editor = self.editor.read(cx);
+        Moving {
+            title: self.title.clone(),
+            server: self.server.clone(),
+            login: self.login.clone(),
+            password: self.password.clone(),
+            database: self.database.clone(),
+            schema: self.schema.clone(),
+            text: editor.value().to_string(),
+            selection: editor.selected_range(),
+            max_results: self.max_results.read(cx).value().to_string(),
+            session: self.session.take(),
+            status: self.status.clone(),
+            results: self
+                .results
+                .iter()
+                .map(|result| {
+                    let table = result.grid.read(cx).delegate().table().clone();
+                    (result.title.clone(), result.summary.clone(), table)
+                })
+                .collect(),
+            messages: std::mem::take(&mut self.messages),
+            result_tab: self.result_tab,
+        }
+    }
+
+    /// The window `state` was taken from, rebuilt in `window`.
+    pub fn moved(
+        servers: WeakEntity<ServersPanel>,
+        state: Moving,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::new(
+            servers,
+            state.server,
+            state.title,
+            state.login,
+            state.database,
+            state.schema,
+            &state.text,
+            window,
+            cx,
+        );
+        this.editor.update(cx, |editor, cx| {
+            editor.set_selected_range(state.selection, cx)
+        });
+        this.max_results.update(cx, |input, cx| {
+            input.set_value(state.max_results, window, cx)
+        });
+        this.password = state.password;
+        this.session = state.session;
+        this.status = state.status;
+        this.results = state
+            .results
+            .into_iter()
+            .map(|(title, summary, table)| ResultView {
+                title,
+                summary,
+                grid: cx.new(|cx| {
+                    TableState::new(ResultGrid::new(table), window, cx).cell_selectable(true)
+                }),
+            })
+            .collect();
+        this.messages = state.messages;
+        this.result_tab = state.result_tab;
+        this
     }
 
     /// The schema belongs to the old database, and the connection too.
@@ -361,8 +463,11 @@ impl QueryWindow {
         let (server, database) = (self.server.clone(), self.database.clone());
         let reg = self
             .servers
-            .update(cx, |servers, _| {
-                servers.registration_for(&server, &database)
+            .update(cx, |servers, _| match &self.password {
+                Some(password) => {
+                    servers.registration_as(&server, &database, &self.login, password)
+                }
+                None => servers.registration_for(&server, &database),
             })
             .ok()
             .flatten();
@@ -731,6 +836,11 @@ impl Document for QueryWindow {
     fn title(&self, cx: &App) -> SharedString {
         let changed = if self.has_changes(cx) { "*" } else { "" };
         format!("{} [Untitled]{changed}", self.title).into()
+    }
+
+    /// Not while a run waits for its results here.
+    fn movable(&self) -> bool {
+        !self.running
     }
 
     fn has_changes(&self, cx: &App) -> bool {

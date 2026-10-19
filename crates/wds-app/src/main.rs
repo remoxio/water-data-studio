@@ -10,6 +10,7 @@ mod options;
 mod options_dialog;
 mod permissions;
 mod property_grid;
+mod query_analyzer_window;
 mod query_window;
 mod register_dialog;
 mod registry;

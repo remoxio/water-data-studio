@@ -3,16 +3,12 @@
 # from its vendor's official release channel and verified against the
 # SHA-256 pinned below. Safe to re-run; jars that match are kept.
 #
-# Three vendors publish no public download. Their jars are copied from the
-# vendor's own installation when these point at one:
-#   SYBASE     SAP ASE or the SAP ASE SDK          (jConnect: jconn4.jar)
-#   INTERBASE  Embarcadero InterBase               (InterClient: interclient.jar)
-#   PARACCEL   a folder with the ParAccel / Actian Matrix JDBC jar
+# SAP publishes jConnect (Sybase ASE) only inside its products: set SYBASE to
+# an SAP ASE or SAP ASE SDK installation and the jar is copied from there.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 MAVEN=https://repo1.maven.org/maven2
-NETTY=4.1.137.Final
 
 # local name | URL | sha256
 DOWNLOADS=(
@@ -27,7 +23,6 @@ DOWNLOADS=(
   "xmlparserv2.jar|$MAVEN/com/oracle/database/xml/xmlparserv2/23.26.3.0.0/xmlparserv2-23.26.3.0.0.jar|b7ee75d15a191eb2005f481a4f87e594c0260aad2e68cc533c3e76ec3eea74c4"
   "sqlite-jdbc.jar|$MAVEN/org/xerial/sqlite-jdbc/3.53.4.0/sqlite-jdbc-3.53.4.0.jar|bcb1f51e36f940867e83342f9efbf5968ac44a6bef4d397bb4af7b17b45cd2fb"
   "db2-jcc.jar|$MAVEN/com/ibm/db2/jcc/12.1.5.0/jcc-12.1.5.0.jar|04150111a29370247d162c3f05b8e938bf1314f19a63ad9a5302d88dd478e8e8"
-  "jt400.jar|$MAVEN/net/sf/jt400/jt400/21.0.7/jt400-21.0.7.jar|d2c06bba78d20b4733a3fabc9fe6ccabac337f7298bea95c6766108fa0b420f8"
   "informix-jdbc.jar|$MAVEN/com/ibm/informix/jdbc/15.0.1.4/jdbc-15.0.1.4.jar|152fe3380e414261266d7bde6bacae348c94b6db0cf16f969d1094368449cec7"
   # jTDS: open-source TDS driver for SQL Server and Sybase ASE.
   "jtds.jar|$MAVEN/net/sourceforge/jtds/jtds/1.3.1/jtds-1.3.1.jar|aac05ebf5504c91b29420129b02dd878a86c52f8fa6eccf9235e0bfd7a60bef1"
@@ -42,29 +37,11 @@ DOWNLOADS=(
   # MongoDB's official JDBC driver (Atlas SQL / Enterprise), with native
   # libmongosqltranslate for Linux, macOS and Windows inside.
   "mongodb-jdbc.jar|$MAVEN/org/mongodb/mongodb-jdbc/4.0.0/mongodb-jdbc-4.0.0-all.jar|6e4438cad39bb9090c7f584172d43ab5f5d2f8a3cc3abbe9a5c8d84cdc1dacdd"
-  # VoltDB's client and the libraries it declares.
-  "voltdbclient.jar|$MAVEN/org/voltdb/voltdbclient/16.0.0/voltdbclient-16.0.0.jar|f3396f4a753ce38eecabe2830e346527ff92bc1dbeb919d2b22900a97fbf525f"
-  "guava.jar|$MAVEN/com/google/guava/guava/32.1.2-jre/guava-32.1.2-jre.jar|bc65dea7cfd9e4dacf8419d8af0e741655857d27885bb35d943d7187fc3a8fce"
-  "failureaccess.jar|$MAVEN/com/google/guava/failureaccess/1.0.1/failureaccess-1.0.1.jar|a171ee4c734dd2da837e4b16be9df4661afab72a41adaf31eb84dfdaf936ca26"
-  "netty-buffer.jar|$MAVEN/io/netty/netty-buffer/$NETTY/netty-buffer-$NETTY.jar|f474b14c7734f15e0540394cb6f39d67777b7581a42919e4ac89d253d4efd929"
-  "netty-codec.jar|$MAVEN/io/netty/netty-codec/$NETTY/netty-codec-$NETTY.jar|9987b6a660b0a6b1f0d791485dae33180b3d1c63687c006fe6d3fd025e9e3798"
-  "netty-common.jar|$MAVEN/io/netty/netty-common/$NETTY/netty-common-$NETTY.jar|d31926b01adcc07af86f5e27b81b6d6c115df17d366e835d1fc3f5a1924e7e52"
-  "netty-handler.jar|$MAVEN/io/netty/netty-handler/$NETTY/netty-handler-$NETTY.jar|d0e4c6ee4779f59f6ab2fb5d388e4f57147c82270164b37945764bb9bda96a44"
-  "netty-resolver.jar|$MAVEN/io/netty/netty-resolver/$NETTY/netty-resolver-$NETTY.jar|b4cf2aeedd9fc7c8c439bbfe574f63cfe5b83392e88bbc07ca0e8424b7cff955"
-  "netty-transport.jar|$MAVEN/io/netty/netty-transport/$NETTY/netty-transport-$NETTY.jar|6251adc2a2921572382732a2db188d4f4f2251fd6ebb49c5d44bbf33d6bfb1a7"
-  "netty-transport-native-unix-common.jar|$MAVEN/io/netty/netty-transport-native-unix-common/$NETTY/netty-transport-native-unix-common-$NETTY.jar|8056e7637f9948f953314894cf995ab664711b66c73c4cd5b593ae84f0b1048c"
-  "netty-tcnative-classes.jar|$MAVEN/io/netty/netty-tcnative-classes/2.0.77.Final/netty-tcnative-classes-2.0.77.Final.jar|d492269308336001b7a7eca02703282c3d74c8c3b4fe08c5078cfefeeda7e34f"
-  "redshift-jdbc42.jar|$MAVEN/com/amazon/redshift/redshift-jdbc42/2.3.0/redshift-jdbc42-2.3.0.jar|133009e292b583654c45e37bce15947d4e17a60a5804f730cb8abd22320b4295"
-  "snowflake-jdbc.jar|$MAVEN/net/snowflake/snowflake-jdbc/4.4.0/snowflake-jdbc-4.4.0.jar|eeabc114d2fd429365f8bdde0cb5dd00f0cf529b22aab754751bab1b09fc65c0"
-  # Published by AWS outside Maven Central; the jar with its dependencies.
-  "athena-jdbc.jar|https://aws-analytics-downloads-us-east-1.s3.us-east-1.amazonaws.com/athena/JDBC/3.8.2/athena-jdbc-3.8.2-with-dependencies.jar|ab88dda6fdac013c26e9230786616db104aec4a2c192316228188e4ccf06f188"
 )
 
 # local name | variable naming the vendor's install | file name to look for there
 FROM_INSTALL=(
   "jconn4.jar|SYBASE|jconn4.jar"
-  "interclient.jar|INTERBASE|interclient.jar"
-  "paraccel-jdbc.jar|PARACCEL|*paraccel*.jar"
 )
 
 sha256() {

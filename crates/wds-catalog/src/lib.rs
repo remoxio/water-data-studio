@@ -68,6 +68,8 @@ pub enum Node {
         schema: String,
         folder: Folder,
         name: String,
+        /// The table of an index or constraint; empty for other objects.
+        table: String,
     },
     /// Login roles ("Users") or roles without login ("Groups"), under a
     /// database or, without one, under the server's Security node.
@@ -263,6 +265,7 @@ impl Node {
             schema: schema.clone(),
             folder,
             name: table.clone(),
+            table: String::new(),
         })
     }
 
@@ -278,9 +281,12 @@ impl Node {
                 schema,
                 folder,
                 name,
+                table,
                 ..
             } => {
-                if folder.qualifies_names() {
+                if !table.is_empty() {
+                    format!("{name} [{schema}.{table}]")
+                } else if folder.qualifies_names() {
                     format!("{schema}.{name}")
                 } else {
                     name.clone()
@@ -306,7 +312,11 @@ impl Node {
     /// Whether the node never has children.
     pub fn is_leaf(&self) -> bool {
         match self {
-            Node::Object { folder, .. } => *folder != Folder::Tables,
+            Node::Object { folder, table, .. } => {
+                *folder != Folder::Tables
+                    && !(matches!(folder, Folder::Indexes | Folder::Constraints)
+                        && !table.is_empty())
+            }
             Node::Item { kind, .. } => !matches!(
                 kind,
                 Kind::Constraint | Kind::Index | Kind::Table | Kind::View | Kind::MaterializedView
@@ -324,7 +334,13 @@ impl Node {
             Node::Database { db } => format!("db:{db}"),
             Node::Schema { schema, .. } => format!("schema:{schema}"),
             Node::Folder { folder, .. } => format!("folder:{folder:?}"),
-            Node::Object { schema, name, .. } => format!("object:{schema}.{name}"),
+            // Constraint names are unique per table only.
+            Node::Object {
+                schema,
+                name,
+                table,
+                ..
+            } => format!("object:{schema}.{table}.{name}"),
             Node::Roles { logins, .. } => format!("roles:{logins}"),
             Node::Role { name, .. } => format!("role:{name}"),
             Node::Storage => "storage".into(),

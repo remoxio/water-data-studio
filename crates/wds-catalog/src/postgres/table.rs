@@ -611,6 +611,14 @@ fn default_changes(old: &str, new: &str) -> Vec<String> {
 /// The constraint as in CREATE TABLE or ADD; `None` for an exclusion
 /// constraint without a definition. What the loaded definition has beyond
 /// the form's fields (ON DELETE, DEFERRABLE, INCLUDE, NOT VALID) is kept.
+pub fn drop_constraint(schema: &str, table: &str, name: &str, quote: Quote) -> String {
+    format!(
+        "ALTER TABLE {} DROP CONSTRAINT {}",
+        qualified(schema, table, quote),
+        ddl::name(name, quote)
+    )
+}
+
 pub(super) fn constraint_sql(constraint: &ConstraintDef, quote: Quote) -> Option<String> {
     let definition = constraint.definition.as_str();
     let groups = paren_groups(definition);
