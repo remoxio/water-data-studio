@@ -652,3 +652,43 @@ fn forms_create_alter_and_drop() {
 
     drop_schema(&conn, SCHEMA);
 }
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn completion_lists() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect("waterdata");
+    let queries = DIALECT.completion();
+    let keywords = rows(&conn, queries.keywords, &[]);
+    assert!(
+        keywords
+            .iter()
+            .any(|row| row[0].as_deref() == Some("SELECT"))
+    );
+    let schemas = rows(&conn, queries.schemas, &[]);
+    assert!(schemas.iter().any(|row| row[0].as_deref() == Some("hydro")));
+    let objects = rows(&conn, queries.objects, &["hydro"; 2]);
+    let names: Vec<String> = objects
+        .iter()
+        .map(|row| {
+            format!(
+                "{} {}",
+                row[0].clone().unwrap_or_default(),
+                row[1].clone().unwrap_or_default()
+            )
+        })
+        .collect();
+    println!("{names:?}");
+    for expected in [
+        "stations table",
+        "latest_levels view",
+        "readings synonym",
+        "station_code type",
+    ] {
+        assert!(names.contains(&expected.to_owned()), "{expected}");
+    }
+    let columns = rows(&conn, queries.columns, &["hydro", "stations"]);
+    assert_eq!(columns[2][1].as_deref(), Some("nvarchar(100)"));
+    let system = rows(&conn, queries.objects, &["sys"; 2]);
+    assert!(system.iter().any(|row| row[0].as_deref() == Some("tables")));
+}

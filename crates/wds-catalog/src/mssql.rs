@@ -8,6 +8,7 @@ use crate::tree::{Catalog, Parts};
 use crate::{Folder, Node, TablePart};
 
 mod alter;
+pub mod completion;
 pub mod ddl;
 mod forms;
 pub mod script;

@@ -242,7 +242,6 @@ pub struct QueryWindow {
     result_tab: usize,
     /// The server's SQL; `None` for servers WDS cannot browse yet.
     dialect: Option<Dialect>,
-    /// PostgreSQL's auto completion.
     completions: Option<Rc<SqlCompletions>>,
     _subscriptions: [Subscription; 3],
 }
@@ -280,9 +279,10 @@ impl QueryWindow {
                 cx.notify();
             }
         });
-        let completions = (dialect == Some(Dialect::Postgres)).then(|| {
+        let completions = dialect.map(|dialect| {
             let completions = Rc::new(SqlCompletions::new(
                 servers.clone(),
+                dialect,
                 Location {
                     server: server.clone(),
                     database: database.clone(),

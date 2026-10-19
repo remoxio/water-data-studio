@@ -14,10 +14,8 @@ use lsp_types::{
     CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit,
     CompletionTriggerKind, Range, TextEdit,
 };
-use wds_catalog::Dialect;
 use wds_catalog::completion::{Context, TableRef, context_at, in_literal_or_comment, table_refs};
-use wds_catalog::postgres::completion as queries;
-use wds_catalog::postgres::ddl::{self, Quote};
+use wds_catalog::{Dialect, Quote};
 
 use crate::options::{self, Options};
 use crate::servers_panel::ServersPanel;
@@ -34,12 +32,16 @@ enum List {
 }
 
 impl List {
-    fn query(&self) -> (&'static str, Vec<String>) {
+    fn query(&self, dialect: Dialect) -> (&'static str, Vec<String>) {
+        let queries = dialect.completion();
         match self {
-            List::Keywords => (queries::KEYWORDS, vec![]),
-            List::Schemas => (queries::SCHEMAS, vec![]),
-            List::Objects(schema) => (queries::OBJECTS, vec![schema.clone(); 3]),
-            List::Columns(schema, table) => (queries::COLUMNS, vec![schema.clone(), table.clone()]),
+            List::Keywords => (queries.keywords, vec![]),
+            List::Schemas => (queries.schemas, vec![]),
+            List::Objects(schema) => (
+                queries.objects,
+                vec![schema.clone(); queries.objects_params],
+            ),
+            List::Columns(schema, table) => (queries.columns, vec![schema.clone(), table.clone()]),
         }
     }
 }
@@ -56,6 +58,7 @@ pub struct Location {
 
 struct Inner {
     servers: WeakEntity<ServersPanel>,
+    dialect: Dialect,
     location: RefCell<Location>,
     lists: RefCell<HashMap<List, Names>>,
 }
@@ -63,9 +66,10 @@ struct Inner {
 pub struct SqlCompletions(Rc<Inner>);
 
 impl SqlCompletions {
-    pub fn new(servers: WeakEntity<ServersPanel>, location: Location) -> Self {
+    pub fn new(servers: WeakEntity<ServersPanel>, dialect: Dialect, location: Location) -> Self {
         Self(Rc::new(Inner {
             servers,
+            dialect,
             location: RefCell::new(location),
             lists: RefCell::default(),
         }))
@@ -95,12 +99,14 @@ impl SqlCompletions {
 }
 
 impl Inner {
-    /// The schemas whose objects need no schema: the window's, then public.
+    /// The schemas whose objects need no schema: the window's, then the
+    /// dialect's default one.
     fn search_schemas(&self) -> Vec<String> {
+        let default = self.dialect.completion().default_schema;
         let current = self.location.borrow().schema.clone();
-        let mut schemas = vec![current.unwrap_or_else(|| "public".into())];
-        if schemas[0] != "public" {
-            schemas.push("public".into());
+        let mut schemas = vec![current.unwrap_or_else(|| default.into())];
+        if schemas[0] != default {
+            schemas.push(default.into());
         }
         schemas
     }
@@ -128,7 +134,10 @@ impl Inner {
             let location = self.location.borrow();
             (location.server.clone(), location.database.clone())
         };
-        let queries = missing.iter().map(List::query).collect();
+        let queries = missing
+            .iter()
+            .map(|list| list.query(self.dialect))
+            .collect();
         let Ok(done) = self.servers.update(cx, |servers, _| {
             servers.query_all(&server, &database, queries)
         }) else {
@@ -281,21 +290,23 @@ struct Offer {
     kind: Kind,
 }
 
-/// How a name is inserted, by the Scripts › PostgreSQL options.
+/// How a name is inserted, by the dialect's Scripts options.
 struct Style {
+    dialect: Dialect,
     quote_tables: Quote,
     quote_columns: Quote,
     case: String,
 }
 
 impl Style {
-    fn new(options: &Options) -> Self {
-        let keys = options::script_keys(Dialect::Postgres);
+    fn new(options: &Options, dialect: Dialect) -> Self {
+        let keys = options::script_keys(dialect);
         let quote = |key| match options.text(key).as_str() {
             "Always" => Quote::Always,
             _ => Quote::Needed,
         };
         Self {
+            dialect,
             quote_tables: quote(keys.quote_table_completion),
             quote_columns: quote(keys.quote_column_completion),
             case: options.text(keys.completion_case),
@@ -308,7 +319,7 @@ impl Style {
             Kind::Column => self.quote_columns,
             Kind::Schema | Kind::Object => self.quote_tables,
         };
-        let quoted = ddl::name(&offer.name, quote);
+        let quoted = self.dialect.name(&offer.name, quote);
         // A name that needs no quotes may change case: the server folds it.
         if quoted != offer.name {
             return quoted;
@@ -345,7 +356,7 @@ impl CompletionProvider for SqlCompletions {
             text.offset_to_position(context.start),
             text.offset_to_position(offset),
         );
-        let style = Style::new(cx.global::<Options>());
+        let style = Style::new(cx.global::<Options>(), self.0.dialect);
         let inner = self.0.clone();
         cx.spawn(async move |cx| {
             inner.load(inner.base_lists(), cx).await;

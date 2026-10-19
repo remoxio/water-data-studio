@@ -33,6 +33,13 @@ impl Dialect {
         }
     }
 
+    pub fn completion(self) -> crate::completion::Queries {
+        match self {
+            Dialect::Postgres => postgres::completion::QUERIES,
+            Dialect::SqlServer => mssql::completion::queries(),
+        }
+    }
+
     pub fn expand(self, node: &Node) -> Expand {
         tree::expand(self, node)
     }

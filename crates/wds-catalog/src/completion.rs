@@ -1,6 +1,21 @@
 //! SQL text around the caret, for auto completion: the word being typed with
 //! the dotted names before it, and the tables the statement names.
 
+/// What auto completion reads from a server of a dialect.
+pub struct Queries {
+    /// SQL keywords, upper case. No parameters.
+    pub keywords: &'static str,
+    pub schemas: &'static str,
+    /// A schema's objects: (name, kind). Takes the schema `objects_params`
+    /// times.
+    pub objects: &'static str,
+    pub objects_params: usize,
+    /// A table's or view's columns: (name, type). Takes the schema and name.
+    pub columns: &'static str,
+    /// Objects of this schema need no schema, besides the window's own.
+    pub default_schema: &'static str,
+}
+
 /// `hydro.alerts.le|` has the qualifiers `hydro` and `alerts` and the word `le`.
 #[derive(Debug, PartialEq)]
 pub struct Context {

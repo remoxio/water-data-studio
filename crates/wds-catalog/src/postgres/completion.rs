@@ -1,5 +1,16 @@
 //! What auto completion offers on PostgreSQL.
 
+use crate::completion::Queries;
+
+pub const QUERIES: Queries = Queries {
+    keywords: KEYWORDS,
+    schemas: SCHEMAS,
+    objects: OBJECTS,
+    objects_params: 3,
+    columns: COLUMNS,
+    default_schema: "public",
+};
+
 /// The server's SQL keywords, upper case. No parameters.
 pub const KEYWORDS: &str =
     "select pg_catalog.upper(word) from pg_catalog.pg_get_keywords() order by 1";
