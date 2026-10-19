@@ -1709,7 +1709,7 @@ impl Render for Workspace {
 }
 
 /// File › Options › Scripting, for PostgreSQL.
-pub(crate) fn script_options(options: &Options) -> ScriptOptions {
+fn script_options(options: &Options) -> ScriptOptions {
     ScriptOptions {
         quote: options.pg_quote(),
         qualify: options.check(options::PG_QUALIFY),

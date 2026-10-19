@@ -579,14 +579,8 @@ impl TableForm {
             }
         }
         if page == Page::PreviewSql {
-            let quote = cx.global::<Options>().pg_quote();
             let separator = cx.global::<Options>().pg_separator();
             let sql = match self.statements(cx) {
-                // What the table is.
-                _ if self.read_only => {
-                    let original = self.original.as_ref().expect("properties of a table");
-                    wds_catalog::script(&create_table(original, quote), &separator)
-                }
                 Err(missing) => format!("/* {missing} */"),
                 Ok(statements) if statements.is_empty() => "/* No changes have been made */".into(),
                 Ok(statements) => wds_catalog::script(&statements, &separator),
@@ -607,7 +601,10 @@ impl TableForm {
         if !self.is_create() {
             pages.push(Page::Permissions);
         }
-        pages.push(Page::PreviewSql);
+        // Table Properties changes nothing.
+        if !self.read_only {
+            pages.push(Page::PreviewSql);
+        }
         pages
     }
 

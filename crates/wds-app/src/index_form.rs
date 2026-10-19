@@ -10,7 +10,6 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::index::{IndexColumn, IndexDef};
 use wds_catalog::postgres::index::{TABLES, alter_index, create_index};
-use wds_catalog::postgres::script;
 use wds_catalog::postgres::table::COLUMNS;
 use wds_catalog::{Folder, Node, Row, TablePart};
 
@@ -467,24 +466,22 @@ impl IndexForm {
         })
     }
 
+    /// Index Properties changes nothing, so it has no Preview SQL.
+    fn pages(&self) -> Vec<Page> {
+        Page::ALL
+            .into_iter()
+            .filter(|page| self.mode != Mode::Properties || *page != Page::PreviewSql)
+            .collect()
+    }
+
     fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
         if page == Page::PreviewSql {
             let separator = cx.global::<Options>().pg_separator();
-            let sql = match (&self.original, self.mode) {
-                // What the index is.
-                (Some(original), Mode::Properties) => {
-                    let mut options = crate::workspace::script_options(cx.global::<Options>());
-                    options.drop_first = false;
-                    wds_catalog::script(&script::create_index(original, &options, true), &separator)
-                }
-                _ => match self.statements(cx) {
-                    Err(missing) => format!("/* {missing} */"),
-                    Ok(statements) if statements.is_empty() => {
-                        "/* No changes have been made */".into()
-                    }
-                    Ok(statements) => wds_catalog::script(&statements, &separator),
-                },
+            let sql = match self.statements(cx) {
+                Err(missing) => format!("/* {missing} */"),
+                Ok(statements) if statements.is_empty() => "/* No changes have been made */".into(),
+                Ok(statements) => wds_catalog::script(&statements, &separator),
             };
             self.preview
                 .update(cx, |preview, cx| preview.set_value(sql, window, cx));
@@ -748,7 +745,8 @@ impl Document for IndexForm {
 
 impl Render for IndexForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = Page::ALL
+        let pages = self.pages();
+        let selected = pages
             .iter()
             .position(|page| *page == self.page)
             .unwrap_or(0);
@@ -776,13 +774,14 @@ impl Render for IndexForm {
                         TabBar::new("index-pages")
                             .underline()
                             .selected_index(selected)
-                            .children(Page::ALL.iter().map(|page| {
+                            .children(pages.iter().map(|page| {
                                 Tab::new()
                                     .prefix(Icon::new(page.icon()).small())
                                     .label(page.label())
                             }))
                             .on_click(cx.listener(|this, ix: &usize, window, cx| {
-                                this.show_page(Page::ALL[*ix], window, cx)
+                                let page = this.pages()[*ix];
+                                this.show_page(page, window, cx)
                             })),
                     )
                     .child(div().flex_1().min_h_0().child(page)),
