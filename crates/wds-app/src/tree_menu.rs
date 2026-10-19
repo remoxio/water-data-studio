@@ -210,7 +210,6 @@ fn schema_menu(
 ) -> PopupMenu {
     let owner = "Schema";
     let menu = menu
-        .menu_icon("Create Schema", AppIcon::Plus, Box::new(CreateSchema))
         .menu_icon("Drop Schema", AppIcon::Trash, Box::new(DropSchema))
         .separator()
         .menu_icon(
@@ -230,15 +229,19 @@ fn folder_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let owner = folder.label();
-    let menu = if folder.is_system() {
+    // System Tables offers what Tables does.
+    let creates = match folder {
+        Folder::SystemTables => Folder::Tables,
+        folder => folder,
+    };
+    let menu = if creates.is_system() {
         menu
     } else {
-        let create = format!("Create {}", folder.singular());
-        let action: Box<dyn Action> = match folder {
+        let create = format!("Create {}", creates.singular());
+        let action: Box<dyn Action> = match creates {
             Folder::Tables => Box::new(CreateTable),
             Folder::Indexes => Box::new(CreateIndex),
-            _ => pending(owner, create.clone()),
+            _ => pending(creates.label(), create.clone()),
         };
         menu.menu_icon(create, AppIcon::Plus, action).separator()
     };
@@ -256,14 +259,18 @@ fn object_menu(
     let owner = folder.singular();
     let mut menu = menu;
     if !folder.is_system() {
+        // A table is created from the Tables folder.
+        let creates = folder != Folder::Tables;
         for (verb, icon) in [
             ("Create", AppIcon::Plus),
             ("Alter", AppIcon::Pencil),
             ("Drop", AppIcon::Trash),
-        ] {
+        ]
+        .into_iter()
+        .filter(|(verb, _)| creates || *verb != "Create")
+        {
             let label = format!("{verb} {owner}");
             let action: Box<dyn Action> = match (folder, verb) {
-                (Folder::Tables, "Create") => Box::new(CreateTable),
                 (Folder::Tables, "Alter") => Box::new(AlterTable),
                 _ => pending(owner, label.clone()),
             };
