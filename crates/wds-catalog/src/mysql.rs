@@ -329,16 +329,19 @@ from information_schema.statistics
 where table_schema = ? and table_name = ? and index_name = ?
 order by seq_in_index";
 
-/// The tables the table's foreign keys reference. (kind, label, schema, name)
+/// The tables the table's foreign keys reference. (kind, label, schema, name);
+/// the label has the database only when it is another one.
 const DEPENDS_ON: &str = "\
-select distinct 'table' as kind, concat(unique_constraint_schema, '.', referenced_table_name) as label,
+select distinct 'table' as kind, if(unique_constraint_schema = constraint_schema, referenced_table_name,
+    concat(unique_constraint_schema, '.', referenced_table_name)) as label,
   unique_constraint_schema as schema_name, referenced_table_name as name
 from information_schema.referential_constraints
 where constraint_schema = ? and table_name = ?
 order by label";
 
 /// What uses the table: its indexes and triggers, other tables' foreign
-/// keys and the views that read it. (kind, label, schema, name)
+/// keys and the views that read it. (kind, label, schema, name), labelled
+/// as [`DEPENDS_ON`] labels them.
 macro_rules! referenced_by {
     ($views:literal) => {
         concat!(
@@ -350,7 +353,7 @@ macro_rules! referenced_by {
             "  select 'trigger', tr.trigger_name, '', tr.trigger_name from information_schema.triggers tr\n",
             "  join t on tr.event_object_schema = t.s and tr.event_object_table = t.n\n",
             "  union\n",
-            "  select 'table', concat(f.constraint_schema, '.', f.table_name), f.constraint_schema, f.table_name\n",
+            "  select 'table', if(f.constraint_schema = t.s, f.table_name, concat(f.constraint_schema, '.', f.table_name)),\n    f.constraint_schema, f.table_name\n",
             "  from information_schema.referential_constraints f\n",
             "  join t on f.unique_constraint_schema = t.s and f.referenced_table_name = t.n\n",
             "  where not (f.constraint_schema = t.s and f.table_name = t.n)\n",
@@ -363,13 +366,13 @@ macro_rules! referenced_by {
 }
 
 const MYSQL_REFERENCED_BY: &str = referenced_by!(
-    "  select 'view', concat(v.view_schema, '.', v.view_name), v.view_schema, v.view_name\n  from information_schema.view_table_usage v join t on v.table_schema = t.s and v.table_name = t.n\n"
+    "  select 'view', if(v.view_schema = t.s, v.view_name, concat(v.view_schema, '.', v.view_name)),\n    v.view_schema, v.view_name\n  from information_schema.view_table_usage v join t on v.table_schema = t.s and v.table_name = t.n\n"
 );
 
 /// MariaDB keeps no view usage; a view's stored query names every table
 /// quoted and qualified.
 const MARIADB_REFERENCED_BY: &str = referenced_by!(
-    "  select 'view', concat(v.table_schema, '.', v.table_name), v.table_schema, v.table_name\n  from information_schema.views v join t\n  on v.view_definition like concat('%`', replace(t.s, '_', '\\\\_'), '`.`', replace(t.n, '_', '\\\\_'), '`%')\n"
+    "  select 'view', if(v.table_schema = t.s, v.table_name, concat(v.table_schema, '.', v.table_name)),\n    v.table_schema, v.table_name\n  from information_schema.views v join t\n  on v.view_definition like concat('%`', replace(t.s, '_', '\\\\_'), '`.`', replace(t.n, '_', '\\\\_'), '`%')\n"
 );
 
 #[cfg(test)]

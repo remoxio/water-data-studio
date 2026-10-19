@@ -837,7 +837,11 @@ mod tests {
               REFERENCES rivers(river_id)\n    ON DELETE CASCADE"
                 .to_owned()
         ));
-        assert!(statements.iter().any(|s| s.contains("REFERENCES geo.basins(basin_id)")));
+        assert!(
+            statements
+                .iter()
+                .any(|s| s.contains("REFERENCES geo.basins(basin_id)"))
+        );
     }
 
     #[test]

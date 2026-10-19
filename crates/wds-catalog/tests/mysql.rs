@@ -208,12 +208,16 @@ fn walks_the_sample_tables() {
         println!("{dialect:?}\n{text}");
         assert!(text.contains("status (enum)"), "enum columns");
         assert!(
-            text.contains("waterdata.stations"),
+            text.contains("\n    stations\n"),
             "foreign keys in dependencies"
         );
         assert!(
-            text.contains("waterdata.latest_levels"),
+            text.contains("\n      latest_levels\n"),
             "views in dependencies"
+        );
+        assert!(
+            !text.contains("waterdata."),
+            "the same database goes unnamed"
         );
         assert!(text.contains("measured_at (DESC)"), "descending keys");
         assert!(text.contains("PRIMARY [stations]"), "keys with their table");
