@@ -175,9 +175,11 @@ fn names(names: &[String], o: &ScriptOptions) -> String {
         .join(", ")
 }
 
-/// The clause of a constraint after ADD [CONSTRAINT name].
+/// The clause of a constraint after ADD [CONSTRAINT name], of a table in
+/// `schema`. A referenced table names its database when it is another one.
 pub(super) fn constraint_clause(
     c: &ConstraintDef,
+    schema: &str,
     indexes: &[Index],
     o: &ScriptOptions,
     indent: &str,
@@ -201,7 +203,14 @@ pub(super) fn constraint_clause(
             let mut sql = format!(
                 "FOREIGN KEY ({})\n{indent}REFERENCES {}({})",
                 names(&c.columns, o),
-                ddl::qualified(&c.ref_schema, &c.ref_table, o.quote),
+                table_name(
+                    &c.ref_schema,
+                    &c.ref_table,
+                    &ScriptOptions {
+                        qualify: o.qualify || c.ref_schema != schema,
+                        ..o.clone()
+                    }
+                ),
                 names(&c.ref_columns, o)
             );
             if !c.on_delete.is_empty() {
@@ -242,7 +251,7 @@ fn index_options(c: &ConstraintDef, indexes: &[Index]) -> String {
 
 /// ALTER TABLE … ADD CONSTRAINT; a primary key has no name of its own.
 fn add_constraint(s: &Script, c: &ConstraintDef, indexes: &[Index]) -> String {
-    let clause = constraint_clause(c, indexes, s.o, &s.indent);
+    let clause = constraint_clause(c, &s.def.schema, indexes, s.o, &s.indent);
     if c.kind == ConstraintKind::PrimaryKey {
         s.alter(format!("ADD {clause}"))
     } else {
@@ -364,7 +373,7 @@ pub fn create(
         .iter()
         .filter(|c| c.kind == ConstraintKind::PrimaryKey)
     {
-        let clause = constraint_clause(c, indexes, o, &s.indent);
+        let clause = constraint_clause(c, &def.schema, indexes, o, &s.indent);
         elements.push(format!("{}{clause}", s.indent));
     }
     let temporary = if def.temporary { "TEMPORARY " } else { "" };
@@ -803,6 +812,32 @@ mod tests {
             drop_constraint(&def, "stations_river", &options()),
             "ALTER TABLE waterdata.stations DROP FOREIGN KEY stations_river"
         );
+    }
+
+    #[test]
+    fn names_go_without_their_database() {
+        let mut def = stations();
+        def.constraints.push(ConstraintDef {
+            name: "stations_basin".into(),
+            kind: ConstraintKind::ForeignKey,
+            columns: vec!["basin_id".into()],
+            ref_schema: "geo".into(),
+            ref_table: "basins".into(),
+            ref_columns: vec!["basin_id".into()],
+            ..Default::default()
+        });
+        let o = ScriptOptions {
+            qualify: false,
+            ..options()
+        };
+        let statements = create(&def, &o, &[], None, &[]);
+        assert!(statements[0].starts_with("\nCREATE TABLE stations ("));
+        assert!(statements.contains(
+            &"ALTER TABLE stations\n    ADD CONSTRAINT stations_river\n    FOREIGN KEY (river_id)\n    \
+              REFERENCES rivers(river_id)\n    ON DELETE CASCADE"
+                .to_owned()
+        ));
+        assert!(statements.iter().any(|s| s.contains("REFERENCES geo.basins(basin_id)")));
     }
 
     #[test]

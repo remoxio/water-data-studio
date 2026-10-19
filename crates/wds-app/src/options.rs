@@ -247,7 +247,7 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: "mysql.qualify_with_database",
                 label: "Qualify Object w/ Database",
-                kind: Kind::Check(true),
+                kind: Kind::Check(false),
             },
             Setting {
                 key: "mysql.quote_table_completion",
@@ -282,7 +282,7 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: "mariadb.qualify_with_database",
                 label: "Qualify Object w/ Database",
-                kind: Kind::Check(true),
+                kind: Kind::Check(false),
             },
             Setting {
                 key: "mariadb.quote_table_completion",

@@ -168,7 +168,7 @@ pub fn alter_table(old: &TableDef, new: &TableDef, quote: Quote) -> Vec<String> 
             }
             Some(_) => {}
             None => {
-                let clause = constraint_clause(c, &[], &so, " ");
+                let clause = constraint_clause(c, &new.schema, &[], &so, " ");
                 let clause = clause.replace("\n ", " ");
                 statements.push(alter(match c.kind {
                     ConstraintKind::PrimaryKey => format!("ADD {clause}"),
