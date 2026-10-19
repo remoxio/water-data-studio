@@ -581,7 +581,7 @@ pub fn create_materialized_view(
     if !def.tablespace.is_empty() {
         create.push_str(&format!("\nTABLESPACE {}", s.name(&def.tablespace)));
     }
-    let query = query.trim_end().trim_end_matches(';').trim_end();
+    let query = trimmed(query);
     let data = if populated {
         "WITH DATA"
     } else {
@@ -597,11 +597,72 @@ pub fn create_materialized_view(
         ));
     }
     statements.extend(indexes.iter().map(|i| index(i, &s.indent)));
-    if !def.comment.is_empty() {
+    statements.extend(comments(&s, "MATERIALIZED VIEW"));
+    if o.grants {
+        statements.extend(grants_on_create(def, o, privileges));
+    }
+    statements
+}
+
+pub fn drop_materialized_view(def: &TableDef, o: &ScriptOptions) -> String {
+    let exists = if o.conditional_drop { "IF EXISTS " } else { "" };
+    format!(
+        "DROP MATERIALIZED VIEW {exists}{}",
+        Script::new(def, o).table
+    )
+}
+
+/// CREATE [OR REPLACE] VIEW with the server's `query`, then its owner and
+/// comments; the options can add the GRANTs.
+pub fn create_view(
+    def: &TableDef,
+    query: &str,
+    replace: bool,
+    o: &ScriptOptions,
+    privileges: &[ColumnPrivilege],
+) -> Vec<String> {
+    let s = Script::new(def, o);
+    let mut statements = Vec::new();
+    if o.drop_first && !replace {
+        statements.push(drop_view(def, o));
+    }
+    let mut create = format!(
+        "CREATE {}VIEW {}",
+        if replace { "OR REPLACE " } else { "" },
+        s.table
+    );
+    if !def.storage_parameters.trim().is_empty() {
+        create.push_str(&format!("\nWITH ({})", def.storage_parameters.trim()));
+    }
+    create.push_str(&format!("\nAS\n{}", trimmed(query)));
+    statements.push(create);
+    if !def.owner.is_empty() {
         statements.push(format!(
-            "COMMENT ON MATERIALIZED VIEW {} IS {}",
+            "ALTER VIEW {} OWNER TO {}",
             s.table,
-            literal(&def.comment)
+            s.name(&def.owner)
+        ));
+    }
+    statements.extend(comments(&s, "VIEW"));
+    if o.grants {
+        statements.extend(grants_on_create(def, o, privileges));
+    }
+    statements
+}
+
+pub fn drop_view(def: &TableDef, o: &ScriptOptions) -> String {
+    let exists = if o.conditional_drop { "IF EXISTS " } else { "" };
+    format!("DROP VIEW {exists}{}", Script::new(def, o).table)
+}
+
+/// The comments of a view of `kind` and of its columns.
+fn comments(s: &Script, kind: &str) -> Vec<String> {
+    let mut statements = Vec::new();
+    if !s.def.comment.is_empty() {
+        statements.push(format!(
+            "COMMENT ON {kind} {} IS {}",
+            s.table,
+            literal(&s.def.comment)
         ));
     }
     for c in s.columns().filter(|c| !c.comment.is_empty()) {
@@ -612,14 +673,11 @@ pub fn create_materialized_view(
             literal(&c.comment)
         ));
     }
-    if o.grants {
-        statements.extend(grants_on_create(def, o, privileges));
-    }
     statements
 }
 
-pub fn drop_materialized_view(def: &TableDef, o: &ScriptOptions) -> String {
-    format!("DROP MATERIALIZED VIEW {}", Script::new(def, o).table)
+fn trimmed(query: &str) -> &str {
+    query.trim_end().trim_end_matches(';').trim_end()
 }
 
 /// `ALTER TABLE … ADD CONSTRAINT` for the table's constraint `name`, a
@@ -1000,6 +1058,43 @@ mod tests {
             drop_materialized_view(&def, &options()),
             "DROP MATERIALIZED VIEW hydro.daily_summary"
         );
+    }
+
+    #[test]
+    fn views() {
+        let def = TableDef {
+            schema: "hydro".into(),
+            name: "open_alerts".into(),
+            owner: "postgres".into(),
+            storage_parameters: "check_option=local".into(),
+            comment: "Unresolved".into(),
+            columns: vec![ColumnDef {
+                name: "level".into(),
+                comment: "In cm".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let query = " SELECT level\n   FROM alerts;";
+        let mut o = options();
+        o.drop_first = true;
+        assert_eq!(
+            create_view(&def, query, false, &o, &[]),
+            [
+                "DROP VIEW hydro.open_alerts",
+                "CREATE VIEW hydro.open_alerts\nWITH (check_option=local)\nAS\n SELECT level\n   \
+                 FROM alerts",
+                "ALTER VIEW hydro.open_alerts OWNER TO postgres",
+                "COMMENT ON VIEW hydro.open_alerts IS 'Unresolved'",
+                "COMMENT ON COLUMN hydro.open_alerts.level IS 'In cm'",
+            ]
+        );
+        assert!(
+            create_view(&def, query, true, &o, &[])[0]
+                .starts_with("CREATE OR REPLACE VIEW hydro.open_alerts\n")
+        );
+        o.conditional_drop = true;
+        assert_eq!(drop_view(&def, &o), "DROP VIEW IF EXISTS hydro.open_alerts");
     }
 
     #[test]

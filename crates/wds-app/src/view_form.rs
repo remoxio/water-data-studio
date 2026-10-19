@@ -132,7 +132,7 @@ impl ViewForm {
             servers,
             server,
             database,
-            materialized: original.materialized,
+            materialized: false,
             original: Some(original),
             page: Page::General,
             running: false,

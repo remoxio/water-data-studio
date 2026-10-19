@@ -60,6 +60,7 @@ pub enum Verb {
     Delete,
     Create,
     CreateFull,
+    CreateOrReplace,
     Alter,
     Drop,
     Grant,
@@ -84,6 +85,7 @@ impl Verb {
             Delete => "DELETE",
             Create => "CREATE",
             CreateFull => "CREATE (Full)",
+            CreateOrReplace => "CREATE OR REPLACE",
             Alter => "ALTER",
             Drop => "DROP",
             Grant => "GRANT",
@@ -100,6 +102,7 @@ impl Verb {
             Delete => AppIcon::ListX,
             Create => AppIcon::Plus,
             CreateFull => AppIcon::CopyPlus,
+            CreateOrReplace => AppIcon::Replace,
             Alter => AppIcon::Pencil,
             Drop => AppIcon::Trash,
             Grant => AppIcon::ShieldCheck,
@@ -113,7 +116,7 @@ fn verbs(folder: Option<Folder>) -> &'static [&'static [Verb]] {
     match folder {
         None => &[&[Create, Drop]],
         Some(Folder::Tables) => &[DATA, DDL_FULL, PRIVILEGES],
-        Some(Folder::Views) => &[DATA, DDL, PRIVILEGES],
+        Some(Folder::Views) => &[&[Select], &[Create, CreateOrReplace, Drop], PRIVILEGES],
         Some(Folder::MaterializedViews) => &[READ, &[Create, Drop], PRIVILEGES],
         // DROP is scripted, not on the menu.
         Some(Folder::SystemTables) => &[READ, &[Create, Drop]],
@@ -261,7 +264,12 @@ fn object_menu(
     let mut menu = menu;
     // Create is on the folder.
     if !folder.is_system() {
-        for (verb, icon) in [("Alter", AppIcon::Pencil), ("Drop", AppIcon::Trash)] {
+        // A materialized view cannot be replaced, so it has no Alter.
+        let alters = folder != Folder::MaterializedViews;
+        for (verb, icon) in [("Alter", AppIcon::Pencil), ("Drop", AppIcon::Trash)]
+            .into_iter()
+            .filter(|(verb, _)| alters || *verb != "Alter")
+        {
             let label = format!("{verb} {owner}");
             let views = matches!(folder, Folder::Views | Folder::MaterializedViews);
             let action: Box<dyn Action> = match (folder, verb) {
@@ -312,6 +320,7 @@ fn object_menu(
             Revoke,
         ],
         Folder::SystemTables => &[SelectAll, Select, Create, Drop],
+        Folder::Views => &[Select, Create, CreateOrReplace, Drop, Grant, Revoke],
         Folder::MaterializedViews => &[SelectAll, Select, Create, Drop, Grant, Revoke],
         _ => &[],
     };

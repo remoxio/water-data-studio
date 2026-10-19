@@ -227,9 +227,9 @@ pub const COLUMN_PRIVILEGES: &str = concat!(
     "order by a.attnum, 2, 3"
 );
 
-/// One row: a materialized view's query, and whether it is populated
-/// ("1"/"0"). Takes the schema and the view's name.
-pub const MATERIALIZED_VIEW: &str = concat!(
+/// One row: a view's or materialized view's query, and whether it is
+/// populated ("1"/"0"). Takes the schema and the view's name.
+pub const VIEW_QUERY: &str = concat!(
     "select pg_catalog.pg_get_viewdef(c.oid, true), case when c.relispopulated then '1' else '0' end\n",
     "from pg_catalog.pg_class c where c.oid = ",
     table_oid!()

@@ -706,8 +706,7 @@ impl Workspace {
         let params = vec![schema.clone(), name.clone()];
         let queries = vec![
             (view::VIEW, params.clone()),
-            (table::GRANTS, params.clone()),
-            (view::INDEXES, params),
+            (table::GRANTS, params),
             (table::ROLES, vec![]),
         ];
         let done = self
@@ -724,7 +723,7 @@ impl Workspace {
                         Ok(rows) => rows,
                         Err(err) => return Message::error("Alter View", err).show(window, cx),
                     };
-                    let def = view::view_def(&schema, &name, &rows[0], &rows[1], &rows[2], quote);
+                    let def = view::view_def(&schema, &name, &rows[0], &rows[1], quote);
                     let Some(def) = def else {
                         let text = format!("The view {schema}.{name} no longer exists.");
                         return Message::error("Alter View", text).show(window, cx);
@@ -732,7 +731,7 @@ impl Workspace {
                     let text = |row: &wds_catalog::Row, ix: usize| {
                         row.get(ix).cloned().flatten().unwrap_or_default()
                     };
-                    let roles = rows[3]
+                    let roles = rows[2]
                         .iter()
                         .map(|row| (text(row, 0).into(), text(row, 1) == "1"))
                         .collect();
@@ -1470,13 +1469,16 @@ impl Workspace {
             Node::Object {
                 db,
                 schema,
-                folder: folder @ (Folder::Tables | Folder::SystemTables | Folder::MaterializedViews),
+                folder:
+                    folder @ (Folder::Tables
+                    | Folder::SystemTables
+                    | Folder::Views
+                    | Folder::MaterializedViews),
                 name,
                 ..
             } => {
-                let view = folder == Folder::MaterializedViews;
                 let table = (target.server, db, schema, name);
-                self.script_table(table, view, action.verb, new_window, window, cx);
+                self.script_table(table, folder, action.verb, new_window, window, cx);
             }
             Node::Item {
                 db,
@@ -1618,12 +1620,12 @@ impl Workspace {
         self.open_query(server, db, Some(schema), &script, window, cx);
     }
 
-    /// Reads the table, or materialized `view`, (server, database, schema,
-    /// name), then scripts it.
+    /// Reads the table or view of `folder` (server, database, schema, name),
+    /// then scripts it.
     fn script_table(
         &mut self,
         (server, db, schema, name): (String, String, String, String),
-        view: bool,
+        folder: Folder,
         verb: Verb,
         new_window: bool,
         window: &mut Window,
@@ -1632,9 +1634,11 @@ impl Workspace {
         use wds_catalog::postgres::table as pg;
         let o = script_options(cx.global::<Options>());
         let full = verb == Verb::CreateFull;
-        let create_view = view && verb == Verb::Create;
-        let privileged = matches!(verb, Verb::Grant | Verb::Revoke | Verb::CreateFull)
-            || (o.grants && verb == Verb::Create);
+        let view = folder == Folder::Views;
+        let materialized = folder == Folder::MaterializedViews;
+        let creates = matches!(verb, Verb::Create | Verb::CreateOrReplace);
+        let privileged =
+            matches!(verb, Verb::Grant | Verb::Revoke | Verb::CreateFull) || (o.grants && creates);
         let mut sqls = vec![pg::TABLE, pg::COLUMNS, pg::CONSTRAINTS, pg::GRANTS];
         let mut add = |wanted: bool, sql| {
             wanted.then(|| {
@@ -1642,9 +1646,9 @@ impl Workspace {
                 sqls.len() - 1
             })
         };
-        let indexes_at = add(full || create_view, pg::INDEXES);
+        let indexes_at = add(full || (materialized && creates), pg::INDEXES);
         let triggers_at = add(full, pg::TRIGGERS);
-        let query_at = add(create_view, pg::MATERIALIZED_VIEW);
+        let query_at = add((view || materialized) && creates, pg::VIEW_QUERY);
         let privileges_at = add(privileged, pg::COLUMN_PRIVILEGES);
         let params = vec![schema.clone(), name.clone()];
         let queries: Vec<(&'static str, Vec<String>)> =
@@ -1666,31 +1670,35 @@ impl Workspace {
                     .filter_map(ColumnPrivilege::from_row)
                     .collect();
                 let indexes: Vec<Index> = at(indexes_at).iter().map(Index::from_row).collect();
+                let query = |ix: usize| {
+                    at(query_at)
+                        .first()
+                        .and_then(|row| row.get(ix).cloned().flatten())
+                        .unwrap_or_default()
+                };
                 let statements = match verb {
-                    Verb::Create if view => {
-                        let text = |ix: usize| {
-                            at(query_at)
-                                .first()
-                                .and_then(|row| row.get(ix).cloned().flatten())
-                                .unwrap_or_default()
-                        };
-                        let populated = text(1) == "1";
-                        script::create_materialized_view(
-                            &def,
-                            &text(0),
-                            populated,
-                            &indexes,
-                            &o,
-                            &privileges,
-                        )
+                    Verb::Create if materialized => script::create_materialized_view(
+                        &def,
+                        &query(0),
+                        query(1) == "1",
+                        &indexes,
+                        &o,
+                        &privileges,
+                    ),
+                    Verb::Create | Verb::CreateOrReplace if view => {
+                        let replace = verb == Verb::CreateOrReplace;
+                        script::create_view(&def, &query(0), replace, &o, &privileges)
                     }
-                    Verb::Drop if view => vec![script::drop_materialized_view(&def, &o)],
+                    Verb::Drop if materialized => vec![script::drop_materialized_view(&def, &o)],
+                    Verb::Drop if view => vec![script::drop_view(&def, &o)],
                     Verb::SelectAll => vec![script::select_all(&def, &o)],
                     Verb::Select => vec![script::select(&def, &o)],
                     Verb::Insert => vec![script::insert(&def, &o)],
                     Verb::Update => vec![script::update(&def, &o)],
                     Verb::Delete => vec![script::delete(&def, &o)],
-                    Verb::Create => script::create(&def, &o, None, &privileges),
+                    Verb::Create | Verb::CreateOrReplace => {
+                        script::create(&def, &o, None, &privileges)
+                    }
                     Verb::CreateFull => {
                         let extras = Extras {
                             indexes,

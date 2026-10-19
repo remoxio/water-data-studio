@@ -830,7 +830,7 @@ fn scripts_tables() {
 
     // A materialized view, copied with its unique index.
     let mut summary = load_table(&conn, "hydro", "daily_summary");
-    let view = rows(&conn, table::MATERIALIZED_VIEW, &["hydro", "daily_summary"]);
+    let view = rows(&conn, table::VIEW_QUERY, &["hydro", "daily_summary"]);
     let query = view[0][0].clone().unwrap_or_default();
     let populated = view[0][1].as_deref() == Some("1");
     let view_indexes: Vec<script::Index> = rows(&conn, table::INDEXES, &["hydro", "daily_summary"])
@@ -855,6 +855,24 @@ fn scripts_tables() {
         "{copied:?}"
     );
     run(&conn, &[script::drop_materialized_view(&summary, &options)]);
+
+    // A view, created and replaced.
+    let mut levels = load_table(&conn, "hydro", "latest_levels");
+    let query = rows(&conn, table::VIEW_QUERY, &["hydro", "latest_levels"])[0][0]
+        .clone()
+        .unwrap_or_default();
+    levels.schema = SCHEMA.into();
+    for replace in [false, true] {
+        let statements = script::create_view(&levels, &query, replace, &options, &[]);
+        println!("{}", wds_catalog::script(&statements, "GO"));
+        run(&conn, &statements);
+    }
+    let names = |schema: &str| -> Vec<String> {
+        let def = load_table(&conn, schema, "latest_levels");
+        def.columns.into_iter().map(|c| c.name).collect()
+    };
+    assert_eq!(names(SCHEMA), names("hydro"));
+    run(&conn, &[script::drop_view(&levels, &options)]);
     run(&conn, &reset);
 }
 
@@ -1058,7 +1076,6 @@ fn alters_and_drops_views() {
             name,
             &rows(&conn, view::VIEW, &params),
             &rows(&conn, table::GRANTS, &params),
-            &rows(&conn, view::INDEXES, &params),
             Quote::Needed,
         )
     };
@@ -1111,45 +1128,16 @@ fn alters_and_drops_views() {
 
     run(
         &conn,
-        &[
-            format!(
-                "CREATE MATERIALIZED VIEW {SCHEMA}.peaks AS \
-                 SELECT id, max(level) AS level FROM {SCHEMA}.gauges GROUP BY id"
-            ),
-            format!("CREATE UNIQUE INDEX peaks_id ON {SCHEMA}.peaks (id)"),
-            format!("COMMENT ON MATERIALIZED VIEW {SCHEMA}.peaks IS 'Peaks'"),
-            format!("GRANT SELECT ON {SCHEMA}.peaks TO analyst"),
-            format!("ALTER MATERIALIZED VIEW {SCHEMA}.peaks OWNER TO hydro_writers"),
-        ],
-    );
-    let old = load("peaks").expect("materialized view");
-    assert!(old.materialized);
-    assert!(
-        old.source
-            .starts_with(&format!("CREATE MATERIALIZED VIEW {SCHEMA}.peaks\nAS\n"))
-    );
-    assert!(old.source.ends_with("\nWITH DATA"), "{}", old.source);
-    let new = view::ViewDef {
-        source: old.source.replace("max(level)", "min(level)"),
-        ..old.clone()
-    };
-    run(&conn, &view::alter_view(&old, &new, Quote::Needed));
-    let altered = load("peaks").expect("re-created");
-    assert!(altered.source.contains("min(level)"), "{}", altered.source);
-    assert_eq!(
-        (
-            &altered.indexes,
-            &altered.owner,
-            &altered.comment,
-            &altered.grants
-        ),
-        (&old.indexes, &old.owner, &old.comment, &old.grants)
+        &[format!(
+            "CREATE MATERIALIZED VIEW {SCHEMA}.peaks AS SELECT max(level) AS level FROM {SCHEMA}.gauges"
+        )],
     );
     run(
         &conn,
         &[view::drop_view(SCHEMA, "peaks", true, Quote::Needed)],
     );
-    assert_eq!(load("peaks"), None);
+    let matviews = "select 1 from pg_catalog.pg_matviews where schemaname = ? and matviewname = ?";
+    assert!(rows(&conn, matviews, &[SCHEMA, "peaks"]).is_empty());
     run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
 }
 
