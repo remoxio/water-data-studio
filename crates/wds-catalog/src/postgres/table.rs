@@ -305,6 +305,7 @@ pub fn table_def(
                 not_null_name: text(row, 9),
                 sequence: text(row, 10),
                 type_schema: text(row, 11),
+                default_name: String::new(),
             })
             .collect(),
         constraints: constraints.iter().map(constraint_def).collect(),
@@ -314,6 +315,8 @@ pub fn table_def(
         temporary: field(3) == "1",
         comment: field(4),
         grants: grant_list(grants),
+        elements: Vec::new(),
+        suffix: String::new(),
     }
 }
 
@@ -357,40 +360,18 @@ fn constraint_def(row: &Row) -> ConstraintDef {
         deferrable: definition.contains(" DEFERRABLE"),
         initially_deferred: definition.contains("INITIALLY DEFERRED"),
         definition,
+        index_type: String::new(),
     }
 }
 
-/// Rows of (name, privilege, grantable) as privileges by name, in order.
-fn privilege_lists(rows: &[Row]) -> Vec<(String, BTreeMap<Privilege, bool>)> {
-    let mut lists: Vec<(String, BTreeMap<Privilege, bool>)> = Vec::new();
-    for row in rows {
-        let (name, keyword) = (text(row, 0), text(row, 1));
-        // Privileges the model has no column for (MAINTAIN) are left out.
-        let Some(privilege) = Privilege::ALL.into_iter().find(|p| p.keyword() == keyword) else {
-            continue;
-        };
-        if lists.last().is_none_or(|(n, _)| *n != name) {
-            lists.push((name, BTreeMap::new()));
-        }
-        let (_, privileges) = lists.last_mut().expect("just pushed");
-        *privileges.entry(privilege).or_default() |= text(row, 2) == "1";
-    }
-    lists
-}
-
+// Privileges the model has no column for (MAINTAIN) are left out.
 pub(super) fn grant_list(rows: &[Row]) -> Vec<Grant> {
-    privilege_lists(rows)
-        .into_iter()
-        .map(|(grantee, privileges)| Grant {
-            grantee,
-            privileges,
-        })
-        .collect()
+    crate::table::grant_list(rows, &Privilege::ALL)
 }
 
 /// The column privileges from the rows of COLUMN_GRANTS.
 pub fn column_grants(rows: &[Row]) -> Vec<ColumnGrant> {
-    privilege_lists(rows)
+    crate::table::privilege_lists(rows, &Privilege::ALL)
         .into_iter()
         .map(|(column, privileges)| ColumnGrant { column, privileges })
         .collect()
@@ -777,8 +758,10 @@ pub(super) fn constraint_sql(constraint: &ConstraintDef, quote: Quote) -> Option
         ConstraintKind::Check => {
             format!("CHECK ({}){}", constraint.check.trim(), rest("CHECK", 0))
         }
-        ConstraintKind::Exclusion if definition.is_empty() => return None,
-        ConstraintKind::Exclusion => definition.to_owned(),
+        ConstraintKind::Exclusion | ConstraintKind::Connection if definition.is_empty() => {
+            return None;
+        }
+        ConstraintKind::Exclusion | ConstraintKind::Connection => definition.to_owned(),
     };
     Some(named(body))
 }
@@ -1405,6 +1388,7 @@ mod tests {
                     ],
                 ),
             ],
+            ..Default::default()
         }
     }
 

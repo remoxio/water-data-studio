@@ -20,6 +20,7 @@ pub mod completion;
 pub mod ddl;
 pub mod index;
 pub mod script;
+mod scripting;
 pub mod table;
 pub mod view;
 

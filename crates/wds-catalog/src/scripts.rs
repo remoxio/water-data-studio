@@ -1,0 +1,128 @@
+//! Script Object, the same for every dialect: the dialect's [`Scripts`]
+//! says what to read about an object, then writes the statements.
+
+use std::collections::BTreeMap;
+
+use crate::table::Privilege;
+use crate::{Folder, Quote, Row};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Verb {
+    SelectAll,
+    Select,
+    Insert,
+    Update,
+    Delete,
+    Create,
+    CreateFull,
+    CreateOrReplace,
+    Alter,
+    Drop,
+    Grant,
+    Revoke,
+}
+
+impl Verb {
+    pub fn label(self) -> &'static str {
+        match self {
+            Verb::SelectAll => "SELECT (*)",
+            Verb::Select => "SELECT",
+            Verb::Insert => "INSERT",
+            Verb::Update => "UPDATE",
+            Verb::Delete => "DELETE",
+            Verb::Create => "CREATE",
+            Verb::CreateFull => "CREATE (Full)",
+            Verb::CreateOrReplace => "CREATE OR REPLACE",
+            Verb::Alter => "ALTER",
+            Verb::Drop => "DROP",
+            Verb::Grant => "GRANT",
+            Verb::Revoke => "REVOKE",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ScriptOptions {
+    pub quote: Quote,
+    /// Names with their schema.
+    pub qualify: bool,
+    /// Spaces per indentation level.
+    pub indent: usize,
+    /// CREATE starts with DROP.
+    pub drop_first: bool,
+    /// DROP … IF EXISTS.
+    pub conditional_drop: bool,
+    /// CREATE ends with the GRANTs; CREATE (Full) always does.
+    pub grants: bool,
+    /// SELECT lists one column per line.
+    pub format_select: bool,
+}
+
+/// A schema (`folder` is `None`), or an object of a folder; `table` is the
+/// table of an index or constraint.
+#[derive(Debug, Clone)]
+pub struct Scripted {
+    pub folder: Option<Folder>,
+    pub schema: String,
+    pub name: String,
+    pub table: String,
+}
+
+/// Queries with their parameters.
+pub type Reads = Vec<(&'static str, Vec<String>)>;
+
+pub trait Scripts: Sync {
+    /// The verbs of the Script Object menus, in groups.
+    fn menu(&self, folder: Option<Folder>) -> &'static [&'static [Verb]];
+    /// The verbs of [`Self::menu`] that are scripted; the others are not
+    /// available yet.
+    fn scripted(&self, folder: Option<Folder>) -> &'static [Verb];
+    fn reads(&self, object: &Scripted, verb: Verb, o: &ScriptOptions) -> Reads;
+    /// From the rows of [`Self::reads`], in order. `Err` says why there is
+    /// no script, such as the object being gone. No statements: nothing to
+    /// script, such as no privileges granted.
+    fn script(
+        &self,
+        object: &Scripted,
+        verb: Verb,
+        rows: &[Vec<Row>],
+        o: &ScriptOptions,
+    ) -> Result<Vec<String>, String>;
+}
+
+/// One grantee's privilege on one column.
+#[derive(Clone)]
+pub struct ColumnPrivilege {
+    pub column: String,
+    pub grantee: String,
+    pub privilege: Privilege,
+    pub grantable: bool,
+}
+
+impl ColumnPrivilege {
+    /// From a row of (column, grantee, privilege, grantable "1"/"0");
+    /// `None` for a privilege the model does not have.
+    pub fn from_row(row: &Row) -> Option<Self> {
+        let text = |ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
+        Some(Self {
+            column: text(0),
+            grantee: text(1),
+            privilege: Privilege::parse(&text(2))?,
+            grantable: text(3) == "1",
+        })
+    }
+}
+
+/// The privileges by column and grantee, in their order.
+pub fn by_column(privileges: &[ColumnPrivilege]) -> Vec<(&str, &str, BTreeMap<Privilege, bool>)> {
+    let mut groups: Vec<(&str, &str, BTreeMap<Privilege, bool>)> = Vec::new();
+    for p in privileges {
+        match groups.last_mut() {
+            Some((column, grantee, map)) if *column == p.column && *grantee == p.grantee => {
+                map.insert(p.privilege, p.grantable);
+            }
+            _ => groups.push((&p.column, &p.grantee, [(p.privilege, p.grantable)].into())),
+        }
+    }
+    groups
+}

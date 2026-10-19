@@ -168,3 +168,201 @@ fn walks_the_sample_tables() {
         }
     )));
 }
+
+fn rows(conn: &Connection, sql: &str, params: &[&str]) -> Vec<wds_catalog::Row> {
+    conn.query(sql, params)
+        .unwrap_or_else(|err| panic!("{sql}\n{err}"))
+        .rows
+}
+
+fn run(conn: &Connection, statements: &[String]) {
+    for sql in statements {
+        if let Err(err) = conn.execute(sql, None) {
+            panic!("{sql}\n{err}");
+        }
+    }
+}
+
+/// Empties and drops the schema; temporal tables lose their versioning first.
+fn drop_schema(conn: &Connection, schema: &str) {
+    let sql = format!(
+        "declare @sql nvarchar(max) = N'';
+select @sql += N'alter table ' + quotename(schema_name(schema_id)) + N'.' + quotename(name)
+  + N' set (system_versioning = off);' from sys.tables
+where schema_name(schema_id) = N'{schema}' and temporal_type = 2;
+exec (@sql);
+set @sql = N'';
+select @sql += N'alter table ' + quotename(schema_name(t.schema_id)) + N'.' + quotename(t.name)
+  + N' drop constraint ' + quotename(f.name) + N';'
+from sys.foreign_keys f join sys.tables t on t.object_id = f.parent_object_id
+where schema_name(t.schema_id) = N'{schema}';
+exec (@sql);
+set @sql = N'';
+select @sql += N'drop table ' + quotename(schema_name(schema_id)) + N'.' + quotename(name) + N';'
+from sys.tables where schema_name(schema_id) = N'{schema}';
+exec (@sql);
+if schema_id(N'{schema}') is not null exec (N'drop schema {schema}');"
+    );
+    run(conn, &[sql]);
+}
+
+/// CREATE (Full) of every sample table, run into a schema of its own.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn scripts_and_recreates_every_table() {
+    use wds_catalog::Quote;
+    use wds_catalog::mssql::{script, table};
+    use wds_catalog::scripts::ScriptOptions;
+    const COPY: &str = "wds_copy";
+    let conn = connect("waterdata");
+    drop_schema(&conn, COPY);
+    run(&conn, &[format!("create schema {COPY}")]);
+    let o = ScriptOptions {
+        quote: Quote::Needed,
+        qualify: true,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: false,
+        grants: false,
+        format_select: false,
+    };
+    let tables = Node::Folder {
+        db: "waterdata".into(),
+        schema: "hydro".into(),
+        folder: Folder::Tables,
+    };
+    for child in children(&conn, &tables) {
+        let Node::Object { name, .. } = &child.node else {
+            continue;
+        };
+        let read = |sql| rows(&conn, sql, &["hydro", name]);
+        let mut def = table::table_def(
+            "hydro",
+            name,
+            &read(table::TABLE),
+            &read(table::COLUMNS),
+            &read(table::CONSTRAINTS),
+            &read(table::GRANTS),
+        );
+        let index_rows = rows(&conn, table::INDEXES, &["hydro", name, ""]);
+        let key_rows = rows(&conn, table::INDEX_KEYS, &["hydro", name, ""]);
+        let mut extras = script::Extras {
+            indexes: table::indexes(COPY, name, &index_rows, &key_rows),
+            triggers: vec![],
+        };
+        def.schema = COPY.into();
+        def.storage_parameters = def.storage_parameters.replace(
+            "HISTORY_TABLE = history.",
+            &format!("HISTORY_TABLE = {COPY}."),
+        );
+        for index in &mut extras.indexes {
+            index.def.schema = COPY.into();
+        }
+        let statements = script::create(&def, &o, Some(&extras), &[]);
+        println!("{}", wds_catalog::script(&statements, "GO"));
+        // The sample's database DDL trigger rules out memory-optimized tables.
+        if !def.storage_parameters.contains("MEMORY_OPTIMIZED") {
+            run(&conn, &statements);
+        }
+        for verb in [script::select(&def, &o), script::insert(&def, &o)] {
+            assert!(verb.contains(&format!("{COPY}.")), "{verb}");
+        }
+    }
+    let copied = rows(
+        &conn,
+        "select count(*) from sys.tables where schema_name(schema_id) = ?",
+        &[COPY],
+    );
+    println!("copied {:?}", copied[0][0]);
+    drop_schema(&conn, COPY);
+}
+
+/// Every script of every view, index and constraint of the sample, through
+/// the dialect as the app runs it.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn scripts_every_object() {
+    use wds_catalog::Quote;
+    use wds_catalog::scripts::{ScriptOptions, Scripted};
+    let conn = connect("waterdata");
+    let scripts = DIALECT.scripts();
+    let o = ScriptOptions {
+        quote: Quote::Needed,
+        qualify: true,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: false,
+        grants: true,
+        format_select: false,
+    };
+    let mut scripted = 0;
+    for folder in [
+        Folder::Tables,
+        Folder::Views,
+        Folder::Indexes,
+        Folder::Constraints,
+    ] {
+        let node = Node::Folder {
+            db: "waterdata".into(),
+            schema: "hydro".into(),
+            folder,
+        };
+        for child in children(&conn, &node) {
+            let Node::Object {
+                schema,
+                name,
+                table,
+                ..
+            } = &child.node
+            else {
+                continue;
+            };
+            let object = Scripted {
+                folder: Some(folder),
+                schema: schema.clone(),
+                name: name.clone(),
+                table: table.clone(),
+            };
+            for &verb in scripts.scripted(Some(folder)) {
+                let rows: Vec<Vec<wds_catalog::Row>> = scripts
+                    .reads(&object, verb, &o)
+                    .iter()
+                    .map(|(sql, params)| {
+                        let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                        rows(&conn, sql, &params)
+                    })
+                    .collect();
+                let statements = scripts
+                    .script(&object, verb, &rows, &o)
+                    .unwrap_or_else(|err| panic!("{object:?} {verb:?}: {err}"));
+                if verb != wds_catalog::scripts::Verb::Grant
+                    && verb != wds_catalog::scripts::Verb::Revoke
+                {
+                    assert!(!statements.is_empty(), "{object:?} {verb:?}");
+                }
+                scripted += 1;
+            }
+        }
+    }
+    println!("{scripted} scripts");
+    let view = Scripted {
+        folder: Some(Folder::Views),
+        schema: "hydro".into(),
+        name: "open_alerts".into(),
+        table: String::new(),
+    };
+    let alter = wds_catalog::scripts::Verb::Alter;
+    let rows: Vec<Vec<wds_catalog::Row>> = scripts
+        .reads(&view, alter, &o)
+        .iter()
+        .map(|(sql, params)| {
+            let params: Vec<&str> = params.iter().map(String::as_str).collect();
+            rows(&conn, sql, &params)
+        })
+        .collect();
+    let statements = scripts.script(&view, alter, &rows, &o).unwrap();
+    println!("{}", statements[0]);
+    assert!(statements[0].to_lowercase().contains("alter view"));
+    // Running the ALTER VIEW leaves the view as it was.
+    run(&conn, &statements[..1]);
+}

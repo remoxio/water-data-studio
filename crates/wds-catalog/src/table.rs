@@ -2,6 +2,9 @@
 
 use std::collections::BTreeMap;
 
+use crate::Row;
+use crate::tree::text;
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TableDef {
     pub schema: String,
@@ -16,6 +19,11 @@ pub struct TableDef {
     pub temporary: bool,
     pub comment: String,
     pub grants: Vec<Grant>,
+    /// Kept as the server writes them: elements besides columns and
+    /// constraints (SQL Server's `PERIOD FOR SYSTEM_TIME (…)`), and what
+    /// follows the element list (`AS NODE`).
+    pub elements: Vec<String>,
+    pub suffix: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -43,8 +51,12 @@ pub struct ColumnDef {
     /// The name of the column's NOT NULL constraint (PostgreSQL 18+); empty
     /// lets the server name it.
     pub not_null_name: String,
-    /// An SQL expression; empty for none.
+    /// An SQL expression; empty for none. Identity, computed and generated
+    /// columns have their clause here instead.
     pub default: String,
+    /// The name of the column's default constraint (SQL Server); empty lets
+    /// the server name it.
+    pub default_name: String,
     pub comment: String,
 }
 
@@ -65,6 +77,7 @@ pub struct ConstraintDef {
     pub comment: String,
     /// The server's definition of a loaded constraint (pg_get_constraintdef);
     /// kept for kinds the form cannot edit, such as exclusion constraints.
+    /// SQL Server: options after the column list, `WITH (BUCKET_COUNT = 64)`.
     pub definition: String,
     /// SQL keywords, such as "SET NULL"; empty for NO ACTION.
     pub on_delete: String,
@@ -73,6 +86,9 @@ pub struct ConstraintDef {
     pub match_type: String,
     pub deferrable: bool,
     pub initially_deferred: bool,
+    /// The index of a primary key or unique constraint: "CLUSTERED" or
+    /// "NONCLUSTERED" (SQL Server); empty for the server's choice.
+    pub index_type: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -83,6 +99,8 @@ pub enum ConstraintKind {
     ForeignKey,
     Check,
     Exclusion,
+    /// An edge table's allowed connections (SQL Server).
+    Connection,
 }
 
 impl ConstraintKind {
@@ -101,6 +119,7 @@ impl ConstraintKind {
             ConstraintKind::ForeignKey => "Foreign Key",
             ConstraintKind::Check => "Check",
             ConstraintKind::Exclusion => "Exclusion",
+            ConstraintKind::Connection => "Connection",
         }
     }
 }
@@ -114,6 +133,12 @@ pub enum Privilege {
     Truncate,
     References,
     Trigger,
+    Alter,
+    Control,
+    TakeOwnership,
+    ViewDefinition,
+    ViewChangeTracking,
+    Execute,
 }
 
 impl Privilege {
@@ -155,8 +180,37 @@ impl Privilege {
             Privilege::Truncate => "TRUNCATE",
             Privilege::References => "REFERENCES",
             Privilege::Trigger => "TRIGGER",
+            Privilege::Alter => "ALTER",
+            Privilege::Control => "CONTROL",
+            Privilege::TakeOwnership => "TAKE OWNERSHIP",
+            Privilege::ViewDefinition => "VIEW DEFINITION",
+            Privilege::ViewChangeTracking => "VIEW CHANGE TRACKING",
+            Privilege::Execute => "EXECUTE",
         }
     }
+
+    /// From its keyword, as servers list it.
+    pub fn parse(keyword: &str) -> Option<Privilege> {
+        Privilege::EVERY
+            .into_iter()
+            .find(|p| p.keyword().eq_ignore_ascii_case(keyword))
+    }
+
+    const EVERY: [Privilege; 13] = [
+        Privilege::Select,
+        Privilege::Insert,
+        Privilege::Update,
+        Privilege::Delete,
+        Privilege::Truncate,
+        Privilege::References,
+        Privilege::Trigger,
+        Privilege::Alter,
+        Privilege::Control,
+        Privilege::TakeOwnership,
+        Privilege::ViewDefinition,
+        Privilege::ViewChangeTracking,
+        Privilege::Execute,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -167,8 +221,45 @@ impl Privilege {
             Privilege::Truncate => "Truncate",
             Privilege::References => "References",
             Privilege::Trigger => "Trigger",
+            Privilege::Alter => "Alter",
+            Privilege::Control => "Control",
+            Privilege::TakeOwnership => "Take Ownership",
+            Privilege::ViewDefinition => "View Definition",
+            Privilege::ViewChangeTracking => "View Change Tracking",
+            Privilege::Execute => "Execute",
         }
     }
+}
+
+/// Rows of (name, privilege keyword, grantable "1"/"0") as privileges by
+/// name, in order; privileges not in `known` are left out.
+pub fn privilege_lists(
+    rows: &[Row],
+    known: &[Privilege],
+) -> Vec<(String, BTreeMap<Privilege, bool>)> {
+    let mut lists: Vec<(String, BTreeMap<Privilege, bool>)> = Vec::new();
+    for row in rows {
+        let (name, keyword) = (text(row, 0), text(row, 1));
+        let Some(privilege) = Privilege::parse(&keyword).filter(|p| known.contains(p)) else {
+            continue;
+        };
+        if lists.last().is_none_or(|(n, _)| *n != name) {
+            lists.push((name, BTreeMap::new()));
+        }
+        let (_, privileges) = lists.last_mut().expect("just pushed");
+        *privileges.entry(privilege).or_default() |= text(row, 2) == "1";
+    }
+    lists
+}
+
+pub fn grant_list(rows: &[Row], known: &[Privilege]) -> Vec<Grant> {
+    privilege_lists(rows, known)
+        .into_iter()
+        .map(|(grantee, privileges)| Grant {
+            grantee,
+            privileges,
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

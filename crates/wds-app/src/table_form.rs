@@ -98,6 +98,7 @@ struct ColumnRow {
     /// The name of the NOT NULL constraint.
     not_null: Entity<InputState>,
     default: Entity<InputState>,
+    default_name: String,
     precision: Entity<InputState>,
     scale: Entity<InputState>,
     array_dimensions: Entity<InputState>,
@@ -318,6 +319,7 @@ impl TableForm {
             was_not_null: def.original.is_some() && !def.nullable,
             not_null: input(&def.not_null_name, window, cx),
             default: input(&def.default, window, cx),
+            default_name: def.default_name.clone(),
             precision: input(&def.precision, window, cx),
             scale: input(&def.scale, window, cx),
             array_dimensions: input(&def.array_dimensions, window, cx),
@@ -512,6 +514,7 @@ impl TableForm {
                     String::new()
                 },
                 default: text(&row.default),
+                default_name: row.default_name.clone(),
                 comment: text(&row.comment),
             })
             .collect();
@@ -568,6 +571,7 @@ impl TableForm {
                     match_type: option(&row.match_type, MATCHES[0]),
                     deferrable,
                     initially_deferred: deferrable && picked(&row.initially) == INITIALLY[1],
+                    index_type: String::new(),
                 }
             })
             .collect();
@@ -587,6 +591,16 @@ impl TableForm {
             temporary: self.temporary,
             comment: self.comment.read(cx).value().trim().to_owned(),
             grants: self.permissions.read(cx).grants().to_vec(),
+            elements: self
+                .original
+                .as_ref()
+                .map(|def| def.elements.clone())
+                .unwrap_or_default(),
+            suffix: self
+                .original
+                .as_ref()
+                .map(|def| def.suffix.clone())
+                .unwrap_or_default(),
         }
     }
 

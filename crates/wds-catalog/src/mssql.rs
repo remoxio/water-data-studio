@@ -8,6 +8,9 @@ use crate::tree::{Catalog, Parts};
 use crate::{Folder, Node, TablePart};
 
 pub mod ddl;
+pub mod script;
+mod scripting;
+pub mod table;
 
 const FOLDERS: [Folder; 16] = [
     Folder::Tables,

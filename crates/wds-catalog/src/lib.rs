@@ -9,6 +9,7 @@ mod dialect;
 pub mod index;
 pub mod mssql;
 pub mod postgres;
+pub mod scripts;
 pub mod table;
 pub mod tree;
 

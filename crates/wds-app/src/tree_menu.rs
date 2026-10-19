@@ -57,91 +57,22 @@ impl Target {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Verb {
-    SelectAll,
-    Select,
-    Insert,
-    Update,
-    Delete,
-    Create,
-    CreateFull,
-    CreateOrReplace,
-    Alter,
-    Drop,
-    Grant,
-    Revoke,
-}
+pub use wds_catalog::scripts::Verb;
 
-use Verb::*;
-
-const DATA: &[Verb] = &[SelectAll, Select, Insert, Update, Delete];
-const READ: &[Verb] = &[SelectAll, Select];
-const DDL_FULL: &[Verb] = &[Create, CreateFull, Alter, Drop];
-const DDL: &[Verb] = &[Create, Alter, Drop];
-const PRIVILEGES: &[Verb] = &[Grant, Revoke];
-
-impl Verb {
-    fn label(self) -> &'static str {
-        match self {
-            SelectAll => "SELECT (*)",
-            Select => "SELECT",
-            Insert => "INSERT",
-            Update => "UPDATE",
-            Delete => "DELETE",
-            Create => "CREATE",
-            CreateFull => "CREATE (Full)",
-            CreateOrReplace => "CREATE OR REPLACE",
-            Alter => "ALTER",
-            Drop => "DROP",
-            Grant => "GRANT",
-            Revoke => "REVOKE",
-        }
-    }
-
-    fn icon(self) -> AppIcon {
-        match self {
-            SelectAll => AppIcon::Asterisk,
-            Select => AppIcon::Rows3,
-            Insert => AppIcon::ListPlus,
-            Update => AppIcon::PenLine,
-            Delete => AppIcon::ListX,
-            Create => AppIcon::Plus,
-            CreateFull => AppIcon::CopyPlus,
-            CreateOrReplace => AppIcon::Replace,
-            Alter => AppIcon::Pencil,
-            Drop => AppIcon::Trash,
-            Grant => AppIcon::ShieldCheck,
-            Revoke => AppIcon::ShieldX,
-        }
-    }
-}
-
-/// `None`: a schema.
-fn verbs(folder: Option<Folder>) -> &'static [&'static [Verb]] {
-    match folder {
-        None => &[&[Create, Drop]],
-        Some(Folder::Tables) => &[DATA, DDL_FULL, PRIVILEGES],
-        Some(Folder::Views) => &[&[Select], &[Create, CreateOrReplace, Drop], PRIVILEGES],
-        Some(Folder::MaterializedViews) => &[READ, &[Create, Drop], PRIVILEGES],
-        // DROP is scripted, not on the menu.
-        Some(Folder::SystemTables) => &[READ, &[Create, Drop]],
-        Some(Folder::SystemViews) => &[READ, &[Create]],
-        Some(Folder::SystemFunctions | Folder::SystemProcedures) => &[&[Create]],
-        Some(Folder::Synonyms) => &[&[Create, Drop], PRIVILEGES],
-        Some(Folder::Defaults) => &[&[Create, Drop]],
-        Some(
-            Folder::Sequences
-            | Folder::Procedures
-            | Folder::Functions
-            | Folder::Languages
-            | Folder::Aggregates
-            | Folder::Domains
-            | Folder::Datatypes,
-        ) => &[DDL, PRIVILEGES],
-        Some(Folder::Indexes) => &[&[Create, CreateFull, Drop]],
-        Some(Folder::Constraints) => &[&[Create, Drop]],
-        Some(Folder::Triggers | Folder::Operators | Folder::Rules) => &[DDL],
+fn verb_icon(verb: Verb) -> AppIcon {
+    match verb {
+        Verb::SelectAll => AppIcon::Asterisk,
+        Verb::Select => AppIcon::Rows3,
+        Verb::Insert => AppIcon::ListPlus,
+        Verb::Update => AppIcon::PenLine,
+        Verb::Delete => AppIcon::ListX,
+        Verb::Create => AppIcon::Plus,
+        Verb::CreateFull => AppIcon::CopyPlus,
+        Verb::CreateOrReplace => AppIcon::Replace,
+        Verb::Alter => AppIcon::Pencil,
+        Verb::Drop => AppIcon::Trash,
+        Verb::Grant => AppIcon::ShieldCheck,
+        Verb::Revoke => AppIcon::ShieldX,
     }
 }
 
@@ -233,7 +164,7 @@ fn schema_menu(
             AppIcon::SlidersHorizontal,
             Box::new(SchemaProperties),
         );
-    let menu = scripting(menu, owner, verbs(None), &[Create, Drop], window, cx);
+    let menu = scripting(menu, owner, None, target, window, cx);
     let menu = tools(menu, target, window, cx);
     queries(menu)
 }
@@ -322,17 +253,7 @@ fn object_menu(
         _ => pending(owner, properties.clone()),
     };
     let menu = menu.menu_icon(properties, AppIcon::SlidersHorizontal, action);
-    let scripted: &'static [Verb] = match folder {
-        Folder::Tables => &[
-            SelectAll, Select, Insert, Update, Delete, Create, CreateFull, Alter, Drop, Grant,
-            Revoke,
-        ],
-        Folder::SystemTables => &[SelectAll, Select, Create, Drop],
-        Folder::Views => &[Select, Create, CreateOrReplace, Drop, Grant, Revoke],
-        Folder::MaterializedViews => &[SelectAll, Select, Create, Drop, Grant, Revoke],
-        _ => &[],
-    };
-    let menu = scripting(menu, owner, verbs(Some(folder)), scripted, window, cx);
+    let menu = scripting(menu, owner, Some(folder), target, window, cx);
     let menu = tools(menu, target, window, cx);
     refresh(queries(menu).separator())
 }
@@ -346,8 +267,7 @@ fn constraint_menu(
 ) -> PopupMenu {
     let owner = Folder::Constraints.singular();
     let menu = menu.menu_icon("Drop Constraint", AppIcon::Trash, Box::new(DropConstraint));
-    let verbs = verbs(Some(Folder::Constraints));
-    let menu = scripting(menu, owner, verbs, verbs[0], window, cx);
+    let menu = scripting(menu, owner, Some(Folder::Constraints), target, window, cx);
     let menu = tools(menu, target, window, cx);
     queries(menu)
 }
@@ -370,8 +290,7 @@ fn index_menu(
             AppIcon::SlidersHorizontal,
             Box::new(IndexProperties),
         );
-    let verbs = verbs(Some(Folder::Indexes));
-    let menu = scripting(menu, owner, verbs, verbs[0], window, cx);
+    let menu = scripting(menu, owner, Some(Folder::Indexes), target, window, cx);
     let menu = tools(menu, target, window, cx);
     queries(menu)
 }
@@ -422,15 +341,23 @@ fn server_menu(menu: PopupMenu) -> PopupMenu {
     )
 }
 
-/// `scripted`: verbs with an implementation.
+/// The Script Object submenus of `folder`'s objects (`None`: a schema),
+/// with the verbs of the server's dialect.
 fn scripting(
     menu: PopupMenu,
     owner: &str,
-    verbs: &'static [&'static [Verb]],
-    scripted: &'static [Verb],
+    folder: Option<Folder>,
+    target: &Target,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
+    let (verbs, scripted) = match target.dialect() {
+        Some(dialect) => (
+            dialect.scripts().menu(folder),
+            dialect.scripts().scripted(folder),
+        ),
+        None => (&[][..], &[][..]),
+    };
     let mut menu = menu.separator();
     for (ix, to) in SCRIPT_TO.into_iter().enumerate() {
         let path: SharedString = format!("{owner} › {to}").into();
@@ -462,7 +389,7 @@ fn verb_items(
                 }
                 _ => pending(path.clone(), verb.label()),
             };
-            menu = menu.menu_icon(verb.label(), verb.icon(), action);
+            menu = menu.menu_icon(verb.label(), verb_icon(verb), action);
         }
     }
     menu

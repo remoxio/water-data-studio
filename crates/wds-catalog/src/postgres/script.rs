@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use super::ddl::{self, Quote};
+use super::ddl;
 use super::table::{
     ForeignKeyClauses, column_type, constraint_sql, grant_changes, grantee, literal, names,
     paren_groups, qualified, text_array,
@@ -13,66 +13,14 @@ use super::table::{
 use crate::index::IndexDef;
 use crate::table::{ColumnDef, ConstraintDef, ConstraintKind, Privilege, TableDef};
 
-pub struct ScriptOptions {
-    pub quote: Quote,
-    /// Names with their schema.
-    pub qualify: bool,
-    /// Spaces per indentation level.
-    pub indent: usize,
-    /// CREATE starts with DROP.
-    pub drop_first: bool,
-    /// DROP … IF EXISTS.
-    pub conditional_drop: bool,
-    /// CREATE ends with the GRANTs; CREATE (Full) always does.
-    pub grants: bool,
-    /// SELECT lists one column per line.
-    pub format_select: bool,
-}
+use crate::scripts::by_column;
+pub use crate::scripts::{ColumnPrivilege, ScriptOptions};
 
 /// What CREATE (Full) adds, as the server writes it.
 #[derive(Default)]
 pub struct Extras {
     pub indexes: Vec<Index>,
     pub triggers: Vec<String>,
-}
-
-/// A row of [`super::table::COLUMN_PRIVILEGES`].
-#[derive(Clone)]
-pub struct ColumnPrivilege {
-    pub column: String,
-    pub grantee: String,
-    pub privilege: Privilege,
-    pub grantable: bool,
-}
-
-impl ColumnPrivilege {
-    /// `None` for a privilege the model does not have.
-    pub fn from_row(row: &crate::Row) -> Option<Self> {
-        let text = |ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
-        let keyword = text(2);
-        Some(Self {
-            column: text(0),
-            grantee: text(1),
-            privilege: Privilege::ALL
-                .into_iter()
-                .find(|p| p.keyword() == keyword)?,
-            grantable: text(3) == "1",
-        })
-    }
-}
-
-/// The privileges by column and grantee, in their order.
-fn by_column(privileges: &[ColumnPrivilege]) -> Vec<(&str, &str, BTreeMap<Privilege, bool>)> {
-    let mut groups: Vec<(&str, &str, BTreeMap<Privilege, bool>)> = Vec::new();
-    for p in privileges {
-        match groups.last_mut() {
-            Some((column, grantee, map)) if *column == p.column && *grantee == p.grantee => {
-                map.insert(p.privilege, p.grantable);
-            }
-            _ => groups.push((&p.column, &p.grantee, [(p.privilege, p.grantable)].into())),
-        }
-    }
-    groups
 }
 
 /// A row of [`super::table::INDEXES`].
@@ -763,6 +711,7 @@ pub fn drop_index(def: &IndexDef, o: &ScriptOptions) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Quote;
     use crate::table::Grant;
 
     fn options() -> ScriptOptions {

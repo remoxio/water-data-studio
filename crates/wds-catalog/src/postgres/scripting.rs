@@ -1,0 +1,251 @@
+//! Script Object for PostgreSQL.
+
+use super::{Postgres, ddl, index, script, table};
+use crate::Folder;
+use crate::Row;
+use crate::scripts::{ColumnPrivilege, Reads, ScriptOptions, Scripted, Scripts, Verb};
+
+use Verb::*;
+
+const DATA: &[Verb] = &[SelectAll, Select, Insert, Update, Delete];
+const READ: &[Verb] = &[SelectAll, Select];
+const DDL_FULL: &[Verb] = &[Create, CreateFull, Alter, Drop];
+const DDL: &[Verb] = &[Create, Alter, Drop];
+const PRIVILEGES: &[Verb] = &[Grant, Revoke];
+
+impl Scripts for Postgres {
+    fn menu(&self, folder: Option<Folder>) -> &'static [&'static [Verb]] {
+        match folder {
+            None => &[&[Create, Drop]],
+            Some(Folder::Tables) => &[DATA, DDL_FULL, PRIVILEGES],
+            Some(Folder::Views) => &[&[Select], &[Create, CreateOrReplace, Drop], PRIVILEGES],
+            Some(Folder::MaterializedViews) => &[READ, &[Create, Drop], PRIVILEGES],
+            // DROP is scripted, not on the menu.
+            Some(Folder::SystemTables) => &[READ, &[Create, Drop]],
+            Some(Folder::SystemViews) => &[READ, &[Create]],
+            Some(Folder::SystemFunctions | Folder::SystemProcedures) => &[&[Create]],
+            Some(
+                Folder::Sequences
+                | Folder::Procedures
+                | Folder::Functions
+                | Folder::Languages
+                | Folder::Aggregates
+                | Folder::Domains
+                | Folder::Datatypes,
+            ) => &[DDL, PRIVILEGES],
+            Some(Folder::Synonyms) => &[&[Create, Drop], PRIVILEGES],
+            Some(Folder::Defaults) => &[&[Create, Drop]],
+            Some(Folder::Indexes) => &[&[Create, CreateFull, Drop]],
+            Some(Folder::Constraints) => &[&[Create, Drop]],
+            Some(Folder::Triggers | Folder::Operators | Folder::Rules) => &[DDL],
+        }
+    }
+
+    fn scripted(&self, folder: Option<Folder>) -> &'static [Verb] {
+        match folder {
+            None | Some(Folder::Constraints) => &[Create, Drop],
+            Some(Folder::Tables) => &[
+                SelectAll, Select, Insert, Update, Delete, Create, CreateFull, Alter, Drop, Grant,
+                Revoke,
+            ],
+            Some(Folder::SystemTables) => &[SelectAll, Select, Create, Drop],
+            Some(Folder::Views) => &[Select, Create, CreateOrReplace, Drop, Grant, Revoke],
+            Some(Folder::MaterializedViews) => &[SelectAll, Select, Create, Drop, Grant, Revoke],
+            Some(Folder::Indexes) => &[Create, CreateFull, Drop],
+            _ => &[],
+        }
+    }
+
+    fn reads(&self, object: &Scripted, verb: Verb, o: &ScriptOptions) -> Reads {
+        let Scripted {
+            folder,
+            schema,
+            name,
+            table,
+        } = object;
+        match folder {
+            None => vec![],
+            Some(Folder::Indexes) => {
+                let params = vec![schema.clone(), name.clone()];
+                vec![
+                    (index::INDEX, params.clone()),
+                    (index::INDEX_COLUMNS, params),
+                ]
+            }
+            Some(Folder::Constraints) => {
+                let params = vec![schema.clone(), table.clone()];
+                vec![
+                    (table::COLUMNS, params.clone()),
+                    (table::CONSTRAINTS, params),
+                ]
+            }
+            Some(folder) => {
+                let params = vec![schema.clone(), name.clone()];
+                relation_reads(*folder, verb, o)
+                    .into_iter()
+                    .map(|(sql, _)| (sql, params.clone()))
+                    .collect()
+            }
+        }
+    }
+
+    fn script(
+        &self,
+        object: &Scripted,
+        verb: Verb,
+        rows: &[Vec<Row>],
+        o: &ScriptOptions,
+    ) -> Result<Vec<String>, String> {
+        let Scripted {
+            folder,
+            schema,
+            name,
+            table,
+        } = object;
+        Ok(match folder {
+            None => match verb {
+                Create if o.drop_first => vec![
+                    ddl::drop_schema(schema, o.quote),
+                    ddl::create_schema(schema, o.quote),
+                ],
+                Create => vec![ddl::create_schema(schema, o.quote)],
+                _ => vec![ddl::drop_schema(schema, o.quote)],
+            },
+            Some(Folder::Indexes) => {
+                let def = index::index_def(schema, name, &rows[0], &rows[1])
+                    .ok_or_else(|| format!("The index {schema}.{name} no longer exists."))?;
+                match verb {
+                    CreateFull => script::create_index(&def, o, true),
+                    Drop => vec![script::drop_index(&def, o)],
+                    _ => script::create_index(&def, o, false),
+                }
+            }
+            Some(Folder::Constraints) => {
+                let def = table::table_def(schema, table, &[], &rows[0], &rows[1], &[]);
+                let gone =
+                    || format!("The constraint {name} of {schema}.{table} no longer exists.");
+                match verb {
+                    Drop => vec![script::drop_constraint(&def, name, o)],
+                    _ => script::create_constraint(&def, name, o).ok_or_else(gone)?,
+                }
+            }
+            Some(folder) => relation_script(*folder, verb, schema, name, rows, o),
+        })
+    }
+}
+
+/// What a table or view's script reads, each taking its schema and name,
+/// with what the read is for.
+fn relation_reads(folder: Folder, verb: Verb, o: &ScriptOptions) -> Vec<(&'static str, Read)> {
+    let view = folder == Folder::Views;
+    let materialized = folder == Folder::MaterializedViews;
+    let creates = matches!(verb, Create | CreateOrReplace);
+    let mut reads = vec![
+        (table::TABLE, Read::Table),
+        (table::COLUMNS, Read::Columns),
+        (table::CONSTRAINTS, Read::Constraints),
+        (table::GRANTS, Read::Grants),
+    ];
+    if verb == CreateFull || (materialized && creates) {
+        reads.push((table::INDEXES, Read::Indexes));
+    }
+    if verb == CreateFull {
+        reads.push((table::TRIGGERS, Read::Triggers));
+    }
+    if (view || materialized) && creates {
+        reads.push((table::VIEW_QUERY, Read::Query));
+    }
+    if matches!(verb, Grant | Revoke | CreateFull) || (o.grants && creates) {
+        reads.push((table::COLUMN_PRIVILEGES, Read::Privileges));
+    }
+    reads
+}
+
+#[derive(PartialEq)]
+enum Read {
+    Table,
+    Columns,
+    Constraints,
+    Grants,
+    Indexes,
+    Triggers,
+    Query,
+    Privileges,
+}
+
+fn relation_script(
+    folder: Folder,
+    verb: Verb,
+    schema: &str,
+    name: &str,
+    rows: &[Vec<Row>],
+    o: &ScriptOptions,
+) -> Vec<String> {
+    let reads = relation_reads(folder, verb, o);
+    let rows_of = |read: Read| -> &[Row] {
+        reads
+            .iter()
+            .position(|(_, r)| *r == read)
+            .and_then(|ix| rows.get(ix))
+            .map_or(&[][..], Vec::as_slice)
+    };
+    let def = table::table_def(
+        schema,
+        name,
+        rows_of(Read::Table),
+        rows_of(Read::Columns),
+        rows_of(Read::Constraints),
+        rows_of(Read::Grants),
+    );
+    let privileges: Vec<ColumnPrivilege> = rows_of(Read::Privileges)
+        .iter()
+        .filter_map(ColumnPrivilege::from_row)
+        .collect();
+    let indexes: Vec<script::Index> = rows_of(Read::Indexes)
+        .iter()
+        .map(script::Index::from_row)
+        .collect();
+    let query = |ix: usize| {
+        rows_of(Read::Query)
+            .first()
+            .and_then(|row| row.get(ix).cloned().flatten())
+            .unwrap_or_default()
+    };
+    let view = folder == Folder::Views;
+    let materialized = folder == Folder::MaterializedViews;
+    match verb {
+        Create if materialized => script::create_materialized_view(
+            &def,
+            &query(0),
+            query(1) == "1",
+            &indexes,
+            o,
+            &privileges,
+        ),
+        Create | CreateOrReplace if view => {
+            script::create_view(&def, &query(0), verb == CreateOrReplace, o, &privileges)
+        }
+        Drop if materialized => vec![script::drop_materialized_view(&def, o)],
+        Drop if view => vec![script::drop_view(&def, o)],
+        SelectAll => vec![script::select_all(&def, o)],
+        Select => vec![script::select(&def, o)],
+        Insert => vec![script::insert(&def, o)],
+        Update => vec![script::update(&def, o)],
+        Delete => vec![script::delete(&def, o)],
+        Create | CreateOrReplace => script::create(&def, o, None, &privileges),
+        CreateFull => {
+            let extras = script::Extras {
+                indexes,
+                triggers: rows_of(Read::Triggers)
+                    .iter()
+                    .filter_map(|row| row.first().cloned().flatten())
+                    .collect(),
+            };
+            script::create(&def, o, Some(&extras), &privileges)
+        }
+        Drop => vec![script::drop(&def, o)],
+        Grant => script::grant(&def, o, &privileges),
+        Revoke => script::revoke(&def, o, &privileges),
+        Alter => vec![script::alter(&def, o)],
+    }
+}

@@ -12,7 +12,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use wds_catalog::postgres::ddl::{self, Quote};
-use wds_catalog::postgres::script::{self, ColumnPrivilege, Extras, Index, ScriptOptions};
+use wds_catalog::scripts::{ScriptOptions, Scripted};
 use wds_catalog::{Dialect, Folder, Kind, Node};
 
 use crate::appearance;
@@ -44,7 +44,7 @@ use crate::tree_menu::{
     AlterIndex, AlterTable, AlterView, CreateDatabase, CreateIndex, CreateSchema, CreateTable,
     CreateView, DatabaseProperties, DropConstraint, DropDatabase, DropIndex, DropSchema, DropView,
     IndexProperties, SchemaProperties, ScriptObject, ScriptingOptions, SelectTopRows,
-    TableProperties, Target, Verb,
+    TableProperties, Target,
 };
 use crate::view_form::{self, ViewForm};
 use crate::work_area::{MoveTab, WorkArea};
@@ -1437,7 +1437,8 @@ impl Workspace {
             .update(cx, |area, cx| area.open(form, window, cx));
     }
 
-    /// Into the current query window, else into a new one.
+    /// Reads what the dialect needs, then puts the script into the current
+    /// query window, else into a new one.
     fn script_object(
         &mut self,
         action: &ScriptObject,
@@ -1447,150 +1448,45 @@ impl Workspace {
         let Some(target) = self.servers.read(cx).selected_target(cx) else {
             return;
         };
-        let new_window = action.new_window;
-        match target.node {
-            Node::Schema { db, schema } => {
-                let options = cx.global::<Options>();
-                let quote = options.pg_quote();
-                let statements = match action.verb {
-                    Verb::Create if options.check(options::DROP_ON_CREATE) => vec![
-                        ddl::drop_schema(&schema, quote),
-                        ddl::create_schema(&schema, quote),
-                    ],
-                    Verb::Create => vec![ddl::create_schema(&schema, quote)],
-                    Verb::Drop => vec![ddl::drop_schema(&schema, quote)],
-                    _ => return,
-                };
-                let server = target.server;
-                self.show_script(&server, db, schema, &statements, new_window, window, cx);
-            }
-            Node::Object {
-                db,
-                schema,
-                folder:
-                    folder @ (Folder::Tables
-                    | Folder::SystemTables
-                    | Folder::Views
-                    | Folder::MaterializedViews),
-                name,
-                ..
-            } => {
-                let table = (target.server, db, schema, name);
-                self.script_table(table, folder, action.verb, new_window, window, cx);
-            }
-            Node::Item {
-                db,
-                schema,
-                kind: Kind::Index,
-                name,
-                ..
-            }
-            | Node::Object {
-                db,
-                schema,
-                folder: Folder::Indexes,
-                name,
-                ..
-            } => {
-                let index = (target.server, db, schema, name);
-                self.script_index(index, action.verb, new_window, window, cx);
-            }
-            Node::Item {
-                db,
-                schema,
-                table,
-                kind: Kind::Constraint,
-                name,
-                ..
-            }
-            | Node::Object {
-                db,
-                schema,
-                folder: Folder::Constraints,
-                name,
-                table,
-            } => {
-                let constraint = (target.server, db, schema, table, name);
-                self.script_constraint(constraint, action.verb, new_window, window, cx);
-            }
-            _ => {}
-        }
-    }
-
-    /// Reads the constraint's table (server, database, schema, table, name),
-    /// then scripts the constraint.
-    fn script_constraint(
-        &mut self,
-        (server, db, schema, table, name): (String, String, String, String, String),
-        verb: Verb,
-        new_window: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use wds_catalog::postgres::table as pg;
-        let o = script_options(cx.global::<Options>(), Dialect::Postgres);
-        let params = vec![schema.clone(), table.clone()];
-        let queries = vec![(pg::COLUMNS, params.clone()), (pg::CONSTRAINTS, params)];
+        let Some(dialect) = target.dialect() else {
+            return;
+        };
+        let Some((db, object)) = scripted(&target.node) else {
+            return;
+        };
+        let (verb, new_window) = (action.verb, action.new_window);
+        let o = script_options(cx.global::<Options>(), dialect);
+        let reads = dialect.scripts().reads(&object, verb, &o);
+        let server = target.server;
         let done = self
             .servers
-            .update(cx, |servers, _| servers.query_all(&server, &db, queries));
+            .update(cx, |servers, _| servers.query_all(&server, &db, reads));
         cx.spawn_in(window, async move |this, cx| {
             let result = done.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let def = match result {
-                    Ok(rows) => pg::table_def(&schema, &table, &[], &rows[0], &rows[1], &[]),
+                let statements =
+                    result.and_then(|rows| dialect.scripts().script(&object, verb, &rows, &o));
+                let statements = match statements {
+                    Ok(statements) if statements.is_empty() => {
+                        vec![format!(
+                            "/* No privileges are granted on {} */",
+                            object.name
+                        )]
+                    }
+                    Ok(statements) => statements,
                     Err(err) => return Message::error("Script Object", err).show(window, cx),
                 };
-                let statements = match verb {
-                    Verb::Create => script::create_constraint(&def, &name, &o),
-                    Verb::Drop => Some(vec![script::drop_constraint(&def, &name, &o)]),
-                    _ => return,
-                };
-                let Some(statements) = statements else {
-                    let text =
-                        format!("The constraint {name} of {schema}.{table} no longer exists.");
-                    return Message::error("Script Object", text).show(window, cx);
-                };
-                this.show_script(&server, db, schema, &statements, new_window, window, cx);
-            });
-        })
-        .detach();
-    }
-
-    /// Reads the index (server, database, schema, name), then scripts it.
-    fn script_index(
-        &mut self,
-        (server, db, schema, name): (String, String, String, String),
-        verb: Verb,
-        new_window: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use wds_catalog::postgres::index as pg;
-        let o = script_options(cx.global::<Options>(), Dialect::Postgres);
-        let params = vec![schema.clone(), name.clone()];
-        let queries = vec![(pg::INDEX, params.clone()), (pg::INDEX_COLUMNS, params)];
-        let done = self
-            .servers
-            .update(cx, |servers, _| servers.query_all(&server, &db, queries));
-        cx.spawn_in(window, async move |this, cx| {
-            let result = done.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                let def = match result {
-                    Ok(rows) => pg::index_def(&schema, &name, &rows[0], &rows[1]),
-                    Err(err) => return Message::error("Script Object", err).show(window, cx),
-                };
-                let Some(def) = def else {
-                    let text = format!("The index {schema}.{name} no longer exists.");
-                    return Message::error("Script Object", text).show(window, cx);
-                };
-                let statements = match verb {
-                    Verb::Create => script::create_index(&def, &o, false),
-                    Verb::CreateFull => script::create_index(&def, &o, true),
-                    Verb::Drop => vec![script::drop_index(&def, &o)],
-                    _ => return,
-                };
-                this.show_script(&server, db, schema, &statements, new_window, window, cx);
+                let schema = object.schema.clone();
+                this.show_script(
+                    &server,
+                    dialect,
+                    db,
+                    schema,
+                    &statements,
+                    new_window,
+                    window,
+                    cx,
+                );
             });
         })
         .detach();
@@ -1601,6 +1497,7 @@ impl Workspace {
     fn show_script(
         &mut self,
         server: &str,
+        dialect: Dialect,
         db: String,
         schema: String,
         statements: &[String],
@@ -1608,7 +1505,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let script = wds_catalog::script(statements, &cx.global::<Options>().pg_separator());
+        let script = wds_catalog::script(statements, &cx.global::<Options>().separator(dialect));
         let current = (!new_window)
             .then(|| self.work_area.read(cx).current::<QueryWindow>())
             .flatten();
@@ -1616,111 +1513,6 @@ impl Workspace {
             return query.update(cx, |query, cx| query.insert_script(&script, window, cx));
         }
         self.open_query(server, db, Some(schema), &script, window, cx);
-    }
-
-    /// Reads the table or view of `folder` (server, database, schema, name),
-    /// then scripts it.
-    fn script_table(
-        &mut self,
-        (server, db, schema, name): (String, String, String, String),
-        folder: Folder,
-        verb: Verb,
-        new_window: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use wds_catalog::postgres::table as pg;
-        let o = script_options(cx.global::<Options>(), Dialect::Postgres);
-        let full = verb == Verb::CreateFull;
-        let view = folder == Folder::Views;
-        let materialized = folder == Folder::MaterializedViews;
-        let creates = matches!(verb, Verb::Create | Verb::CreateOrReplace);
-        let privileged =
-            matches!(verb, Verb::Grant | Verb::Revoke | Verb::CreateFull) || (o.grants && creates);
-        let mut sqls = vec![pg::TABLE, pg::COLUMNS, pg::CONSTRAINTS, pg::GRANTS];
-        let mut add = |wanted: bool, sql| {
-            wanted.then(|| {
-                sqls.push(sql);
-                sqls.len() - 1
-            })
-        };
-        let indexes_at = add(full || (materialized && creates), pg::INDEXES);
-        let triggers_at = add(full, pg::TRIGGERS);
-        let query_at = add((view || materialized) && creates, pg::VIEW_QUERY);
-        let privileges_at = add(privileged, pg::COLUMN_PRIVILEGES);
-        let params = vec![schema.clone(), name.clone()];
-        let queries: Vec<(&'static str, Vec<String>)> =
-            sqls.into_iter().map(|sql| (sql, params.clone())).collect();
-        let done = self
-            .servers
-            .update(cx, |servers, _| servers.query_all(&server, &db, queries));
-        cx.spawn_in(window, async move |this, cx| {
-            let result = done.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                let rows = match result {
-                    Ok(rows) => rows,
-                    Err(err) => return Message::error("Script Object", err).show(window, cx),
-                };
-                let def = pg::table_def(&schema, &name, &rows[0], &rows[1], &rows[2], &rows[3]);
-                let at = |ix: Option<usize>| ix.map_or(&[][..], |ix| rows[ix].as_slice());
-                let privileges: Vec<ColumnPrivilege> = at(privileges_at)
-                    .iter()
-                    .filter_map(ColumnPrivilege::from_row)
-                    .collect();
-                let indexes: Vec<Index> = at(indexes_at).iter().map(Index::from_row).collect();
-                let query = |ix: usize| {
-                    at(query_at)
-                        .first()
-                        .and_then(|row| row.get(ix).cloned().flatten())
-                        .unwrap_or_default()
-                };
-                let statements = match verb {
-                    Verb::Create if materialized => script::create_materialized_view(
-                        &def,
-                        &query(0),
-                        query(1) == "1",
-                        &indexes,
-                        &o,
-                        &privileges,
-                    ),
-                    Verb::Create | Verb::CreateOrReplace if view => {
-                        let replace = verb == Verb::CreateOrReplace;
-                        script::create_view(&def, &query(0), replace, &o, &privileges)
-                    }
-                    Verb::Drop if materialized => vec![script::drop_materialized_view(&def, &o)],
-                    Verb::Drop if view => vec![script::drop_view(&def, &o)],
-                    Verb::SelectAll => vec![script::select_all(&def, &o)],
-                    Verb::Select => vec![script::select(&def, &o)],
-                    Verb::Insert => vec![script::insert(&def, &o)],
-                    Verb::Update => vec![script::update(&def, &o)],
-                    Verb::Delete => vec![script::delete(&def, &o)],
-                    Verb::Create | Verb::CreateOrReplace => {
-                        script::create(&def, &o, None, &privileges)
-                    }
-                    Verb::CreateFull => {
-                        let extras = Extras {
-                            indexes,
-                            triggers: at(triggers_at)
-                                .iter()
-                                .filter_map(|row| row.first().cloned().flatten())
-                                .collect(),
-                        };
-                        script::create(&def, &o, Some(&extras), &privileges)
-                    }
-                    Verb::Drop => vec![script::drop(&def, &o)],
-                    Verb::Grant => script::grant(&def, &o, &privileges),
-                    Verb::Revoke => script::revoke(&def, &o, &privileges),
-                    Verb::Alter => vec![script::alter(&def, &o)],
-                };
-                let statements = if statements.is_empty() {
-                    vec![format!("/* No privileges are granted on {name} */")]
-                } else {
-                    statements
-                };
-                this.show_script(&server, db, schema, &statements, new_window, window, cx);
-            });
-        })
-        .detach();
     }
 
     /// (title, login)
@@ -1900,5 +1692,46 @@ fn script_options(options: &Options, dialect: Dialect) -> ScriptOptions {
         conditional_drop: options.check("scripting.conditional_drop_tables"),
         grants: options.check("scripting.grant_on_create"),
         format_select: options.check("scripting.format_select"),
+    }
+}
+
+/// The database and object a node scripts.
+fn scripted(node: &Node) -> Option<(String, Scripted)> {
+    let object = |db: &String, folder, schema: &String, name: &String, table: &String| {
+        Some((
+            db.clone(),
+            Scripted {
+                folder,
+                schema: schema.clone(),
+                name: name.clone(),
+                table: table.clone(),
+            },
+        ))
+    };
+    match node {
+        Node::Schema { db, schema } => object(db, None, schema, schema, &String::new()),
+        Node::Item {
+            db,
+            schema,
+            table,
+            kind: kind @ (Kind::Index | Kind::Constraint),
+            name,
+            ..
+        } => {
+            let folder = if *kind == Kind::Index {
+                Folder::Indexes
+            } else {
+                Folder::Constraints
+            };
+            object(db, Some(folder), schema, name, table)
+        }
+        Node::Object {
+            db,
+            schema,
+            folder,
+            name,
+            table,
+        } => object(db, Some(*folder), schema, name, table),
+        _ => None,
     }
 }
