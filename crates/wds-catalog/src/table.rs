@@ -57,6 +57,9 @@ pub struct ColumnDef {
     /// The name of the column's default constraint (SQL Server); empty lets
     /// the server name it.
     pub default_name: String,
+    /// What follows the default, as the server writes it: MySQL's
+    /// `ON UPDATE …`, `INVISIBLE`, `SRID …`.
+    pub options: String,
     pub comment: String,
 }
 
@@ -139,6 +142,12 @@ pub enum Privilege {
     ViewDefinition,
     ViewChangeTracking,
     Execute,
+    Index,
+    Create,
+    Drop,
+    CreateView,
+    ShowView,
+    DeleteHistory,
 }
 
 impl Privilege {
@@ -186,6 +195,12 @@ impl Privilege {
             Privilege::ViewDefinition => "VIEW DEFINITION",
             Privilege::ViewChangeTracking => "VIEW CHANGE TRACKING",
             Privilege::Execute => "EXECUTE",
+            Privilege::Index => "INDEX",
+            Privilege::Create => "CREATE",
+            Privilege::Drop => "DROP",
+            Privilege::CreateView => "CREATE VIEW",
+            Privilege::ShowView => "SHOW VIEW",
+            Privilege::DeleteHistory => "DELETE HISTORY",
         }
     }
 
@@ -196,7 +211,7 @@ impl Privilege {
             .find(|p| p.keyword().eq_ignore_ascii_case(keyword))
     }
 
-    const EVERY: [Privilege; 13] = [
+    const EVERY: [Privilege; 19] = [
         Privilege::Select,
         Privilege::Insert,
         Privilege::Update,
@@ -210,6 +225,12 @@ impl Privilege {
         Privilege::ViewDefinition,
         Privilege::ViewChangeTracking,
         Privilege::Execute,
+        Privilege::Index,
+        Privilege::Create,
+        Privilege::Drop,
+        Privilege::CreateView,
+        Privilege::ShowView,
+        Privilege::DeleteHistory,
     ];
 
     pub fn label(self) -> &'static str {
@@ -227,6 +248,12 @@ impl Privilege {
             Privilege::ViewDefinition => "View Definition",
             Privilege::ViewChangeTracking => "View Change Tracking",
             Privilege::Execute => "Execute",
+            Privilege::Index => "Index",
+            Privilege::Create => "Create",
+            Privilege::Drop => "Drop",
+            Privilege::CreateView => "Create View",
+            Privilege::ShowView => "Show View",
+            Privilege::DeleteHistory => "Delete History",
         }
     }
 }
@@ -275,4 +302,53 @@ pub struct ColumnGrant {
     pub column: String,
     /// Granted privileges; `true` when with grant option.
     pub privileges: BTreeMap<Privilege, bool>,
+}
+
+/// `((0))` as `0`: servers keep defaults and conditions in parentheses.
+pub(crate) fn unwrap_parens(text: &str) -> &str {
+    let mut text = text.trim();
+    while text.starts_with('(') && text.ends_with(')') && closes_at_end(text) {
+        text = text[1..text.len() - 1].trim();
+    }
+    text
+}
+
+/// Whether the parenthesis opening `text` is the one closing it.
+fn closes_at_end(text: &str) -> bool {
+    let mut depth = 0;
+    let mut quoted = false;
+    for (ix, c) in text.char_indices() {
+        match c {
+            '\'' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => {
+                depth -= 1;
+                if depth == 0 {
+                    return ix == text.len() - 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parentheses() {
+        assert_eq!(unwrap_parens("((0))"), "0");
+        assert_eq!(unwrap_parens("(sysutcdatetime())"), "sysutcdatetime()");
+        assert_eq!(
+            unwrap_parens("([a]>(0) AND [b]<(1))"),
+            "[a]>(0) AND [b]<(1)"
+        );
+        assert_eq!(
+            unwrap_parens("([a]>(0)) AND ([b]<(1))"),
+            "([a]>(0)) AND ([b]<(1))"
+        );
+        assert_eq!(unwrap_parens("(N'(no note)')"), "N'(no note)'");
+    }
 }

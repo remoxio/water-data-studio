@@ -62,8 +62,8 @@ impl Catalog for SqlServer {
         DATABASES
     }
 
-    fn schemas(&self) -> &'static str {
-        SCHEMAS
+    fn schemas(&self) -> Option<&'static str> {
+        Some(SCHEMAS)
     }
 
     fn roles(&self, in_database: bool, logins: bool) -> &'static str {
@@ -109,7 +109,9 @@ impl Catalog for SqlServer {
             | Folder::Languages
             | Folder::Aggregates
             | Folder::Operators
-            | Folder::Domains => (NONE, false),
+            | Folder::Domains
+            | Folder::Packages
+            | Folder::Events => (NONE, false),
         }
     }
 

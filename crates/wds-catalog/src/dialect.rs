@@ -3,12 +3,14 @@
 use crate::forms::Forms;
 use crate::scripts::Scripts;
 use crate::tree::{self, Catalog};
-use crate::{Expand, Node, Quote, mssql, postgres};
+use crate::{Expand, Node, Quote, mssql, mysql, postgres};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Dialect {
     Postgres,
     SqlServer,
+    MySql,
+    MariaDb,
 }
 
 impl Dialect {
@@ -16,6 +18,8 @@ impl Dialect {
         match self {
             Dialect::Postgres => &postgres::Postgres,
             Dialect::SqlServer => &mssql::SqlServer,
+            Dialect::MySql => &mysql::MYSQL,
+            Dialect::MariaDb => &mysql::MARIADB,
         }
     }
 
@@ -23,6 +27,8 @@ impl Dialect {
         match self {
             Dialect::Postgres => &postgres::Postgres,
             Dialect::SqlServer => &mssql::SqlServer,
+            Dialect::MySql => &mysql::MYSQL,
+            Dialect::MariaDb => &mysql::MARIADB,
         }
     }
 
@@ -30,6 +36,8 @@ impl Dialect {
         match self {
             Dialect::Postgres => &postgres::Postgres,
             Dialect::SqlServer => &mssql::SqlServer,
+            Dialect::MySql => &mysql::MYSQL,
+            Dialect::MariaDb => &mysql::MARIADB,
         }
     }
 
@@ -37,6 +45,7 @@ impl Dialect {
         match self {
             Dialect::Postgres => postgres::completion::QUERIES,
             Dialect::SqlServer => mssql::completion::queries(),
+            Dialect::MySql | Dialect::MariaDb => mysql::completion::queries(),
         }
     }
 
@@ -54,7 +63,26 @@ impl Dialect {
         match self {
             Dialect::Postgres => postgres::ddl::name(name, quote),
             Dialect::SqlServer => mssql::ddl::name(name, quote),
+            Dialect::MySql | Dialect::MariaDb => mysql::ddl::name(name, quote),
         }
+    }
+
+    /// A login or role as SQL writes it.
+    pub fn account(self, name: &str, quote: Quote) -> String {
+        match self {
+            Dialect::MySql | Dialect::MariaDb => mysql::ddl::account(name),
+            _ => self.name(name, quote),
+        }
+    }
+
+    /// Whether databases hold schemas; MySQL's databases are schemas.
+    pub fn has_schemas(self) -> bool {
+        self.catalog().schemas().is_some()
+    }
+
+    /// The node's text in the tree.
+    pub fn label(self, node: &Node) -> String {
+        tree::label(self, node)
     }
 
     /// One row: the server's description of itself. No parameters.
@@ -62,6 +90,7 @@ impl Dialect {
         match self {
             Dialect::Postgres => postgres::VERSION,
             Dialect::SqlServer => mssql::VERSION,
+            Dialect::MySql | Dialect::MariaDb => mysql::VERSION,
         }
     }
 
@@ -76,6 +105,7 @@ impl Dialect {
         match self {
             Dialect::Postgres => postgres::ddl::select_top(schema, table, rows, quote),
             Dialect::SqlServer => mssql::ddl::select_top(schema, table, rows, quote),
+            Dialect::MySql | Dialect::MariaDb => mysql::ddl::select_top(schema, table, rows, quote),
         }
     }
 
@@ -83,6 +113,7 @@ impl Dialect {
         match self {
             Dialect::Postgres => postgres::ddl::create_schema(schema, quote),
             Dialect::SqlServer => mssql::ddl::create_schema(schema, quote),
+            Dialect::MySql | Dialect::MariaDb => mysql::ddl::create_database(schema, quote),
         }
     }
 
@@ -90,6 +121,7 @@ impl Dialect {
         match self {
             Dialect::Postgres => postgres::ddl::drop_schema(schema, quote),
             Dialect::SqlServer => mssql::ddl::drop_schema(schema, quote),
+            Dialect::MySql | Dialect::MariaDb => mysql::ddl::drop_database(schema, quote),
         }
     }
 
@@ -97,6 +129,7 @@ impl Dialect {
         match self {
             Dialect::Postgres => postgres::ddl::drop_database(database, quote),
             Dialect::SqlServer => mssql::ddl::drop_database(database, quote),
+            Dialect::MySql | Dialect::MariaDb => mysql::ddl::drop_database(database, quote),
         }
     }
 }

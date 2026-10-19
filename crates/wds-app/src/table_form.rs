@@ -90,6 +90,8 @@ struct ColumnRow {
     not_null: Entity<InputState>,
     default: Entity<InputState>,
     default_name: String,
+    /// What follows the default, kept as loaded.
+    options: String,
     precision: Entity<InputState>,
     scale: Entity<InputState>,
     array_dimensions: Entity<InputState>,
@@ -320,6 +322,7 @@ impl TableForm {
             not_null: input(&def.not_null_name, window, cx),
             default: input(&def.default, window, cx),
             default_name: def.default_name.clone(),
+            options: def.options.clone(),
             precision: input(&def.precision, window, cx),
             scale: input(&def.scale, window, cx),
             array_dimensions: input(&def.array_dimensions, window, cx),
@@ -528,6 +531,7 @@ impl TableForm {
                 },
                 default: text(&row.default),
                 default_name: row.default_name.clone(),
+                options: row.options.clone(),
                 comment: text(&row.comment),
             })
             .collect();
@@ -817,10 +821,12 @@ impl TableForm {
                 "Database:",
                 Input::new(&self.database_field).disabled(true),
             ))
-            .child(field(
-                "Schema:",
-                Select::new(&self.schema).disabled(!self.is_create()),
-            ))
+            .when(self.dialect.has_schemas(), |form| {
+                form.child(field(
+                    "Schema:",
+                    Select::new(&self.schema).disabled(!self.is_create()),
+                ))
+            })
             .child(field("Name:", Input::new(&self.name).disabled(ro)))
             .child(columns.flex_1())
             .child(section("Column", cx))
@@ -998,22 +1004,28 @@ impl TableForm {
                 ));
             }
             let mut general = Vec::new();
-            if keys || kind == ConstraintKind::Exclusion {
+            if let Some(tablespace) = self.features.tablespace
+                && (keys || kind == ConstraintKind::Exclusion)
+            {
                 general.push(Property::new(
-                    self.features.tablespace,
+                    tablespace,
                     "Where the index that enforces the constraint is stored.",
                     grid::select(&constraint.tablespace, fixed, cx),
                 ));
             }
-            general.push(Property::new(
-                "Comment",
-                "The constraint's comment.",
-                grid::input(&constraint.comment, ro, cx),
-            ));
+            if self.features.constraint_comments {
+                general.push(Property::new(
+                    "Comment",
+                    "The constraint's comment.",
+                    grid::input(&constraint.comment, ro, cx),
+                ));
+            }
             if !behavior.is_empty() {
                 details = details.group("Behavior", behavior);
             }
-            details = details.group("General", general);
+            if !general.is_empty() {
+                details = details.group("General", general);
+            }
         }
         v_flex()
             .size_full()
@@ -1051,15 +1063,18 @@ impl TableForm {
                 )
             });
         let features = &self.features;
-        let mut general = vec![
-            Property::new(
+        let mut general = Vec::new();
+        if features.owner {
+            general.push(Property::new(
                 "Owner",
                 "Who owns the table: the owner can alter and drop it and grant privileges on \
                  it.",
                 grid::select(&self.owner, ro, cx),
-            ),
-            Property::new(
-                features.tablespace,
+            ));
+        }
+        if let Some(tablespace) = features.tablespace {
+            general.push(Property::new(
+                tablespace,
                 "Where the table's data is stored; <DEFAULT> is the database's default. Moving \
                  an existing table copies all of its data and locks the table until it is done.",
                 grid::select(
@@ -1067,8 +1082,8 @@ impl TableForm {
                     ro || (!self.is_create() && !features.moves),
                     cx,
                 ),
-            ),
-        ];
+            ));
+        }
         if features.storage_parameters {
             general.push(Property::new(
                 "Storage Parameters",

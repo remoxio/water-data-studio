@@ -110,7 +110,7 @@ impl Forms for SqlServer {
 
     fn table_features(&self) -> TableFeatures {
         TableFeatures {
-            tablespace: "Filegroup",
+            tablespace: Some("Filegroup"),
             moves: false,
             storage_parameters: false,
             temporary: false,
@@ -120,6 +120,8 @@ impl Forms for SqlServer {
             match_types: &[],
             deferrable: false,
             key_index_types: &["CLUSTERED", "NONCLUSTERED"],
+            owner: true,
+            constraint_comments: true,
         }
     }
 
@@ -176,9 +178,10 @@ impl Forms for SqlServer {
                           its key order, one per table; a nonclustered one points to them. \
                           Columnstore indexes keep each column apart, for scans of many rows.",
             default_method: "NONCLUSTERED",
-            tablespace: "Filegroup",
+            tablespace: Some("Filegroup"),
             include: true,
             comment: true,
+            predicate: true,
         }
     }
 

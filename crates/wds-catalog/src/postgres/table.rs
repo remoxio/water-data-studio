@@ -306,6 +306,7 @@ pub fn table_def(
                 sequence: text(row, 10),
                 type_schema: text(row, 11),
                 default_name: String::new(),
+                options: String::new(),
             })
             .collect(),
         constraints: constraints.iter().map(constraint_def).collect(),

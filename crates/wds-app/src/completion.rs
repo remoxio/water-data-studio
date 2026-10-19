@@ -100,8 +100,12 @@ impl SqlCompletions {
 
 impl Inner {
     /// The schemas whose objects need no schema: the window's, then the
-    /// dialect's default one.
+    /// dialect's default one; the window's database where databases are
+    /// schemas.
     fn search_schemas(&self) -> Vec<String> {
+        if !self.dialect.has_schemas() {
+            return vec![self.location.borrow().database.clone()];
+        }
         let default = self.dialect.completion().default_schema;
         let current = self.location.borrow().schema.clone();
         let mut schemas = vec![current.unwrap_or_else(|| default.into())];

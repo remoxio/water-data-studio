@@ -9,6 +9,7 @@ mod dialect;
 pub mod forms;
 pub mod index;
 pub mod mssql;
+pub mod mysql;
 pub mod postgres;
 pub mod scripts;
 pub mod table;
@@ -403,6 +404,8 @@ pub enum Folder {
     Defaults,
     Domains,
     Datatypes,
+    Packages,
+    Events,
 }
 
 impl Folder {
@@ -429,6 +432,8 @@ impl Folder {
             Folder::Defaults => "Defaults",
             Folder::Domains => "Domains",
             Folder::Datatypes => "Datatypes",
+            Folder::Packages => "Packages",
+            Folder::Events => "Events",
         }
     }
 
@@ -456,6 +461,8 @@ impl Folder {
             Folder::Defaults => "Default",
             Folder::Domains => "Domain",
             Folder::Datatypes => "Datatype",
+            Folder::Packages => "Package",
+            Folder::Events => "Event",
         }
     }
 

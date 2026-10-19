@@ -51,6 +51,8 @@ pub fn dialect(server_type: &str) -> Option<Dialect> {
     match server_type {
         "PostgreSQL" | "Apache Cloudberry" => Some(Dialect::Postgres),
         "MS SQL Server" => Some(Dialect::SqlServer),
+        "MySQL" => Some(Dialect::MySql),
+        "MariaDB 10.x" => Some(Dialect::MariaDb),
         _ => None,
     }
 }
@@ -120,7 +122,7 @@ pub const SERVER_TYPES: &[ServerType] = &[
     network(
         "MariaDB 10.x",
         "MariaDB",
-        "jdbc:mariadb://{host}:{port}/{database}",
+        "jdbc:mariadb://{host}:{port}/{database}?allowMultiQueries=true",
         3306,
         "MariaDB Authentication",
     ),
@@ -134,7 +136,7 @@ pub const SERVER_TYPES: &[ServerType] = &[
     network(
         "MySQL",
         "MySQL/Aurora MySQL/Google MySQL/AWS RDS MySQL",
-        "jdbc:mysql://{host}:{port}/{database}",
+        "jdbc:mysql://{host}:{port}/{database}?allowMultiQueries=true",
         3306,
         "MySQL Authentication",
     ),

@@ -38,6 +38,7 @@ impl Scripts for Postgres {
             Some(Folder::Indexes) => &[&[Create, CreateFull, Drop]],
             Some(Folder::Constraints) => &[&[Create, Drop]],
             Some(Folder::Triggers | Folder::Operators | Folder::Rules) => &[DDL],
+            Some(Folder::Packages | Folder::Events) => &[],
         }
     }
 

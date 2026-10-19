@@ -52,15 +52,16 @@ struct TreeNode {
 
 impl TreeNode {
     fn server(server: &str) -> Self {
-        Self::catalog(server, server, Child::new(Node::Server))
+        Self::catalog(server, server, None, Child::new(Node::Server))
     }
 
     /// Ids are paths: one object can be listed in several places.
-    fn catalog(parent_id: &str, server: &str, child: Child) -> Self {
+    fn catalog(parent_id: &str, server: &str, dialect: Option<Dialect>, child: Child) -> Self {
         let Child { node, empty } = child;
-        let label = match &node {
-            Node::Server => server.into(),
-            other => other.label().into(),
+        let label = match (&node, dialect) {
+            (Node::Server, _) => server.into(),
+            (other, Some(dialect)) => dialect.label(other).into(),
+            (other, None) => other.label().into(),
         };
         Self {
             id: format!("{parent_id}{SEP}{}", node.key()).into(),
@@ -608,7 +609,7 @@ impl ServersPanel {
                 let parent_id = node.id.clone();
                 node.children = children
                     .into_iter()
-                    .map(|child| TreeNode::catalog(&parent_id, &server, child))
+                    .map(|child| TreeNode::catalog(&parent_id, &server, Some(dialect), child))
                     .collect();
                 node.load = Load::Loaded;
                 return self.rebuild(cx);
@@ -683,7 +684,10 @@ impl ServersPanel {
                     .children
                     .list(&request.catalog, &rows)
                     .into_iter()
-                    .map(|child| TreeNode::catalog(&request.id, &request.server, child))
+                    .map(|child| {
+                        let dialect = Some(request.children.dialect());
+                        TreeNode::catalog(&request.id, &request.server, dialect, child)
+                    })
                     .collect();
                 node.load = Load::Loaded;
             }
@@ -1192,6 +1196,8 @@ fn object_icon(folder: Folder) -> AppIcon {
         Folder::Defaults => AppIcon::Variable,
         Folder::Domains => AppIcon::Box,
         Folder::Datatypes => AppIcon::Type,
+        Folder::Packages => AppIcon::Package,
+        Folder::Events => AppIcon::CalendarTime,
     }
 }
 

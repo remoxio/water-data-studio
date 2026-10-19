@@ -61,6 +61,24 @@ pub fn script_keys(dialect: Dialect) -> ScriptKeys {
             quote_column_completion: "sqlserver.quote_column_completion",
             completion_case: "sqlserver.completion_case",
         },
+        Dialect::MySql => ScriptKeys {
+            page: SCRIPTS_MYSQL,
+            quote: "mysql.quote_identifier",
+            qualify: "mysql.qualify_with_database",
+            separator: "mysql.statement_separator",
+            quote_table_completion: "mysql.quote_table_completion",
+            quote_column_completion: "mysql.quote_column_completion",
+            completion_case: "mysql.completion_case",
+        },
+        Dialect::MariaDb => ScriptKeys {
+            page: SCRIPTS_MARIADB,
+            quote: "mariadb.quote_identifier",
+            qualify: "mariadb.qualify_with_database",
+            separator: "mariadb.statement_separator",
+            quote_table_completion: "mariadb.quote_table_completion",
+            quote_column_completion: "mariadb.quote_column_completion",
+            completion_case: "mariadb.completion_case",
+        },
     }
 }
 pub const AUTO_COMPLETE: &str = "auto_completion.enabled";
@@ -70,6 +88,8 @@ const QUOTE: &[&str] = &["None", "Always"];
 pub const GENERAL_SCRIPTING: usize = 0;
 pub const SCRIPTS_POSTGRES: usize = 2;
 pub const SCRIPTS_SQL_SERVER: usize = 3;
+pub const SCRIPTS_MYSQL: usize = 4;
+pub const SCRIPTS_MARIADB: usize = 5;
 const COMPLETION_CASE: &[&str] = &["Default", "Upper", "Lower"];
 
 pub const PAGES: &[Page] = &[
@@ -211,6 +231,76 @@ pub const PAGES: &[Page] = &[
             },
             Setting {
                 key: "sqlserver.completion_case",
+                label: "Case for Auto Completion",
+                kind: Kind::Choice(COMPLETION_CASE),
+            },
+        ],
+    },
+    Page {
+        path: ["Scripts", "MySQL"],
+        settings: &[
+            Setting {
+                key: "mysql.quote_identifier",
+                label: "Quote Identifier",
+                kind: Kind::Choice(QUOTE),
+            },
+            Setting {
+                key: "mysql.qualify_with_database",
+                label: "Qualify Object w/ Database",
+                kind: Kind::Check(true),
+            },
+            Setting {
+                key: "mysql.quote_table_completion",
+                label: "Quote Identifier for Table Completion",
+                kind: Kind::Choice(QUOTE),
+            },
+            Setting {
+                key: "mysql.quote_column_completion",
+                label: "Quote Identifier for Column Completion",
+                kind: Kind::Choice(QUOTE),
+            },
+            Setting {
+                key: "mysql.statement_separator",
+                label: "Statement Separator",
+                kind: Kind::Text(""),
+            },
+            Setting {
+                key: "mysql.completion_case",
+                label: "Case for Auto Completion",
+                kind: Kind::Choice(COMPLETION_CASE),
+            },
+        ],
+    },
+    Page {
+        path: ["Scripts", "MariaDB"],
+        settings: &[
+            Setting {
+                key: "mariadb.quote_identifier",
+                label: "Quote Identifier",
+                kind: Kind::Choice(QUOTE),
+            },
+            Setting {
+                key: "mariadb.qualify_with_database",
+                label: "Qualify Object w/ Database",
+                kind: Kind::Check(true),
+            },
+            Setting {
+                key: "mariadb.quote_table_completion",
+                label: "Quote Identifier for Table Completion",
+                kind: Kind::Choice(QUOTE),
+            },
+            Setting {
+                key: "mariadb.quote_column_completion",
+                label: "Quote Identifier for Column Completion",
+                kind: Kind::Choice(QUOTE),
+            },
+            Setting {
+                key: "mariadb.statement_separator",
+                label: "Statement Separator",
+                kind: Kind::Text(""),
+            },
+            Setting {
+                key: "mariadb.completion_case",
                 label: "Case for Auto Completion",
                 kind: Kind::Choice(COMPLETION_CASE),
             },

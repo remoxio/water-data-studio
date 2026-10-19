@@ -34,7 +34,9 @@ impl Scripts for SqlServer {
                 | Folder::Languages
                 | Folder::Aggregates
                 | Folder::Operators
-                | Folder::Domains,
+                | Folder::Domains
+                | Folder::Packages
+                | Folder::Events,
             ) => &[],
         }
     }

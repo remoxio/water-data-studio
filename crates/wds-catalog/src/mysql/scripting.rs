@@ -1,0 +1,329 @@
+//! Script Object for MySQL and MariaDB.
+
+use super::script::{self, ViewSource};
+use super::{MySql, ddl, table};
+use crate::Folder;
+use crate::Row;
+use crate::scripts::{ColumnPrivilege, Reads, ScriptOptions, Scripted, Scripts, Verb};
+use crate::tree::text;
+
+use Verb::*;
+
+const DATA: &[Verb] = &[SelectAll, Select, Insert, Update, Delete];
+const PRIVILEGES: &[Verb] = &[Grant, Revoke];
+
+impl Scripts for MySql {
+    fn menu(&self, folder: Option<Folder>) -> &'static [&'static [Verb]] {
+        match folder {
+            None => &[&[Create, Drop]],
+            Some(Folder::Tables) => &[DATA, &[Create, CreateFull, Alter, Drop], PRIVILEGES],
+            Some(Folder::Views) => &[
+                &[SelectAll, Select],
+                &[Create, CreateOrReplace, Alter, Drop],
+                PRIVILEGES,
+            ],
+            Some(Folder::Procedures | Folder::Functions | Folder::Packages) => {
+                &[&[Create, Alter, Drop], PRIVILEGES]
+            }
+            Some(Folder::Sequences | Folder::Events) => &[&[Create, Alter, Drop]],
+            Some(Folder::Indexes) => &[&[Create, Drop]],
+            Some(Folder::Constraints | Folder::Triggers) => &[&[Create, Drop]],
+            _ => &[],
+        }
+    }
+
+    fn scripted(&self, folder: Option<Folder>) -> &'static [Verb] {
+        match folder {
+            None | Some(Folder::Constraints | Folder::Indexes) => &[Create, Drop],
+            Some(Folder::Tables) => &[
+                SelectAll, Select, Insert, Update, Delete, Create, CreateFull, Alter, Drop, Grant,
+                Revoke,
+            ],
+            Some(Folder::Views) => &[
+                SelectAll,
+                Select,
+                Create,
+                CreateOrReplace,
+                Alter,
+                Drop,
+                Grant,
+                Revoke,
+            ],
+            _ => &[],
+        }
+    }
+
+    fn reads(&self, object: &Scripted, verb: Verb, o: &ScriptOptions) -> Reads {
+        let Scripted {
+            folder,
+            schema,
+            name,
+            table,
+        } = object;
+        match folder {
+            None => vec![],
+            Some(Folder::Indexes) => {
+                vec![(
+                    self.indexes(),
+                    vec![schema.clone(), table.clone(), name.clone()],
+                )]
+            }
+            Some(Folder::Constraints) => {
+                let params = vec![schema.clone(), table.clone()];
+                vec![
+                    (self.columns(), params.clone()),
+                    (self.constraints(), params),
+                    (
+                        self.indexes(),
+                        vec![schema.clone(), table.clone(), name.clone()],
+                    ),
+                ]
+            }
+            Some(folder) => self
+                .relation_reads(*folder, verb, o)
+                .into_iter()
+                .map(|(sql, read)| {
+                    let params = match read {
+                        Read::Indexes => vec![schema.clone(), name.clone(), String::new()],
+                        _ => vec![schema.clone(), name.clone()],
+                    };
+                    (sql, params)
+                })
+                .collect(),
+        }
+    }
+
+    fn script(
+        &self,
+        object: &Scripted,
+        verb: Verb,
+        rows: &[Vec<Row>],
+        o: &ScriptOptions,
+    ) -> Result<Vec<String>, String> {
+        let Scripted {
+            folder,
+            schema,
+            name,
+            table,
+        } = object;
+        Ok(match folder {
+            None => match verb {
+                Create if o.drop_first => vec![
+                    ddl::drop_database(schema, o.quote),
+                    ddl::create_database(schema, o.quote),
+                ],
+                Create => vec![ddl::create_database(schema, o.quote)],
+                _ => vec![ddl::drop_database(schema, o.quote)],
+            },
+            Some(Folder::Indexes) => {
+                let gone = || format!("The index {name} of {schema}.{table} no longer exists.");
+                let index = table::indexes(schema, table, &rows[0])
+                    .into_iter()
+                    .next()
+                    .ok_or_else(gone)?;
+                match verb {
+                    Drop => vec![script::drop_index(&index, o)],
+                    _ if o.drop_first => {
+                        vec![
+                            script::drop_index(&index, o),
+                            script::create_index(&index, o),
+                        ]
+                    }
+                    _ => vec![script::create_index(&index, o)],
+                }
+            }
+            Some(Folder::Constraints) => {
+                let def = table::table_def(
+                    self.maria,
+                    schema,
+                    table,
+                    [&[], &rows[0], &rows[1], &[], &[]],
+                );
+                let indexes = table::indexes(schema, table, &rows[2]);
+                let gone =
+                    || format!("The constraint {name} of {schema}.{table} no longer exists.");
+                match verb {
+                    Drop => vec![script::drop_constraint(&def, name, o)],
+                    _ => script::create_constraint(&def, name, &indexes, o).ok_or_else(gone)?,
+                }
+            }
+            Some(folder) => self.relation_script(*folder, verb, schema, name, rows, o)?,
+        })
+    }
+}
+
+#[derive(PartialEq, Clone, Copy)]
+enum Read {
+    Table,
+    Columns,
+    Constraints,
+    Grants,
+    Partitions,
+    Indexes,
+    Triggers,
+    View,
+    Privileges,
+}
+
+impl MySql {
+    pub(super) fn table(&self) -> &'static str {
+        if self.maria {
+            table::MARIADB_TABLE
+        } else {
+            table::MYSQL_TABLE
+        }
+    }
+
+    pub(super) fn columns(&self) -> &'static str {
+        if self.maria {
+            table::MARIADB_COLUMNS
+        } else {
+            table::MYSQL_COLUMNS
+        }
+    }
+
+    pub(super) fn constraints(&self) -> &'static str {
+        if self.maria {
+            table::MARIADB_CONSTRAINTS
+        } else {
+            table::MYSQL_CONSTRAINTS
+        }
+    }
+
+    pub(super) fn grants(&self) -> &'static str {
+        if self.maria {
+            table::MARIADB_GRANTS
+        } else {
+            table::GRANTS
+        }
+    }
+
+    fn column_grants(&self) -> &'static str {
+        if self.maria {
+            table::MARIADB_COLUMN_GRANTS
+        } else {
+            table::COLUMN_GRANTS
+        }
+    }
+
+    pub(super) fn indexes(&self) -> &'static str {
+        if self.maria {
+            table::MARIADB_INDEXES
+        } else {
+            table::MYSQL_INDEXES
+        }
+    }
+
+    fn relation_reads(
+        &self,
+        folder: Folder,
+        verb: Verb,
+        o: &ScriptOptions,
+    ) -> Vec<(&'static str, Read)> {
+        let view = folder == Folder::Views;
+        let creates = matches!(verb, Create | CreateFull | CreateOrReplace | Alter);
+        let mut reads = vec![
+            (self.table(), Read::Table),
+            (self.columns(), Read::Columns),
+            (self.constraints(), Read::Constraints),
+            (self.grants(), Read::Grants),
+        ];
+        if creates && !view {
+            reads.push((table::PARTITIONS, Read::Partitions));
+            reads.push((self.indexes(), Read::Indexes));
+        }
+        if verb == CreateFull {
+            reads.push((table::TRIGGERS, Read::Triggers));
+        }
+        if view && creates {
+            reads.push((table::VIEW, Read::View));
+        }
+        if matches!(verb, Grant | Revoke | CreateFull) || (o.grants && creates) {
+            reads.push((self.column_grants(), Read::Privileges));
+        }
+        reads
+    }
+
+    fn relation_script(
+        &self,
+        folder: Folder,
+        verb: Verb,
+        schema: &str,
+        name: &str,
+        rows: &[Vec<Row>],
+        o: &ScriptOptions,
+    ) -> Result<Vec<String>, String> {
+        let reads = self.relation_reads(folder, verb, o);
+        let rows_of = |read: Read| -> &[Row] {
+            reads
+                .iter()
+                .position(|(_, r)| *r == read)
+                .and_then(|ix| rows.get(ix))
+                .map_or(&[][..], Vec::as_slice)
+        };
+        let def = table::table_def(
+            self.maria,
+            schema,
+            name,
+            [
+                rows_of(Read::Table),
+                rows_of(Read::Columns),
+                rows_of(Read::Constraints),
+                rows_of(Read::Grants),
+                rows_of(Read::Partitions),
+            ],
+        );
+        if def.columns.is_empty() {
+            return Err(format!("{schema}.{name} no longer exists."));
+        }
+        let privileges = if self.maria {
+            table::privilege_rows(rows_of(Read::Privileges), 2)
+        } else {
+            rows_of(Read::Privileges).to_vec()
+        };
+        let privileges: Vec<ColumnPrivilege> = privileges
+            .iter()
+            .filter_map(ColumnPrivilege::from_row)
+            .collect();
+        let indexes = table::indexes(schema, name, rows_of(Read::Indexes));
+        let view = folder == Folder::Views;
+        Ok(match verb {
+            Create | CreateOrReplace | Alter if view => {
+                let row = rows_of(Read::View)
+                    .first()
+                    .ok_or_else(|| format!("The definition of {schema}.{name} is not readable."))?;
+                let source = ViewSource {
+                    query: text(row, 0),
+                    check_option: text(row, 1),
+                    security: text(row, 2),
+                };
+                let verb = match verb {
+                    Create => "CREATE",
+                    CreateOrReplace => "CREATE OR REPLACE",
+                    _ => "ALTER",
+                };
+                script::create_view(&def, &source, verb, o, &privileges)
+            }
+            Drop if view => vec![script::drop_view(&def, o)],
+            SelectAll => vec![script::select_all(&def, o)],
+            Select => vec![script::select(&def, o)],
+            Insert => vec![script::insert(&def, o)],
+            Update => vec![script::update(&def, o)],
+            Delete => vec![script::delete(&def, o)],
+            Create | CreateOrReplace => script::create(&def, o, &indexes, None, &privileges),
+            CreateFull => {
+                let extras = script::Extras {
+                    triggers: rows_of(Read::Triggers)
+                        .iter()
+                        .map(|row| [0, 1, 2, 3].map(|ix| text(row, ix)))
+                        .collect(),
+                };
+                script::create(&def, o, &indexes, Some(&extras), &privileges)
+            }
+            Drop => vec![script::drop(&def, o)],
+            Grant => script::grant(&def, o, &privileges),
+            Revoke => script::revoke(&def, o, &privileges),
+            Alter => vec![script::alter(&def, o)],
+        })
+    }
+}

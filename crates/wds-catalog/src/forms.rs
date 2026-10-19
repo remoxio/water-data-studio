@@ -21,8 +21,9 @@ pub struct ViewDef {
 
 /// Which table fields apply.
 pub struct TableFeatures {
-    /// What a table's storage is called: "Tablespace", "Filegroup".
-    pub tablespace: &'static str,
+    /// What a table's storage is called: "Tablespace", "Filegroup"; `None`
+    /// when it is not chosen.
+    pub tablespace: Option<&'static str>,
     /// Alter can move a table to another tablespace.
     pub moves: bool,
     /// Storage parameters (`WITH (…)`) can be edited, with the parameter
@@ -41,6 +42,9 @@ pub struct TableFeatures {
     /// The index of a primary key or unique constraint: "CLUSTERED", ….
     /// Empty: not chosen.
     pub key_index_types: &'static [&'static str],
+    /// Tables have owners.
+    pub owner: bool,
+    pub constraint_comments: bool,
 }
 
 /// Which index fields apply.
@@ -50,12 +54,14 @@ pub struct IndexFeatures {
     /// What the kinds of index are for.
     pub method_hint: &'static str,
     pub default_method: &'static str,
-    /// What its storage is called.
-    pub tablespace: &'static str,
+    /// What its storage is called; `None` when it is not chosen.
+    pub tablespace: Option<&'static str>,
     /// INCLUDE columns.
     pub include: bool,
     /// Index Properties shows the comment; Alter changes it.
     pub comment: bool,
+    /// Partial indexes, with a WHERE condition.
+    pub predicate: bool,
 }
 
 /// Which database fields apply.

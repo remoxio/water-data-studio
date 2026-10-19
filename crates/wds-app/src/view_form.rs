@@ -5,6 +5,7 @@ use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
 use gpui_kit::component::select::Select;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Icon, Sizable, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::forms::ViewDef;
 use wds_catalog::{Dialect, Folder, Node};
@@ -273,10 +274,12 @@ impl ViewForm {
                 "Database:",
                 Input::new(&self.database_field).disabled(true),
             ))
-            .child(field(
-                "Schema:",
-                Select::new(&self.schema).disabled(self.original.is_some()),
-            ))
+            .when(self.dialect.has_schemas(), |form| {
+                form.child(field(
+                    "Schema:",
+                    Select::new(&self.schema).disabled(self.original.is_some()),
+                ))
+            })
             .child(field("Name:", Input::new(&self.name)))
             .child(div().pt_2().text_sm().child("Source"))
             .child(Editor::new(&self.source).flex_1())

@@ -126,3 +126,31 @@ pub fn by_column(privileges: &[ColumnPrivilege]) -> Vec<(&str, &str, BTreeMap<Pr
     }
     groups
 }
+
+/// `definition` with its leading CREATE keyword replaced, skipping
+/// comments before it.
+pub fn replace_create(definition: &str, with: &str) -> String {
+    let mut rest = definition;
+    let mut skipped = 0;
+    loop {
+        let trimmed = rest.trim_start();
+        skipped += rest.len() - trimmed.len();
+        rest = trimmed;
+        if let Some(line) = rest.strip_prefix("--") {
+            let end = line.find('\n').map_or(line.len(), |at| at + 1);
+            skipped += 2 + end;
+            rest = &line[end..];
+        } else if let Some(block) = rest.strip_prefix("/*") {
+            let end = block.find("*/").map_or(block.len(), |at| at + 2);
+            skipped += 2 + end;
+            rest = &block[end..];
+        } else {
+            break;
+        }
+    }
+    if rest.len() >= 6 && rest[..6].eq_ignore_ascii_case("create") {
+        format!("{}{with}{}", &definition[..skipped], &rest[6..])
+    } else {
+        definition.to_owned()
+    }
+}

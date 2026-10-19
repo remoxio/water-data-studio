@@ -51,8 +51,12 @@ pub fn context_at(text: &str, offset: usize) -> Context {
     let mut qualifiers = Vec::new();
     let mut rest = &before[..start];
     while let Some(head) = rest.strip_suffix('.') {
-        if let Some(inner) = head.strip_suffix('"') {
-            let Some(open) = inner.rfind('"') else {
+        if let Some((inner, quote)) = head
+            .strip_suffix('"')
+            .map(|inner| (inner, '"'))
+            .or_else(|| head.strip_suffix('`').map(|inner| (inner, '`')))
+        {
+            let Some(open) = inner.rfind(quote) else {
                 break;
             };
             qualifiers.push(inner[open + 1..].to_owned());
@@ -133,10 +137,11 @@ fn tokens(text: &str) -> Vec<(usize, Token)> {
                     }
                 }
             }
-            '"' => {
+            '"' | '`' => {
+                let quote = c;
                 let mut name = String::new();
                 for (_, c) in chars.by_ref() {
-                    if c == '"' {
+                    if c == quote {
                         break;
                     }
                     name.push(c);

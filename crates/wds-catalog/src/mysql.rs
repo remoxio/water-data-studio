@@ -1,0 +1,396 @@
+//! MySQL and MariaDB: the object tree and its catalog queries. A database
+//! is a schema, so its folders sit right under it. The server has
+//! Databases, Storage (MySQL's general tablespaces), Management and Security
+//! (accounts and roles).
+
+use crate::tree::{Catalog, Parts};
+use crate::{Folder, Node, TablePart};
+
+mod alter;
+pub mod completion;
+pub mod ddl;
+mod forms;
+pub mod script;
+mod scripting;
+pub mod table;
+
+pub struct MySql {
+    pub(crate) maria: bool,
+}
+
+pub static MYSQL: MySql = MySql { maria: false };
+pub static MARIADB: MySql = MySql { maria: true };
+
+const MYSQL_FOLDERS: [Folder; 8] = [
+    Folder::Tables,
+    Folder::Views,
+    Folder::Constraints,
+    Folder::Indexes,
+    Folder::Triggers,
+    Folder::Procedures,
+    Folder::Functions,
+    Folder::Events,
+];
+
+const MARIADB_FOLDERS: [Folder; 10] = [
+    Folder::Tables,
+    Folder::Views,
+    Folder::Sequences,
+    Folder::Constraints,
+    Folder::Indexes,
+    Folder::Triggers,
+    Folder::Procedures,
+    Folder::Functions,
+    Folder::Packages,
+    Folder::Events,
+];
+
+const TABLE_PARTS: [TablePart; 5] = [
+    TablePart::Columns,
+    TablePart::Constraints,
+    TablePart::Dependencies,
+    TablePart::Indexes,
+    TablePart::Triggers,
+];
+
+const DEPENDENCY_PARTS: [TablePart; 4] = [
+    TablePart::Columns,
+    TablePart::Constraints,
+    TablePart::Indexes,
+    TablePart::Triggers,
+];
+
+const VIEW_PARTS: [TablePart; 1] = [TablePart::Columns];
+
+impl Catalog for MySql {
+    fn server_nodes(&self) -> Vec<Node> {
+        if self.maria {
+            vec![Node::Databases, Node::Management, Node::Security]
+        } else {
+            vec![
+                Node::Databases,
+                Node::Storage,
+                Node::Management,
+                Node::Security,
+            ]
+        }
+    }
+
+    fn databases(&self) -> &'static str {
+        DATABASES
+    }
+
+    fn schemas(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn roles(&self, _in_database: bool, logins: bool) -> &'static str {
+        match (self.maria, logins) {
+            (false, true) => MYSQL_USERS,
+            (false, false) => MYSQL_ROLES,
+            (true, true) => MARIADB_USERS,
+            (true, false) => MARIADB_ROLES,
+        }
+    }
+
+    fn tablespaces(&self) -> &'static str {
+        if self.maria { NONE } else { TABLESPACES }
+    }
+
+    fn processes(&self) -> &'static str {
+        if self.maria {
+            MARIADB_PROCESSES
+        } else {
+            MYSQL_PROCESSES
+        }
+    }
+
+    fn folders(&self) -> &'static [Folder] {
+        if self.maria {
+            &MARIADB_FOLDERS
+        } else {
+            &MYSQL_FOLDERS
+        }
+    }
+
+    fn folder_query(&self, folder: Folder) -> (&'static str, bool) {
+        match folder {
+            Folder::Tables => (TABLES, true),
+            Folder::Views => (VIEWS, true),
+            Folder::Sequences => (SEQUENCES, true),
+            Folder::Constraints => (CONSTRAINTS, true),
+            Folder::Indexes => (INDEXES, true),
+            Folder::Triggers => (TRIGGERS, true),
+            Folder::Procedures => (PROCEDURES, true),
+            Folder::Functions => (FUNCTIONS, true),
+            Folder::Packages => (PACKAGES, true),
+            Folder::Events => (EVENTS, true),
+            _ => (NONE, false),
+        }
+    }
+
+    fn parts(&self, of: Parts) -> &'static [TablePart] {
+        match of {
+            Parts::Table => &TABLE_PARTS,
+            Parts::DependencyTable => &DEPENDENCY_PARTS,
+            Parts::View | Parts::MaterializedView => &VIEW_PARTS,
+        }
+    }
+
+    fn part_query(&self, part: TablePart) -> Option<&'static str> {
+        match part {
+            TablePart::Columns => Some(TABLE_COLUMNS),
+            TablePart::Constraints => Some(TABLE_CONSTRAINTS),
+            TablePart::Dependencies => None,
+            TablePart::Indexes => Some(TABLE_INDEXES),
+            TablePart::Rules => Some(NONE),
+            TablePart::Triggers => Some(TABLE_TRIGGERS),
+        }
+    }
+
+    fn depends_on(&self) -> &'static str {
+        DEPENDS_ON
+    }
+
+    fn referenced_by(&self) -> &'static str {
+        if self.maria {
+            MARIADB_REFERENCED_BY
+        } else {
+            MYSQL_REFERENCED_BY
+        }
+    }
+
+    fn index_columns(&self) -> &'static str {
+        if self.maria {
+            MARIADB_INDEX_COLUMNS
+        } else {
+            MYSQL_INDEX_COLUMNS
+        }
+    }
+
+    fn constraint_columns(&self) -> &'static str {
+        CONSTRAINT_COLUMNS
+    }
+}
+
+pub const VERSION: &str = "select version()";
+
+/// Nothing; for folders the server does not have.
+const NONE: &str = "select '' as s, '' as n from dual where 1 = 0";
+
+const DATABASES: &str = "\
+select schema_name, '1' from information_schema.schemata
+order by schema_name";
+
+/// MySQL marks a role by locking it with an expired, empty password; one
+/// granted to someone is a role in any case. The `mysql.*` accounts are
+/// the server's own.
+const MYSQL_ROLES: &str = "\
+select concat(u.user, '@', u.host) from mysql.user u
+where (u.account_locked = 'Y' and u.password_expired = 'Y' and u.authentication_string = '')
+or exists (select 1 from mysql.role_edges r where r.from_user = u.user and r.from_host = u.host)
+order by u.user, u.host";
+
+const MYSQL_USERS: &str = "\
+select concat(u.user, '@', u.host) from mysql.user u
+where not (u.account_locked = 'Y' and u.password_expired = 'Y' and u.authentication_string = '')
+and not exists (select 1 from mysql.role_edges r where r.from_user = u.user and r.from_host = u.host)
+and u.user not like 'mysql.%'
+order by u.user, u.host";
+
+const MARIADB_ROLES: &str = "\
+select user from mysql.user where is_role = 'Y' order by user";
+
+const MARIADB_USERS: &str = "\
+select concat(user, '@', host) from mysql.user
+where is_role = 'N' and user <> 'mariadb.sys'
+order by user, host";
+
+const TABLESPACES: &str = "\
+select name from information_schema.innodb_tablespaces
+where space_type = 'General' and name <> 'mysql'
+order by name";
+
+const MYSQL_PROCESSES: &str = "\
+select cast(id as char), concat(id, ' - ', coalesce(user, '?')) from performance_schema.processlist
+order by id";
+
+const MARIADB_PROCESSES: &str = "\
+select cast(id as char), concat(id, ' - ', coalesce(user, '?')) from information_schema.processlist
+order by id";
+
+/// The tables of a database of the given types.
+macro_rules! tables {
+    ($types:literal) => {
+        concat!(
+            "select table_schema as schema_name, table_name as object_name\n",
+            "from information_schema.tables\n",
+            "where table_schema = ? and table_type in (",
+            $types,
+            ")\n",
+            "order by table_name"
+        )
+    };
+}
+
+/// MariaDB lists system-versioned tables apart.
+const TABLES: &str = tables!("'BASE TABLE', 'SYSTEM VERSIONED'");
+/// `information_schema` holds system views.
+const VIEWS: &str = tables!("'VIEW', 'SYSTEM VIEW'");
+const SEQUENCES: &str = tables!("'SEQUENCE'");
+
+const CONSTRAINTS: &str = "\
+select constraint_schema as schema_name, constraint_name as object_name, table_name
+from information_schema.table_constraints
+where constraint_schema = ?
+order by constraint_name, table_name";
+
+const INDEXES: &str = "\
+select distinct index_schema as schema_name, index_name as object_name, table_name
+from information_schema.statistics
+where table_schema = ?
+order by index_name, table_name";
+
+const TRIGGERS: &str = "\
+select trigger_schema as schema_name, trigger_name as object_name
+from information_schema.triggers
+where trigger_schema = ?
+order by trigger_name";
+
+macro_rules! routines {
+    ($type:literal) => {
+        concat!(
+            "select routine_schema as schema_name, routine_name as object_name\n",
+            "from information_schema.routines\n",
+            "where routine_schema = ? and routine_type = '",
+            $type,
+            "'\n",
+            "order by routine_name"
+        )
+    };
+}
+
+const PROCEDURES: &str = routines!("PROCEDURE");
+const FUNCTIONS: &str = routines!("FUNCTION");
+/// The specification; its body has the same name.
+const PACKAGES: &str = routines!("PACKAGE");
+
+const EVENTS: &str = "\
+select event_schema as schema_name, event_name as object_name
+from information_schema.events
+where event_schema = ?
+order by event_name";
+
+/// ENUM and SET columns show their type without the values.
+const TABLE_COLUMNS: &str = "\
+select column_name as item, concat(column_name, ' (',
+  case when data_type in ('enum', 'set') then data_type else column_type end, ')') as label
+from information_schema.columns
+where table_schema = ? and table_name = ?
+order by ordinal_position";
+
+const TABLE_CONSTRAINTS: &str = "\
+select constraint_name as item, constraint_name as label
+from information_schema.table_constraints
+where table_schema = ? and table_name = ?
+order by constraint_name";
+
+const TABLE_INDEXES: &str = "\
+select distinct index_name as item, index_name as label
+from information_schema.statistics
+where table_schema = ? and table_name = ?
+order by index_name";
+
+const TABLE_TRIGGERS: &str = "\
+select trigger_name as item, trigger_name as label
+from information_schema.triggers
+where event_object_schema = ? and event_object_table = ?
+order by trigger_name";
+
+/// The key columns of a primary key, unique key or foreign key; checks name
+/// none.
+const CONSTRAINT_COLUMNS: &str = "\
+select column_name, column_name from information_schema.key_column_usage
+where table_schema = ? and table_name = ? and constraint_name = ?
+order by ordinal_position";
+
+/// Functional key parts show their expression.
+const MYSQL_INDEX_COLUMNS: &str = "\
+select cast(seq_in_index as char), concat(coalesce(column_name, concat('(', expression, ')')),
+  case collation when 'A' then ' (ASC)' when 'D' then ' (DESC)' else '' end)
+from information_schema.statistics
+where table_schema = ? and table_name = ? and index_name = ?
+order by seq_in_index";
+
+const MARIADB_INDEX_COLUMNS: &str = "\
+select cast(seq_in_index as char), concat(column_name,
+  case collation when 'A' then ' (ASC)' when 'D' then ' (DESC)' else '' end)
+from information_schema.statistics
+where table_schema = ? and table_name = ? and index_name = ?
+order by seq_in_index";
+
+/// The tables the table's foreign keys reference. (kind, label, schema, name)
+const DEPENDS_ON: &str = "\
+select distinct 'table' as kind, concat(unique_constraint_schema, '.', referenced_table_name) as label,
+  unique_constraint_schema as schema_name, referenced_table_name as name
+from information_schema.referential_constraints
+where constraint_schema = ? and table_name = ?
+order by label";
+
+/// What uses the table: its indexes and triggers, other tables' foreign
+/// keys and the views that read it. (kind, label, schema, name)
+macro_rules! referenced_by {
+    ($views:literal) => {
+        concat!(
+            "with t as (select cast(? as char(64)) as s, cast(? as char(64)) as n)\n",
+            "select kind, label, schema_name, name from (\n",
+            "  select distinct 'index' as kind, i.index_name as label, '' as schema_name, i.index_name as name\n",
+            "  from information_schema.statistics i join t on i.table_schema = t.s and i.table_name = t.n\n",
+            "  union\n",
+            "  select 'trigger', tr.trigger_name, '', tr.trigger_name from information_schema.triggers tr\n",
+            "  join t on tr.event_object_schema = t.s and tr.event_object_table = t.n\n",
+            "  union\n",
+            "  select 'table', concat(f.constraint_schema, '.', f.table_name), f.constraint_schema, f.table_name\n",
+            "  from information_schema.referential_constraints f\n",
+            "  join t on f.unique_constraint_schema = t.s and f.referenced_table_name = t.n\n",
+            "  where not (f.constraint_schema = t.s and f.table_name = t.n)\n",
+            "  union\n",
+            $views,
+            ") x\n",
+            "order by kind <> 'index', label"
+        )
+    };
+}
+
+const MYSQL_REFERENCED_BY: &str = referenced_by!(
+    "  select 'view', concat(v.view_schema, '.', v.view_name), v.view_schema, v.view_name\n  from information_schema.view_table_usage v join t on v.table_schema = t.s and v.table_name = t.n\n"
+);
+
+/// MariaDB keeps no view usage; a view's stored query names every table
+/// quoted and qualified.
+const MARIADB_REFERENCED_BY: &str = referenced_by!(
+    "  select 'view', concat(v.table_schema, '.', v.table_name), v.table_schema, v.table_name\n  from information_schema.views v join t\n  on v.view_definition like concat('%`', replace(t.s, '_', '\\\\_'), '`.`', replace(t.n, '_', '\\\\_'), '`%')\n"
+);
+
+#[cfg(test)]
+mod tests {
+    use crate::{Dialect, Expand, Node};
+
+    #[test]
+    fn server_nodes() {
+        let labels = |dialect: Dialect| {
+            let Expand::Fixed(children) = dialect.expand(&Node::Server) else {
+                panic!("server children are fixed");
+            };
+            children.iter().map(|c| c.node.label()).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(Dialect::MySql),
+            ["Databases", "Storage", "Management", "Security"]
+        );
+        assert_eq!(
+            labels(Dialect::MariaDb),
+            ["Databases", "Management", "Security"]
+        );
+    }
+}

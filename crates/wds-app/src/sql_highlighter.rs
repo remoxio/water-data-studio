@@ -22,6 +22,7 @@ pub fn install(editor: &mut EditorState, dialect: Option<Dialect>, cx: &mut Cont
     let separator = cx.global::<Options>().separator_for(dialect);
     let reserved = match dialect {
         Some(Dialect::SqlServer) => wds_catalog::mssql::ddl::RESERVED,
+        Some(Dialect::MySql | Dialect::MariaDb) => wds_catalog::mysql::ddl::RESERVED,
         _ => RESERVED,
     };
     let stock = input_highlighter_factory();

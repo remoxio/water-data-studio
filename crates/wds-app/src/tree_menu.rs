@@ -123,9 +123,12 @@ fn database_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
+    let schemas = target.dialect().is_none_or(|d| d.has_schemas());
     let menu = menu
-        .menu_icon("Create Schema", AppIcon::Plus, Box::new(CreateSchema))
-        .separator()
+        .when(schemas, |menu| {
+            menu.menu_icon("Create Schema", AppIcon::Plus, Box::new(CreateSchema))
+                .separator()
+        })
         .menu_icon("Drop Database", AppIcon::Trash, Box::new(DropDatabase))
         .separator()
         .menu_icon(

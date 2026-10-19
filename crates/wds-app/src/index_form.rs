@@ -561,16 +561,20 @@ impl IndexForm {
                 "Database:",
                 Input::new(&self.database_field).disabled(true),
             ))
-            .child(field("Schema:", Select::new(&self.schema).disabled(true)))
+            .when(self.dialect.has_schemas(), |form| {
+                form.child(field("Schema:", Select::new(&self.schema).disabled(true)))
+            })
             .child(field(
                 "Name:",
                 Input::new(&self.name).disabled(self.mode == Mode::Properties),
             ))
             .child(section("Index on Table", cx))
-            .child(field(
-                "Schema:",
-                Select::new(&self.table_schema).disabled(!create),
-            ))
+            .when(self.dialect.has_schemas(), |form| {
+                form.child(field(
+                    "Schema:",
+                    Select::new(&self.table_schema).disabled(!create),
+                ))
+            })
             .child(field("Table:", Select::new(&self.table).disabled(!create)))
             .child(section("Indexed Columns", cx))
             .child(keys.flex_1())
@@ -602,17 +606,22 @@ impl IndexForm {
                         features.method_hint,
                         grid::select(&self.method, !create, cx),
                     ),
+                ]
+                .into_iter()
+                .chain(features.tablespace.map(|tablespace| {
                     Property::new(
-                        features.tablespace,
+                        tablespace,
                         "Where the index is stored.",
                         grid::select(&self.tablespace, self.mode == Mode::Properties, cx),
-                    ),
+                    )
+                }))
+                .chain(features.predicate.then(|| {
                     Property::new(
                         "Where",
                         "A partial index's condition: only the rows that meet it are indexed.",
                         grid::input(&self.predicate, !create, cx),
-                    ),
-                ],
+                    )
+                })),
             )
             .size_full()
             .into_any_element()

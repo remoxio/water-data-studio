@@ -1,6 +1,7 @@
 //! Reading SQL Server tables, views and indexes into the shared models.
 
 use crate::index::{IndexColumn, IndexDef};
+pub(super) use crate::table::unwrap_parens;
 use crate::table::{ColumnDef, ConstraintDef, ConstraintKind, Privilege, TableDef, grant_list};
 use crate::tree::text;
 use crate::{Quote, Row};
@@ -476,53 +477,4 @@ pub fn indexes(schema: &str, table: &str, indexes: &[Row], keys: &[Row]) -> Vec<
             }
         })
         .collect()
-}
-
-/// `((0))` as `0`: SQL Server keeps defaults and conditions in parentheses.
-pub(super) fn unwrap_parens(text: &str) -> &str {
-    let mut text = text.trim();
-    while text.starts_with('(') && text.ends_with(')') && closes_at_end(text) {
-        text = text[1..text.len() - 1].trim();
-    }
-    text
-}
-
-/// Whether the parenthesis opening `text` is the one closing it.
-fn closes_at_end(text: &str) -> bool {
-    let mut depth = 0;
-    let mut quoted = false;
-    for (ix, c) in text.char_indices() {
-        match c {
-            '\'' => quoted = !quoted,
-            '(' if !quoted => depth += 1,
-            ')' if !quoted => {
-                depth -= 1;
-                if depth == 0 {
-                    return ix == text.len() - 1;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parentheses() {
-        assert_eq!(unwrap_parens("((0))"), "0");
-        assert_eq!(unwrap_parens("(sysutcdatetime())"), "sysutcdatetime()");
-        assert_eq!(
-            unwrap_parens("([a]>(0) AND [b]<(1))"),
-            "[a]>(0) AND [b]<(1)"
-        );
-        assert_eq!(
-            unwrap_parens("([a]>(0)) AND ([b]<(1))"),
-            "([a]>(0)) AND ([b]<(1))"
-        );
-        assert_eq!(unwrap_parens("(N'(no note)')"), "N'(no note)'");
-    }
 }

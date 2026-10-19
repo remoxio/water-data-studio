@@ -66,7 +66,7 @@ impl Forms for Postgres {
 
     fn table_features(&self) -> TableFeatures {
         TableFeatures {
-            tablespace: "Tablespace",
+            tablespace: Some("Tablespace"),
             moves: true,
             storage_parameters: true,
             temporary: true,
@@ -82,6 +82,8 @@ impl Forms for Postgres {
             match_types: &["SIMPLE", "FULL"],
             deferrable: true,
             key_index_types: &[],
+            owner: true,
+            constraint_comments: true,
         }
     }
 
@@ -133,9 +135,10 @@ impl Forms for Postgres {
             method_hint: "The kind of index: btree for sorting and ranges, hash for equality, \
                           gist, spgist, gin and brin for other searches.",
             default_method: "btree",
-            tablespace: "Tablespace",
+            tablespace: Some("Tablespace"),
             include: true,
             comment: true,
+            predicate: true,
         }
     }
 
