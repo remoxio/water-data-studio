@@ -229,19 +229,14 @@ fn folder_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    // System Tables offers what Tables does.
-    let creates = match folder {
-        Folder::SystemTables => Folder::Tables,
-        folder => folder,
-    };
-    let menu = if creates.is_system() {
+    let menu = if folder.is_system() {
         menu
     } else {
-        let create = format!("Create {}", creates.singular());
-        let action: Box<dyn Action> = match creates {
+        let create = format!("Create {}", folder.singular());
+        let action: Box<dyn Action> = match folder {
             Folder::Tables => Box::new(CreateTable),
             Folder::Indexes => Box::new(CreateIndex),
-            _ => pending(creates.label(), create.clone()),
+            _ => pending(folder.label(), create.clone()),
         };
         menu.menu_icon(create, AppIcon::Plus, action).separator()
     };
@@ -301,9 +296,12 @@ fn object_menu(
             )
             .separator();
     }
-    let properties = format!("{owner} Properties");
+    let properties = match folder {
+        Folder::SystemTables => "Table Properties".to_owned(),
+        _ => format!("{owner} Properties"),
+    };
     let action: Box<dyn Action> = match folder {
-        Folder::Tables => Box::new(TableProperties),
+        Folder::Tables | Folder::SystemTables => Box::new(TableProperties),
         _ => pending(owner, properties.clone()),
     };
     let menu = menu.menu_icon(properties, AppIcon::SlidersHorizontal, action);
