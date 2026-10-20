@@ -97,15 +97,19 @@ fn unquote(part: &str) -> String {
     }
 }
 
-/// A module as written (view, trigger, routine) around its `CREATE [OR
-/// ALTER] <kind> <name>`: the comments before it, and all after the name.
+/// A module as written (view, trigger, routine) around its `CREATE`,
+/// `ALTER` or `CREATE OR ALTER <kind> <name>`: the comments before it, and
+/// all after the name.
 pub fn split_opening<'a>(definition: &'a str, kind: &str) -> Option<(&'a str, &'a str)> {
     let start = skip_comments(definition);
     let lead = &definition[..definition.len() - start.len()];
-    let mut rest = keyword(start, "CREATE")?;
-    if let Some(or) = keyword(rest, "OR") {
-        rest = keyword(or, "ALTER")?;
-    }
+    let rest = match keyword(start, "CREATE") {
+        Some(rest) => match keyword(rest, "OR") {
+            Some(or) => keyword(or, "ALTER")?,
+            None => rest,
+        },
+        None => keyword(start, "ALTER")?,
+    };
     let rest = keyword(rest, kind)?;
     Some((lead, &rest[name_len(rest)..]))
 }

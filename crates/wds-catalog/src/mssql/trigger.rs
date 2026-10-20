@@ -25,15 +25,23 @@ pub fn reads(schema: &str, table: &str, name: &str) -> Reads {
     vec![(DEFINITION, vec![schema.into(), table.into(), name.into()])]
 }
 
-/// Comments before CREATE are left out.
-pub fn trigger_def(schema: &str, table: &str, name: &str, rows: &[Vec<Row>]) -> Option<TriggerDef> {
+/// The body is the whole ALTER TRIGGER, opening with the trigger's name as
+/// it is now; comments before CREATE are left out.
+pub fn trigger_def(
+    schema: &str,
+    table: &str,
+    name: &str,
+    rows: &[Vec<Row>],
+    quote: Quote,
+) -> Option<TriggerDef> {
     let definition = text(rows.first()?.first()?, 0);
     let (_, rest) = ddl::split_opening(&definition, "TRIGGER")?;
+    let trigger = ddl::qualified(schema, name, quote);
     Some(TriggerDef {
         schema: schema.into(),
         table: table.into(),
         name: name.into(),
-        body: rest.trim().to_owned(),
+        body: format!("ALTER TRIGGER {trigger}{}", rest.trim_end()),
     })
 }
 
@@ -63,19 +71,22 @@ pub fn create(def: &TriggerDef, quote: Quote) -> String {
     format!("CREATE TRIGGER {name} {}", def.body.trim())
 }
 
-/// ALTER TRIGGER keeps the name; a renamed trigger is made anew.
+/// The body is the ALTER TRIGGER to run; a renamed trigger is made anew
+/// from what follows the name in it.
 pub fn alter(old: &TriggerDef, new: &TriggerDef, quote: Quote) -> Vec<String> {
+    let body = new.body.trim();
     if old.name != new.name {
-        return vec![drop(&old.schema, &old.name, quote), create(new, quote)];
+        let rest = ddl::split_opening(body, "TRIGGER").map_or(body, |(_, rest)| rest);
+        let renamed = TriggerDef {
+            body: rest.trim().to_owned(),
+            ..new.clone()
+        };
+        return vec![drop(&old.schema, &old.name, quote), create(&renamed, quote)];
     }
-    if old.body.trim() == new.body.trim() {
+    if old.body.trim() == body {
         return Vec::new();
     }
-    vec![format!(
-        "ALTER TRIGGER {} {}",
-        ddl::qualified(&old.schema, &old.name, quote),
-        new.body.trim()
-    )]
+    vec![body.to_owned()]
 }
 
 pub fn drop(schema: &str, name: &str, quote: Quote) -> String {
@@ -101,8 +112,19 @@ mod tests {
     fn reads_what_follows_the_name() {
         let definition = "-- keeps windows apart\n/* v2 */\ncreate or alter trigger [hydro].[no overlap] on hydro.windows\nafter insert\nas\nbegin\nend;";
         let rows = vec![vec![vec![Some(definition.to_owned())]]];
-        let def = trigger_def("hydro", "windows", "no overlap", &rows).unwrap();
-        assert_eq!(def.body, "on hydro.windows\nafter insert\nas\nbegin\nend;");
+        let def = trigger_def("hydro", "windows", "no overlap", &rows, Quote::Always).unwrap();
+        assert_eq!(
+            def.body,
+            "ALTER TRIGGER [hydro].[no overlap] on hydro.windows\nafter insert\nas\nbegin\nend;"
+        );
+        let changed = TriggerDef {
+            body: def.body.replace("insert", "update"),
+            ..def.clone()
+        };
+        assert_eq!(
+            alter(&def, &changed, Quote::Needed),
+            std::slice::from_ref(&changed.body)
+        );
         let renamed = TriggerDef {
             name: "apart".into(),
             ..def.clone()

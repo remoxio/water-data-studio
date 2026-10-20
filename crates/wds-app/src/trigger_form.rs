@@ -5,6 +5,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Icon, Sizable, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::forms::TriggerDef;
 use wds_catalog::{Dialect, Folder, Kind, Node, TablePart};
@@ -152,7 +153,9 @@ pub fn alter(
                     Ok(rows) => rows,
                     Err(err) => return Message::error(title, err).show(window, cx),
                 };
-                let def = forms.trigger_def(target.kind, &target.schema, &target.table, &name, &rows);
+                let quote = cx.global::<Options>().quote(target.dialect);
+                let (kind, schema, table) = (target.kind, &target.schema, &target.table);
+                let def = forms.trigger_def(kind, schema, table, &name, &rows, quote);
                 let Some(def) = def else {
                     let text = format!("The {} {name} could not be read.", target.noun());
                     return Message::error(title, text).show(window, cx);
@@ -232,6 +235,8 @@ pub struct TriggerForm {
     /// What a new one's definition starts as.
     new_body: String,
     database_field: Entity<InputState>,
+    /// The table's schema; `None` while the table is not known.
+    schema_field: Option<Entity<InputState>>,
     name: Entity<InputState>,
     body: Entity<EditorState>,
     preview: Entity<EditorState>,
@@ -264,6 +269,8 @@ impl TriggerForm {
         };
         Self {
             database_field: input(&target.db, window, cx),
+            schema_field: (target.dialect.has_schemas() && !target.table.is_empty())
+                .then(|| input(&target.schema, window, cx)),
             name,
             body: sql_editor(&body, target.dialect, window, cx),
             preview: sql_editor("", target.dialect, window, cx),
@@ -280,7 +287,10 @@ impl TriggerForm {
     fn statements(&self, cx: &App) -> Result<Vec<String>, String> {
         let name = self.name.read(cx).value().trim().to_owned();
         if name.is_empty() {
-            return Err(format!("Required: {} name", capitalized(self.target.noun())));
+            return Err(format!(
+                "Required: {} name",
+                capitalized(self.target.noun())
+            ));
         }
         let body = self.body.read(cx).value().trim().to_owned();
         if body.is_empty() {
@@ -335,10 +345,9 @@ impl TriggerForm {
             statements.insert(0, prelude);
         }
         let (server, db) = (self.target.server.clone(), self.target.db.clone());
-        let Ok(done) = self
-            .servers
-            .update(cx, |servers, _| servers.execute_all(&server, &db, statements))
-        else {
+        let Ok(done) = self.servers.update(cx, |servers, _| {
+            servers.execute_all(&server, &db, statements)
+        }) else {
             return;
         };
         self.running = true;
@@ -376,6 +385,9 @@ impl TriggerForm {
                 "Database:",
                 Input::new(&self.database_field).disabled(true),
             ))
+            .when_some(self.schema_field.as_ref(), |form, schema| {
+                form.child(field("Schema:", Input::new(schema).disabled(true)))
+            })
             .child(field("Name:", Input::new(&self.name)))
             .child(div().pt_2().text_sm().child("Definition"))
             .child(Editor::new(&self.body).flex_1())
@@ -462,11 +474,7 @@ impl Render for TriggerForm {
                         TabBar::new("trigger-pages")
                             .underline()
                             .selected_index(usize::from(self.page == Page::PreviewSql))
-                            .child(
-                                Tab::new()
-                                    .prefix(Icon::new(icon).small())
-                                    .label("General"),
-                            )
+                            .child(Tab::new().prefix(Icon::new(icon).small()).label("General"))
                             .child(
                                 Tab::new()
                                     .prefix(Icon::new(AppIcon::FileCode).small())

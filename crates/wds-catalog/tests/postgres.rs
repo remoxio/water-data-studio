@@ -1235,7 +1235,7 @@ fn creates_alters_and_drops_triggers_and_rules() {
                 rows(&conn, sql, &params)
             })
             .collect();
-        forms.trigger_def(kind, SCHEMA, "gauges", name, &rows)
+        forms.trigger_def(kind, SCHEMA, "gauges", name, &rows, quote)
     };
     for (kind, from, to) in [
         (Kind::Trigger, "AFTER", "BEFORE"),

@@ -894,7 +894,7 @@ fn creates_alters_and_drops_triggers() {
                 rows(&conn, sql, &params)
             })
             .collect();
-        forms.trigger_def(Kind::Trigger, SCHEMA, "gauges", name, &rows)
+        forms.trigger_def(Kind::Trigger, SCHEMA, "gauges", name, &rows, quote)
     };
     let def = TriggerDef {
         schema: SCHEMA.into(),
@@ -904,7 +904,11 @@ fn creates_alters_and_drops_triggers() {
     };
     run(&conn, &[forms.create_trigger(Kind::Trigger, &def, quote)]);
     let created = load("first").expect("created");
-    assert_eq!(created.body, def.body);
+    // Alter edits the whole ALTER TRIGGER.
+    assert_eq!(
+        created.body,
+        format!("ALTER TRIGGER [{SCHEMA}].[first] {}", def.body)
+    );
 
     let changed = TriggerDef {
         body: created.body.replace("INSERT, UPDATE, DELETE", "INSERT"),
@@ -926,7 +930,10 @@ fn creates_alters_and_drops_triggers() {
         &forms.alter_trigger(Kind::Trigger, &altered, &renamed, quote),
     );
     assert_eq!(load("first"), None);
-    assert_eq!(load("second").expect("renamed").body, altered.body);
+    assert_eq!(
+        load("second").expect("renamed").body,
+        altered.body.replace("[first]", "[second]")
+    );
 
     let triggers = Node::Folder {
         db: "waterdata".into(),

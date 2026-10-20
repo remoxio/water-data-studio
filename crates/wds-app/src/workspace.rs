@@ -40,11 +40,11 @@ use crate::servers_panel::error_text;
 use crate::session::{self, Session};
 use crate::table_form::{Lists, TableForm};
 use crate::tree_menu::{
-    AlterAccount, AlterIndex, AlterTable, AlterView, CreateDatabase, CreateIndex, CreateRole,
-    CreateSchema, CreateTable, CreateUser, CreateView, DatabaseProperties, DropAccount,
-    DropConstraint, DropDatabase, DropIndex, DropSchema, DropView, IndexProperties,
-    SchemaProperties, ScriptObject, ScriptingOptions, SelectTopRows, TableProperties, Target,
-    AlterRule, AlterTrigger, CreateRule, CreateTrigger, DropRule, DropTrigger,
+    AlterAccount, AlterIndex, AlterRule, AlterTable, AlterTrigger, AlterView, CreateDatabase,
+    CreateIndex, CreateRole, CreateRule, CreateSchema, CreateTable, CreateTrigger, CreateUser,
+    CreateView, DatabaseProperties, DropAccount, DropConstraint, DropDatabase, DropIndex, DropRule,
+    DropSchema, DropTrigger, DropView, IndexProperties, SchemaProperties, ScriptObject,
+    ScriptingOptions, SelectTopRows, TableProperties, Target,
 };
 use crate::trigger_form::{self, TriggerTarget};
 use crate::view_form::{self, ViewForm};

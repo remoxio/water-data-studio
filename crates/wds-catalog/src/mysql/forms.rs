@@ -357,8 +357,9 @@ impl Forms for MySql {
         table: &str,
         name: &str,
         rows: &[Vec<Row>],
+        quote: Quote,
     ) -> Option<TriggerDef> {
-        trigger::trigger_def(schema, table, name, rows, Quote::Needed)
+        trigger::trigger_def(schema, table, name, rows, quote)
     }
 
     fn create_trigger(&self, _: Kind, def: &TriggerDef, quote: Quote) -> String {

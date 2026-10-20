@@ -257,6 +257,7 @@ impl Forms for Postgres {
         table: &str,
         name: &str,
         rows: &[Vec<Row>],
+        _: Quote,
     ) -> Option<TriggerDef> {
         trigger::trigger_def(kind, schema, table, name, rows)
     }

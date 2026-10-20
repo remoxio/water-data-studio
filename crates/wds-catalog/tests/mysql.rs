@@ -942,7 +942,7 @@ fn creates_alters_and_drops_triggers() {
                 &conn,
                 &forms.trigger_reads(Kind::Trigger, DB, "gauges", name),
             );
-            forms.trigger_def(Kind::Trigger, DB, "gauges", name, &rows)
+            forms.trigger_def(Kind::Trigger, DB, "gauges", name, &rows, quote)
         };
         let def = TriggerDef {
             schema: DB.into(),

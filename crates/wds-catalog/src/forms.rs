@@ -188,6 +188,7 @@ pub trait Forms: Sync {
         table: &str,
         name: &str,
         rows: &[Vec<Row>],
+        quote: Quote,
     ) -> Option<TriggerDef>;
     fn create_trigger(&self, kind: Kind, def: &TriggerDef, quote: Quote) -> String;
     fn alter_trigger(
