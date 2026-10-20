@@ -316,8 +316,7 @@ impl QueryWindow {
                 .language("sql")
                 .default_value(text.to_owned());
             sql_highlighter::install(&mut editor, dialect, cx);
-            let last_line = text.matches('\n').count() as u32;
-            editor.set_cursor_position(Position::new(last_line, 0), window, cx);
+            editor.set_cursor_position(Position::new(0, 0), window, cx);
             editor
         });
         let changes = cx.subscribe(&editor, |_, _, event, cx| {
@@ -598,19 +597,24 @@ impl QueryWindow {
             .into_any_element()
     }
 
+    /// At the caret; the caret and the top of the view go to the script's
+    /// first line.
     pub fn insert_script(&mut self, script: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.update(cx, |editor, cx| {
             let text = editor.value();
-            let at_line_start = text
-                .get(..editor.cursor())
-                .is_none_or(|before| before.is_empty() || before.ends_with('\n'));
-            let script = if at_line_start {
-                script.to_owned()
+            let at = editor.selected_range().start;
+            let before = text.get(..at).unwrap_or_default();
+            let row = before.matches('\n').count();
+            let (script, row) = if before.is_empty() || before.ends_with('\n') {
+                (script.to_owned(), row)
             } else {
-                format!("\n{script}")
+                (format!("\n{script}"), row + 1)
             };
             editor.insert(script, window, cx);
-            editor.focus(window, cx);
+            editor.set_cursor_position(Position::new(row as u32, 0), window, cx);
+            if let Some(line_height) = editor.line_height() {
+                editor.set_scroll_offset(point(px(0.), -line_height * row as f32), cx);
+            }
         });
         cx.notify();
     }
