@@ -328,14 +328,7 @@ impl Forms for SqlServer {
         trigger::alter(old, new, quote)
     }
 
-    fn drop_trigger(
-        &self,
-        _: Kind,
-        schema: &str,
-        _: &str,
-        name: &str,
-        quote: Quote,
-    ) -> String {
+    fn drop_trigger(&self, _: Kind, schema: &str, _: &str, name: &str, quote: Quote) -> String {
         trigger::drop(schema, name, quote)
     }
 

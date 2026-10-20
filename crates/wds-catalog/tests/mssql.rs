@@ -925,10 +925,7 @@ fn creates_alters_and_drops_triggers() {
         schema: "dbo".into(),
         folder: Folder::Triggers,
     };
-    assert!(
-        labels(&children(&conn, &triggers))
-            .contains(&format!("second [{SCHEMA}.gauges]"))
-    );
+    assert!(labels(&children(&conn, &triggers)).contains(&format!("second [{SCHEMA}.gauges]")));
 
     run(
         &conn,
@@ -936,4 +933,60 @@ fn creates_alters_and_drops_triggers() {
     );
     assert_eq!(load("second"), None);
     drop_schema(&conn, SCHEMA);
+}
+
+/// CREATE (Full) writes a trigger's opening the script's way and keeps the
+/// rest as its author wrote it.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn scripts_triggers_with_their_opening_rewritten() {
+    use wds_catalog::Quote;
+    use wds_catalog::scripts::{ScriptOptions, Scripted, Verb};
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect("waterdata");
+    let scripts = DIALECT.scripts();
+    let object = Scripted {
+        folder: Some(Folder::Tables),
+        schema: "hydro".into(),
+        name: "maintenance_windows".into(),
+        table: String::new(),
+    };
+    for (quote, opening) in [
+        (
+            Quote::Always,
+            "CREATE TRIGGER [hydro].[maintenance_no_overlap] ON [hydro].[maintenance_windows]\nafter insert, update\nas\nbegin",
+        ),
+        (
+            Quote::Needed,
+            "CREATE TRIGGER hydro.maintenance_no_overlap ON hydro.maintenance_windows\nafter insert, update",
+        ),
+    ] {
+        let o = ScriptOptions {
+            quote,
+            qualify: true,
+            indent: 4,
+            drop_first: false,
+            conditional_drop: false,
+            grants: false,
+            format_select: false,
+        };
+        let read: Vec<Vec<wds_catalog::Row>> = scripts
+            .reads(&object, Verb::CreateFull, &o)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        let statements = scripts
+            .script(&object, Verb::CreateFull, &read, &o)
+            .expect("scripts");
+        let trigger = statements
+            .iter()
+            .find(|sql| sql.contains("maintenance_no_overlap"))
+            .expect("the trigger is scripted");
+        println!("{trigger}");
+        assert!(trigger.starts_with(opening), "{trigger}");
+        assert!(trigger.ends_with("must not overlap.', 1;\nend;"), "{trigger}");
+    }
 }

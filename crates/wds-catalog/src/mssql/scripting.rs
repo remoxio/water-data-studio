@@ -1,9 +1,10 @@
 //! Script Object for SQL Server.
 
-use super::{SqlServer, ddl, script, table};
+use super::{SqlServer, ddl, script, table, trigger};
 use crate::Folder;
 use crate::Row;
 use crate::scripts::{ColumnPrivilege, Reads, ScriptOptions, Scripted, Scripts, Verb};
+use crate::tree::text;
 
 use Verb::*;
 
@@ -282,7 +283,14 @@ fn relation_script(
                 ),
                 triggers: rows_of(Read::Triggers)
                     .iter()
-                    .filter_map(|row| row.first().cloned().flatten())
+                    .map(|row| {
+                        let qualify =
+                            |schema: String| if o.qualify { schema } else { String::new() };
+                        let trigger =
+                            ddl::qualified(&qualify(text(row, 1)), &text(row, 2), o.quote);
+                        let table = ddl::qualified(&qualify(schema.to_owned()), name, o.quote);
+                        trigger::with_opening(&text(row, 0), &trigger, &table)
+                    })
                     .collect(),
             };
             script::create(&def, o, Some(&extras), &privileges)

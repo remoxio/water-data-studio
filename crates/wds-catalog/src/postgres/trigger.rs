@@ -72,7 +72,10 @@ pub fn trigger_def(
     let rest = definition
         .trim()
         .strip_prefix(&format!("CREATE {} ", keyword(kind)))?;
-    let body = rest[name_len(rest)..].trim().trim_end_matches(';').trim_end();
+    let body = rest[name_len(rest)..]
+        .trim()
+        .trim_end_matches(';')
+        .trim_end();
     let body = match kind {
         Kind::Rule => body.to_owned(),
         _ => lines(body),
@@ -179,8 +182,17 @@ mod tests {
             "CREATE RULE keep AS\n    ON DELETE TO hydro.alerts DO INSTEAD NOTHING;",
         )
         .unwrap();
-        assert_eq!(def.body, "AS\n    ON DELETE TO hydro.alerts DO INSTEAD NOTHING");
-        assert!(read(Kind::Trigger, "CREATE CONSTRAINT TRIGGER c AFTER INSERT ON t").is_none());
+        assert_eq!(
+            def.body,
+            "AS\n    ON DELETE TO hydro.alerts DO INSTEAD NOTHING"
+        );
+        assert!(
+            read(
+                Kind::Trigger,
+                "CREATE CONSTRAINT TRIGGER c AFTER INSERT ON t"
+            )
+            .is_none()
+        );
     }
 
     #[test]

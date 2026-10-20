@@ -1262,7 +1262,11 @@ fn creates_alters_and_drops_triggers_and_rules() {
         run(&conn, &forms.alter_trigger(kind, &created, &changed, quote));
         let altered = load(kind, "first").expect("altered");
         assert!(altered.body.contains(to), "{}", altered.body);
-        assert!(forms.alter_trigger(kind, &altered, &altered, quote).is_empty());
+        assert!(
+            forms
+                .alter_trigger(kind, &altered, &altered, quote)
+                .is_empty()
+        );
 
         let renamed = TriggerDef {
             name: "second".into(),

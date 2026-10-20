@@ -270,10 +270,11 @@ pub const INDEX_KEYS: &str = concat!(
     "  else ic.key_ordinal end"
 );
 
-/// The CREATE TRIGGER statements of a table or view's triggers. Takes the
-/// schema and name.
+/// The CREATE TRIGGER statements of a table or view's triggers, with each
+/// trigger's schema and name. Takes the schema and name.
 pub const TRIGGERS: &str = concat!(
-    "select m.definition from sys.triggers tr\n",
+    "select m.definition, schema_name(o.schema_id), o.name from sys.triggers tr\n",
+    "join sys.objects o on o.object_id = tr.object_id\n",
     "join sys.sql_modules m on m.object_id = tr.object_id\n",
     "where tr.parent_id = ",
     object_id!(),

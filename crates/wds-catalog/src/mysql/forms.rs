@@ -375,14 +375,7 @@ impl Forms for MySql {
         trigger::alter(self.maria, old, new, quote)
     }
 
-    fn drop_trigger(
-        &self,
-        _: Kind,
-        _: &str,
-        _: &str,
-        name: &str,
-        quote: Quote,
-    ) -> String {
+    fn drop_trigger(&self, _: Kind, _: &str, _: &str, name: &str, quote: Quote) -> String {
         trigger::drop(name, quote)
     }
 

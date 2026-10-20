@@ -197,8 +197,14 @@ pub trait Forms: Sync {
         new: &TriggerDef,
         quote: Quote,
     ) -> Vec<String>;
-    fn drop_trigger(&self, kind: Kind, schema: &str, table: &str, name: &str, quote: Quote)
-    -> String;
+    fn drop_trigger(
+        &self,
+        kind: Kind,
+        schema: &str,
+        table: &str,
+        name: &str,
+        quote: Quote,
+    ) -> String;
 
     /// What can be granted on an object of `folder`.
     fn privileges(&self, folder: Folder) -> &'static [Privilege];

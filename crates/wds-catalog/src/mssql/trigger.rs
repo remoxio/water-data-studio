@@ -41,6 +41,27 @@ pub fn trigger_def(schema: &str, table: &str, name: &str, rows: &[Vec<Row>]) -> 
     })
 }
 
+/// The trigger as written, its `CREATE TRIGGER … ON …` written again with
+/// `name` and `table`: comments before it and all after the table stay.
+pub fn with_opening(definition: &str, name: &str, table: &str) -> String {
+    let rewritten = || {
+        let start = skip_comments(definition);
+        let lead = &definition[..definition.len() - start.len()];
+        let mut rest = keyword(start, "CREATE")?;
+        if let Some(or) = keyword(rest, "OR") {
+            rest = keyword(or, "ALTER")?;
+        }
+        let rest = keyword(rest, "TRIGGER")?;
+        let rest = keyword(&rest[ddl::name_len(rest)..], "ON")?;
+        if keyword(rest, "DATABASE").is_some() || keyword(rest, "ALL").is_some() {
+            return None;
+        }
+        let rest = &rest[ddl::name_len(rest)..];
+        Some(format!("{lead}CREATE TRIGGER {name} ON {table}{rest}"))
+    };
+    rewritten().unwrap_or_else(|| definition.to_owned())
+}
+
 /// What follows `word` (any case) and the space after it.
 fn keyword<'a>(text: &'a str, word: &str) -> Option<&'a str> {
     let text = text.trim_start();
@@ -95,6 +116,17 @@ pub fn drop(schema: &str, name: &str, quote: Quote) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writes_the_opening_again() {
+        let definition = "-- keeps windows apart\ncreate trigger hydro.no_overlap on hydro.windows\nafter insert\nas\nbegin\nend;";
+        assert_eq!(
+            with_opening(definition, "[hydro].[no_overlap]", "[hydro].[windows]"),
+            "-- keeps windows apart\nCREATE TRIGGER [hydro].[no_overlap] ON [hydro].[windows]\nafter insert\nas\nbegin\nend;"
+        );
+        let database = "create trigger audit on database for create_table as print 1";
+        assert_eq!(with_opening(database, "audit", "x"), database);
+    }
 
     #[test]
     fn reads_what_follows_the_name() {

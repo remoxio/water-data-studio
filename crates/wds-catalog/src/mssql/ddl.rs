@@ -37,7 +37,7 @@ pub fn qualified(schema: &str, name: &str, quote: Quote) -> String {
     }
 }
 
-/// Names as [`ident`] writes them, between dots, commas, spaces and
+/// Names as [`ident`] writes them, between dots, commas, white space and
 /// parentheses, written again in the given quoting.
 pub fn requote(text: &str, quote: Quote) -> String {
     let mut out = String::new();
@@ -69,7 +69,7 @@ pub fn name_len(text: &str) -> usize {
 }
 
 fn is_separator(c: char) -> bool {
-    matches!(c, '.' | ',' | ' ' | '(' | ')')
+    matches!(c, '.' | ',' | '(' | ')') || c.is_whitespace()
 }
 
 /// The length of the name part `text` starts with, brackets included.

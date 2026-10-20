@@ -938,7 +938,10 @@ fn creates_alters_and_drops_triggers() {
             &["create table gauges (id int, level decimal(9, 2))".to_owned()],
         );
         let load = |name: &str| {
-            let rows = read_all(&conn, &forms.trigger_reads(Kind::Trigger, DB, "gauges", name));
+            let rows = read_all(
+                &conn,
+                &forms.trigger_reads(Kind::Trigger, DB, "gauges", name),
+            );
             forms.trigger_def(Kind::Trigger, DB, "gauges", name, &rows)
         };
         let def = TriggerDef {
@@ -952,7 +955,11 @@ fn creates_alters_and_drops_triggers() {
         run(&conn, &[forms.create_trigger(Kind::Trigger, &def, quote)]);
         let created = load("first").expect("created");
         println!("{dialect:?}: {}", created.body);
-        assert!(created.body.starts_with("BEFORE INSERT ON gauges\nFOR EACH ROW\n"));
+        assert!(
+            created
+                .body
+                .starts_with("BEFORE INSERT ON gauges\nFOR EACH ROW\n")
+        );
 
         let changed = TriggerDef {
             body: created.body.replace("INSERT", "UPDATE"),
@@ -963,7 +970,11 @@ fn creates_alters_and_drops_triggers() {
             &forms.alter_trigger(Kind::Trigger, &created, &changed, quote),
         );
         let altered = load("first").expect("altered");
-        assert!(altered.body.starts_with("BEFORE UPDATE"), "{}", altered.body);
+        assert!(
+            altered.body.starts_with("BEFORE UPDATE"),
+            "{}",
+            altered.body
+        );
 
         let renamed = TriggerDef {
             name: "second".into(),
@@ -976,8 +987,11 @@ fn creates_alters_and_drops_triggers() {
         assert_eq!(load("first"), None);
         assert_eq!(load("second").expect("renamed").body, altered.body);
         assert!(
-            labels(dialect, &children(dialect, &conn, &folder(DB, Folder::Triggers)))
-                .contains(&"second [gauges]".to_owned())
+            labels(
+                dialect,
+                &children(dialect, &conn, &folder(DB, Folder::Triggers))
+            )
+            .contains(&"second [gauges]".to_owned())
         );
 
         run(
