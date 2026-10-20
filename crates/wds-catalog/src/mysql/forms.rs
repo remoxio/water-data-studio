@@ -4,14 +4,26 @@ use super::script::{self, ViewSource};
 use super::table::{self, COLUMN_PRIVILEGES, VIEW_PRIVILEGES};
 use super::{MySql, alter, database, ddl, trigger};
 use crate::forms::{
-    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, TableFeatures, TriggerDef, TypeLists,
-    TypeModifiers, ViewDef,
+    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, TableFeatures, TriggerDef,
+    TypeLists, TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
 use crate::table::{ColumnGrant, ConstraintKind, Privilege, TableDef, grant_list, privilege_lists};
 use crate::tree::text;
 use crate::{Folder, Kind, Quote, Row};
+
+const CHARACTER_SETS: &str =
+    "select character_set_name from information_schema.character_sets order by 1";
+
+/// MariaDB names a collation for several character sets once, without
+/// their prefix; with CHARACTER SET it takes the name.
+const COLLATIONS: &str = "\
+select collation_name, character_set_name
+from information_schema.collation_character_set_applicability
+order by 1";
+
+const SERVER_CHARACTER_SET: &str = "select @@character_set_server";
 
 const SCHEMAS: &str = "select schema_name from information_schema.schemata order by schema_name";
 
@@ -119,19 +131,27 @@ impl Forms for MySql {
         DatabaseFeatures {
             template: false,
             tablespace: None,
+            charset: true,
         }
     }
 
     fn database_lists(&self) -> Reads {
-        vec![]
+        [CHARACTER_SETS, COLLATIONS, SERVER_CHARACTER_SET]
+            .map(|sql| (sql, vec![]))
+            .into()
     }
 
     fn database_pages(&self, registered: &str, database: &str) -> DatabaseReads {
         database::pages(registered, database)
     }
 
-    fn create_database(&self, database: &str, _: &str, _: &str, quote: Quote) -> String {
-        ddl::create_database(database, quote)
+    fn create_database(&self, database: &NewDatabase, quote: Quote) -> String {
+        ddl::create_database_as(
+            &database.name,
+            &database.charset,
+            &database.collation,
+            quote,
+        )
     }
 
     fn drop_database(&self, database: &str, quote: Quote) -> String {

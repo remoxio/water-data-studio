@@ -340,7 +340,19 @@ pub const RESERVED: &[&str] = &[
 ];
 
 pub fn create_database(database: &str, quote: Quote) -> String {
-    format!("CREATE DATABASE {}", name(database, quote))
+    create_database_as(database, "", "", quote)
+}
+
+/// `charset` and `collation` are left out when empty.
+pub fn create_database_as(database: &str, charset: &str, collation: &str, quote: Quote) -> String {
+    let mut sql = format!("CREATE DATABASE {}", name(database, quote));
+    if !charset.is_empty() {
+        sql.push_str(&format!(" CHARACTER SET {charset}"));
+    }
+    if !collation.is_empty() {
+        sql.push_str(&format!(" COLLATE {collation}"));
+    }
+    sql
 }
 
 pub fn drop_database(database: &str, quote: Quote) -> String {
@@ -383,6 +395,19 @@ mod tests {
         assert_eq!(
             drop_database("water data", Quote::Needed),
             "DROP DATABASE `water data`"
+        );
+        assert_eq!(
+            create_database_as("river data", "utf8mb4", "", Quote::Needed),
+            "CREATE DATABASE `river data` CHARACTER SET utf8mb4"
+        );
+        assert_eq!(
+            create_database_as(
+                "rivers",
+                "utf8mb4",
+                "uca1400_hungarian_ai_ci",
+                Quote::Needed
+            ),
+            "CREATE DATABASE rivers CHARACTER SET utf8mb4 COLLATE uca1400_hungarian_ai_ci"
         );
         assert_eq!(account("analyst@%"), "'analyst'@'%'");
         assert_eq!(account("hydro_readers"), "'hydro_readers'");

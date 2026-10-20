@@ -2,12 +2,13 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
-use gpui_kit::component::select::Select;
+use gpui_kit::component::select::{Select, SelectEvent};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Icon, Sizable, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use wds_catalog::{Dialect, Node};
+use wds_catalog::forms::NewDatabase;
+use wds_catalog::{Dialect, Node, Row};
 
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
@@ -18,7 +19,7 @@ use crate::sql_highlighter;
 use crate::table_form::{Choice, choice};
 use crate::work_area::{Document, DocumentEvent, button_bar};
 
-const DEFAULT_TABLESPACE: &str = "<DEFAULT>";
+const DEFAULT: &str = "<DEFAULT>";
 const GENERAL: usize = 0;
 const PREVIEW_SQL: usize = 1;
 
@@ -31,42 +32,106 @@ pub struct DatabaseForm {
     name: Entity<InputState>,
     tablespace: Choice,
     template: Choice,
+    charset: Choice,
+    collation: Choice,
+    /// (collation, character set) of every collation.
+    collations: Vec<(SharedString, SharedString)>,
+    /// What a database gets when no character set is chosen.
+    server_charset: SharedString,
     preview: Entity<EditorState>,
     page: usize,
     creating: bool,
+    _charset_changes: Subscription,
 }
 
 impl DatabaseForm {
-    /// `tablespaces` and `databases` are the dropdowns' choices.
-    #[allow(clippy::too_many_arguments)]
+    /// `lists` are the dialect's [`database_lists`] rows.
+    ///
+    /// [`database_lists`]: wds_catalog::forms::Forms::database_lists
     pub fn new(
         servers: WeakEntity<ServersPanel>,
         dialect: Dialect,
         server: String,
         connect_to: String,
-        tablespaces: Vec<SharedString>,
-        databases: Vec<SharedString>,
+        lists: Vec<Vec<Row>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut tablespace_items = vec![SharedString::from(DEFAULT_TABLESPACE)];
-        tablespace_items.extend(tablespaces);
+        let features = dialect.forms().database_features();
+        let mut lists = lists.into_iter();
+        let mut next = |wanted: bool| {
+            if wanted {
+                lists.next().unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        };
+        let tablespaces = next(features.tablespace.is_some());
+        let databases = next(features.template);
+        let charsets = next(features.charset);
+        let collations = next(features.charset)
+            .into_iter()
+            .map(|row| (text(&row, 0), text(&row, 1)))
+            .collect();
+        let server_charset = next(features.charset)
+            .first()
+            .map(|row| text(row, 0))
+            .unwrap_or_default();
         let preview = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx).language("sql");
             sql_highlighter::install(&mut editor, Some(dialect), cx);
             editor
         });
-        Self {
+        let charset = choice(&with_default(names(&charsets)), DEFAULT, window, cx);
+        let charset_changes = cx.subscribe_in(
+            &charset,
+            window,
+            |this, _, _: &SelectEvent<Vec<SharedString>>, window, cx| {
+                this.fill_collations(window, cx);
+                cx.notify();
+            },
+        );
+        let mut this = Self {
             servers,
             dialect,
             server,
             connect_to,
             name: cx.new(|cx| InputState::new(window, cx).placeholder("<NEW_DATABASE_NAME>")),
-            tablespace: choice(&tablespace_items, DEFAULT_TABLESPACE, window, cx),
-            template: choice(&databases, "template0", window, cx),
+            tablespace: choice(&with_default(names(&tablespaces)), DEFAULT, window, cx),
+            template: choice(&names(&databases), "template0", window, cx),
+            charset,
+            collation: choice(&[], DEFAULT, window, cx),
+            collations,
+            server_charset,
             preview,
             page: GENERAL,
             creating: false,
+            _charset_changes: charset_changes,
+        };
+        this.fill_collations(window, cx);
+        this
+    }
+
+    /// The chosen character set's collations, or the server's.
+    fn fill_collations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let charset = match Self::chosen(&self.charset, cx) {
+            chosen if chosen.is_empty() => self.server_charset.to_string(),
+            chosen => chosen,
+        };
+        let collations = self
+            .collations
+            .iter()
+            .filter(|(_, of)| of.as_ref() == charset)
+            .map(|(name, _)| name.clone());
+        let items = with_default(collations.collect());
+        self.collation = choice(&items, DEFAULT, window, cx);
+    }
+
+    /// What is picked; empty for the default.
+    fn chosen(state: &Choice, cx: &App) -> String {
+        match Self::picked(state, cx) {
+            picked if picked == DEFAULT => String::new(),
+            picked => picked,
         }
     }
 
@@ -83,18 +148,21 @@ impl DatabaseForm {
         if name.is_empty() {
             return Err("Required: Database name");
         }
-        let tablespace = Self::picked(&self.tablespace, cx);
-        let tablespace = if tablespace == DEFAULT_TABLESPACE {
-            ""
-        } else {
-            &tablespace
+        let collation = Self::chosen(&self.collation, cx);
+        let mut charset = Self::chosen(&self.charset, cx);
+        // MariaDB names some collations without their character set.
+        if charset.is_empty() && !collation.is_empty() {
+            charset = self.server_charset.to_string();
+        }
+        let database = NewDatabase {
+            name,
+            template: Self::picked(&self.template, cx),
+            tablespace: Self::chosen(&self.tablespace, cx),
+            charset,
+            collation,
         };
-        let template = Self::picked(&self.template, cx);
         let quote = cx.global::<Options>().quote(self.dialect);
-        Ok(self
-            .dialect
-            .forms()
-            .create_database(&name, &template, tablespace, quote))
+        Ok(self.dialect.forms().create_database(&database, quote))
     }
 
     fn show_page(&mut self, page: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -162,6 +230,10 @@ impl DatabaseForm {
             .when(features.template, |form| {
                 form.child(field("Template:", Select::new(&self.template)))
             })
+            .when(features.charset, |form| {
+                form.child(field("Character set:", Select::new(&self.charset)))
+                    .child(field("Collation:", Select::new(&self.collation)))
+            })
             .into_any_element()
     }
 
@@ -173,6 +245,18 @@ impl DatabaseForm {
             .child(Editor::new(&self.preview).readonly(true).flex_1())
             .into_any_element()
     }
+}
+
+fn text(row: &Row, ix: usize) -> SharedString {
+    row.get(ix).cloned().flatten().unwrap_or_default().into()
+}
+
+fn names(rows: &[Row]) -> Vec<SharedString> {
+    rows.iter().map(|row| text(row, 0)).collect()
+}
+
+fn with_default(items: Vec<SharedString>) -> Vec<SharedString> {
+    std::iter::once(DEFAULT.into()).chain(items).collect()
 }
 
 impl EventEmitter<DocumentEvent> for DatabaseForm {}

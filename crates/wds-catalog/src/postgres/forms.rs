@@ -2,8 +2,8 @@
 
 use super::{DATABASE_NAMES, Postgres, database, ddl, index, table, trigger, view};
 use crate::forms::{
-    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, SyntaxCheck, TableFeatures, TriggerDef,
-    TypeLists, TypeModifiers, ViewDef,
+    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, SyntaxCheck, TableFeatures,
+    TriggerDef, TypeLists, TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
@@ -34,6 +34,7 @@ impl Forms for Postgres {
         DatabaseFeatures {
             template: true,
             tablespace: Some("TableSpace"),
+            charset: false,
         }
     }
 
@@ -45,14 +46,13 @@ impl Forms for Postgres {
         database::pages(registered, database)
     }
 
-    fn create_database(
-        &self,
-        database: &str,
-        template: &str,
-        tablespace: &str,
-        quote: Quote,
-    ) -> String {
-        ddl::create_database(database, template, tablespace, quote)
+    fn create_database(&self, database: &NewDatabase, quote: Quote) -> String {
+        ddl::create_database(
+            &database.name,
+            &database.template,
+            &database.tablespace,
+            quote,
+        )
     }
 
     fn drop_database(&self, database: &str, quote: Quote) -> String {

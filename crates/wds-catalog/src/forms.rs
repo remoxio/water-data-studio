@@ -222,6 +222,18 @@ pub struct DatabaseFeatures {
     pub template: bool,
     /// What its storage is called; `None` when not chosen.
     pub tablespace: Option<&'static str>,
+    /// A character set and a collation are chosen.
+    pub charset: bool,
+}
+
+/// What Create Database makes; empty fields are left out.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NewDatabase {
+    pub name: String,
+    pub template: String,
+    pub tablespace: String,
+    pub charset: String,
+    pub collation: String,
 }
 
 pub trait Forms: Sync {
@@ -232,20 +244,15 @@ pub trait Forms: Sync {
     /// Where to drop `database` from: not itself.
     fn other_database(&self, registered: &str, database: &str) -> String;
     fn database_features(&self) -> DatabaseFeatures;
-    /// The dropdowns of Create Database: tablespaces and databases. No
-    /// parameters.
+    /// The dropdowns of Create Database, one read each for the features it
+    /// has, in order: tablespaces; databases, for the template; character
+    /// sets, collations as (collation, character set), and one row of the
+    /// server's character set. No parameters.
     fn database_lists(&self) -> Reads;
     /// Database Properties of `database`; `registered` is the one the
     /// server is registered with.
     fn database_pages(&self, registered: &str, database: &str) -> DatabaseReads;
-    /// `template` and `tablespace` are left out when empty.
-    fn create_database(
-        &self,
-        database: &str,
-        template: &str,
-        tablespace: &str,
-        quote: Quote,
-    ) -> String;
+    fn create_database(&self, database: &NewDatabase, quote: Quote) -> String;
     fn drop_database(&self, database: &str, quote: Quote) -> String;
 
     fn create_schema(&self, schema: &str, quote: Quote) -> String;

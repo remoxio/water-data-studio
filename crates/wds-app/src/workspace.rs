@@ -450,21 +450,13 @@ impl Workspace {
                             return Message::error("Create: Database", err).show(window, cx);
                         }
                     };
-                    let names = |ix: usize| -> Vec<SharedString> {
-                        rows.get(ix)
-                            .into_iter()
-                            .flatten()
-                            .map(|row| row.first().cloned().flatten().unwrap_or_default().into())
-                            .collect()
-                    };
                     let form = cx.new(|cx| {
                         DatabaseForm::new(
                             servers,
                             dialect,
                             reg.name,
                             reg.database,
-                            names(0),
-                            names(1),
+                            rows,
                             window,
                             cx,
                         )

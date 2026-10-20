@@ -3,8 +3,8 @@
 use super::table::{self, TABLE_PRIVILEGES};
 use super::{SqlServer, alter, database, ddl, script, trigger};
 use crate::forms::{
-    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, SyntaxCheck, TableFeatures, TriggerDef,
-    TypeLists, TypeModifiers, ViewDef,
+    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, SyntaxCheck, TableFeatures,
+    TriggerDef, TypeLists, TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
@@ -99,6 +99,7 @@ impl Forms for SqlServer {
         DatabaseFeatures {
             template: false,
             tablespace: None,
+            charset: false,
         }
     }
 
@@ -110,8 +111,8 @@ impl Forms for SqlServer {
         database::pages(database)
     }
 
-    fn create_database(&self, database: &str, _: &str, _: &str, quote: Quote) -> String {
-        format!("CREATE DATABASE {}", ddl::name(database, quote))
+    fn create_database(&self, database: &NewDatabase, quote: Quote) -> String {
+        format!("CREATE DATABASE {}", ddl::name(&database.name, quote))
     }
 
     fn drop_database(&self, database: &str, quote: Quote) -> String {
