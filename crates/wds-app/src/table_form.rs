@@ -798,7 +798,7 @@ impl TableForm {
             Some(state) => grid::input(state, ro, cx),
             None => div().into_any_element(),
         };
-        let selected_takes = selected.map(|row| takes(row)).unwrap_or_default();
+        let selected_takes = selected.map(takes).unwrap_or_default();
         let modifier =
             |state: Option<&Entity<InputState>>, applies: bool| editor(state.filter(|_| applies));
         let properties = PropertyGrid::new("column-properties", &self.column_properties).group(
