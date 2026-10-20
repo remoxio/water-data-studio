@@ -21,8 +21,8 @@ use crate::property_grid::{Property, PropertyGrid, PropertyGridState};
 use crate::register_dialog::field;
 use crate::servers_panel::{ServersPanel, item_icon};
 use crate::sql_highlighter;
-use crate::storage_dialog;
 use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
+use crate::{collation_dialog, properties_dialog, storage_dialog};
 
 const DEFAULT_TABLESPACE: &str = "<DEFAULT>";
 const INITIALLY: [&str; 2] = ["IMMEDIATE", "DEFERRED"];
@@ -36,7 +36,12 @@ pub struct Lists {
     pub data_types: Vec<SharedString>,
     /// NOT NULL constraints have names (PostgreSQL 18+).
     pub named_not_null: bool,
+    /// `schema.rule` of the database's rules (SQL Server).
+    pub rules: Vec<SharedString>,
 }
+
+/// A column bound to no rule of its own.
+const NO_RULE: &str = "<None>";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -102,6 +107,8 @@ struct ColumnRow {
     increment: Entity<InputState>,
     not_for_replication: bool,
     row_guid: bool,
+    rule: Choice,
+    extended_properties: Vec<(String, String)>,
 }
 
 struct KeyRow {
@@ -339,6 +346,18 @@ impl TableForm {
             increment: identity_input(def.identity.as_ref().map(|i| &i.increment), window, cx),
             not_for_replication: def.identity.as_ref().is_some_and(|i| i.not_for_replication),
             row_guid: def.row_guid,
+            rule: {
+                let rules: Vec<SharedString> = std::iter::once(NO_RULE.into())
+                    .chain(self.lists.rules.iter().cloned())
+                    .collect();
+                let current = if def.rule.is_empty() {
+                    NO_RULE
+                } else {
+                    &def.rule
+                };
+                choice(&rules, current, window, cx)
+            },
+            extended_properties: def.extended_properties.clone(),
         };
         self.columns.push(row);
     }
@@ -562,6 +581,11 @@ impl TableForm {
                     not_for_replication: row.not_for_replication,
                 }),
                 row_guid: takes.row_guid && row.row_guid,
+                rule: match picked(&row.rule) {
+                    rule if rule == NO_RULE || !self.features.rules => String::new(),
+                    rule => rule,
+                },
+                extended_properties: row.extended_properties.clone(),
             })
             .collect();
         let constraints = self
@@ -850,18 +874,47 @@ impl TableForm {
         let dimmed = |applies: bool| selected.is_some() && !applies;
         let features = &self.features;
         let mut general = Vec::new();
+        // A value with a button that opens its dialog.
+        let picker =
+            |value: AnyElement,
+             id: &'static str,
+             tooltip: &'static str,
+             open: Option<fn(&mut Self, usize, &mut Window, &mut Context<Self>)>| {
+                match (selected_ix, open) {
+                    // Clear of the panel's scrollbar.
+                    (Some(ix), Some(open)) if !ro => h_flex()
+                        .w_full()
+                        .gap_1()
+                        .pr_3()
+                        .child(div().flex_1().min_w_0().child(value))
+                        .child(
+                            Button::new((id, ix))
+                                .icon(AppIcon::Dots)
+                                .xsmall()
+                                .outline()
+                                .tooltip(tooltip)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    open(this, ix, window, cx)
+                                })),
+                        )
+                        .into_any_element(),
+                    _ => value,
+                }
+            };
         if features.column_collation {
+            let applies = selected_takes.collation;
             general.push(
                 Property::new(
                     "Collation",
                     "The collation of a character column; empty for the database's.",
-                    value(
-                        selected.map(|row| &row.collation),
-                        selected_takes.collation,
-                        false,
+                    picker(
+                        value(selected.map(|row| &row.collation), applies, false),
+                        "pick-collation",
+                        "Pick from the server's collations",
+                        applies.then_some(Self::pick_collation),
                     ),
                 )
-                .disabled(dimmed(selected_takes.collation)),
+                .disabled(dimmed(applies)),
             );
         }
         general.push(
@@ -963,6 +1016,40 @@ impl TableForm {
                 )
                 .disabled(dimmed(applies)),
             );
+        }
+        if features.rules {
+            general.push(Property::new(
+                "Rule Name",
+                "A rule bound to the column itself, which its values must pass; a rule \
+                 bound to the column's type applies without one.",
+                match selected {
+                    Some(row) => grid::select(&row.rule, ro, cx),
+                    None => div().into_any_element(),
+                },
+            ));
+        }
+        if features.extended_properties {
+            let summary = selected
+                .map(|row| {
+                    let names: Vec<&str> = row
+                        .extended_properties
+                        .iter()
+                        .map(|(name, _)| name.as_str())
+                        .collect();
+                    grid::label(names.join(", ")).into_any_element()
+                })
+                .unwrap_or_else(|| div().into_any_element());
+            general.push(Property::new(
+                "Extended Properties",
+                "The column's named values besides its comment, which is the \
+                 MS_Description property.",
+                picker(
+                    summary,
+                    "edit-properties",
+                    "Edit the extended properties",
+                    Some(Self::edit_extended_properties),
+                ),
+            ));
         }
         general.push(Property::new(
             "Comments",
@@ -1286,6 +1373,40 @@ impl TableForm {
             );
         }
         grid.size_full().into_any_element()
+    }
+
+    fn pick_collation(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sql) = self.dialect.forms().collations() else {
+            return;
+        };
+        let input = self.columns[ix].collation.clone();
+        let current = input.read(cx).value().to_string();
+        let (server, database) = (self.server.clone(), self.database.clone());
+        collation_dialog::open(
+            self.servers.clone(),
+            &server,
+            &database,
+            sql,
+            &current,
+            window,
+            cx,
+            move |picked, window, cx| {
+                input.update(cx, |input, cx| input.set_value(picked, window, cx));
+            },
+        );
+    }
+
+    fn edit_extended_properties(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let properties = self.columns[ix].extended_properties.clone();
+        properties_dialog::open(&properties, window, cx, move |properties, _, cx| {
+            let _ = this.update(cx, |this, cx| {
+                if let Some(row) = this.columns.get_mut(ix) {
+                    row.extended_properties = properties;
+                }
+                cx.notify();
+            });
+        });
     }
 
     fn edit_storage_parameters(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -103,11 +103,13 @@ impl TypeModifiers {
 pub struct TableFeatures {
     /// What a new column's type is.
     pub new_column_type: &'static str,
-    /// Columns' collation, IDENTITY with its options, and ROWGUIDCOL can be
-    /// set (SQL Server).
+    /// Columns' collation, IDENTITY with its options, ROWGUIDCOL, bound
+    /// rules and extended properties can be set (SQL Server).
     pub column_collation: bool,
     pub identity: bool,
     pub row_guid: bool,
+    pub rules: bool,
+    pub extended_properties: bool,
     /// What a table's storage is called: "Tablespace", "Filegroup"; `None`
     /// when it is not chosen.
     pub tablespace: Option<&'static str>,
@@ -189,7 +191,14 @@ pub trait Forms: Sync {
     /// The dropdowns of the table form, in order: schemas, tablespaces,
     /// roles with whether they log in, data types of `schema`, and one row
     /// of whether NOT NULL constraints have names.
+    /// Schemas, tablespaces, roles, data types and the server's facts; with
+    /// [`TableFeatures::rules`], then the rules as (schema, name).
     fn table_lists(&self, schema: &str) -> Reads;
+    /// The collations a column can have: (name). `None` where columns are
+    /// not given one.
+    fn collations(&self) -> Option<&'static str> {
+        None
+    }
     /// What [`Self::table_def`] reads.
     fn table_reads(&self, schema: &str, name: &str) -> Reads;
     fn table_def(&self, schema: &str, name: &str, rows: &[Vec<Row>]) -> TableDef;

@@ -1064,6 +1064,16 @@ impl Workspace {
                             .collect(),
                         data_types: names(&rows[3]),
                         named_not_null: rows[4].first().is_some_and(|row| text(row, 0) == "1"),
+                        rules: rows[..lists_len]
+                            .get(5)
+                            .map(|rows| {
+                                let quote = wds_catalog::Quote::Needed;
+                                let name = |row, ix| dialect.name(&text(row, ix), quote);
+                                rows.iter()
+                                    .map(|row| format!("{}.{}", name(row, 0), name(row, 1)).into())
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
                     };
                     let reads = &rows[lists_len..lists_len + reads_len];
                     let original = table.map(|name| forms.table_def(&schema, &name, reads));

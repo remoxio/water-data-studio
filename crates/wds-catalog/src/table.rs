@@ -70,6 +70,12 @@ pub struct ColumnDef {
     pub identity: Option<Identity>,
     /// SQL Server's ROWGUIDCOL.
     pub row_guid: bool,
+    /// The rule bound to the column itself (SQL Server), `schema.rule`;
+    /// empty for none or for its type's.
+    pub rule: String,
+    /// (name, value) of the column's extended properties but its
+    /// description, which is `comment` (SQL Server).
+    pub extended_properties: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

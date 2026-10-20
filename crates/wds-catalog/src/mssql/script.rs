@@ -205,6 +205,53 @@ impl<'a> Script<'a> {
         }
         statements
     }
+
+    /// The rules bound to columns and the columns' other extended properties.
+    fn column_extras(&self) -> Vec<String> {
+        let mut statements = Vec::new();
+        for c in self.columns() {
+            if !c.rule.is_empty() {
+                statements.push(bind_rule(&self.def.schema, &self.def.name, c, self.o.quote));
+            }
+            for (property, value) in &c.extended_properties {
+                statements.push(extended_property(
+                    "add",
+                    property,
+                    (&self.def.schema, "TABLE", &self.def.name),
+                    Some(("COLUMN", &c.name)),
+                    Some(value),
+                    &self.indent,
+                ));
+            }
+        }
+        statements
+    }
+}
+
+/// `sp_bindrule` of the column's rule.
+pub(super) fn bind_rule(schema: &str, table: &str, c: &ColumnDef, quote: crate::Quote) -> String {
+    format!(
+        "EXEC sp_bindrule {}, {}",
+        literal(&ddl::requote(&c.rule, quote)),
+        literal(&column_path(schema, table, &c.name))
+    )
+}
+
+/// `sp_unbindrule` of the column's own rule.
+pub(super) fn unbind_rule(schema: &str, table: &str, column: &str) -> String {
+    format!(
+        "EXEC sp_unbindrule {}",
+        literal(&column_path(schema, table, column))
+    )
+}
+
+/// `schema.table.column`, bracketed, as the rule procedures take it.
+fn column_path(schema: &str, table: &str, column: &str) -> String {
+    [schema, table, column]
+        .iter()
+        .map(|part| ddl::quote_ident(part))
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 /// A column as CREATE TABLE and ALTER TABLE ADD write it, with its name.
@@ -271,13 +318,30 @@ pub(super) fn data_type(column: &ColumnDef, o: &ScriptOptions) -> String {
 /// name) of its column, constraint or index.
 pub(super) fn description(
     action: &str,
+    object: (&str, &str, &str),
+    level2: Option<(&str, &str)>,
+    text: Option<&str>,
+    indent: &str,
+) -> String {
+    extended_property(action, "MS_Description", object, level2, text, indent)
+}
+
+/// `sp_addextendedproperty` (`action` "add"), `sp_updateextendedproperty`
+/// ("update") or `sp_dropextendedproperty` (no `text`) of the property
+/// named `property`, as [`description`].
+pub(super) fn extended_property(
+    action: &str,
+    property: &str,
     (schema, kind, name): (&str, &str, &str),
     level2: Option<(&str, &str)>,
     text: Option<&str>,
     indent: &str,
 ) -> String {
     let action = if text.is_none() { "drop" } else { action };
-    let mut sql = format!("EXEC sys.sp_{action}extendedproperty @name = N'MS_Description'");
+    let mut sql = format!(
+        "EXEC sys.sp_{action}extendedproperty @name = {}",
+        literal(property)
+    );
     if let Some(text) = text {
         sql.push_str(&format!(", @value = {}", literal(text)));
     }
@@ -448,6 +512,7 @@ pub fn create(
     }
     if let Some(extras) = full {
         statements.extend(s.descriptions("TABLE"));
+        statements.extend(s.column_extras());
         for index in extras.indexes.iter().filter(|i| i.constraint.is_empty()) {
             statements.extend(create_index(index, o, true));
         }

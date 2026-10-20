@@ -207,6 +207,7 @@ enum Read {
     Triggers,
     Definition,
     Privileges,
+    ExtendedProperties,
 }
 
 fn relation_reads(folder: Folder, verb: Verb, o: &ScriptOptions) -> Vec<(&'static str, Read)> {
@@ -222,6 +223,7 @@ fn relation_reads(folder: Folder, verb: Verb, o: &ScriptOptions) -> Vec<(&'stati
         reads.push((table::INDEXES, Read::Indexes));
         reads.push((table::INDEX_KEYS, Read::IndexKeys));
         reads.push((table::TRIGGERS, Read::Triggers));
+        reads.push((table::EXTENDED_PROPERTIES, Read::ExtendedProperties));
     }
     if view && creates {
         reads.push((table::DEFINITION, Read::Definition));
@@ -248,7 +250,7 @@ fn relation_script(
             .and_then(|ix| rows.get(ix))
             .map_or(&[][..], Vec::as_slice)
     };
-    let def = table::table_def(
+    let mut def = table::table_def(
         schema,
         name,
         rows_of(Read::Table),
@@ -256,6 +258,7 @@ fn relation_script(
         rows_of(Read::Constraints),
         rows_of(Read::Grants),
     );
+    table::add_extended_properties(&mut def, rows_of(Read::ExtendedProperties));
     if def.columns.is_empty() {
         return Err(format!("{schema}.{name} no longer exists."));
     }

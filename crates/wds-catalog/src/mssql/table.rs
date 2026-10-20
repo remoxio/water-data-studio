@@ -98,7 +98,10 @@ pub const COLUMNS: &str = concat!(
     "  case when ic.is_not_for_replication = 1 then '1' else '0' end as not_for_replication,\n",
     "  case when c.is_rowguidcol = 1 then '1' else '0' end as is_rowguidcol,\n",
     "  case when c.collation_name <> convert(sysname, databasepropertyex(db_name(), 'Collation'))\n",
-    "    then c.collation_name else '' end as collation\n",
+    "    then c.collation_name else '' end as collation,\n",
+    // A rule bound to the column's type is not the column's own.
+    "  coalesce(object_schema_name(nullif(c.rule_object_id, ty.rule_object_id)), '') as rule_schema,\n",
+    "  coalesce(object_name(nullif(c.rule_object_id, ty.rule_object_id)), '') as rule_name\n",
     "from sys.columns c\n",
     "join sys.types ty on ty.user_type_id = c.user_type_id\n",
     "left join sys.xml_schema_collections x\n",
@@ -297,6 +300,30 @@ pub const DEFINITION: &str = concat!(
     object_id!()
 );
 
+/// (column, name, value) of a table's or view's extended properties on its
+/// columns but their descriptions. Takes the schema and name.
+pub const EXTENDED_PROPERTIES: &str = concat!(
+    "select c.name, ep.name, coalesce(cast(ep.value as nvarchar(4000)), '')\n",
+    "from sys.extended_properties ep\n",
+    "join sys.columns c on c.object_id = ep.major_id and c.column_id = ep.minor_id\n",
+    "where ep.class = 1 and ep.minor_id > 0 and ep.name <> 'MS_Description'\n",
+    "  and ep.major_id = ",
+    object_id!(),
+    "\norder by c.column_id, ep.name"
+);
+
+/// Gives the columns their extended properties, from the rows of
+/// [`EXTENDED_PROPERTIES`].
+pub fn add_extended_properties(def: &mut TableDef, rows: &[Row]) {
+    for row in rows {
+        if let Some(column) = def.columns.iter_mut().find(|c| c.name == text(row, 0)) {
+            column
+                .extended_properties
+                .push((text(row, 1), text(row, 2)));
+        }
+    }
+}
+
 /// Builds the definition from the rows of TABLE, COLUMNS, CONSTRAINTS and
 /// GRANTS.
 pub fn table_def(
@@ -394,6 +421,10 @@ fn column_def(row: &Row) -> ColumnDef {
         }),
         row_guid: text(row, 20) == "1",
         collation: text(row, 21),
+        rule: match text(row, 23) {
+            rule if rule.is_empty() => rule,
+            rule => ddl::qualified(&text(row, 22), &rule, Quote::Needed),
+        },
         ..Default::default()
     }
 }

@@ -246,6 +246,22 @@ pub fn alter_table(old: &TableDef, new: &TableDef, quote: Quote) -> Vec<String> 
         let before = old_column(c).map_or("", |o| o.comment.as_str());
         let level2 = Some(("COLUMN", c.name.as_str()));
         statements.extend(description_change(object, level2, before, &c.comment));
+        let old_rule = old_column(c).map_or("", |o| o.rule.as_str());
+        if old_rule != c.rule {
+            if !old_rule.is_empty() {
+                statements.push(script::unbind_rule(&schema, &table_name, &c.name));
+            }
+            if !c.rule.is_empty() {
+                statements.push(script::bind_rule(&schema, &table_name, c, quote));
+            }
+        }
+        let before = old_column(c).map_or(&[][..], |o| o.extended_properties.as_slice());
+        statements.extend(property_changes(
+            object,
+            level2,
+            before,
+            &c.extended_properties,
+        ));
     }
     for (c, kept) in &kept {
         let before = kept.map_or("", |o| o.comment.as_str());
@@ -265,6 +281,34 @@ pub fn alter_table(old: &TableDef, new: &TableDef, quote: Quote) -> Vec<String> 
 }
 
 /// Adds, updates or drops a description.
+/// The extended properties `before` become `after`, matched by name.
+fn property_changes(
+    object: (&str, &str, &str),
+    level2: Option<(&str, &str)>,
+    before: &[(String, String)],
+    after: &[(String, String)],
+) -> Vec<String> {
+    let value_of = |list: &[(String, String)], name: &str| {
+        list.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone())
+    };
+    let property = |action, name: &str, value: Option<&str>| {
+        script::extended_property(action, name, object, level2, value, "    ")
+    };
+    let mut statements: Vec<String> = before
+        .iter()
+        .filter(|(name, _)| value_of(after, name).is_none())
+        .map(|(name, _)| property("drop", name, None))
+        .collect();
+    for (name, value) in after {
+        match value_of(before, name) {
+            None => statements.push(property("add", name, Some(value))),
+            Some(old) if old != *value => statements.push(property("update", name, Some(value))),
+            Some(_) => {}
+        }
+    }
+    statements
+}
+
 fn description_change(
     object: (&str, &str, &str),
     level2: Option<(&str, &str)>,

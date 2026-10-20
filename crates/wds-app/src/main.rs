@@ -1,5 +1,6 @@
 mod account_form;
 mod appearance;
+mod collation_dialog;
 mod completion;
 mod database_form;
 mod grid;
@@ -11,6 +12,7 @@ mod message;
 mod options;
 mod options_dialog;
 mod permissions;
+mod properties_dialog;
 mod property_grid;
 mod query_window;
 mod register_dialog;

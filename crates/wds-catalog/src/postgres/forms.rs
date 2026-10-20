@@ -73,6 +73,8 @@ impl Forms for Postgres {
             column_collation: false,
             identity: false,
             row_guid: false,
+            rules: false,
+            extended_properties: false,
             tablespace: Some("Tablespace"),
             moves: true,
             storage_parameters: true,

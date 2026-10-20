@@ -152,6 +152,8 @@ impl Forms for MySql {
             column_collation: false,
             identity: false,
             row_guid: false,
+            rules: false,
+            extended_properties: false,
             tablespace: (!self.maria).then_some("Tablespace"),
             moves: true,
             storage_parameters: false,

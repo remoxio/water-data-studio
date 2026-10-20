@@ -31,6 +31,13 @@ order by name";
 
 /// System types, then alias types with their schema. Takes the schema, so
 /// it reads like PostgreSQL's.
+/// (schema, name) of the database's rules, which columns can be bound to.
+const RULES: &str = "\
+select s.name, o.name from sys.objects o
+join sys.schemas s on s.schema_id = o.schema_id
+where o.type = 'R'
+order by s.name, o.name";
+
 const DATA_TYPES: &str = "\
 select x.name from (
   select case when t.is_user_defined = 1 then schema_name(t.schema_id) + '.' + t.name
@@ -117,6 +124,8 @@ impl Forms for SqlServer {
             column_collation: true,
             identity: true,
             row_guid: true,
+            rules: true,
+            extended_properties: true,
             tablespace: Some("Filegroup"),
             moves: false,
             storage_parameters: false,
@@ -139,7 +148,12 @@ impl Forms for SqlServer {
             (PRINCIPALS, vec![]),
             (DATA_TYPES, vec![schema.to_owned()]),
             (SERVER, vec![]),
+            (RULES, vec![]),
         ]
+    }
+
+    fn collations(&self) -> Option<&'static str> {
+        Some("select name from sys.fn_helpcollations() order by name")
     }
 
     fn table_reads(&self, schema: &str, name: &str) -> Reads {
@@ -148,6 +162,7 @@ impl Forms for SqlServer {
             table::COLUMNS,
             table::CONSTRAINTS,
             table::GRANTS,
+            table::EXTENDED_PROPERTIES,
         ]
         .into_iter()
         .map(|sql| (sql, vec![schema.to_owned(), name.to_owned()]))
@@ -155,7 +170,9 @@ impl Forms for SqlServer {
     }
 
     fn table_def(&self, schema: &str, name: &str, rows: &[Vec<Row>]) -> TableDef {
-        table::table_def(schema, name, &rows[0], &rows[1], &rows[2], &rows[3])
+        let mut def = table::table_def(schema, name, &rows[0], &rows[1], &rows[2], &rows[3]);
+        table::add_extended_properties(&mut def, &rows[4]);
+        def
     }
 
     fn table_columns(&self) -> &'static str {

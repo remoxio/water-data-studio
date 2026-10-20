@@ -1244,6 +1244,11 @@ fn columns_keep_collation_identity_and_rowguidcol() {
                 collation: "Latin1_General_CS_AS".into(),
                 ..column("code", "varchar")
             },
+            ColumnDef {
+                rule: "hydro.level_cm_rule".into(),
+                extended_properties: vec![("Unit".into(), "cm".into())],
+                ..column("level", "int")
+            },
         ],
         ..Default::default()
     };
@@ -1261,6 +1266,11 @@ fn columns_keep_collation_identity_and_rowguidcol() {
     assert_eq!(by_name(&loaded, "id").identity, def.columns[0].identity);
     assert!(by_name(&loaded, "guid").row_guid);
     assert_eq!(by_name(&loaded, "code").collation, "Latin1_General_CS_AS");
+    assert_eq!(by_name(&loaded, "level").rule, "hydro.level_cm_rule");
+    assert_eq!(
+        by_name(&loaded, "level").extended_properties,
+        [("Unit".to_owned(), "cm".to_owned())]
+    );
     assert!(forms.alter_table(&loaded, &loaded, quote).is_empty());
 
     // A rename, a new length and turned-off options; the collation stays.
@@ -1269,6 +1279,13 @@ fn columns_keep_collation_identity_and_rowguidcol() {
         match c.name.as_str() {
             "id" => c.identity.as_mut().unwrap().not_for_replication = false,
             "guid" => c.row_guid = false,
+            "level" => {
+                c.rule.clear();
+                c.extended_properties = vec![
+                    ("Source".into(), "gauge".into()),
+                    ("Unit".into(), "mm".into()),
+                ];
+            }
             _ => c.length = "30".into(),
         }
     }
@@ -1287,6 +1304,12 @@ fn columns_keep_collation_identity_and_rowguidcol() {
     assert_eq!(
         (code.length.as_str(), code.collation.as_str()),
         ("30", "Latin1_General_CS_AS")
+    );
+    let level = by_name(&reloaded, "level");
+    assert_eq!(level.rule, "");
+    assert_eq!(
+        level.extended_properties,
+        by_name(&changed, "level").extended_properties
     );
 
     // The CREATE script makes the same table again.
@@ -1307,19 +1330,33 @@ fn columns_keep_collation_identity_and_rowguidcol() {
     };
     for c in &mut copy.columns {
         c.default_name.clear();
+        if c.name == "level" {
+            c.rule = "hydro.level_cm_rule".into();
+        }
     }
-    run(
-        &conn,
-        &wds_catalog::mssql::script::create(&copy, &o, None, &[]),
-    );
+    let full = wds_catalog::mssql::script::Extras::default();
+    let script = wds_catalog::mssql::script::create(&copy, &o, Some(&full), &[]);
+    println!("{}", wds_catalog::script(&script, "GO"));
+    run(&conn, &script);
     let copied = load("tagged_copy");
     for (a, b) in reloaded.columns.iter().zip(&copied.columns) {
         assert_eq!(
-            (&a.identity, a.row_guid, &a.collation),
-            (&b.identity, b.row_guid, &b.collation),
+            (
+                &a.identity,
+                a.row_guid,
+                &a.collation,
+                &a.extended_properties
+            ),
+            (
+                &b.identity,
+                b.row_guid,
+                &b.collation,
+                &b.extended_properties
+            ),
             "{}",
             a.name
         );
     }
+    assert_eq!(by_name(&copied, "level").rule, "hydro.level_cm_rule");
     drop_schema(&conn, SCHEMA);
 }
