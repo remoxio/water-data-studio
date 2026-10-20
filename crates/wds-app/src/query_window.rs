@@ -222,7 +222,7 @@ fn second_row(auto_complete: bool) -> Vec<Tool> {
             "Auto On All Schemas",
         )
         .tint(Cyan),
-        tool(I::Database, "Refresh Auto Schema", RefreshAutoSchema).tint(Blue),
+        tool(I::Schema, "Refresh Auto Schema", RefreshAutoSchema).tint(Blue),
         Sep,
         pending(
             I::Brackets,

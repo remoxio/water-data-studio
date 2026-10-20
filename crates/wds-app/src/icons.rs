@@ -105,6 +105,7 @@ icons! {
     Rows3 => "tabler/list-details.svg",
     Save => "tabler/device-floppy.svg",
     ScanSearch => "tabler/zoom-scan.svg",
+    Schema => "tabler/schema.svg",
     Scissors => "tabler/scissors.svg",
     ScrollText => "tabler/script.svg",
     Search => "tabler/search.svg",
