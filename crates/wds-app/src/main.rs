@@ -7,6 +7,7 @@ mod collation_dialog;
 mod completion;
 mod database_form;
 mod database_properties;
+mod desktop_entry;
 mod grid;
 mod icons;
 mod index_form;
@@ -63,6 +64,8 @@ impl AssetSource for AppAssets {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    desktop_entry::install();
     gpui_kit::application().with_assets(AppAssets).run(|cx| {
         gpui_kit::init(cx);
         cx.set_global(options::Options::load());

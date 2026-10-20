@@ -18,6 +18,7 @@ use crate::account_form::{self, AccountForm, Place as AccountPlace};
 use crate::appearance;
 use crate::database_form::DatabaseForm;
 use crate::database_properties;
+use crate::desktop_entry;
 use crate::icons::AppIcon;
 use crate::index_form::{self, IndexForm};
 use crate::login_dialog::{self, Login};
@@ -87,7 +88,8 @@ pub fn open(registry: Entity<ServerRegistry>, load_error: Option<String>, cx: &m
             ..Default::default()
         }),
         window_min_size: Some(size(px(800.), px(500.))),
-        app_id: Some("waterdatastudio".into()),
+        app_id: Some(desktop_entry::APP_ID.into()),
+        icon: desktop_entry::window_icon(),
         ..Default::default()
     };
     gpui_kit::open_window(options, cx, |window, cx| {
