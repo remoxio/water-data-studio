@@ -6,6 +6,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme, Icon, Sizable, h_flex, h_resizable, resizable_panel, v_flex,
 };
@@ -359,6 +360,10 @@ impl WorkArea {
                 ListItem::new(("document", ix))
                     .rounded(cx.theme().radius)
                     .selected(ix == self.active)
+                    .tooltip({
+                        let title = title.clone();
+                        move |window, cx| Tooltip::new(title.clone()).build(window, cx)
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
                     .on_mouse_up(
                         MouseButton::Middle,
@@ -381,16 +386,24 @@ impl WorkArea {
                     .on_drop(cx.listener(move |this, drag: &DraggedTab, _, cx| {
                         this.move_tab(drag.id, ix, cx)
                     }))
+                    // A zero-width title that grows: a long one ends in an
+                    // ellipsis, and the close buttons line up.
                     .child(
-                        div()
-                            .min_w_0()
-                            .text_sm()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(title),
+                        h_flex()
+                            .w_full()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .w_0()
+                                    .flex_1()
+                                    .text_sm()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .child(title),
+                            )
+                            .child(close_button(area, ix, id).flex_none()),
                     )
-                    .suffix(move |_, _| close_button(area.clone(), ix, id))
             });
         v_flex()
             .id("document-list")
