@@ -28,10 +28,6 @@ impl ResultGrid {
         Self { table }
     }
 
-    pub fn table(&self) -> &ResultTable {
-        &self.table
-    }
-
     fn value(&self, row: usize, col: usize) -> Option<&str> {
         let value = self.table.rows.get(row)?.get(col)?.as_deref()?;
         // PostgreSQL's text form of a boolean.

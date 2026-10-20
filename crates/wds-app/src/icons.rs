@@ -28,7 +28,6 @@ macro_rules! icons {
 
 icons! {
     Activity => "tabler/activity.svg",
-    AppWindow => "tabler/app-window.svg",
     ArrowDownAZ => "tabler/sort-ascending-letters.svg",
     ArrowRightLeft => "tabler/arrows-exchange.svg",
     Asterisk => "tabler/asterisk.svg",

@@ -22,15 +22,14 @@ use crate::index_form::{self, IndexForm};
 use crate::login_dialog::{self, Login};
 use crate::menus::{
     About, CloseWindow, Connect, Disconnect, Execute, Pending, QueryAnalyzer, QueryAnalyzerAs,
-    QueryAnalyzerWindow, Reconnect, RegisterServer, RegisterServerClone, RestorePanelLayout,
-    ServerProperties, ServerSupportInformation, ShowOptions, ToggleAllPanels, ToggleFilePanel,
-    ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
+    Reconnect, RegisterServer, RegisterServerClone, RestorePanelLayout, ServerProperties,
+    ServerSupportInformation, ShowOptions, ToggleAllPanels, ToggleFilePanel, ToggleProjectPanel,
+    ToggleServerPanel, UnregisterServer,
 };
 use crate::message::{Message, SQL_FAILED};
 use crate::options::{self, Options};
 use crate::options_dialog;
-use crate::query_analyzer_window;
-use crate::query_window::{Moving, QueryWindow};
+use crate::query_window::QueryWindow;
 use crate::register_dialog::{self, Opening};
 use crate::registry::ServerRegistry;
 use crate::schema_forms;
@@ -47,7 +46,7 @@ use crate::tree_menu::{
     SchemaProperties, ScriptObject, ScriptingOptions, SelectTopRows, TableProperties, Target,
 };
 use crate::view_form::{self, ViewForm};
-use crate::work_area::{MoveTab, WorkArea};
+use crate::work_area::WorkArea;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SidePanel {
@@ -75,8 +74,6 @@ pub struct Workspace {
     _appearance: Subscription,
     /// Menus with checked items follow the options.
     _options: Subscription,
-    /// Tabs moving to their own window.
-    _detach: Subscription,
 }
 
 pub fn open(registry: Entity<ServerRegistry>, load_error: Option<String>, cx: &mut App) {
@@ -109,8 +106,7 @@ impl Workspace {
         let options = cx.observe_global::<Options>(|this, cx| {
             this.menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx))
         });
-        let work_area = cx.new(|cx| WorkArea::new("Detach to New Window", cx));
-        let detach = cx.subscribe_in(&work_area, window, Self::detach);
+        let work_area = cx.new(WorkArea::new);
         Self {
             focus,
             menu_bar,
@@ -121,7 +117,6 @@ impl Workspace {
             last_side: SidePanel::Servers,
             _appearance: appearance,
             _options: options,
-            _detach: detach,
         }
     }
 
@@ -325,48 +320,6 @@ impl Workspace {
 
     fn pending(&mut self, action: &Pending, window: &mut Window, cx: &mut Context<Self>) {
         action.notify(window, cx);
-    }
-
-    /// Moves the tab to a Query Analyzer window of its own.
-    fn detach(
-        &mut self,
-        area: &Entity<WorkArea>,
-        MoveTab(id): &MoveTab,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(view) = area.update(cx, |area, cx| area.take(*id, window, cx)) else {
-            return;
-        };
-        let Ok(query) = view.downcast::<QueryWindow>() else {
-            return;
-        };
-        let state = query.update(cx, |query, cx| query.take_state(cx));
-        let servers = self.servers.downgrade();
-        self.open_query_window(
-            move |window, cx| QueryWindow::moved(servers, state, window, cx),
-            window,
-            cx,
-        );
-    }
-
-    /// Takes a tab back from a Query Analyzer window.
-    pub fn attach(&mut self, state: Moving, window: &mut Window, cx: &mut Context<Self>) {
-        let servers = self.servers.downgrade();
-        let query = cx.new(|cx| QueryWindow::moved(servers, state, window, cx));
-        self.work_area
-            .update(cx, |area, cx| area.open(query, window, cx));
-        window.activate_window();
-    }
-
-    fn open_query_window(
-        &self,
-        build: impl FnOnce(&mut Window, &mut Context<QueryWindow>) -> QueryWindow + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let main = cx.entity().downgrade();
-        query_analyzer_window::open(main, window.window_handle(), build, cx);
     }
 
     fn about(&mut self, _: &About, window: &mut Window, cx: &mut Context<Self>) {
@@ -893,39 +846,6 @@ impl Workspace {
                 cx,
             );
         }
-    }
-
-    /// The same, in a window of its own.
-    fn query_analyzer_window(
-        &mut self,
-        _: &QueryAnalyzerWindow,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(place) = self.query_place(window, cx) else {
-            return;
-        };
-        let Some((title, login)) = self.query_title(&place.reg.name, cx) else {
-            return;
-        };
-        let servers = self.servers.downgrade();
-        self.open_query_window(
-            move |window, cx| {
-                QueryWindow::new(
-                    servers,
-                    place.reg.name,
-                    title,
-                    login,
-                    place.database,
-                    place.schema,
-                    "",
-                    window,
-                    cx,
-                )
-            },
-            window,
-            cx,
-        );
     }
 
     /// The same, logged in as another user.
@@ -1820,7 +1740,6 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(Self::scripting_options))
             .on_action(cx.listener(Self::query_analyzer))
-            .on_action(cx.listener(Self::query_analyzer_window))
             .on_action(cx.listener(Self::query_analyzer_as))
             .on_action(cx.listener(Self::select_top_rows))
             .on_action(cx.listener(Self::create_table))

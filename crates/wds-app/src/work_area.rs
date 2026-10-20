@@ -9,7 +9,6 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
     ActiveTheme, Icon, Sizable, h_flex, h_resizable, resizable_panel, v_flex,
 };
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::icons::AppIcon;
@@ -33,16 +32,8 @@ pub enum DocumentEvent {
     Done,
 }
 
-/// The user moves a tab to another window; the owner takes it.
-pub struct MoveTab(pub EntityId);
-
 pub trait Document: Render + Focusable + EventEmitter<DocumentEvent> {
     fn title(&self, cx: &App) -> SharedString;
-
-    /// Whether the tab can move to another window.
-    fn movable(&self) -> bool {
-        false
-    }
 
     fn has_changes(&self, _: &App) -> bool {
         false
@@ -58,7 +49,6 @@ trait DocumentHandle {
     fn view(&self) -> AnyView;
     fn title(&self, cx: &App) -> SharedString;
     fn has_changes(&self, cx: &App) -> bool;
-    fn movable(&self, cx: &App) -> bool;
     fn discard_text(&self, cx: &App) -> &'static str;
     fn focus(&self, window: &mut Window, cx: &mut App);
 }
@@ -80,10 +70,6 @@ impl<T: Document> DocumentHandle for Entity<T> {
         self.read(cx).has_changes(cx)
     }
 
-    fn movable(&self, cx: &App) -> bool {
-        self.read(cx).movable()
-    }
-
     fn discard_text(&self, cx: &App) -> &'static str {
         self.read(cx).discard_text()
     }
@@ -97,14 +83,10 @@ pub struct WorkArea {
     tabs: Vec<Box<dyn DocumentHandle>>,
     active: usize,
     subscriptions: HashMap<EntityId, [Subscription; 2]>,
-    /// The tab menu's item that moves a tab to the other window.
-    move_label: &'static str,
     /// The tab last right-clicked, which its menu acts on.
     menu_tab: Option<EntityId>,
     _options: Subscription,
 }
-
-impl EventEmitter<MoveTab> for WorkArea {}
 
 /// A tab being dragged to another place.
 #[derive(Clone)]
@@ -137,12 +119,11 @@ enum Position {
 }
 
 impl WorkArea {
-    pub fn new(move_label: &'static str, cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             tabs: Vec::new(),
             active: 0,
             subscriptions: HashMap::new(),
-            move_label,
             menu_tab: None,
             _options: cx.observe_global::<Options>(|_, cx| cx.notify()),
         }
@@ -175,22 +156,6 @@ impl WorkArea {
                 .unwrap_or(0);
         }
         cx.notify();
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.tabs.is_empty()
-    }
-
-    /// Removes the tab without asking, to move it elsewhere.
-    pub fn take(
-        &mut self,
-        id: EntityId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyView> {
-        let view = self.tabs.iter().find(|tab| tab.id() == id)?.view();
-        self.close(id, window, cx);
-        Some(view)
     }
 
     pub fn open<T: Document>(
@@ -450,34 +415,13 @@ fn close_button(area: WeakEntity<WorkArea>, ix: usize, id: EntityId) -> Button {
         })
 }
 
-/// The right-clicked tab's menu: move it to the other window, close it.
+/// The right-clicked tab's menu.
 fn tab_menu(area: &WeakEntity<WorkArea>, menu: PopupMenu, cx: &mut App) -> PopupMenu {
-    let Some(this) = area.upgrade() else {
+    let Some(id) = area.upgrade().and_then(|this| this.read(cx).menu_tab) else {
         return menu;
     };
-    let (label, tab) = {
-        let this = this.read(cx);
-        let tab = this
-            .menu_tab
-            .and_then(|id| this.tabs.iter().find(|tab| tab.id() == id));
-        (this.move_label, tab.map(|tab| (tab.id(), tab.movable(cx))))
-    };
-    let Some((id, movable)) = tab else {
-        return menu;
-    };
-    let mover = area.clone();
     let closer = area.clone();
-    menu.when(movable, |menu| {
-        menu.item(
-            PopupMenuItem::new(label)
-                .icon(Icon::new(AppIcon::AppWindow))
-                .on_click(move |_, _, cx| {
-                    let _ = mover.update(cx, |_, cx| cx.emit(MoveTab(id)));
-                }),
-        )
-        .separator()
-    })
-    .item(
+    menu.item(
         PopupMenuItem::new("Close")
             .icon(Icon::new(AppIcon::X))
             .on_click(move |_, window, cx| {

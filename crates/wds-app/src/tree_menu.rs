@@ -8,9 +8,9 @@ use wds_catalog::{Folder, Kind, Node};
 
 use crate::icons::AppIcon;
 use crate::menus::{
-    Connect, Disconnect, POSTGRES_DBA_TOOLS, Pending, QueryAnalyzer, QueryAnalyzerAs,
-    QueryAnalyzerWindow, Reconnect, Refresh, RegisterServer, RegisterServerClone, ServerProperties,
-    ServerSupportInformation, UnregisterServer,
+    Connect, Disconnect, POSTGRES_DBA_TOOLS, Pending, QueryAnalyzer, QueryAnalyzerAs, Reconnect,
+    Refresh, RegisterServer, RegisterServerClone, ServerProperties, ServerSupportInformation,
+    UnregisterServer,
 };
 
 actions!(
@@ -561,11 +561,6 @@ fn queries(menu: PopupMenu) -> PopupMenu {
             "Query Analyzer as ...",
             AppIcon::UserCog,
             Box::new(QueryAnalyzerAs),
-        )
-        .menu_icon(
-            "Query Analyzer Window",
-            AppIcon::AppWindow,
-            Box::new(QueryAnalyzerWindow),
         )
         .menu_icon(
             "Query Builder",
