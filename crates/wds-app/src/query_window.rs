@@ -282,7 +282,8 @@ pub struct QueryWindow {
     running: bool,
     status: Option<SharedString>,
     results: Vec<ResultView>,
-    messages: Vec<String>,
+    /// The Messages tab's lines, with whether each tells of an error.
+    messages: Vec<(String, bool)>,
     /// A result's index, or `results.len()` for Messages.
     result_tab: usize,
     /// The server's SQL; `None` for servers WDS cannot browse yet.
@@ -505,8 +506,9 @@ impl QueryWindow {
                     } else {
                         ""
                     };
-                    self.messages.push(format!(
-                        "{count} record(s) selected{more} [Time: {millis}ms]"
+                    self.messages.push((
+                        format!("{count} record(s) selected{more} [Time: {millis}ms]"),
+                        false,
                     ));
                     let grid = cx.new(|cx| {
                         TableState::new(ResultGrid::new(table), window, cx).cell_selectable(true)
@@ -517,15 +519,16 @@ impl QueryWindow {
                         grid,
                     });
                 }
-                Outcome::Count { count, millis } => self
-                    .messages
-                    .push(format!("{count} record(s) affected [Time: {millis}ms]")),
-                Outcome::Error { message } => self.messages.push(message),
+                Outcome::Count { count, millis } => self.messages.push((
+                    format!("{count} record(s) affected [Time: {millis}ms]"),
+                    false,
+                )),
+                Outcome::Error { message } => self.messages.push((message, true)),
             }
-            self.messages.push(String::new());
+            self.messages.push((String::new(), false));
         }
         self.messages
-            .push(format!("[Executed: {stamp}] [Execution: {total}ms]"));
+            .push((format!("[Executed: {stamp}] [Execution: {total}ms]"), false));
         self.result_tab = if errors > 0 { self.results.len() } else { 0 };
         cx.notify();
     }
@@ -562,9 +565,13 @@ impl QueryWindow {
                 .p_2()
                 .font_family(theme.mono_font_family.clone())
                 .text_sm()
-                .children(self.messages.iter().map(|line| match line.as_str() {
-                    "" => div().h_4(),
-                    line => div().child(line.to_owned()),
+                .children(self.messages.iter().map(|(line, error)| {
+                    match line.as_str() {
+                        "" => div().h_4(),
+                        line => div()
+                            .when(*error, |line| line.text_color(theme.red))
+                            .child(line.to_owned()),
+                    }
                 }))
                 .into_any_element(),
         };
