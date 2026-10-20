@@ -1,12 +1,12 @@
 //! What the object forms read and run, the same for every dialect: Create,
-//! Alter and Properties of databases, schemas, tables, indexes and views,
-//! and column permissions. A dialect's [`Forms`] supplies the queries, the
+//! Alter and Properties of databases, schemas, tables, indexes, views,
+//! triggers and rules, and column permissions. A dialect's [`Forms`] supplies the queries, the
 //! statements and which fields apply.
 
 use crate::index::IndexDef;
 use crate::scripts::Reads;
 use crate::table::{ColumnGrant, ConstraintKind, Privilege, TableDef};
-use crate::{Folder, Quote, Row};
+use crate::{Folder, Kind, Quote, Row};
 
 /// A view as Alter View edits it.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -18,6 +18,19 @@ pub struct ViewDef {
     pub comment: String,
     pub grants: Vec<crate::table::Grant>,
 }
+
+/// A table's trigger, or its rule (PostgreSQL), as its form edits it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TriggerDef {
+    pub schema: String,
+    pub table: String,
+    pub name: String,
+    /// What follows the name in CREATE TRIGGER or CREATE RULE.
+    pub body: String,
+}
+
+/// Where a new trigger's or rule's table is not known yet.
+pub const TABLE_PLACEHOLDER: &str = "<table>";
 
 /// Which table fields apply.
 pub struct TableFeatures {
@@ -158,6 +171,34 @@ pub trait Forms: Sync {
     ) -> Vec<String>;
     fn alter_view(&self, old: &ViewDef, new: &ViewDef, quote: Quote) -> Vec<String>;
     fn drop_view(&self, schema: &str, name: &str, materialized: bool, quote: Quote) -> String;
+
+    /// Whether tables have rules.
+    fn has_rules(&self) -> bool {
+        false
+    }
+    /// What a new trigger or rule (`kind`) says after its name; without a
+    /// table it names [`TABLE_PLACEHOLDER`].
+    fn new_trigger_body(&self, kind: Kind, schema: &str, table: &str, quote: Quote) -> String;
+    /// One row: the trigger's or rule's definition.
+    fn trigger_reads(&self, kind: Kind, schema: &str, table: &str, name: &str) -> Reads;
+    fn trigger_def(
+        &self,
+        kind: Kind,
+        schema: &str,
+        table: &str,
+        name: &str,
+        rows: &[Vec<Row>],
+    ) -> Option<TriggerDef>;
+    fn create_trigger(&self, kind: Kind, def: &TriggerDef, quote: Quote) -> String;
+    fn alter_trigger(
+        &self,
+        kind: Kind,
+        old: &TriggerDef,
+        new: &TriggerDef,
+        quote: Quote,
+    ) -> Vec<String>;
+    fn drop_trigger(&self, kind: Kind, schema: &str, table: &str, name: &str, quote: Quote)
+    -> String;
 
     /// What can be granted on an object of `folder`.
     fn privileges(&self, folder: Folder) -> &'static [Privilege];

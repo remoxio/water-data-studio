@@ -1,13 +1,13 @@
 //! The object forms for SQL Server.
 
 use super::table::{self, TABLE_PRIVILEGES};
-use super::{SqlServer, alter, ddl, script};
-use crate::forms::{DatabaseFeatures, Forms, IndexFeatures, TableFeatures, ViewDef};
+use super::{SqlServer, alter, ddl, script, trigger};
+use crate::forms::{DatabaseFeatures, Forms, IndexFeatures, TableFeatures, TriggerDef, ViewDef};
 use crate::index::IndexDef;
 use crate::scripts::Reads;
 use crate::table::{ColumnGrant, ConstraintKind, Privilege, TableDef, grant_list, privilege_lists};
 use crate::tree::text;
-use crate::{Folder, Quote, Row};
+use crate::{Folder, Kind, Quote, Row};
 
 const SCHEMAS: &str = "\
 select name from sys.schemas
@@ -293,6 +293,50 @@ impl Forms for SqlServer {
 
     fn drop_view(&self, schema: &str, name: &str, _: bool, quote: Quote) -> String {
         format!("DROP VIEW {}", ddl::qualified(schema, name, quote))
+    }
+
+    fn new_trigger_body(&self, _: Kind, schema: &str, table: &str, quote: Quote) -> String {
+        trigger::new_body(schema, table, quote)
+    }
+
+    fn trigger_reads(&self, _: Kind, schema: &str, table: &str, name: &str) -> Reads {
+        trigger::reads(schema, table, name)
+    }
+
+    fn trigger_def(
+        &self,
+        _: Kind,
+        schema: &str,
+        table: &str,
+        name: &str,
+        rows: &[Vec<Row>],
+    ) -> Option<TriggerDef> {
+        trigger::trigger_def(schema, table, name, rows)
+    }
+
+    fn create_trigger(&self, _: Kind, def: &TriggerDef, quote: Quote) -> String {
+        trigger::create(def, quote)
+    }
+
+    fn alter_trigger(
+        &self,
+        _: Kind,
+        old: &TriggerDef,
+        new: &TriggerDef,
+        quote: Quote,
+    ) -> Vec<String> {
+        trigger::alter(old, new, quote)
+    }
+
+    fn drop_trigger(
+        &self,
+        _: Kind,
+        schema: &str,
+        _: &str,
+        name: &str,
+        quote: Quote,
+    ) -> String {
+        trigger::drop(schema, name, quote)
     }
 
     fn privileges(&self, _: Folder) -> &'static [Privilege] {

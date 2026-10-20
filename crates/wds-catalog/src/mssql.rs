@@ -13,6 +13,7 @@ mod forms;
 pub mod script;
 mod scripting;
 pub mod table;
+mod trigger;
 
 const FOLDERS: [Folder; 21] = [
     Folder::Tables,

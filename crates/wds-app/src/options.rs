@@ -171,21 +171,6 @@ pub const PAGES: &[Page] = &[
         path: ["Scripts", "PostgreSQL"],
         settings: &[
             Setting {
-                key: "postgres.comment_block",
-                label: "Server Side Comment: /* */",
-                kind: Kind::Check(true),
-            },
-            Setting {
-                key: "postgres.comment_slashes",
-                label: "Server Side Comment: //",
-                kind: Kind::Check(false),
-            },
-            Setting {
-                key: "postgres.comment_dashes",
-                label: "Server Side Comment: --",
-                kind: Kind::Check(true),
-            },
-            Setting {
                 key: "postgres.quote_identifier",
                 label: "Quote Identifier",
                 kind: Kind::Choice(QUOTE_DOUBLE, "None"),
@@ -193,11 +178,6 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: "postgres.qualify_with_schema",
                 label: "Qualify Object w/ Schema",
-                kind: Kind::Check(true),
-            },
-            Setting {
-                key: "postgres.visual_editing_quote",
-                label: "Visual Editing Quote Identifier",
                 kind: Kind::Check(true),
             },
             Setting {
@@ -216,19 +196,9 @@ pub const PAGES: &[Page] = &[
                 kind: Kind::Text(""),
             },
             Setting {
-                key: "postgres.semicolon_separator",
-                label: "';' Statement separator",
-                kind: Kind::Check(false),
-            },
-            Setting {
                 key: "postgres.completion_case",
                 label: "Case for Auto Completion",
                 kind: Kind::Choice(COMPLETION_CASE, "Default"),
-            },
-            Setting {
-                key: "postgres.dollar_quote",
-                label: "Dollar Quoting Value",
-                kind: Kind::Text("$$"),
             },
         ],
     },
@@ -461,7 +431,6 @@ mod tests {
         assert_eq!(options.text(script_keys(Dialect::Postgres).quote), "None");
         assert_eq!(options.quote(Dialect::SqlServer), Quote::Always);
         assert!(options.qualify(Dialect::SqlServer));
-        assert!(options.check("postgres.comment_block"));
         options.set(DROP_ON_CREATE, Value::Bool(true));
         options.set(SEPARATOR, Value::String(String::new()));
         assert!(options.check(DROP_ON_CREATE));

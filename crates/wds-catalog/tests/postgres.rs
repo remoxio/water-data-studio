@@ -1202,3 +1202,81 @@ fn foreign_key_behaviour_round_trip() {
     assert!(fk.deferrable && fk.initially_deferred);
     run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
 }
+
+/// Triggers and rules through the forms: created from the new body, read
+/// back, changed, renamed and dropped.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn creates_alters_and_drops_triggers_and_rules() {
+    use wds_catalog::Kind;
+    use wds_catalog::forms::TriggerDef;
+    const SCHEMA: &str = "wds_trigger_test";
+    let conn = connect("waterdata");
+    let forms = DIALECT.forms();
+    let quote = Quote::Needed;
+    run(
+        &conn,
+        &[
+            format!("DROP SCHEMA IF EXISTS {SCHEMA} CASCADE"),
+            format!("CREATE SCHEMA {SCHEMA}"),
+            format!("CREATE TABLE {SCHEMA}.gauges (id integer, level numeric)"),
+            format!(
+                "CREATE FUNCTION {SCHEMA}.touch() RETURNS trigger LANGUAGE plpgsql \
+                 AS $$ BEGIN RETURN NEW; END $$"
+            ),
+        ],
+    );
+    let load = |kind: Kind, name: &str| {
+        let rows: Vec<Vec<wds_catalog::Row>> = forms
+            .trigger_reads(kind, SCHEMA, "gauges", name)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        forms.trigger_def(kind, SCHEMA, "gauges", name, &rows)
+    };
+    for (kind, from, to) in [
+        (Kind::Trigger, "AFTER", "BEFORE"),
+        (Kind::Rule, "INSERT", "UPDATE"),
+    ] {
+        let body = forms
+            .new_trigger_body(kind, SCHEMA, "gauges", quote)
+            .replace("<function>", &format!("{SCHEMA}.touch"));
+        let def = TriggerDef {
+            schema: SCHEMA.into(),
+            table: "gauges".into(),
+            name: "first".into(),
+            body,
+        };
+        run(&conn, &[forms.create_trigger(kind, &def, quote)]);
+        let created = load(kind, "first").expect("created");
+        println!("{kind:?}: {}", created.body);
+        assert!(created.body.contains(from), "{}", created.body);
+
+        let changed = TriggerDef {
+            body: created.body.replace(from, to),
+            ..created.clone()
+        };
+        run(&conn, &forms.alter_trigger(kind, &created, &changed, quote));
+        let altered = load(kind, "first").expect("altered");
+        assert!(altered.body.contains(to), "{}", altered.body);
+        assert!(forms.alter_trigger(kind, &altered, &altered, quote).is_empty());
+
+        let renamed = TriggerDef {
+            name: "second".into(),
+            ..altered.clone()
+        };
+        run(&conn, &forms.alter_trigger(kind, &altered, &renamed, quote));
+        assert_eq!(load(kind, "first"), None);
+        assert_eq!(load(kind, "second").expect("renamed").body, altered.body);
+
+        run(
+            &conn,
+            &[forms.drop_trigger(kind, SCHEMA, "gauges", "second", quote)],
+        );
+        assert_eq!(load(kind, "second"), None);
+    }
+    run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
+}

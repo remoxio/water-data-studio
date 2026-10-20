@@ -1,0 +1,498 @@
+//! Create and Alter of a table's triggers and rules: the name, and the
+//! definition that follows it in CREATE. Drop asks first.
+
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{Icon, Sizable, v_flex};
+use gpui_kit::*;
+use wds_catalog::forms::TriggerDef;
+use wds_catalog::{Dialect, Folder, Kind, Node, TablePart};
+
+use crate::icons::AppIcon;
+use crate::message::{Message, SQL_FAILED};
+use crate::options::Options;
+use crate::register_dialog::field;
+use crate::servers_panel::ServersPanel;
+use crate::sql_highlighter;
+use crate::table_form::input;
+use crate::tree_menu::Target;
+use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
+
+/// A trigger or rule (`kind`), or the table or folder that lists them.
+pub struct TriggerTarget {
+    pub server: String,
+    pub dialect: Dialect,
+    pub db: String,
+    pub kind: Kind,
+    pub schema: String,
+    /// Empty under a schema's folder: the definition names the table.
+    pub table: String,
+    pub name: Option<String>,
+}
+
+impl TriggerTarget {
+    pub fn of(target: Target, kind: Kind) -> Option<Self> {
+        let dialect = target.dialect()?;
+        let (part, listed_in) = match kind {
+            Kind::Rule => (TablePart::Rules, Folder::Rules),
+            _ => (TablePart::Triggers, Folder::Triggers),
+        };
+        let (db, schema, table, name) = match target.node {
+            Node::Item {
+                db,
+                schema,
+                table,
+                kind: item,
+                name,
+                ..
+            } if item == kind => (db, schema, table, Some(name)),
+            Node::Object {
+                db,
+                schema,
+                folder,
+                name,
+                table,
+            } if folder == listed_in && !table.is_empty() => (db, schema, table, Some(name)),
+            Node::TablePart {
+                db,
+                schema,
+                table,
+                part: listed,
+            } if listed == part => (db, schema, table, None),
+            Node::Folder { db, schema, folder } if folder == listed_in => {
+                (db, schema, String::new(), None)
+            }
+            _ => return None,
+        };
+        Some(Self {
+            server: target.server,
+            dialect,
+            db,
+            kind,
+            schema,
+            table,
+            name,
+        })
+    }
+
+    fn noun(&self) -> &'static str {
+        noun(self.kind)
+    }
+}
+
+fn noun(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Rule => "rule",
+        _ => "trigger",
+    }
+}
+
+/// Whether `node` lists triggers or rules (`kind`) of `db`.
+fn lists(node: &Node, db: &str, kind: Kind) -> bool {
+    let (part, listed_in) = match kind {
+        Kind::Rule => (TablePart::Rules, Folder::Rules),
+        _ => (TablePart::Triggers, Folder::Triggers),
+    };
+    match node {
+        Node::TablePart { db: d, part: p, .. } => d == db && *p == part,
+        Node::Folder { db: d, folder, .. } => d == db && *folder == listed_in,
+        _ => false,
+    }
+}
+
+fn reload(
+    servers: &WeakEntity<ServersPanel>,
+    server: &str,
+    db: &str,
+    kind: Kind,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let _ = servers.update(cx, |servers, cx| {
+        servers.reload_matching(server, |node| lists(node, db, kind), window, cx)
+    });
+}
+
+pub fn create(
+    target: TriggerTarget,
+    servers: WeakEntity<ServersPanel>,
+    work_area: &Entity<WorkArea>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let form = cx.new(|cx| TriggerForm::new(target, None, servers, window, cx));
+    work_area.update(cx, |area, cx| area.open(form, window, cx));
+}
+
+/// Reads the definition, then opens the form.
+pub fn alter(
+    target: TriggerTarget,
+    servers: Entity<ServersPanel>,
+    work_area: &Entity<WorkArea>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(name) = target.name.clone() else {
+        return;
+    };
+    let forms = target.dialect.forms();
+    let queries = forms.trigger_reads(target.kind, &target.schema, &target.table, &name);
+    let done = servers.update(cx, |servers, _| {
+        servers.query_all(&target.server, &target.db, queries)
+    });
+    let servers = servers.downgrade();
+    let work_area = work_area.downgrade();
+    let title = format!("Alter {}", capitalized(target.noun()));
+    window
+        .spawn(cx, async move |cx| {
+            let result = done.await;
+            let _ = cx.update(|window, cx| {
+                let rows = match result {
+                    Ok(rows) => rows,
+                    Err(err) => return Message::error(title, err).show(window, cx),
+                };
+                let def = forms.trigger_def(target.kind, &target.schema, &target.table, &name, &rows);
+                let Some(def) = def else {
+                    let text = format!("The {} {name} could not be read.", target.noun());
+                    return Message::error(title, text).show(window, cx);
+                };
+                let form = cx.new(|cx| TriggerForm::new(target, Some(def), servers, window, cx));
+                let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
+            });
+        })
+        .detach();
+}
+
+pub fn drop(
+    target: TriggerTarget,
+    servers: WeakEntity<ServersPanel>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(name) = target.name.clone() else {
+        return;
+    };
+    let title = format!("Drop {}", capitalized(target.noun()));
+    let question = format!(
+        "Are you sure you want to DROP the {} {name}?",
+        target.noun()
+    );
+    Message::question(title, question).ask(window, cx, move |answer, window, cx| {
+        if answer != Some(0) {
+            return;
+        }
+        let TriggerTarget {
+            server,
+            dialect,
+            db,
+            kind,
+            schema,
+            table,
+            ..
+        } = target;
+        let quote = cx.global::<Options>().quote(dialect);
+        let sql = dialect
+            .forms()
+            .drop_trigger(kind, &schema, &table, &name, quote);
+        let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql)) else {
+            return;
+        };
+        window
+            .spawn(cx, async move |cx| {
+                let result = done.await;
+                let _ = cx.update(|window, cx| match result {
+                    Ok(()) => reload(&servers, &server, &db, kind, window, cx),
+                    Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
+                });
+            })
+            .detach();
+    });
+}
+
+fn capitalized(noun: &str) -> String {
+    let mut chars = noun.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    General,
+    PreviewSql,
+}
+
+pub struct TriggerForm {
+    servers: WeakEntity<ServersPanel>,
+    target: TriggerTarget,
+    /// The loaded trigger or rule, for Alter.
+    original: Option<TriggerDef>,
+    /// What a new one's definition starts as.
+    new_body: String,
+    database_field: Entity<InputState>,
+    name: Entity<InputState>,
+    body: Entity<EditorState>,
+    preview: Entity<EditorState>,
+    page: Page,
+    running: bool,
+}
+
+impl TriggerForm {
+    fn new(
+        target: TriggerTarget,
+        original: Option<TriggerDef>,
+        servers: WeakEntity<ServersPanel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let quote = cx.global::<Options>().quote(target.dialect);
+        let new_body = target.dialect.forms().new_trigger_body(
+            target.kind,
+            &target.schema,
+            &target.table,
+            quote,
+        );
+        let (name, body) = match &original {
+            Some(def) => (input(&def.name, window, cx), def.body.clone()),
+            None => {
+                let placeholder = format!("Name of the new {}", target.noun());
+                let name = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+                (name, new_body.clone())
+            }
+        };
+        Self {
+            database_field: input(&target.db, window, cx),
+            name,
+            body: sql_editor(&body, target.dialect, window, cx),
+            preview: sql_editor("", target.dialect, window, cx),
+            servers,
+            target,
+            original,
+            new_body,
+            page: Page::General,
+            running: false,
+        }
+    }
+
+    /// What Create or Alter runs; `Err` when the form is incomplete.
+    fn statements(&self, cx: &App) -> Result<Vec<String>, String> {
+        let name = self.name.read(cx).value().trim().to_owned();
+        if name.is_empty() {
+            return Err(format!("Required: {} name", capitalized(self.target.noun())));
+        }
+        let body = self.body.read(cx).value().trim().to_owned();
+        if body.is_empty() {
+            return Err("Required: Definition".into());
+        }
+        let quote = cx.global::<Options>().quote(self.target.dialect);
+        let forms = self.target.dialect.forms();
+        let kind = self.target.kind;
+        let current = TriggerDef {
+            schema: self.target.schema.clone(),
+            table: self.target.table.clone(),
+            name,
+            body,
+        };
+        Ok(match &self.original {
+            Some(original) => forms.alter_trigger(kind, original, &current, quote),
+            None => vec![forms.create_trigger(kind, &current, quote)],
+        })
+    }
+
+    fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = page;
+        if page == Page::PreviewSql {
+            let sql = match self.statements(cx) {
+                Err(missing) => format!("/* {missing} */"),
+                Ok(statements) if statements.is_empty() => "/* No changes have been made */".into(),
+                Ok(statements) => wds_catalog::script(
+                    &statements,
+                    &cx.global::<Options>().separator(self.target.dialect),
+                ),
+            };
+            self.preview
+                .update(cx, |preview, cx| preview.set_value(sql, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// In one transaction, after the dialect's prelude.
+    fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.running {
+            return;
+        }
+        let title = self.title(cx);
+        let mut statements = match self.statements(cx) {
+            Ok(statements) => statements,
+            Err(missing) => return Message::warning(title, missing).show(window, cx),
+        };
+        if statements.is_empty() {
+            return Message::warning(title, "No changes have been made.").show(window, cx);
+        }
+        if let Some(prelude) = self.target.dialect.forms().prelude(&self.target.schema) {
+            statements.insert(0, prelude);
+        }
+        let (server, db) = (self.target.server.clone(), self.target.db.clone());
+        let Ok(done) = self
+            .servers
+            .update(cx, |servers, _| servers.execute_all(&server, &db, statements))
+        else {
+            return;
+        };
+        self.running = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = done.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.running = false;
+                cx.notify();
+                match result {
+                    Ok(()) => {
+                        let target = &this.target;
+                        reload(
+                            &this.servers,
+                            &target.server,
+                            &target.db,
+                            target.kind,
+                            window,
+                            cx,
+                        );
+                        cx.emit(DocumentEvent::Done);
+                    }
+                    Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn render_general(&self) -> AnyElement {
+        v_flex()
+            .size_full()
+            .gap_2()
+            .child(field(
+                "Database:",
+                Input::new(&self.database_field).disabled(true),
+            ))
+            .child(field("Name:", Input::new(&self.name)))
+            .child(div().pt_2().text_sm().child("Definition"))
+            .child(Editor::new(&self.body).flex_1())
+            .into_any_element()
+    }
+}
+
+fn sql_editor(
+    text: &str,
+    dialect: Dialect,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<EditorState> {
+    let text = text.to_owned();
+    cx.new(|cx| {
+        let mut editor = EditorState::new(window, cx)
+            .language("sql")
+            .default_value(text);
+        sql_highlighter::install(&mut editor, Some(dialect), cx);
+        editor
+    })
+}
+
+impl EventEmitter<DocumentEvent> for TriggerForm {}
+
+impl Focusable for TriggerForm {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.name.read(cx).focus_handle(cx)
+    }
+}
+
+impl Document for TriggerForm {
+    fn title(&self, _: &App) -> SharedString {
+        let kind = capitalized(self.target.noun());
+        match &self.original {
+            Some(def) => format!("Alter: {kind}: {}", def.name).into(),
+            None => format!("Create: {kind}").into(),
+        }
+    }
+
+    fn has_changes(&self, cx: &App) -> bool {
+        match &self.original {
+            Some(_) => self
+                .statements(cx)
+                .map_or(true, |statements| !statements.is_empty()),
+            None => {
+                !self.name.read(cx).value().trim().is_empty()
+                    || self.body.read(cx).value().trim() != self.new_body.trim()
+            }
+        }
+    }
+}
+
+impl Render for TriggerForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pages = [Page::General, Page::PreviewSql];
+        let icon = match self.target.kind {
+            Kind::Rule => AppIcon::ScrollText,
+            _ => AppIcon::Zap,
+        };
+        let page = match self.page {
+            Page::General => self.render_general(),
+            Page::PreviewSql => v_flex()
+                .size_full()
+                .gap_1()
+                .child(div().text_sm().child("SQL Preview"))
+                .child(Editor::new(&self.preview).readonly(true).flex_1())
+                .into_any_element(),
+        };
+        let action = if self.original.is_some() {
+            "Alter"
+        } else {
+            "Create"
+        };
+        v_flex()
+            .size_full()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .p_2()
+                    .gap_3()
+                    .child(
+                        TabBar::new("trigger-pages")
+                            .underline()
+                            .selected_index(usize::from(self.page == Page::PreviewSql))
+                            .child(
+                                Tab::new()
+                                    .prefix(Icon::new(icon).small())
+                                    .label("General"),
+                            )
+                            .child(
+                                Tab::new()
+                                    .prefix(Icon::new(AppIcon::FileCode).small())
+                                    .label("Preview SQL"),
+                            )
+                            .on_click(cx.listener(move |this, ix: &usize, window, cx| {
+                                this.show_page(pages[*ix], window, cx)
+                            })),
+                    )
+                    .child(div().flex_1().min_h_0().child(page)),
+            )
+            .child(
+                button_bar(cx)
+                    .child(
+                        Button::new("run")
+                            .primary()
+                            .label(action)
+                            .loading(self.running)
+                            .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
+                    )
+                    .child(
+                        Button::new("close")
+                            .outline()
+                            .label("Close")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DocumentEvent::Close))),
+                    ),
+            )
+    }
+}

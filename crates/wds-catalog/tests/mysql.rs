@@ -911,3 +911,80 @@ fn accounts_create_alter_and_drop() {
         assert!(!users.iter().any(|r| r[0].as_deref() == Some(user)));
     }
 }
+
+/// Triggers through the forms: created from the new body, read back,
+/// changed, renamed and dropped.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn creates_alters_and_drops_triggers() {
+    use wds_catalog::Kind;
+    use wds_catalog::forms::TriggerDef;
+    const DB: &str = "wds_trigger_test";
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    for dialect in DIALECTS {
+        let setup = connect(dialect, "waterdata");
+        let forms = dialect.forms();
+        let quote = Quote::Needed;
+        run(
+            &setup,
+            &[
+                format!("drop database if exists {DB}"),
+                forms.create_schema(DB, quote),
+            ],
+        );
+        let conn = connect(dialect, DB);
+        run(
+            &conn,
+            &["create table gauges (id int, level decimal(9, 2))".to_owned()],
+        );
+        let load = |name: &str| {
+            let rows = read_all(&conn, &forms.trigger_reads(Kind::Trigger, DB, "gauges", name));
+            forms.trigger_def(Kind::Trigger, DB, "gauges", name, &rows)
+        };
+        let def = TriggerDef {
+            schema: DB.into(),
+            table: "gauges".into(),
+            name: "first".into(),
+            body: forms
+                .new_trigger_body(Kind::Trigger, DB, "gauges", quote)
+                .replace("BEGIN\nEND", "SET NEW.level = NEW.level"),
+        };
+        run(&conn, &[forms.create_trigger(Kind::Trigger, &def, quote)]);
+        let created = load("first").expect("created");
+        println!("{dialect:?}: {}", created.body);
+        assert!(created.body.starts_with("BEFORE INSERT ON gauges\nFOR EACH ROW\n"));
+
+        let changed = TriggerDef {
+            body: created.body.replace("INSERT", "UPDATE"),
+            ..created.clone()
+        };
+        run(
+            &conn,
+            &forms.alter_trigger(Kind::Trigger, &created, &changed, quote),
+        );
+        let altered = load("first").expect("altered");
+        assert!(altered.body.starts_with("BEFORE UPDATE"), "{}", altered.body);
+
+        let renamed = TriggerDef {
+            name: "second".into(),
+            ..altered.clone()
+        };
+        run(
+            &conn,
+            &forms.alter_trigger(Kind::Trigger, &altered, &renamed, quote),
+        );
+        assert_eq!(load("first"), None);
+        assert_eq!(load("second").expect("renamed").body, altered.body);
+        assert!(
+            labels(dialect, &children(dialect, &conn, &folder(DB, Folder::Triggers)))
+                .contains(&"second [gauges]".to_owned())
+        );
+
+        run(
+            &conn,
+            &[forms.drop_trigger(Kind::Trigger, DB, "gauges", "second", quote)],
+        );
+        assert_eq!(load("second"), None);
+        run(&setup, &[format!("drop database {DB}")]);
+    }
+}

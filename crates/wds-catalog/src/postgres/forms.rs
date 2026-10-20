@@ -1,11 +1,11 @@
 //! The object forms for PostgreSQL.
 
-use super::{DATABASE, DATABASE_NAMES, Postgres, ddl, index, table, view};
-use crate::forms::{DatabaseFeatures, Forms, IndexFeatures, TableFeatures, ViewDef};
+use super::{DATABASE, DATABASE_NAMES, Postgres, ddl, index, table, trigger, view};
+use crate::forms::{DatabaseFeatures, Forms, IndexFeatures, TableFeatures, TriggerDef, ViewDef};
 use crate::index::IndexDef;
 use crate::scripts::Reads;
 use crate::table::{ColumnGrant, ConstraintKind, Privilege, TableDef};
-use crate::{Folder, Quote, Row};
+use crate::{Folder, Kind, Quote, Row};
 
 impl Forms for Postgres {
     /// The schema first on the search path: the statements name the
@@ -236,6 +236,54 @@ impl Forms for Postgres {
 
     fn drop_view(&self, schema: &str, name: &str, materialized: bool, quote: Quote) -> String {
         view::drop_view(schema, name, materialized, quote)
+    }
+
+    fn has_rules(&self) -> bool {
+        true
+    }
+
+    fn new_trigger_body(&self, kind: Kind, schema: &str, table: &str, quote: Quote) -> String {
+        trigger::new_body(kind, schema, table, quote)
+    }
+
+    fn trigger_reads(&self, kind: Kind, schema: &str, table: &str, name: &str) -> Reads {
+        trigger::reads(kind, schema, table, name)
+    }
+
+    fn trigger_def(
+        &self,
+        kind: Kind,
+        schema: &str,
+        table: &str,
+        name: &str,
+        rows: &[Vec<Row>],
+    ) -> Option<TriggerDef> {
+        trigger::trigger_def(kind, schema, table, name, rows)
+    }
+
+    fn create_trigger(&self, kind: Kind, def: &TriggerDef, quote: Quote) -> String {
+        trigger::create(kind, def, quote)
+    }
+
+    fn alter_trigger(
+        &self,
+        kind: Kind,
+        old: &TriggerDef,
+        new: &TriggerDef,
+        quote: Quote,
+    ) -> Vec<String> {
+        trigger::alter(kind, old, new, quote)
+    }
+
+    fn drop_trigger(
+        &self,
+        kind: Kind,
+        schema: &str,
+        table: &str,
+        name: &str,
+        quote: Quote,
+    ) -> String {
+        trigger::drop(kind, schema, table, name, quote)
     }
 
     fn privileges(&self, folder: Folder) -> &'static [Privilege] {

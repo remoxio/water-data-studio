@@ -12,7 +12,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use wds_catalog::scripts::{ScriptOptions, Scripted};
-use wds_catalog::{Dialect, Folder, Kind, Node};
+use wds_catalog::{Dialect, Folder, Kind, Node, TablePart};
 
 use crate::account_form::{self, AccountForm, Place as AccountPlace};
 use crate::appearance;
@@ -44,7 +44,9 @@ use crate::tree_menu::{
     CreateSchema, CreateTable, CreateUser, CreateView, DatabaseProperties, DropAccount,
     DropConstraint, DropDatabase, DropIndex, DropSchema, DropView, IndexProperties,
     SchemaProperties, ScriptObject, ScriptingOptions, SelectTopRows, TableProperties, Target,
+    AlterRule, AlterTrigger, CreateRule, CreateTrigger, DropRule, DropTrigger,
 };
+use crate::trigger_form::{self, TriggerTarget};
 use crate::view_form::{self, ViewForm};
 use crate::work_area::WorkArea;
 
@@ -1090,7 +1092,33 @@ impl Workspace {
             .detach();
     }
 
+    /// The selected trigger or rule (`kind`), or what lists them.
+    fn trigger_target(&self, kind: Kind, cx: &App) -> Option<TriggerTarget> {
+        TriggerTarget::of(self.servers.read(cx).selected_target(cx)?, kind)
+    }
+
+    fn create_trigger(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.trigger_target(kind, cx) {
+            let servers = self.servers.downgrade();
+            trigger_form::create(target, servers, &self.work_area, window, cx);
+        }
+    }
+
+    fn alter_trigger(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.trigger_target(kind, cx) {
+            let servers = self.servers.clone();
+            trigger_form::alter(target, servers, &self.work_area, window, cx);
+        }
+    }
+
+    fn drop_trigger(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.trigger_target(kind, cx) {
+            trigger_form::drop(target, self.servers.downgrade(), window, cx);
+        }
+    }
+
     /// The selected index, or the schema of the selected Indexes folder.
+    /// A table's Indexes node picks the table.
     fn selected_index(&self, cx: &App) -> Option<IndexTarget> {
         let Target { server, node, .. } = self.servers.read(cx).selected_target(cx)?;
         let (db, schema, table, index) = match node {
@@ -1119,6 +1147,12 @@ impl Workspace {
                 schema,
                 folder: Folder::Indexes,
             } => (db, schema, None, None),
+            Node::TablePart {
+                db,
+                schema,
+                table,
+                part: TablePart::Indexes,
+            } => (db, schema, Some(table), None),
             _ => return None,
         };
         Some(IndexTarget {
@@ -1751,6 +1785,24 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::drop_index))
             .on_action(cx.listener(Self::index_properties))
             .on_action(cx.listener(Self::drop_constraint))
+            .on_action(cx.listener(|this, _: &CreateTrigger, window, cx| {
+                this.create_trigger(Kind::Trigger, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AlterTrigger, window, cx| {
+                this.alter_trigger(Kind::Trigger, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DropTrigger, window, cx| {
+                this.drop_trigger(Kind::Trigger, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CreateRule, window, cx| {
+                this.create_trigger(Kind::Rule, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AlterRule, window, cx| {
+                this.alter_trigger(Kind::Rule, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DropRule, window, cx| {
+                this.drop_trigger(Kind::Rule, window, cx)
+            }))
             .on_action(cx.listener(Self::create_role))
             .on_action(cx.listener(Self::create_user))
             .on_action(cx.listener(Self::alter_account))

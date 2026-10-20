@@ -15,6 +15,7 @@ pub mod script;
 mod scripting;
 pub(crate) use scripting::process_id;
 pub mod table;
+mod trigger;
 
 pub struct MySql {
     pub(crate) maria: bool,
@@ -322,7 +323,8 @@ where table_schema = ?
 order by index_name, table_name";
 
 const TRIGGERS: &str = "\
-select trigger_schema as schema_name, trigger_name as object_name
+select trigger_schema as schema_name, trigger_name as object_name,
+  event_object_table as table_name
 from information_schema.triggers
 where trigger_schema = ?
 order by trigger_name";

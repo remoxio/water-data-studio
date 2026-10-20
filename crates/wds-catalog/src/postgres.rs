@@ -23,6 +23,7 @@ pub mod index;
 pub mod script;
 mod scripting;
 pub mod table;
+mod trigger;
 pub mod view;
 
 /// The folders under a schema, in display order.
@@ -282,7 +283,7 @@ and n.nspname not in ('pg_catalog', 'information_schema')
 order by 2, 3";
 
 const TRIGGERS: &str = "\
-select n.nspname, t.tgname from pg_catalog.pg_trigger t
+select n.nspname, t.tgname, c.relname from pg_catalog.pg_trigger t
 join pg_catalog.pg_class c on c.oid = t.tgrelid
 join pg_catalog.pg_namespace n on n.oid = c.relnamespace
 where n.nspname = ? and not t.tgisinternal
@@ -344,7 +345,7 @@ order by 2";
 
 /// Rewrite rules, without the implicit `_RETURN` rule behind every view.
 const RULES: &str = "\
-select n.nspname, r.rulename from pg_catalog.pg_rewrite r
+select n.nspname, r.rulename, c.relname from pg_catalog.pg_rewrite r
 join pg_catalog.pg_class c on c.oid = r.ev_class
 join pg_catalog.pg_namespace n on n.oid = c.relnamespace
 where n.nspname = ? and r.rulename <> '_RETURN'

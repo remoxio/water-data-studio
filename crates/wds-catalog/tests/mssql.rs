@@ -856,3 +856,84 @@ where p.object_id = object_id(quotename(?) + '.stations_history') and p.index_id
     assert!(!facts(COPY).is_empty());
     drop_schema(&conn, COPY);
 }
+
+/// Triggers through the forms: created from the new body, read back,
+/// changed, renamed and dropped.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn creates_alters_and_drops_triggers() {
+    use wds_catalog::forms::TriggerDef;
+    use wds_catalog::{Kind, Quote};
+    const SCHEMA: &str = "wds_trigger_test";
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect("waterdata");
+    let forms = DIALECT.forms();
+    let quote = Quote::Always;
+    drop_schema(&conn, SCHEMA);
+    run(
+        &conn,
+        &[
+            format!("CREATE SCHEMA {SCHEMA}"),
+            format!("CREATE TABLE {SCHEMA}.gauges (id int, level decimal(9, 2))"),
+        ],
+    );
+    let load = |name: &str| {
+        let rows: Vec<Vec<wds_catalog::Row>> = forms
+            .trigger_reads(Kind::Trigger, SCHEMA, "gauges", name)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        forms.trigger_def(Kind::Trigger, SCHEMA, "gauges", name, &rows)
+    };
+    let def = TriggerDef {
+        schema: SCHEMA.into(),
+        table: "gauges".into(),
+        name: "first".into(),
+        body: forms.new_trigger_body(Kind::Trigger, SCHEMA, "gauges", quote),
+    };
+    run(&conn, &[forms.create_trigger(Kind::Trigger, &def, quote)]);
+    let created = load("first").expect("created");
+    assert_eq!(created.body, def.body);
+
+    let changed = TriggerDef {
+        body: created.body.replace("INSERT, UPDATE, DELETE", "INSERT"),
+        ..created.clone()
+    };
+    run(
+        &conn,
+        &forms.alter_trigger(Kind::Trigger, &created, &changed, quote),
+    );
+    let altered = load("first").expect("altered");
+    assert_eq!(altered.body, changed.body);
+
+    let renamed = TriggerDef {
+        name: "second".into(),
+        ..altered.clone()
+    };
+    run(
+        &conn,
+        &forms.alter_trigger(Kind::Trigger, &altered, &renamed, quote),
+    );
+    assert_eq!(load("first"), None);
+    assert_eq!(load("second").expect("renamed").body, altered.body);
+
+    let triggers = Node::Folder {
+        db: "waterdata".into(),
+        schema: "dbo".into(),
+        folder: Folder::Triggers,
+    };
+    assert!(
+        labels(&children(&conn, &triggers))
+            .contains(&format!("second [{SCHEMA}.gauges]"))
+    );
+
+    run(
+        &conn,
+        &[forms.drop_trigger(Kind::Trigger, SCHEMA, "gauges", "second", quote)],
+    );
+    assert_eq!(load("second"), None);
+    drop_schema(&conn, SCHEMA);
+}

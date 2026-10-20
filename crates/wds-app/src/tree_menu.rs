@@ -4,7 +4,7 @@ use gpui_kit::component::Icon;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{Action, Context, SharedString, Styled, Window, actions, rems};
-use wds_catalog::{Folder, Kind, Node};
+use wds_catalog::{Folder, Kind, Node, TablePart};
 
 use crate::icons::AppIcon;
 use crate::menus::{
@@ -38,7 +38,13 @@ actions!(
         CreateRole,
         CreateUser,
         AlterAccount,
-        DropAccount
+        DropAccount,
+        CreateTrigger,
+        AlterTrigger,
+        DropTrigger,
+        CreateRule,
+        AlterRule,
+        DropRule
     ]
 );
 
@@ -109,6 +115,16 @@ pub fn build(
             folder: Folder::Constraints,
             ..
         } => constraint_menu(target, menu, window, cx),
+        Node::Object {
+            folder: Folder::Triggers,
+            table,
+            ..
+        } if !table.is_empty() => trigger_menu(Kind::Trigger, menu),
+        Node::Object {
+            folder: Folder::Rules,
+            table,
+            ..
+        } if has_rules(target) && !table.is_empty() => trigger_menu(Kind::Rule, menu),
         Node::Object { folder, .. } => object_menu(*folder, target, menu, window, cx),
         Node::Item {
             kind: Kind::Index, ..
@@ -117,6 +133,11 @@ pub fn build(
             kind: Kind::Constraint,
             ..
         } => constraint_menu(target, menu, window, cx),
+        Node::Item {
+            kind: kind @ (Kind::Trigger | Kind::Rule),
+            ..
+        } => trigger_menu(*kind, menu),
+        Node::TablePart { part, .. } => part_menu(*part, target, menu),
         Node::Roles { db: None, logins } if has_accounts(target) => roles_menu(*logins, menu),
         Node::Role { login, .. } if has_accounts(target) => account_menu(*login, menu),
         Node::Process { .. } => {
@@ -140,6 +161,38 @@ pub fn build(
 
 fn has_accounts(target: &Target) -> bool {
     target.dialect().is_some_and(|d| d.accounts().is_some())
+}
+
+/// PostgreSQL's table rules; SQL Server's Rules are another thing.
+fn has_rules(target: &Target) -> bool {
+    target.dialect().is_some_and(|d| d.forms().has_rules())
+}
+
+/// A table's Columns, Constraints, Indexes, Rules or Triggers.
+fn part_menu(part: TablePart, target: &Target, menu: PopupMenu) -> PopupMenu {
+    let create: Option<(_, Box<dyn Action>)> = match part {
+        TablePart::Indexes => Some(("Create Index", Box::new(CreateIndex))),
+        TablePart::Triggers => Some(("Create Trigger", Box::new(CreateTrigger))),
+        TablePart::Rules if has_rules(target) => Some(("Create Rule", Box::new(CreateRule))),
+        _ => None,
+    };
+    let menu = match create {
+        Some((label, action)) => menu.menu_icon(label, AppIcon::Plus, action).separator(),
+        None => menu,
+    };
+    refresh(queries(menu).separator())
+}
+
+/// A table's trigger or rule.
+fn trigger_menu(kind: Kind, menu: PopupMenu) -> PopupMenu {
+    let (noun, alter, drop): (_, Box<dyn Action>, Box<dyn Action>) = match kind {
+        Kind::Rule => ("Rule", Box::new(AlterRule), Box::new(DropRule)),
+        _ => ("Trigger", Box::new(AlterTrigger), Box::new(DropTrigger)),
+    };
+    let menu = menu
+        .menu_icon(format!("Alter {noun}"), AppIcon::Pencil, alter)
+        .menu_icon(format!("Drop {noun}"), AppIcon::Trash, drop);
+    refresh(queries(menu.separator()).separator())
 }
 
 /// The server's users or roles.
@@ -242,6 +295,8 @@ fn folder_menu(
             Folder::Views | Folder::MaterializedViews => Box::new(CreateView),
             Folder::Indexes => Box::new(CreateIndex),
             Folder::Schemas => Box::new(CreateSchema),
+            Folder::Triggers => Box::new(CreateTrigger),
+            Folder::Rules if has_rules(target) => Box::new(CreateRule),
             _ => pending(folder.label(), create.clone()),
         };
         menu.menu_icon(create, AppIcon::Plus, action).separator()
@@ -339,7 +394,6 @@ fn index_menu(
 ) -> PopupMenu {
     let owner = Folder::Indexes.singular();
     let menu = menu
-        .menu_icon("Create Index", AppIcon::Plus, Box::new(CreateIndex))
         .menu_icon("Alter Index", AppIcon::Pencil, Box::new(AlterIndex))
         .menu_icon("Drop Index", AppIcon::Trash, Box::new(DropIndex))
         .separator()
