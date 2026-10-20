@@ -16,8 +16,8 @@ a notice, and every change is marked `WDS patch`.
 | `src/tree.rs` | `Tree::context_menu` builders get the menu's `Context<PopupMenu>` instead of `Context<TreeState>`, so tree menus can have submenus; the row renderer's `selected` is not overridden, so the app can show several selected rows |
 | `src/root.rs` | notifications paint above dialogs (deferred, priority 90) |
 | `src/tab/tab_bar.rs` | the segmented tab bar's indicator uses the theme's `tab_active` colour instead of the background, so the app can tint the active tab |
-| `src/table/data_table.rs` | `DataTable::column_lines` draws lines between columns |
-| `src/table/state.rs` | in cell selection, the row header shows row numbers, and the selected cell's row number and column header are highlighted; the selected cell gets a background instead of an overlay, which hid the text under an opaque `table_active`; column lines |
+| `src/table/data_table.rs` | `DataTable::column_lines` draws lines between columns; shift and an arrow extends a range of cells |
+| `src/table/state.rs` | in cell selection, the row header shows row numbers, and the selected cell's row number and column header are highlighted; the selected cell gets a background instead of an overlay, which hid the text under an opaque `table_active`; a range of cells is selected by dragging or a shift click (`selected_range`, `set_selected_range`), and right-clicking outside it selects that cell; a right-clicked cell gets its row's context menu, whose actions go to the table; column lines |
 
 ### Upgrading GPUI Kit
 

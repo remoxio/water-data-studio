@@ -6,7 +6,7 @@ use std::time::Instant;
 use gpui_kit::component::button::{Button, Toggle, ToggleVariants};
 use gpui_kit::component::input::{
     Copy, Cut, Editor, EditorState, InputEvent, InputState, NumberInput, Paste, Position, Redo,
-    Replace, Search, Undo,
+    Replace, Search, SelectAll, Undo,
 };
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -28,7 +28,7 @@ use crate::menus::{
 };
 use crate::message::Message;
 use crate::options::{self, Options};
-use crate::result_grid::ResultGrid;
+use crate::result_grid::{self, ResultGrid};
 use crate::servers::Registration;
 use crate::servers_panel::{ServersPanel, error_text};
 use crate::session::{self, Session};
@@ -541,6 +541,18 @@ impl QueryWindow {
             Some(result) => v_flex()
                 .flex_1()
                 .min_h_0()
+                .on_action({
+                    let grid = result.grid.clone();
+                    move |_: &Copy, _, cx| {
+                        if let Some(text) = result_grid::selected_text(grid.read(cx), cx) {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        }
+                    }
+                })
+                .on_action({
+                    let grid = result.grid.clone();
+                    move |_: &SelectAll, _, cx| grid.update(cx, result_grid::select_all)
+                })
                 .child(
                     div()
                         .px_2()
@@ -920,20 +932,17 @@ impl Render for QueryWindow {
                 )))
                 .child(resizable_panel().child(editor))
                 .child(
-                    resizable_panel()
-                        .size(px(320.))
-                        .size_range(px(60.)..px(2000.))
-                        .child(
-                            div().size_full().p_1().child(
-                                div()
-                                    .size_full()
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .rounded(theme.radius)
-                                    .overflow_hidden()
-                                    .child(results),
-                            ),
+                    resizable_panel().size_range(px(60.)..px(2000.)).child(
+                        div().size_full().p_1().child(
+                            div()
+                                .size_full()
+                                .border_1()
+                                .border_color(theme.border)
+                                .rounded(theme.radius)
+                                .overflow_hidden()
+                                .child(results),
                         ),
+                    ),
                 ),
             )
     }

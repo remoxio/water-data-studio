@@ -1,5 +1,6 @@
 // Modified for Water Data Studio (Apache-2.0, section 4b): optional lines
-// between columns. Changes are marked "WDS patch".
+// between columns; shift and an arrow extends a range of cells. Changes are
+// marked "WDS patch".
 
 use crate::{
     ActiveTheme, Sizable, Size, ThemeStyled as _,
@@ -11,9 +12,12 @@ use crate::{
 };
 use gpui::{
     App, Edges, Entity, Focusable, InteractiveElement, IntoElement, KeyBinding, ParentElement,
-    Pixels, RenderOnce, Styled, Window, div, prelude::FluentBuilder,
+    Pixels, RenderOnce, Styled, Window, actions, div, prelude::FluentBuilder,
 };
 use gpui_base::TestSupportExt as _;
+
+// WDS patch.
+actions!(table, [ExtendUp, ExtendDown, ExtendLeft, ExtendRight]);
 
 const CONTEXT: &'static str = "DataTable";
 pub(super) fn init(cx: &mut App) {
@@ -29,6 +33,10 @@ pub(super) fn init(cx: &mut App) {
         KeyBinding::new("pagedown", SelectPageDown, Some(CONTEXT)),
         KeyBinding::new("tab", SelectNextColumn, Some(CONTEXT)),
         KeyBinding::new("shift-tab", SelectPrevColumn, Some(CONTEXT)),
+        KeyBinding::new("shift-up", ExtendUp, Some(CONTEXT)),
+        KeyBinding::new("shift-down", ExtendDown, Some(CONTEXT)),
+        KeyBinding::new("shift-left", ExtendLeft, Some(CONTEXT)),
+        KeyBinding::new("shift-right", ExtendRight, Some(CONTEXT)),
     ]);
 }
 
@@ -190,6 +198,10 @@ where
             .on_action(window.listener_for(&self.state, TableState::action_select_last_column))
             .on_action(window.listener_for(&self.state, TableState::action_select_page_up))
             .on_action(window.listener_for(&self.state, TableState::action_select_page_down))
+            .on_action(window.listener_for(&self.state, TableState::action_extend_up))
+            .on_action(window.listener_for(&self.state, TableState::action_extend_down))
+            .on_action(window.listener_for(&self.state, TableState::action_extend_left))
+            .on_action(window.listener_for(&self.state, TableState::action_extend_right))
             .bg(cx.theme().tokens.table)
             .when(bordered, |this| {
                 this.rounded(cx.theme().radius)

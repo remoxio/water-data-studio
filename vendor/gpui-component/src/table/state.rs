@@ -1,6 +1,7 @@
 // Modified for Water Data Studio (Apache-2.0, section 4b): in cell selection,
 // the row header shows row numbers, and the selected cell's row number and
-// column header are highlighted; lines between columns. Changes are marked
+// column header are highlighted; a range of cells can be selected; cells have
+// the row's context menu; lines between columns. Changes are marked
 // "WDS patch".
 
 use gpui_base::TestSupportExt as _;
@@ -20,7 +21,7 @@ use crate::{
 use gpui::{
     AppContext, Axis, Bounds, ClickEvent, Context, Div, DragMoveEvent, ElementId, EventEmitter,
     FocusHandle, Focusable, InteractiveElement, IntoElement, ListSizingBehavior, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollStrategy, SharedString, Stateful,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollStrategy, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled, Task, UniformListScrollHandle, Window, div,
     prelude::FluentBuilder, px, uniform_list,
 };
@@ -268,6 +269,11 @@ pub struct TableState<D: TableDelegate> {
     right_clicked_cell: Option<(usize, usize)>,
     selected_col: Option<usize>,
     selected_cell: Option<(usize, usize)>,
+    /// WDS patch: the other corner of the selected range; `None` is the
+    /// selected cell itself.
+    cell_anchor: Option<(usize, usize)>,
+    /// WDS patch: the cell a left button press began on, while it is down.
+    drag_start: Option<(usize, usize)>,
 
     /// The column index that is being resized.
     resizing_col: Option<usize>,
@@ -304,6 +310,8 @@ where
             right_clicked_cell: None,
             selected_col: None,
             selected_cell: None,
+            cell_anchor: None,
+            drag_start: None,
             resizing_col: None,
             col_drag_gap: None,
             bounds: Bounds::default(),
@@ -601,6 +609,7 @@ where
     pub fn set_selected_cell(&mut self, row_ix: usize, col_ix: usize, cx: &mut Context<Self>) {
         self.selection_mode = SelectionMode::Cell;
         self.selected_cell = Some((row_ix, col_ix));
+        self.cell_anchor = None;
         self.right_clicked_cell = None;
 
         // Scroll to the cell
@@ -610,6 +619,37 @@ where
 
         cx.emit(TableEvent::SelectCell(row_ix, col_ix));
         cx.notify();
+    }
+
+    /// WDS patch: selects the cells from `anchor` to `cell`; `cell` is the
+    /// selected cell, which moves with the keyboard. Does not scroll.
+    pub fn set_selected_range(
+        &mut self,
+        anchor: (usize, usize),
+        cell: (usize, usize),
+        cx: &mut Context<Self>,
+    ) {
+        self.selection_mode = SelectionMode::Cell;
+        self.selected_cell = Some(cell);
+        self.cell_anchor = Some(anchor);
+        self.right_clicked_cell = None;
+        cx.emit(TableEvent::SelectCell(cell.0, cell.1));
+        cx.notify();
+    }
+
+    /// WDS patch: the rows and columns of the selected cells.
+    pub fn selected_range(&self) -> Option<(Range<usize>, Range<usize>)> {
+        let (row, col) = self.selected_cell()?;
+        let (anchor_row, anchor_col) = self.cell_anchor.unwrap_or((row, col));
+        Some((
+            row.min(anchor_row)..row.max(anchor_row) + 1,
+            col.min(anchor_col)..col.max(anchor_col) + 1,
+        ))
+    }
+
+    fn is_cell_in_range(&self, row_ix: usize, col_ix: usize) -> bool {
+        self.selected_range()
+            .is_some_and(|(rows, cols)| rows.contains(&row_ix) && cols.contains(&col_ix))
     }
 
     /// Sets the selection as one value; [`TableSelection::None`] clears it.
@@ -821,9 +861,56 @@ where
         }
 
         cx.stop_propagation();
+        // WDS patch: a cell outside the selection is selected, for its menu.
+        if !self.is_cell_in_range(row_ix, col_ix) {
+            self.set_selected_range((row_ix, col_ix), (row_ix, col_ix), cx);
+        }
         self.right_clicked_cell = Some((row_ix, col_ix));
         self.right_clicked_row = None;
         cx.emit(TableEvent::RightClickedCell(row_ix, col_ix));
+    }
+
+    /// WDS patch: shift extends the selection to the cell; otherwise a drag
+    /// from it may begin.
+    fn on_cell_mouse_down(
+        &mut self,
+        e: &MouseDownEvent,
+        row_ix: usize,
+        col_ix: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.cell_selectable {
+            return;
+        }
+        match self.selected_cell() {
+            Some(cell) if e.modifiers.shift => {
+                let anchor = self.cell_anchor.unwrap_or(cell);
+                self.set_selected_range(anchor, (row_ix, col_ix), cx);
+            }
+            _ => self.drag_start = Some((row_ix, col_ix)),
+        }
+    }
+
+    /// WDS patch: dragging selects the cells from where it began.
+    fn on_cell_mouse_move(
+        &mut self,
+        e: &MouseMoveEvent,
+        row_ix: usize,
+        col_ix: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(start) = self.drag_start else {
+            return;
+        };
+        if e.pressed_button != Some(MouseButton::Left) {
+            self.drag_start = None;
+            return;
+        }
+        let cell = (row_ix, col_ix);
+        let dragging = self.cell_anchor == Some(start) && self.selected_cell().is_some();
+        if (cell != start || dragging) && self.selected_cell() != Some(cell) {
+            self.set_selected_range(start, cell, cx);
+        }
     }
 
     fn on_row_left_click(
@@ -873,6 +960,11 @@ where
         }
 
         cx.stop_propagation();
+        self.drag_start = None;
+        // WDS patch: the press extended the selection.
+        if e.modifiers().shift && self.cell_anchor.is_some() {
+            return;
+        }
 
         let is_double_click = e.click_count() == 2;
 
@@ -906,6 +998,53 @@ where
             return;
         }
         cx.propagate();
+    }
+
+    /// WDS patch: moves the selected cell, keeping the range's other corner.
+    fn extend_selection(&mut self, rows: isize, cols: isize, cx: &mut Context<Self>) {
+        let Some(cell) = self.selected_cell() else {
+            return;
+        };
+        let last_row = self.delegate.rows_count(cx).saturating_sub(1);
+        let last_col = self.delegate.columns_count(cx).saturating_sub(1);
+        let row = cell.0.saturating_add_signed(rows).min(last_row);
+        let col = cell.1.saturating_add_signed(cols).min(last_col);
+        let anchor = self.cell_anchor.unwrap_or(cell);
+        self.set_selected_range(anchor, (row, col), cx);
+        self.vertical_scroll_handle
+            .scroll_to_item(row, ScrollStrategy::Nearest);
+        self.scroll_to_col(col, cx);
+    }
+
+    pub(super) fn action_extend_up(&mut self, _: &ExtendUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.extend_selection(-1, 0, cx);
+    }
+
+    pub(super) fn action_extend_down(
+        &mut self,
+        _: &ExtendDown,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.extend_selection(1, 0, cx);
+    }
+
+    pub(super) fn action_extend_left(
+        &mut self,
+        _: &ExtendLeft,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.extend_selection(0, -1, cx);
+    }
+
+    pub(super) fn action_extend_right(
+        &mut self,
+        _: &ExtendRight,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.extend_selection(0, 1, cx);
     }
 
     pub(super) fn action_select_prev(
@@ -1609,7 +1748,10 @@ where
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         // WDS patch: numbered, and highlighted for the selected cell's row.
-        let is_cell_row = !is_head && self.selected_cell().is_some_and(|(row, _)| row == row_ix);
+        let is_cell_row = !is_head
+            && self
+                .selected_range()
+                .is_some_and(|(rows, _)| rows.contains(&row_ix));
         div()
             .id(("row-header", row_ix))
             .w(self.row_header_width(cx))
@@ -1700,7 +1842,9 @@ where
         let paddings = col_group.column.paddings;
         let name = col_group.column.name.clone();
         // WDS patch: the selected cell's column header is highlighted.
-        let is_cell_col = self.selected_cell().is_some_and(|(_, col)| col == col_ix);
+        let is_cell_col = self
+            .selected_range()
+            .is_some_and(|(_, cols)| cols.contains(&col_ix));
 
         h_flex()
             .h_full()
@@ -2112,8 +2256,7 @@ where
                                 let mut items = Vec::with_capacity(left_columns_count);
 
                                 (0..left_columns_count).for_each(|col_ix| {
-                                    let is_cell_selected =
-                                        self.selected_cell() == Some((row_ix, col_ix));
+                                    let is_cell_selected = self.is_cell_in_range(row_ix, col_ix);
                                     let is_cell_right_clicked =
                                         self.right_clicked_cell == Some((row_ix, col_ix));
 
@@ -2152,6 +2295,21 @@ where
                                                             move |table, e, window, cx| {
                                                                 table.on_cell_click(
                                                                     e, row_ix, col_ix, window, cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            cx.listener(move |table, e, _, cx| {
+                                                                table.on_cell_mouse_down(
+                                                                    e, row_ix, col_ix, cx,
+                                                                );
+                                                            }),
+                                                        )
+                                                        .on_mouse_move(cx.listener(
+                                                            move |table, e, _, cx| {
+                                                                table.on_cell_mouse_move(
+                                                                    e, row_ix, col_ix, cx,
                                                                 );
                                                             },
                                                         ))
@@ -2216,7 +2374,7 @@ where
                                         visible_range.for_each(|col_ix| {
                                             let col_ix = col_ix + left_columns_count;
                                             let is_cell_selected =
-                                                table.selected_cell() == Some((row_ix, col_ix));
+                                                table.is_cell_in_range(row_ix, col_ix);
                                             let is_cell_right_clicked =
                                                 table.right_clicked_cell == Some((row_ix, col_ix));
 
@@ -2267,6 +2425,23 @@ where
                                                                     table.on_cell_click(
                                                                         e, row_ix, col_ix, window,
                                                                         cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .on_mouse_down(
+                                                                MouseButton::Left,
+                                                                cx.listener(
+                                                                    move |table, e, _, cx| {
+                                                                        table.on_cell_mouse_down(
+                                                                            e, row_ix, col_ix, cx,
+                                                                        );
+                                                                    },
+                                                                ),
+                                                            )
+                                                            .on_mouse_move(cx.listener(
+                                                                move |table, e, _, cx| {
+                                                                    table.on_cell_mouse_move(
+                                                                        e, row_ix, col_ix, cx,
                                                                     );
                                                                 },
                                                             ))
@@ -2536,7 +2711,14 @@ where
             .context_menu({
                 let view = cx.entity().clone();
                 move |this, window: &mut Window, cx: &mut Context<PopupMenu>| {
-                    if let Some(row_ix) = view.read(cx).right_clicked_row {
+                    // WDS patch: a right-clicked cell has its row's menu, and
+                    // the menu's actions go to the table.
+                    let table = view.read(cx);
+                    let row_ix = table
+                        .right_clicked_row
+                        .or(table.right_clicked_cell.map(|(row_ix, _)| row_ix));
+                    if let Some(row_ix) = row_ix {
+                        let this = this.action_context(table.focus_handle.clone());
                         view.update(cx, |menu, cx| {
                             menu.delegate_mut().context_menu(row_ix, this, window, cx)
                         })

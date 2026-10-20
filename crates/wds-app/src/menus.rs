@@ -516,6 +516,10 @@ pub fn init(cx: &mut App) {
         ShowCompletions,
         Some("Input"),
     )]);
+    cx.bind_keys([
+        KeyBinding::new("secondary-c", Copy, Some("DataTable")),
+        KeyBinding::new("secondary-a", SelectAll, Some("DataTable")),
+    ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &ToggleAutoComplete, cx| {
         let on = !cx.global::<Options>().check(options::AUTO_COMPLETE);
