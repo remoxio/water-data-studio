@@ -103,7 +103,8 @@ impl Workspace {
         window.focus(&focus, cx);
         let appearance = appearance::follow_system(window, cx);
         let menu_bar = AppMenuBar::new(cx);
-        let options = cx.observe_global::<Options>(|this, cx| {
+        let options = cx.observe_global_in::<Options>(window, |this, window, cx| {
+            appearance::apply(window, cx);
             this.menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx))
         });
         let work_area = cx.new(WorkArea::new);
@@ -1736,7 +1737,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::schema_properties))
             .on_action(cx.listener(Self::script_object))
             .on_action(cx.listener(|_, _: &ShowOptions, window, cx| {
-                options_dialog::open(options::GENERAL_SCRIPTING, window, cx)
+                options_dialog::open(options::GENERAL_APPEARANCE, window, cx)
             }))
             .on_action(cx.listener(Self::scripting_options))
             .on_action(cx.listener(Self::query_analyzer))

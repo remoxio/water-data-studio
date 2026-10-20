@@ -76,6 +76,12 @@ pub struct DesktopStyle {
 }
 
 impl DesktopStyle {
+    /// Whether the palette is the desktop's own, in the mode the desktop is
+    /// in; it does not fit the other mode.
+    pub fn own_palette(&self) -> bool {
+        matches!(self.palettes, Palettes::Current(_))
+    }
+
     /// The palette for the given mode, when the desktop has one.
     pub fn palette(&self, dark: bool) -> Option<Palette> {
         match self.palettes {

@@ -1,13 +1,16 @@
-//! Follows the operating system's look: light or dark mode (live), the
-//! desktop's UI and fixed-width fonts, its accent colour and its palette
-//! (KDE's own colour scheme, or each platform's typical colours).
+//! Follows the operating system's look: light or dark mode (live, unless
+//! the Theme option picks one), the desktop's UI and fixed-width fonts, its
+//! accent colour and its palette (KDE's own colour scheme, or each
+//! platform's typical colours).
 
 use std::collections::HashSet;
 
 use gpui_kit::component::scroll::ScrollbarMode;
-use gpui_kit::component::{ActiveTheme, Theme, ThemeColor};
+use gpui_kit::component::{ActiveTheme, Theme, ThemeColor, ThemeMode};
 use gpui_kit::*;
 use wds_desktop::{Font, Palette, Rgb};
+
+use crate::options::{Options, THEME};
 
 /// GPUI Kit draws ordinary text at 0.875 rem; the base size is chosen so
 /// that text comes out at the desktop's font size.
@@ -29,9 +32,27 @@ pub fn highlight(cx: &App) -> Hsla {
     cx.theme().list_active
 }
 
-fn apply(window: &mut Window, cx: &mut App) {
+pub fn apply(window: &mut Window, cx: &mut App) {
     let style = wds_desktop::detect();
-    Theme::sync_system_appearance(Some(window), cx);
+    let system_dark = matches!(
+        window.appearance(),
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    );
+    let dark = match cx.global::<Options>().text(THEME).as_str() {
+        "Light mode" => false,
+        "Dark mode" => true,
+        _ => system_dark,
+    };
+    let mode = if dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    Theme::change(mode, Some(window), cx);
+    // KDE's own colours are of the mode the desktop is in.
+    let palette = style
+        .palette(dark)
+        .filter(|_| dark == system_dark || !style.own_palette());
 
     let installed: HashSet<String> = cx.text_system().all_font_names().into_iter().collect();
     // ".SystemUIFont" and similar are GPUI's own names for the platform font.
@@ -45,11 +66,10 @@ fn apply(window: &mut Window, cx: &mut App) {
             theme.mono_font_family = mono.family.clone().into();
             theme.mono_font_size = px(mono.points * style.pixels_per_point);
         }
-        let dark = theme.is_dark();
-        if let Some(palette) = style.palette(dark) {
-            apply_palette(&mut theme.colors, &palette);
+        if let Some(palette) = &palette {
+            apply_palette(&mut theme.colors, palette);
         }
-        if let Some(accent) = style.accent.or(style.palette(dark).map(|p| p.selection)) {
+        if let Some(accent) = style.accent.or(palette.as_ref().map(|p| p.selection)) {
             apply_accent(&mut theme.colors, accent);
         }
         // Opaque, so it looks the same on every background.

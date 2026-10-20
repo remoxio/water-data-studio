@@ -130,7 +130,8 @@ server's menu connects, disconnects, reconnects, clones and unregisters it,
 and shows what the server and its driver report (Server Support
 Information). Forms and query windows open as
 tabs in the work area, the only window; the tabs sit at the top, bottom, left
-or right (Options › General › Documents) and drag to reorder. Closing one with
+or right (Options › General › Appearance, with the theme: follow the system,
+light or dark) and drag to reorder. Closing one with
 unsaved input asks first. Query Analyzer as opens a query window logged in as
 another user. F5 or Ctrl+E runs the query.
 File › Options (Ctrl+,) is saved to `options.json` next to `servers.json`.

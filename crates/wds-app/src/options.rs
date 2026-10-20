@@ -85,15 +85,33 @@ pub const AUTO_COMPLETE: &str = "auto_completion.enabled";
 
 const QUOTE: &[&str] = &["None", "Always"];
 
-pub const GENERAL_SCRIPTING: usize = 0;
+pub const GENERAL_APPEARANCE: usize = 0;
+pub const GENERAL_SCRIPTING: usize = 1;
 pub const SCRIPTS_POSTGRES: usize = 3;
 pub const SCRIPTS_SQL_SERVER: usize = 4;
 pub const SCRIPTS_MYSQL: usize = 5;
 pub const SCRIPTS_MARIADB: usize = 6;
 pub const TAB_POSITION: &str = "documents.tab_position";
+/// "Follow system" follows the desktop's light or dark mode.
+pub const THEME: &str = "appearance.theme";
 const COMPLETION_CASE: &[&str] = &["Default", "Upper", "Lower"];
 
 pub const PAGES: &[Page] = &[
+    Page {
+        path: ["General", "Appearance"],
+        settings: &[
+            Setting {
+                key: THEME,
+                label: "Theme",
+                kind: Kind::Choice(&["Follow system", "Light mode", "Dark mode"]),
+            },
+            Setting {
+                key: TAB_POSITION,
+                label: "Document Tabs",
+                kind: Kind::Choice(&["Top", "Bottom", "Left", "Right"]),
+            },
+        ],
+    },
     Page {
         path: ["General", "Scripting"],
         settings: &[
@@ -135,14 +153,6 @@ pub const PAGES: &[Page] = &[
             key: AUTO_COMPLETE,
             label: "Enable Auto Completion",
             kind: Kind::Check(true),
-        }],
-    },
-    Page {
-        path: ["General", "Documents"],
-        settings: &[Setting {
-            key: TAB_POSITION,
-            label: "Document Tabs",
-            kind: Kind::Choice(&["Top", "Bottom", "Left", "Right"]),
         }],
     },
     Page {
