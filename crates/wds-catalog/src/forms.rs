@@ -43,8 +43,39 @@ pub enum SyntaxCheck {
     RolledBack,
 }
 
+/// Which of a column's length, precision and scale its type takes.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TypeModifiers {
+    pub length: bool,
+    pub precision: bool,
+    pub scale: bool,
+}
+
+impl TypeModifiers {
+    /// `data_type` (any case; MySQL's may carry `unsigned`) among the types
+    /// that take each.
+    pub fn of(data_type: &str, length: &[&str], precision: &[&str], scale: &[&str]) -> Self {
+        let data_type = data_type.trim().to_lowercase();
+        let takes = |types: &[&str]| {
+            types.iter().any(|t| {
+                data_type == *t
+                    || data_type
+                        .strip_prefix(t)
+                        .is_some_and(|rest| rest.starts_with(' '))
+            })
+        };
+        Self {
+            length: takes(length),
+            precision: takes(precision),
+            scale: takes(scale),
+        }
+    }
+}
+
 /// Which table fields apply.
 pub struct TableFeatures {
+    /// What a new column's type is.
+    pub new_column_type: &'static str,
     /// What a table's storage is called: "Tablespace", "Filegroup"; `None`
     /// when it is not chosen.
     pub tablespace: Option<&'static str>,
@@ -132,6 +163,7 @@ pub trait Forms: Sync {
     fn table_def(&self, schema: &str, name: &str, rows: &[Vec<Row>]) -> TableDef;
     /// (name, type) of a table's columns. Takes the schema and table.
     fn table_columns(&self) -> &'static str;
+    fn type_modifiers(&self, data_type: &str) -> TypeModifiers;
     fn create_table(&self, def: &TableDef, quote: Quote) -> Vec<String>;
     fn alter_table(&self, old: &TableDef, new: &TableDef, quote: Quote) -> Vec<String>;
     fn drop_constraint(&self, schema: &str, table: &str, name: &str, quote: Quote) -> String;
@@ -240,4 +272,19 @@ pub trait Forms: Sync {
         new: &[ColumnGrant],
         quote: Quote,
     ) -> Vec<String>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TypeModifiers;
+
+    #[test]
+    fn types_take_their_modifiers() {
+        let of = |t: &str| TypeModifiers::of(t, &["varchar"], &["decimal", "time"], &["decimal"]);
+        assert!(of("VARCHAR").length);
+        assert!(of("decimal unsigned").scale);
+        assert!(of("time").precision);
+        assert_eq!(of("timestamp"), TypeModifiers::default());
+        assert_eq!(of("hydro.level_cm"), TypeModifiers::default());
+    }
 }

@@ -1284,3 +1284,56 @@ fn creates_alters_and_drops_triggers_and_rules() {
     }
     run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
 }
+
+/// Every column of the sample, as the table form loads it, has only the
+/// length, precision and scale its type takes: the form drops the others.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn sample_columns_take_their_modifiers() {
+    let conn = connect("waterdata");
+    let forms = DIALECT.forms();
+    let tables = children(
+        &conn,
+        &Node::Folder {
+            db: "waterdata".into(),
+            schema: "hydro".into(),
+            folder: Folder::Tables,
+        },
+    );
+    let mut checked = 0;
+    for table in tables {
+        let Node::Object { schema, name, .. } = &table.node else {
+            continue;
+        };
+        let rows: Vec<Vec<wds_catalog::Row>> = forms
+            .table_reads(schema, name)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        for column in forms.table_def(schema, name, &rows).columns {
+            let takes = forms.type_modifiers(&column.data_type);
+            let what = format!("{schema}.{name}.{} {}", column.name, column.data_type);
+            assert!(
+                column.length.is_empty() || takes.length,
+                "{what} ({})",
+                column.length
+            );
+            assert!(
+                column.precision.is_empty() || takes.precision,
+                "{what} p {}",
+                column.precision
+            );
+            assert!(
+                column.scale.is_empty() || takes.scale,
+                "{what} s {}",
+                column.scale
+            );
+            checked += 1;
+        }
+    }
+    println!("{checked} columns");
+    assert!(checked > 20);
+}

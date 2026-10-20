@@ -3,7 +3,8 @@
 use super::table::{self, TABLE_PRIVILEGES};
 use super::{SqlServer, alter, ddl, script, trigger};
 use crate::forms::{
-    DatabaseFeatures, Forms, IndexFeatures, SyntaxCheck, TableFeatures, TriggerDef, ViewDef,
+    DatabaseFeatures, Forms, IndexFeatures, SyntaxCheck, TableFeatures, TriggerDef, TypeModifiers,
+    ViewDef,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
@@ -112,6 +113,7 @@ impl Forms for SqlServer {
 
     fn table_features(&self) -> TableFeatures {
         TableFeatures {
+            new_column_type: "varchar",
             tablespace: Some("Filegroup"),
             moves: false,
             storage_parameters: false,
@@ -155,6 +157,31 @@ impl Forms for SqlServer {
 
     fn table_columns(&self) -> &'static str {
         table::COLUMNS
+    }
+
+    /// An xml column's length is its schema collection.
+    fn type_modifiers(&self, data_type: &str) -> TypeModifiers {
+        TypeModifiers::of(
+            data_type,
+            &[
+                "char",
+                "varchar",
+                "nchar",
+                "nvarchar",
+                "binary",
+                "varbinary",
+                "xml",
+            ],
+            &[
+                "decimal",
+                "numeric",
+                "float",
+                "datetime2",
+                "time",
+                "datetimeoffset",
+            ],
+            &["decimal", "numeric"],
+        )
     }
 
     fn create_table(&self, def: &TableDef, quote: Quote) -> Vec<String> {

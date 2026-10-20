@@ -3,7 +3,9 @@
 use super::script::{self, ViewSource};
 use super::table::{self, COLUMN_PRIVILEGES, VIEW_PRIVILEGES};
 use super::{MySql, alter, ddl, trigger};
-use crate::forms::{DatabaseFeatures, Forms, IndexFeatures, TableFeatures, TriggerDef, ViewDef};
+use crate::forms::{
+    DatabaseFeatures, Forms, IndexFeatures, TableFeatures, TriggerDef, TypeModifiers, ViewDef,
+};
 use crate::index::IndexDef;
 use crate::scripts::Reads;
 use crate::table::{ColumnGrant, ConstraintKind, Privilege, TableDef, grant_list, privilege_lists};
@@ -145,6 +147,7 @@ impl Forms for MySql {
 
     fn table_features(&self) -> TableFeatures {
         TableFeatures {
+            new_column_type: "varchar",
             tablespace: (!self.maria).then_some("Tablespace"),
             moves: true,
             storage_parameters: false,
@@ -194,6 +197,33 @@ impl Forms for MySql {
 
     fn table_columns(&self) -> &'static str {
         self.columns()
+    }
+
+    /// `tinyint`'s length is 1 for a boolean.
+    fn type_modifiers(&self, data_type: &str) -> TypeModifiers {
+        TypeModifiers::of(
+            data_type,
+            &[
+                "char",
+                "varchar",
+                "binary",
+                "varbinary",
+                "bit",
+                "vector",
+                "tinyint",
+            ],
+            &[
+                "decimal",
+                "numeric",
+                "float",
+                "double",
+                "real",
+                "datetime",
+                "timestamp",
+                "time",
+            ],
+            &["decimal", "numeric", "float", "double", "real"],
+        )
     }
 
     fn create_table(&self, def: &TableDef, quote: Quote) -> Vec<String> {

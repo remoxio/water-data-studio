@@ -19,6 +19,7 @@ pub struct Property {
     label: &'static str,
     description: &'static str,
     editor: AnyElement,
+    disabled: bool,
 }
 
 impl Property {
@@ -27,7 +28,14 @@ impl Property {
             label,
             description,
             editor: editor.into_any_element(),
+            disabled: false,
         }
+    }
+
+    /// A property that does not apply: its label is dimmed.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 }
 
@@ -170,6 +178,7 @@ impl RenderOnce for PropertyGrid {
             let selected = this.selected == Some(property.label);
             let state = state.clone();
             let label = property.label;
+            let disabled = property.disabled;
             h_flex()
                 .id(label)
                 .flex_none()
@@ -198,6 +207,7 @@ impl RenderOnce for PropertyGrid {
                         .border_r_1()
                         .border_color(theme.table_row_border)
                         .when(selected, |label| label.bg(header_highlight(cx)))
+                        .when(disabled, |label| label.text_color(theme.muted_foreground))
                         .child(label),
                 )
                 .child(

@@ -334,7 +334,7 @@ impl TableForm {
     /// A new column: varchar(25), nullable.
     fn new_column(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let blank = ColumnDef {
-            data_type: "character varying".into(),
+            data_type: self.features.new_column_type.into(),
             length: "25".into(),
             nullable: true,
             ..Default::default()
@@ -509,19 +509,29 @@ impl TableForm {
     fn current(&self, cx: &App) -> TableDef {
         let text = |state: &Entity<InputState>| state.read(cx).value().trim().to_owned();
         let picked = |state: &Choice| picked(state, cx);
+        let forms = self.dialect.forms();
+        // What the type does not take is left out.
+        let taken = |applies: bool, state: &Entity<InputState>| {
+            if applies { text(state) } else { String::new() }
+        };
         let columns = self
             .columns
             .iter()
             .filter(|row| !text(&row.name).is_empty())
-            .map(|row| ColumnDef {
+            .map(|row| {
+                let data_type = picked(&row.data_type);
+                let takes = forms.type_modifiers(&data_type);
+                (row, data_type, takes)
+            })
+            .map(|(row, data_type, takes)| ColumnDef {
                 original: row.original.clone(),
                 name: text(&row.name),
-                data_type: picked(&row.data_type),
+                data_type,
                 sequence: row.sequence.clone(),
                 type_schema: row.type_schema.clone(),
-                length: text(&row.length),
-                precision: text(&row.precision),
-                scale: text(&row.scale),
+                length: taken(takes.length, &row.length),
+                precision: taken(takes.precision, &row.precision),
+                scale: taken(takes.scale, &row.scale),
                 array_dimensions: text(&row.array_dimensions),
                 nullable: row.nullable,
                 not_null_name: if self.lists.named_not_null && !row.nullable {
@@ -735,11 +745,17 @@ impl TableForm {
 
     fn render_general(&self, cx: &mut Context<Self>) -> AnyElement {
         let ro = self.read_only;
+        let forms = self.dialect.forms();
+        let takes = |row: &ColumnRow| forms.type_modifiers(&picked(&row.data_type, cx));
         let rows = self.columns.iter().enumerate().map(|(ix, row)| {
             vec![
                 Cell::input(&row.name, ro, cx),
                 Cell::select(&row.data_type, ro, cx),
-                Cell::input(&row.length, ro, cx),
+                if takes(row).length {
+                    Cell::input(&row.length, ro, cx)
+                } else {
+                    Cell::empty()
+                },
                 Cell::check(
                     ("nullable", ix),
                     row.nullable,
@@ -782,6 +798,9 @@ impl TableForm {
             Some(state) => grid::input(state, ro, cx),
             None => div().into_any_element(),
         };
+        let selected_takes = selected.map(|row| takes(row)).unwrap_or_default();
+        let modifier =
+            |state: Option<&Entity<InputState>>, applies: bool| editor(state.filter(|_| applies));
         let properties = PropertyGrid::new("column-properties", &self.column_properties).group(
             "General",
             [
@@ -795,13 +814,15 @@ impl TableForm {
                     "Precision",
                     "The number of digits of numeric types, or of fractional seconds of \
                      time types.",
-                    editor(selected.map(|row| &row.precision)),
-                ),
+                    modifier(selected.map(|row| &row.precision), selected_takes.precision),
+                )
+                .disabled(selected.is_some() && !selected_takes.precision),
                 Property::new(
                     "Scale",
                     "The number of digits after the decimal point of numeric types.",
-                    editor(selected.map(|row| &row.scale)),
-                ),
+                    modifier(selected.map(|row| &row.scale), selected_takes.scale),
+                )
+                .disabled(selected.is_some() && !selected_takes.scale),
                 Property::new(
                     "Comments",
                     "The column's comment.",
