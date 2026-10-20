@@ -248,6 +248,7 @@ impl Render for WorkArea {
         match position {
             Position::Top | Position::Bottom => {
                 let bar = div()
+                    .capture_any_mouse_down(cx.listener(Self::forget_menu_tab))
                     .child(self.tab_bar(cx))
                     .context_menu(move |menu, _, cx| tab_menu(&area, menu, cx));
                 let content = div().flex_1().min_h_0().min_w_0().children(content);
@@ -263,6 +264,7 @@ impl Render for WorkArea {
                 let list = resizable_panel().size(px(220.)).child(
                     div()
                         .size_full()
+                        .capture_any_mouse_down(cx.listener(Self::forget_menu_tab))
                         .child(self.tab_list(cx))
                         .context_menu(move |menu, _, cx| tab_menu(&area, menu, cx)),
                 );
@@ -280,6 +282,14 @@ impl Render for WorkArea {
 }
 
 impl WorkArea {
+    /// A right-click starts here, before a tab takes it: off the tabs, no
+    /// tab menu opens.
+    fn forget_menu_tab(&mut self, event: &MouseDownEvent, _: &mut Window, _: &mut Context<Self>) {
+        if event.button == MouseButton::Right {
+            self.menu_tab = None;
+        }
+    }
+
     /// The tabs in a row, above or below the document.
     fn tab_bar(&self, cx: &mut Context<Self>) -> TabBar {
         let count = self.tabs.len();
@@ -347,6 +357,7 @@ impl WorkArea {
                 let title = tab.title(cx);
                 let area = cx.entity().downgrade();
                 ListItem::new(("document", ix))
+                    .rounded(cx.theme().radius)
                     .selected(ix == self.active)
                     .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
                     .on_mouse_up(
