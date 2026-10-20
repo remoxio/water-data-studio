@@ -64,8 +64,11 @@ impl OptionsDialog {
                     let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
                     texts.insert(setting.key, input);
                 }
-                Kind::Choice(items, _) => {
-                    let selected = items.iter().position(|item| *item == value).unwrap_or(0);
+                Kind::Choice(items, default) => {
+                    let selected = [value.as_str(), default]
+                        .iter()
+                        .find_map(|value| items.iter().position(|item| item == value))
+                        .unwrap_or(0);
                     let select = cx.new(|cx| {
                         SelectState::new(
                             SearchableVec::new(items.to_vec()),

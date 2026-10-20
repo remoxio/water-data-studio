@@ -39,6 +39,8 @@ pub struct ScriptKeys {
     pub quote_table_completion: &'static str,
     pub quote_column_completion: &'static str,
     pub completion_case: &'static str,
+    /// Whether completion writes table names with their schema.
+    pub completion_schema: Option<&'static str>,
 }
 
 pub fn script_keys(dialect: Dialect) -> ScriptKeys {
@@ -51,6 +53,7 @@ pub fn script_keys(dialect: Dialect) -> ScriptKeys {
             quote_table_completion: "postgres.quote_table_completion",
             quote_column_completion: "postgres.quote_column_completion",
             completion_case: "postgres.completion_case",
+            completion_schema: None,
         },
         Dialect::SqlServer => ScriptKeys {
             page: SCRIPTS_SQL_SERVER,
@@ -60,6 +63,7 @@ pub fn script_keys(dialect: Dialect) -> ScriptKeys {
             quote_table_completion: "sqlserver.quote_table_completion",
             quote_column_completion: "sqlserver.quote_column_completion",
             completion_case: "sqlserver.completion_case",
+            completion_schema: Some("sqlserver.completion_schema"),
         },
         Dialect::MySql => ScriptKeys {
             page: SCRIPTS_MYSQL,
@@ -69,6 +73,7 @@ pub fn script_keys(dialect: Dialect) -> ScriptKeys {
             quote_table_completion: "mysql.quote_table_completion",
             quote_column_completion: "mysql.quote_column_completion",
             completion_case: "mysql.completion_case",
+            completion_schema: None,
         },
         Dialect::MariaDb => ScriptKeys {
             page: SCRIPTS_MARIADB,
@@ -78,12 +83,16 @@ pub fn script_keys(dialect: Dialect) -> ScriptKeys {
             quote_table_completion: "mariadb.quote_table_completion",
             quote_column_completion: "mariadb.quote_column_completion",
             completion_case: "mariadb.completion_case",
+            completion_schema: None,
         },
     }
 }
 pub const AUTO_COMPLETE: &str = "auto_completion.enabled";
 
-const QUOTE: &[&str] = &["None", "Always"];
+/// The quoting each server reads; "None" quotes only names that need it.
+const QUOTE_DOUBLE: &[&str] = &["None", "\"name\""];
+const QUOTE_BRACKETS: &[&str] = &["None", "[name]"];
+const QUOTE_BACKTICKS: &[&str] = &["None", "`name`"];
 
 pub const GENERAL_APPEARANCE: usize = 0;
 pub const GENERAL_SCRIPTING: usize = 1;
@@ -179,7 +188,7 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: "postgres.quote_identifier",
                 label: "Quote Identifier",
-                kind: Kind::Choice(QUOTE, "None"),
+                kind: Kind::Choice(QUOTE_DOUBLE, "None"),
             },
             Setting {
                 key: "postgres.qualify_with_schema",
@@ -194,12 +203,12 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: "postgres.quote_table_completion",
                 label: "Quote Identifier for Table Completion",
-                kind: Kind::Choice(QUOTE, "None"),
+                kind: Kind::Choice(QUOTE_DOUBLE, "None"),
             },
             Setting {
                 key: "postgres.quote_column_completion",
                 label: "Quote Identifier for Column Completion",
-                kind: Kind::Choice(QUOTE, "None"),
+                kind: Kind::Choice(QUOTE_DOUBLE, "None"),
             },
             Setting {
                 key: "postgres.statement_separator",
@@ -229,7 +238,7 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: "sqlserver.quote_identifier",
                 label: "Quote Identifier",
-                kind: Kind::Choice(QUOTE, "Always"),
+                kind: Kind::Choice(QUOTE_BRACKETS, "[name]"),
             },
             Setting {
                 key: "sqlserver.qualify_with_schema",
@@ -239,12 +248,12 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: "sqlserver.quote_table_completion",
                 label: "Quote Identifier for Table Completion",
-                kind: Kind::Choice(QUOTE, "None"),
+                kind: Kind::Choice(QUOTE_BRACKETS, "None"),
             },
             Setting {
                 key: "sqlserver.quote_column_completion",
                 label: "Quote Identifier for Column Completion",
-                kind: Kind::Choice(QUOTE, "None"),
+                kind: Kind::Choice(QUOTE_BRACKETS, "None"),
             },
             Setting {
                 key: "sqlserver.statement_separator",
@@ -256,6 +265,11 @@ pub const PAGES: &[Page] = &[
                 label: "Case for Auto Completion",
                 kind: Kind::Choice(COMPLETION_CASE, "Default"),
             },
+            Setting {
+                key: "sqlserver.completion_schema",
+                label: "Include Schema for Table Completion",
+                kind: Kind::Check(false),
+            },
         ],
     },
     Page {
@@ -264,7 +278,7 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: "mysql.quote_identifier",
                 label: "Quote Identifier",
-                kind: Kind::Choice(QUOTE, "None"),
+                kind: Kind::Choice(QUOTE_BACKTICKS, "None"),
             },
             Setting {
                 key: "mysql.qualify_with_database",
@@ -274,12 +288,12 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: "mysql.quote_table_completion",
                 label: "Quote Identifier for Table Completion",
-                kind: Kind::Choice(QUOTE, "None"),
+                kind: Kind::Choice(QUOTE_BACKTICKS, "None"),
             },
             Setting {
                 key: "mysql.quote_column_completion",
                 label: "Quote Identifier for Column Completion",
-                kind: Kind::Choice(QUOTE, "None"),
+                kind: Kind::Choice(QUOTE_BACKTICKS, "None"),
             },
             Setting {
                 key: "mysql.statement_separator",
@@ -299,7 +313,7 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: "mariadb.quote_identifier",
                 label: "Quote Identifier",
-                kind: Kind::Choice(QUOTE, "None"),
+                kind: Kind::Choice(QUOTE_BACKTICKS, "None"),
             },
             Setting {
                 key: "mariadb.qualify_with_database",
@@ -309,12 +323,12 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: "mariadb.quote_table_completion",
                 label: "Quote Identifier for Table Completion",
-                kind: Kind::Choice(QUOTE, "None"),
+                kind: Kind::Choice(QUOTE_BACKTICKS, "None"),
             },
             Setting {
                 key: "mariadb.quote_column_completion",
                 label: "Quote Identifier for Column Completion",
-                kind: Kind::Choice(QUOTE, "None"),
+                kind: Kind::Choice(QUOTE_BACKTICKS, "None"),
             },
             Setting {
                 key: "mariadb.statement_separator",
@@ -338,11 +352,20 @@ impl Global for Options {}
 
 impl Options {
     pub fn load() -> Self {
-        fs::read(config_dir().join("options.json"))
+        let mut options: Self = fs::read(config_dir().join("options.json"))
             .ok()
             .and_then(|json| serde_json::from_slice(&json).ok())
             .map(Self)
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // Quoting was "None" or "Always" before it showed its style.
+        for setting in PAGES.iter().flat_map(|page| page.settings) {
+            if let Kind::Choice(choices @ ["None", _], _) = setting.kind
+                && options.text(setting.key) == "Always"
+            {
+                options.set(setting.key, Value::String(choices[1].to_owned()));
+            }
+        }
+        options
     }
 
     pub fn save(&self) -> io::Result<()> {
@@ -376,9 +399,14 @@ impl Options {
     }
 
     pub fn quote(&self, dialect: Dialect) -> Quote {
-        match self.text(script_keys(dialect).quote).as_str() {
-            "Always" => Quote::Always,
-            _ => Quote::Needed,
+        self.quoting(script_keys(dialect).quote)
+    }
+
+    /// A Quote Identifier setting's value.
+    pub fn quoting(&self, key: &str) -> Quote {
+        match self.text(key).as_str() {
+            "None" => Quote::Needed,
+            _ => Quote::Always,
         }
     }
 
@@ -444,7 +472,12 @@ mod tests {
 
     #[test]
     fn every_dialect_has_its_scripts_page() {
-        for dialect in [Dialect::Postgres, Dialect::SqlServer] {
+        for dialect in [
+            Dialect::Postgres,
+            Dialect::SqlServer,
+            Dialect::MySql,
+            Dialect::MariaDb,
+        ] {
             let keys = script_keys(dialect);
             let page = &PAGES[keys.page];
             for key in [
@@ -454,7 +487,10 @@ mod tests {
                 keys.quote_table_completion,
                 keys.quote_column_completion,
                 keys.completion_case,
-            ] {
+            ]
+            .into_iter()
+            .chain(keys.completion_schema)
+            {
                 assert!(page.settings.iter().any(|s| s.key == key), "{key}");
             }
         }

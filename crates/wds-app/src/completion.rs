@@ -239,6 +239,10 @@ impl Inner {
         let mut add = |list: &List, kind: Kind, wanted: &mut Vec<List>| {
             wanted.push(list.clone());
             if let Some(names) = self.list(list) {
+                let schema = match (list, context.qualifiers.is_empty()) {
+                    (List::Objects(schema), true) => schema.clone(),
+                    _ => String::new(),
+                };
                 offers.extend(names.iter().map(|(name, detail)| Offer {
                     name: name.clone(),
                     detail: match kind {
@@ -247,6 +251,7 @@ impl Inner {
                         _ => detail.clone(),
                     },
                     kind,
+                    schema: schema.clone(),
                 }));
             }
         };
@@ -292,6 +297,8 @@ struct Offer {
     name: String,
     detail: String,
     kind: Kind,
+    /// The schema of an object offered without one.
+    schema: String,
 }
 
 /// How a name is inserted, by the dialect's Scripts options.
@@ -300,20 +307,18 @@ struct Style {
     quote_tables: Quote,
     quote_columns: Quote,
     case: String,
+    with_schema: bool,
 }
 
 impl Style {
     fn new(options: &Options, dialect: Dialect) -> Self {
         let keys = options::script_keys(dialect);
-        let quote = |key| match options.text(key).as_str() {
-            "Always" => Quote::Always,
-            _ => Quote::Needed,
-        };
         Self {
             dialect,
-            quote_tables: quote(keys.quote_table_completion),
-            quote_columns: quote(keys.quote_column_completion),
+            quote_tables: options.quoting(keys.quote_table_completion),
+            quote_columns: options.quoting(keys.quote_column_completion),
             case: options.text(keys.completion_case),
+            with_schema: keys.completion_schema.is_some_and(|key| options.check(key)),
         }
     }
 
@@ -323,15 +328,24 @@ impl Style {
             Kind::Column => self.quote_columns,
             Kind::Schema | Kind::Object => self.quote_tables,
         };
-        let quoted = self.dialect.name(&offer.name, quote);
+        let name = self.name(&offer.name, quote);
+        if self.with_schema && offer.kind == Kind::Object && !offer.schema.is_empty() {
+            format!("{}.{name}", self.name(&offer.schema, quote))
+        } else {
+            name
+        }
+    }
+
+    fn name(&self, name: &str, quote: Quote) -> String {
+        let quoted = self.dialect.name(name, quote);
         // A name that needs no quotes may change case: the server folds it.
-        if quoted != offer.name {
+        if quoted != name {
             return quoted;
         }
         match self.case.as_str() {
-            "Upper" => offer.name.to_uppercase(),
-            "Lower" => offer.name.to_lowercase(),
-            _ => offer.name.clone(),
+            "Upper" => name.to_uppercase(),
+            "Lower" => name.to_lowercase(),
+            _ => name.to_owned(),
         }
     }
 }
@@ -420,4 +434,39 @@ fn items(
             ..Default::default()
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    use super::{Dialect, Kind, Offer, Options, Style};
+
+    fn table(name: &str, schema: &str) -> Offer {
+        Offer {
+            name: name.into(),
+            detail: String::new(),
+            kind: Kind::Object,
+            schema: schema.into(),
+        }
+    }
+
+    #[test]
+    fn inserted_names_follow_the_scripts_options() {
+        let mut options = Options::default();
+        let style = Style::new(&options, Dialect::SqlServer);
+        assert_eq!(style.text(&table("stations", "hydro")), "stations");
+        assert_eq!(style.text(&table("two words", "hydro")), "[two words]");
+        options.set("sqlserver.completion_schema", Value::Bool(true));
+        options.set(
+            "sqlserver.quote_table_completion",
+            Value::String("[name]".into()),
+        );
+        let style = Style::new(&options, Dialect::SqlServer);
+        assert_eq!(
+            style.text(&table("stations", "hydro")),
+            "[hydro].[stations]"
+        );
+        assert_eq!(style.text(&table("stations", "")), "[stations]");
+    }
 }
