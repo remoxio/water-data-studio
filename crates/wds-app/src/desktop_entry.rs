@@ -14,8 +14,9 @@ pub fn window_icon() -> Option<Arc<image::RgbaImage>> {
 }
 
 /// Writes the user's launcher entry and icon, unless a package installed
-/// them or an entry starts a program that is still there: copies run from
-/// different places do not take it from each other.
+/// them or an entry starts another program that is still there: copies run
+/// from different places do not take it from each other. An entry of this
+/// program gets its icon brought up to date.
 #[cfg(target_os = "linux")]
 pub fn install() {
     use std::path::Path;
@@ -30,23 +31,32 @@ pub fn install() {
     let (Some(data), Ok(exe)) = (dirs::data_dir(), env::current_exe()) else {
         return;
     };
-    let entry_path = data.join("applications").join(file);
-    let starts = fs::read_to_string(&entry_path)
-        .ok()
-        .and_then(|entry| exec_program(&entry));
-    if starts.is_some_and(|program| !program.is_absolute() || program.exists()) {
-        return;
-    }
-    let entry = ENTRY.replace("Exec=waterdatastudio", &format!("Exec={}", exec_arg(&exe)));
-    let icon_path = data
-        .join("icons/hicolor/512x512/apps")
-        .join(format!("{APP_ID}.png"));
-    for (path, contents) in [(entry_path, entry.as_bytes()), (icon_path, ICON)] {
+    let write = |path: &Path, contents: &[u8]| {
         if let Some(dir) = path.parent() {
             let _ = fs::create_dir_all(dir);
         }
         let _ = fs::write(path, contents);
+    };
+    let entry_path = data.join("applications").join(file);
+    let icon_path = data
+        .join("icons/hicolor/512x512/apps")
+        .join(format!("{APP_ID}.png"));
+    let starts = fs::read_to_string(&entry_path)
+        .ok()
+        .and_then(|entry| exec_program(&entry));
+    match starts {
+        Some(program) if program == exe => {
+            if fs::read(&icon_path).ok().as_deref() != Some(ICON) {
+                write(&icon_path, ICON);
+            }
+            return;
+        }
+        Some(program) if !program.is_absolute() || program.exists() => return,
+        _ => {}
     }
+    let entry = ENTRY.replace("Exec=waterdatastudio", &format!("Exec={}", exec_arg(&exe)));
+    write(&entry_path, entry.as_bytes());
+    write(&icon_path, ICON);
 }
 
 /// The program of the entry's Exec line.
