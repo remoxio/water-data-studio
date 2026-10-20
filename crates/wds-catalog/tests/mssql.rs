@@ -1249,6 +1249,11 @@ fn columns_keep_collation_identity_and_rowguidcol() {
                 extended_properties: vec![("Unit".into(), "cm".into())],
                 ..column("level", "int")
             },
+            ColumnDef {
+                length: "50".into(),
+                bound_default: "hydro.no_note".into(),
+                ..column("remark", "nvarchar")
+            },
         ],
         ..Default::default()
     };
@@ -1267,6 +1272,7 @@ fn columns_keep_collation_identity_and_rowguidcol() {
     assert!(by_name(&loaded, "guid").row_guid);
     assert_eq!(by_name(&loaded, "code").collation, "Latin1_General_CS_AS");
     assert_eq!(by_name(&loaded, "level").rule, "hydro.level_cm_rule");
+    assert_eq!(by_name(&loaded, "remark").bound_default, "hydro.no_note");
     assert_eq!(
         by_name(&loaded, "level").extended_properties,
         [("Unit".to_owned(), "cm".to_owned())]
@@ -1279,6 +1285,7 @@ fn columns_keep_collation_identity_and_rowguidcol() {
         match c.name.as_str() {
             "id" => c.identity.as_mut().unwrap().not_for_replication = false,
             "guid" => c.row_guid = false,
+            "remark" => c.bound_default.clear(),
             "level" => {
                 c.rule.clear();
                 c.extended_properties = vec![
@@ -1305,6 +1312,7 @@ fn columns_keep_collation_identity_and_rowguidcol() {
         (code.length.as_str(), code.collation.as_str()),
         ("30", "Latin1_General_CS_AS")
     );
+    assert_eq!(by_name(&reloaded, "remark").bound_default, "");
     let level = by_name(&reloaded, "level");
     assert_eq!(level.rule, "");
     assert_eq!(
@@ -1406,4 +1414,67 @@ fn views_keep_extended_properties() {
     assert_eq!(after, [property("Source", "gauge"), property("Unit", "mm")]);
     run(&conn, &[forms.drop_view(SCHEMA, "levels", false, quote)]);
     drop_schema(&conn, SCHEMA);
+}
+
+/// The sample's `maintenance_windows.note` is bound to `hydro.no_note`:
+/// read as the column's bound default, not its default, and scripted.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn bound_defaults_are_read_and_scripted() {
+    use wds_catalog::Quote;
+    use wds_catalog::scripts::{ScriptOptions, Scripted, Verb};
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect("waterdata");
+    let forms = DIALECT.forms();
+    let table: Vec<Vec<wds_catalog::Row>> = forms
+        .table_reads("hydro", "maintenance_windows")
+        .iter()
+        .map(|(sql, params)| {
+            let params: Vec<&str> = params.iter().map(String::as_str).collect();
+            rows(&conn, sql, &params)
+        })
+        .collect();
+    let def = forms.table_def("hydro", "maintenance_windows", &table);
+    let note = def.columns.iter().find(|c| c.name == "note").expect("note");
+    assert_eq!(
+        (note.bound_default.as_str(), note.default.as_str()),
+        ("hydro.no_note", "")
+    );
+    // A rule bound to the column's type is not the column's own.
+    assert!(def.columns.iter().all(|c| c.rule.is_empty()));
+
+    let scripts = DIALECT.scripts();
+    let o = ScriptOptions {
+        quote: Quote::Always,
+        qualify: true,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: false,
+        grants: false,
+        format_select: false,
+    };
+    let object = Scripted {
+        folder: Some(Folder::Tables),
+        schema: "hydro".into(),
+        name: "maintenance_windows".into(),
+        table: String::new(),
+    };
+    let read: Vec<Vec<wds_catalog::Row>> = scripts
+        .reads(&object, Verb::CreateFull, &o)
+        .iter()
+        .map(|(sql, params)| {
+            let params: Vec<&str> = params.iter().map(String::as_str).collect();
+            rows(&conn, sql, &params)
+        })
+        .collect();
+    let statements = scripts
+        .script(&object, Verb::CreateFull, &read, &o)
+        .unwrap();
+    assert!(
+        statements.contains(
+            &"EXEC sp_bindefault N'[hydro].[no_note]', N'[hydro].[maintenance_windows].[note]'"
+                .to_owned()
+        ),
+        "{statements:#?}"
+    );
 }

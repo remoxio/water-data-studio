@@ -31,6 +31,14 @@ order by name";
 
 /// System types, then alias types with their schema. Takes the schema, so
 /// it reads like PostgreSQL's.
+/// (schema, name) of the database's bound defaults (CREATE DEFAULT), not
+/// default constraints.
+const BOUND_DEFAULTS: &str = "\
+select s.name, o.name from sys.objects o
+join sys.schemas s on s.schema_id = o.schema_id
+where o.type = 'D' and o.parent_object_id = 0
+order by s.name, o.name";
+
 /// (schema, name) of the database's rules, which columns can be bound to.
 const RULES: &str = "\
 select s.name, o.name from sys.objects o
@@ -149,6 +157,7 @@ impl Forms for SqlServer {
             (DATA_TYPES, vec![schema.to_owned()]),
             (SERVER, vec![]),
             (RULES, vec![]),
+            (BOUND_DEFAULTS, vec![]),
         ]
     }
 

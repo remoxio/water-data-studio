@@ -36,15 +36,35 @@ pub struct Lists {
     pub data_types: Vec<SharedString>,
     /// NOT NULL constraints have names (PostgreSQL 18+).
     pub named_not_null: bool,
-    /// `schema.rule` of the database's rules (SQL Server).
+    /// `schema.rule` of the database's rules and bound defaults (SQL
+    /// Server).
     pub rules: Vec<SharedString>,
+    pub bound_defaults: Vec<SharedString>,
 }
 
 /// Opens a dialog for the column at the index.
 type ColumnDialog = fn(&mut TableForm, usize, &mut Window, &mut Context<TableForm>);
 
-/// A column bound to no rule of its own.
-const NO_RULE: &str = "<None>";
+/// A column bound to no rule or default of its own.
+const NONE_BOUND: &str = "<None>";
+
+/// `<None>` and the rules or defaults a column can be bound to.
+fn bound_choice(
+    items: &[SharedString],
+    current: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Choice {
+    let items: Vec<SharedString> = std::iter::once(NONE_BOUND.into())
+        .chain(items.iter().cloned())
+        .collect();
+    let current = if current.is_empty() {
+        NONE_BOUND
+    } else {
+        current
+    };
+    choice(&items, current, window, cx)
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -111,6 +131,7 @@ struct ColumnRow {
     not_for_replication: bool,
     row_guid: bool,
     rule: Choice,
+    bound_default: Choice,
     extended_properties: Vec<(String, String)>,
 }
 
@@ -349,17 +370,8 @@ impl TableForm {
             increment: identity_input(def.identity.as_ref().map(|i| &i.increment), window, cx),
             not_for_replication: def.identity.as_ref().is_some_and(|i| i.not_for_replication),
             row_guid: def.row_guid,
-            rule: {
-                let rules: Vec<SharedString> = std::iter::once(NO_RULE.into())
-                    .chain(self.lists.rules.iter().cloned())
-                    .collect();
-                let current = if def.rule.is_empty() {
-                    NO_RULE
-                } else {
-                    &def.rule
-                };
-                choice(&rules, current, window, cx)
-            },
+            rule: bound_choice(&self.lists.rules, &def.rule, window, cx),
+            bound_default: bound_choice(&self.lists.bound_defaults, &def.bound_default, window, cx),
             extended_properties: def.extended_properties.clone(),
         };
         self.columns.push(row);
@@ -585,8 +597,12 @@ impl TableForm {
                 }),
                 row_guid: takes.row_guid && row.row_guid,
                 rule: match picked(&row.rule) {
-                    rule if rule == NO_RULE || !self.features.rules => String::new(),
+                    rule if rule == NONE_BOUND || !self.features.rules => String::new(),
                     rule => rule,
+                },
+                bound_default: match picked(&row.bound_default) {
+                    default if default == NONE_BOUND || !self.features.rules => String::new(),
+                    default => default,
                 },
                 extended_properties: row.extended_properties.clone(),
             })
@@ -849,6 +865,10 @@ impl TableForm {
         // An IDENTITY is made with its column: a loaded one stays as it is.
         let identity_fixed = selected.is_some_and(|row| row.original.is_some());
         let identity_on = selected.is_some_and(|row| row.identity);
+        // A column has a default constraint or a bound default, not both.
+        let bound_default =
+            selected.is_some_and(|row| picked(&row.bound_default, cx) != NONE_BOUND);
+        let default_open = !identity_on && !bound_default;
         let value = |state: Option<&Entity<InputState>>, applies: bool, read_only: bool| match state
             .filter(|_| applies)
         {
@@ -924,10 +944,24 @@ impl TableForm {
                 "Default Value",
                 "The value of the column in new rows that do not set it: an SQL \
                  expression, or the GENERATED clause of identity and generated columns.",
-                value(selected.map(|row| &row.default), !identity_on, false),
+                value(selected.map(|row| &row.default), default_open, false),
             )
-            .disabled(identity_on),
+            .disabled(selected.is_some() && !default_open),
         );
+        if features.rules {
+            general.push(
+                Property::new(
+                    "Bound Default",
+                    "A default made with CREATE DEFAULT and bound to the column itself; a \
+                     default bound to the column's type applies without one.",
+                    match selected {
+                        Some(row) if !identity_on => grid::select(&row.bound_default, ro, cx),
+                        _ => div().into_any_element(),
+                    },
+                )
+                .disabled(identity_on),
+            );
+        }
         general.push(
             Property::new(
                 "Precision",

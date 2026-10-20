@@ -213,6 +213,14 @@ impl<'a> Script<'a> {
             if !c.rule.is_empty() {
                 statements.push(bind_rule(&self.def.schema, &self.def.name, c, self.o.quote));
             }
+            if !c.bound_default.is_empty() {
+                statements.push(bind_default(
+                    &self.def.schema,
+                    &self.def.name,
+                    c,
+                    self.o.quote,
+                ));
+            }
             for (property, value) in &c.extended_properties {
                 statements.push(extended_property(
                     "add",
@@ -234,6 +242,28 @@ pub(super) fn bind_rule(schema: &str, table: &str, c: &ColumnDef, quote: crate::
         "EXEC sp_bindrule {}, {}",
         literal(&ddl::requote(&c.rule, quote)),
         literal(&column_path(schema, table, &c.name))
+    )
+}
+
+/// `sp_bindefault` of the column's bound default.
+pub(super) fn bind_default(
+    schema: &str,
+    table: &str,
+    c: &ColumnDef,
+    quote: crate::Quote,
+) -> String {
+    format!(
+        "EXEC sp_bindefault {}, {}",
+        literal(&ddl::requote(&c.bound_default, quote)),
+        literal(&column_path(schema, table, &c.name))
+    )
+}
+
+/// `sp_unbindefault` of the column's own bound default.
+pub(super) fn unbind_default(schema: &str, table: &str, column: &str) -> String {
+    format!(
+        "EXEC sp_unbindefault {}",
+        literal(&column_path(schema, table, column))
     )
 }
 

@@ -195,7 +195,8 @@ pub trait Forms: Sync {
     /// roles with whether they log in, data types of `schema`, and one row
     /// of whether NOT NULL constraints have names.
     /// Schemas, tablespaces, roles, data types and the server's facts; with
-    /// [`TableFeatures::rules`], then the rules as (schema, name).
+    /// [`TableFeatures::rules`], then the rules and the bound defaults as
+    /// (schema, name).
     fn table_lists(&self, schema: &str) -> Reads;
     /// The collations a column can have: (name). `None` where columns are
     /// not given one.

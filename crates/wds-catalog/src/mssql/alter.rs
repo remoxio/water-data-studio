@@ -246,6 +246,15 @@ pub fn alter_table(old: &TableDef, new: &TableDef, quote: Quote) -> Vec<String> 
         let before = old_column(c).map_or("", |o| o.comment.as_str());
         let level2 = Some(("COLUMN", c.name.as_str()));
         statements.extend(description_change(object, level2, before, &c.comment));
+        let old_default = old_column(c).map_or("", |o| o.bound_default.as_str());
+        if old_default != c.bound_default {
+            if !old_default.is_empty() {
+                statements.push(script::unbind_default(&schema, &table_name, &c.name));
+            }
+            if !c.bound_default.is_empty() {
+                statements.push(script::bind_default(&schema, &table_name, c, quote));
+            }
+        }
         let old_rule = old_column(c).map_or("", |o| o.rule.as_str());
         if old_rule != c.rule {
             if !old_rule.is_empty() {

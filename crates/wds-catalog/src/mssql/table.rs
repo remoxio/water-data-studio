@@ -101,7 +101,12 @@ pub const COLUMNS: &str = concat!(
     "    then c.collation_name else '' end as collation,\n",
     // A rule bound to the column's type is not the column's own.
     "  coalesce(object_schema_name(nullif(c.rule_object_id, ty.rule_object_id)), '') as rule_schema,\n",
-    "  coalesce(object_name(nullif(c.rule_object_id, ty.rule_object_id)), '') as rule_name\n",
+    "  coalesce(object_name(nullif(c.rule_object_id, ty.rule_object_id)), '') as rule_name,\n",
+    // A bound default, not a default constraint and not the type's.
+    "  case when dc.object_id is null and c.default_object_id not in (0, ty.default_object_id)\n",
+    "    then object_schema_name(c.default_object_id) else '' end as default_schema,\n",
+    "  case when dc.object_id is null and c.default_object_id not in (0, ty.default_object_id)\n",
+    "    then object_name(c.default_object_id) else '' end as bound_default\n",
     "from sys.columns c\n",
     "join sys.types ty on ty.user_type_id = c.user_type_id\n",
     "left join sys.xml_schema_collections x\n",
@@ -435,6 +440,10 @@ fn column_def(row: &Row) -> ColumnDef {
         rule: match text(row, 23) {
             rule if rule.is_empty() => rule,
             rule => ddl::qualified(&text(row, 22), &rule, Quote::Needed),
+        },
+        bound_default: match text(row, 25) {
+            default if default.is_empty() => default,
+            default => ddl::qualified(&text(row, 24), &default, Quote::Needed),
         },
         ..Default::default()
     }

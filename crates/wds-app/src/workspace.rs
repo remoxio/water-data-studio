@@ -1083,6 +1083,17 @@ impl Workspace {
                     let names = |rows: &[wds_catalog::Row]| -> Vec<SharedString> {
                         rows.iter().map(|row| text(row, 0).into()).collect()
                     };
+                    // `schema.name` of (schema, name) rows, quoted where needed.
+                    let qualified = |rows: Option<&Vec<wds_catalog::Row>>| -> Vec<SharedString> {
+                        let quote = wds_catalog::Quote::Needed;
+                        let name = |row, ix| dialect.name(&text(row, ix), quote);
+                        rows.map(|rows| {
+                            rows.iter()
+                                .map(|row| format!("{}.{}", name(row, 0), name(row, 1)).into())
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                    };
                     let lists = Lists {
                         schemas: names(&rows[0]),
                         tablespaces: names(&rows[1]),
@@ -1092,16 +1103,8 @@ impl Workspace {
                             .collect(),
                         data_types: names(&rows[3]),
                         named_not_null: rows[4].first().is_some_and(|row| text(row, 0) == "1"),
-                        rules: rows[..lists_len]
-                            .get(5)
-                            .map(|rows| {
-                                let quote = wds_catalog::Quote::Needed;
-                                let name = |row, ix| dialect.name(&text(row, ix), quote);
-                                rows.iter()
-                                    .map(|row| format!("{}.{}", name(row, 0), name(row, 1)).into())
-                                    .collect()
-                            })
-                            .unwrap_or_default(),
+                        rules: qualified(rows[..lists_len].get(5)),
+                        bound_defaults: qualified(rows[..lists_len].get(6)),
                     };
                     let reads = &rows[lists_len..lists_len + reads_len];
                     let original = table.map(|name| forms.table_def(&schema, &name, reads));

@@ -73,6 +73,9 @@ pub struct ColumnDef {
     /// The rule bound to the column itself (SQL Server), `schema.rule`;
     /// empty for none or for its type's.
     pub rule: String,
+    /// The default bound to the column itself (SQL Server's CREATE DEFAULT),
+    /// `schema.default`; empty as `rule`.
+    pub bound_default: String,
     /// (name, value) of the column's extended properties but its
     /// description, which is `comment` (SQL Server).
     pub extended_properties: Vec<(String, String)>,
