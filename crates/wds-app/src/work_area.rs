@@ -3,14 +3,18 @@
 use std::collections::HashMap;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme, Icon, Sizable, h_flex, h_resizable, resizable_panel, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::icons::AppIcon;
 use crate::message::Message;
+use crate::options::{Options, TAB_POSITION};
 
 /// A form's fixed bottom line of buttons, aligned left.
 pub fn button_bar(cx: &App) -> Div {
@@ -97,19 +101,80 @@ pub struct WorkArea {
     move_label: &'static str,
     /// The tab last right-clicked, which its menu acts on.
     menu_tab: Option<EntityId>,
+    _options: Subscription,
 }
 
 impl EventEmitter<MoveTab> for WorkArea {}
 
+/// A tab being dragged to another place.
+#[derive(Clone)]
+struct DraggedTab {
+    id: EntityId,
+    title: SharedString,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_1()
+            .text_sm()
+            .bg(cx.theme().popover)
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(cx.theme().radius)
+            .shadow_md()
+            .child(self.title.clone())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Position {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
 impl WorkArea {
-    pub fn new(move_label: &'static str) -> Self {
+    pub fn new(move_label: &'static str, cx: &mut Context<Self>) -> Self {
         Self {
             tabs: Vec::new(),
             active: 0,
             subscriptions: HashMap::new(),
             move_label,
             menu_tab: None,
+            _options: cx.observe_global::<Options>(|_, cx| cx.notify()),
         }
+    }
+
+    fn position(cx: &App) -> Position {
+        match cx.global::<Options>().text(TAB_POSITION).as_str() {
+            "Bottom" => Position::Bottom,
+            "Left" => Position::Left,
+            "Right" => Position::Right,
+            _ => Position::Top,
+        }
+    }
+
+    /// Moves the tab to `to`, before the tab there; past the last, at the
+    /// end. The active document stays active.
+    fn move_tab(&mut self, id: EntityId, to: usize, cx: &mut Context<Self>) {
+        let Some(from) = self.tabs.iter().position(|tab| tab.id() == id) else {
+            return;
+        };
+        let active = self.tabs.get(self.active).map(|tab| tab.id());
+        let tab = self.tabs.remove(from);
+        let to = if from < to { to - 1 } else { to }.min(self.tabs.len());
+        self.tabs.insert(to, tab);
+        if let Some(active) = active {
+            self.active = self
+                .tabs
+                .iter()
+                .position(|tab| tab.id() == active)
+                .unwrap_or(0);
+        }
+        cx.notify();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -203,6 +268,56 @@ impl WorkArea {
 impl Render for WorkArea {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.tabs.get(self.active).map(|tab| tab.view());
+        let content = content.map(|content| div().size_full().min_h_0().min_w_0().child(content));
+        let position = Self::position(cx);
+        let root = div()
+            .size_full()
+            .min_w_0()
+            // A document wider than the area scrolls inside it.
+            .overflow_hidden()
+            .bg(cx.theme().background);
+        if self.tabs.is_empty() {
+            return root;
+        }
+        let area = cx.entity().downgrade();
+        match position {
+            Position::Top | Position::Bottom => {
+                let bar = div()
+                    .child(self.tab_bar(cx))
+                    .context_menu(move |menu, _, cx| tab_menu(&area, menu, cx));
+                let content = div().flex_1().min_h_0().min_w_0().children(content);
+                let column = v_flex().size_full();
+                let column = if position == Position::Top {
+                    column.child(bar).child(content)
+                } else {
+                    column.child(content).child(bar)
+                };
+                root.child(column)
+            }
+            Position::Left | Position::Right => {
+                let list = resizable_panel().size(px(220.)).child(
+                    div()
+                        .size_full()
+                        .child(self.tab_list(cx))
+                        .context_menu(move |menu, _, cx| tab_menu(&area, menu, cx)),
+                );
+                let content = resizable_panel().children(content);
+                let row = h_resizable("document-tabs");
+                let row = if position == Position::Left {
+                    row.child(list).child(content)
+                } else {
+                    row.child(content).child(list)
+                };
+                root.child(row)
+            }
+        }
+    }
+}
+
+impl WorkArea {
+    /// The tabs in a row, above or below the document.
+    fn tab_bar(&self, cx: &mut Context<Self>) -> TabBar {
+        let count = self.tabs.len();
         let tabs: Vec<Tab> = self
             .tabs
             .iter()
@@ -221,47 +336,118 @@ impl Render for WorkArea {
                         MouseButton::Right,
                         cx.listener(move |this, _, _, _| this.menu_tab = Some(id)),
                     )
-                    .child(div().text_sm().child(title))
-                    .suffix(
-                        Button::new(("close-tab", ix))
-                            .ghost()
-                            .xsmall()
-                            .icon(AppIcon::X)
-                            // Not a click on the tab too, which would select it.
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.ask_close(id, window, cx)
-                            })),
+                    .on_drag(
+                        DraggedTab {
+                            id,
+                            title: title.clone(),
+                        },
+                        |drag, _, _, cx| cx.new(|_| drag.clone()),
                     )
+                    .drag_over::<DraggedTab>(|style, _, _, cx| {
+                        style.border_l_2().border_color(cx.theme().drag_border)
+                    })
+                    .on_drop(cx.listener(move |this, drag: &DraggedTab, _, cx| {
+                        this.move_tab(drag.id, ix, cx)
+                    }))
+                    .child(div().text_sm().child(title))
+                    .suffix(close_button(cx.entity().downgrade(), ix, id))
             })
             .collect();
-        // A document wider than the area scrolls inside it.
-        v_flex()
-            .size_full()
-            .min_w_0()
-            .overflow_hidden()
-            .bg(cx.theme().background)
-            .when(!tabs.is_empty(), |el| {
-                let area = cx.entity().downgrade();
-                el.child(
-                    div()
-                        .child(
-                            TabBar::new("documents")
-                                .segmented()
-                                .large()
-                                .selected_index(self.active)
-                                .children(tabs)
-                                .on_click(cx.listener(|this, ix: &usize, window, cx| {
-                                    this.activate(*ix, window, cx)
-                                })),
-                        )
-                        .context_menu(move |menu, _, cx| tab_menu(&area, menu, cx)),
-                )
-            })
-            .when_some(content, |el, content| {
-                el.child(div().flex_1().min_h_0().min_w_0().child(content))
-            })
+        TabBar::new("documents")
+            .segmented()
+            .large()
+            .selected_index(self.active)
+            .children(tabs)
+            .last_empty_space(
+                // Past the last tab: dropped there, a tab goes last.
+                div()
+                    .id("tabs-end")
+                    .h_full()
+                    .flex_1()
+                    .min_w_16()
+                    .drag_over::<DraggedTab>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+                    .on_drop(cx.listener(move |this, drag: &DraggedTab, _, cx| {
+                        this.move_tab(drag.id, count, cx)
+                    })),
+            )
+            .on_click(cx.listener(|this, ix: &usize, window, cx| this.activate(*ix, window, cx)))
     }
+
+    /// The tabs one under another, beside the document.
+    fn tab_list(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let count = self.tabs.len();
+        let rows =
+            self.tabs.iter().enumerate().map(|(ix, tab)| {
+                let id = tab.id();
+                let title = tab.title(cx);
+                let area = cx.entity().downgrade();
+                ListItem::new(("document", ix))
+                    .selected(ix == self.active)
+                    .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
+                    .on_mouse_up(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _, window, cx| this.ask_close(id, window, cx)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _, _, _| this.menu_tab = Some(id)),
+                    )
+                    .on_drag(
+                        DraggedTab {
+                            id,
+                            title: title.clone(),
+                        },
+                        |drag, _, _, cx| cx.new(|_| drag.clone()),
+                    )
+                    .drag_over::<DraggedTab>(|style, _, _, cx| {
+                        style.border_t_2().border_color(cx.theme().drag_border)
+                    })
+                    .on_drop(cx.listener(move |this, drag: &DraggedTab, _, cx| {
+                        this.move_tab(drag.id, ix, cx)
+                    }))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_sm()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(title),
+                    )
+                    .suffix(move |_, _| close_button(area.clone(), ix, id))
+            });
+        v_flex()
+            .id("document-list")
+            .size_full()
+            .p_1()
+            .gap_px()
+            .overflow_y_scroll()
+            .bg(cx.theme().sidebar)
+            .children(rows)
+            .child(
+                // Below the last tab: dropped there, a tab goes last.
+                div()
+                    .id("list-end")
+                    .flex_1()
+                    .min_h_8()
+                    .drag_over::<DraggedTab>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+                    .on_drop(cx.listener(move |this, drag: &DraggedTab, _, cx| {
+                        this.move_tab(drag.id, count, cx)
+                    })),
+            )
+    }
+}
+
+fn close_button(area: WeakEntity<WorkArea>, ix: usize, id: EntityId) -> Button {
+    Button::new(("close-tab", ix))
+        .ghost()
+        .xsmall()
+        .icon(AppIcon::X)
+        // Not a click on the tab too, which would select it.
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            let _ = area.update(cx, |this, cx| this.ask_close(id, window, cx));
+        })
 }
 
 /// The right-clicked tab's menu: move it to the other window, close it.

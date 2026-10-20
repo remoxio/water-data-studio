@@ -109,7 +109,7 @@ impl Workspace {
         let options = cx.observe_global::<Options>(|this, cx| {
             this.menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx))
         });
-        let work_area = cx.new(|_| WorkArea::new("Detach to New Window"));
+        let work_area = cx.new(|cx| WorkArea::new("Detach to New Window", cx));
         let detach = cx.subscribe_in(&work_area, window, Self::detach);
         Self {
             focus,

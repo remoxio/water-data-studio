@@ -37,7 +37,7 @@ pub fn open(
     let opened = gpui_kit::open_window(options, cx, move |window, cx| {
         let query = cx.new(|cx| build(window, cx));
         cx.new(|cx| {
-            let work_area = cx.new(|_| WorkArea::new("Attach to Main Window"));
+            let work_area = cx.new(|cx| WorkArea::new("Attach to Main Window", cx));
             work_area.update(cx, |area, cx| area.open(query, window, cx));
             let subscriptions = [
                 cx.subscribe_in(&work_area, window, QueryAnalyzerWindow::attach),
