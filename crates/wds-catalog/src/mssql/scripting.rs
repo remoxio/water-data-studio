@@ -27,8 +27,9 @@ impl Scripts for SqlServer {
             Some(Folder::Synonyms) => &[&[Create, Drop], PRIVILEGES],
             Some(Folder::Defaults) => &[&[Create, Drop]],
             Some(Folder::Indexes) => &[&[Create, CreateFull, Drop]],
+            Some(Folder::SystemIndexes) => &[&[Create, CreateFull]],
             Some(Folder::Constraints) => &[&[Create, Drop]],
-            Some(Folder::Triggers | Folder::Rules) => &[DDL],
+            Some(Folder::Triggers | Folder::DatabaseTriggers | Folder::Rules) => &[DDL],
             Some(
                 Folder::MaterializedViews
                 | Folder::Languages
@@ -37,8 +38,17 @@ impl Scripts for SqlServer {
                 | Folder::Domains
                 | Folder::Packages
                 | Folder::Events
-                | Folder::Tablespaces,
+                | Folder::Tablespaces
+                | Folder::Users
+                | Folder::Roles
+                | Folder::Assemblies
+                | Folder::XmlSchemaCollections
+                | Folder::AsymmetricKeys
+                | Folder::Certificates
+                | Folder::SymmetricKeys
+                | Folder::AuditSpecifications,
             ) => &[],
+            Some(Folder::Schemas) => &[&[Create, Drop]],
             Some(Folder::Processes) => &[&[Drop]],
         }
     }
@@ -54,6 +64,7 @@ impl Scripts for SqlServer {
             Some(Folder::SystemViews) => &[SelectAll, Select],
             Some(Folder::Views) => &[Select, Create, Alter, Drop, Grant, Revoke],
             Some(Folder::Indexes) => &[Create, CreateFull, Drop],
+            Some(Folder::SystemIndexes) => &[Create, CreateFull],
             Some(Folder::Processes) => &[Drop],
             _ => &[],
         }
@@ -68,7 +79,7 @@ impl Scripts for SqlServer {
         } = object;
         match folder {
             None | Some(Folder::Processes) => vec![],
-            Some(Folder::Indexes) => {
+            Some(Folder::Indexes | Folder::SystemIndexes) => {
                 let params = vec![schema.clone(), table.clone(), name.clone()];
                 vec![
                     (table::INDEXES, params.clone()),
@@ -119,7 +130,7 @@ impl Scripts for SqlServer {
                 Create => vec![ddl::create_schema(schema, o.quote)],
                 _ => vec![ddl::drop_schema(schema, o.quote)],
             },
-            Some(Folder::Indexes) => {
+            Some(Folder::Indexes | Folder::SystemIndexes) => {
                 let gone = || format!("The index {name} of {schema}.{table} no longer exists.");
                 let index = table::indexes(schema, table, &rows[0], &rows[1])
                     .into_iter()

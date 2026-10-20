@@ -3,7 +3,7 @@
 //! Databases, Storage (MySQL's general tablespaces), Management and Security
 //! (accounts and roles).
 
-use crate::tree::{Catalog, Parts};
+use crate::tree::{Catalog, Layout, Parts};
 use crate::{Folder, Node, TablePart};
 
 mod accounts;
@@ -82,8 +82,12 @@ impl Catalog for MySql {
         DATABASES
     }
 
-    fn schemas(&self) -> Option<&'static str> {
-        None
+    fn layout(&self) -> Layout {
+        Layout::DatabaseIsSchema
+    }
+
+    fn schemas(&self) -> &'static str {
+        NONE
     }
 
     fn roles(&self, _in_database: bool, logins: bool) -> &'static str {

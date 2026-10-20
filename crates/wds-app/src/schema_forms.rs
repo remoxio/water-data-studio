@@ -6,7 +6,7 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Icon, Sizable, v_flex};
 use gpui_kit::*;
-use wds_catalog::{Dialect, Node, Quote};
+use wds_catalog::{Dialect, Quote};
 
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
@@ -109,12 +109,10 @@ impl CreateForm {
                 cx.notify();
                 match result {
                     Ok(()) => {
-                        let database = Node::Database {
-                            db: this.database.clone(),
-                        };
+                        let schemas = this.dialect.schemas_node(&this.database);
                         let server = this.server.clone();
                         let _ = this.servers.update(cx, |servers, cx| {
-                            servers.reload(&server, &database, window, cx)
+                            servers.reload(&server, &schemas, window, cx)
                         });
                         cx.emit(DocumentEvent::Done);
                     }

@@ -703,10 +703,10 @@ impl TableForm {
         }) else {
             return;
         };
-        let folder = Node::Folder {
-            db: self.database.clone(),
-            schema: self.current(cx).schema,
-            folder: wds_catalog::Folder::Tables,
+        let db = self.database.clone();
+        // SQL Server's Tables folder lists every schema.
+        let lists_tables = move |node: &Node| {
+            matches!(node, Node::Folder { db: d, folder: wds_catalog::Folder::Tables, .. } if *d == db)
         };
         self.running = true;
         cx.notify();
@@ -719,7 +719,7 @@ impl TableForm {
                     Ok(()) => {
                         let server = this.server.clone();
                         let _ = this.servers.update(cx, |servers, cx| {
-                            servers.reload(&server, &folder, window, cx)
+                            servers.reload_matching(&server, &lists_tables, window, cx)
                         });
                         cx.emit(DocumentEvent::Done);
                     }

@@ -745,7 +745,7 @@ impl Workspace {
                             let _ = servers.update(cx, |servers, cx| {
                                 servers.reload_matching(
                                     &server,
-                                    |node| view_form::lists_views(node, &db, &schema),
+                                    |node| view_form::lists_views(node, &db),
                                     window,
                                     cx,
                                 )
@@ -805,9 +805,9 @@ impl Workspace {
                     let result = done.await;
                     let _ = cx.update(|window, cx| match result {
                         Ok(()) => {
-                            let database = Node::Database { db };
+                            let schemas = dialect.schemas_node(&db);
                             let _ = servers.update(cx, |servers, cx| {
-                                servers.reload(&server, &database, window, cx)
+                                servers.reload(&server, &schemas, window, cx)
                             });
                         }
                         Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
@@ -1657,9 +1657,9 @@ fn lists_constraints(node: &Node, db: &str, schema: &str, table: &str) -> bool {
     match node {
         Node::Folder {
             db: d,
-            schema: s,
             folder: Folder::Constraints | Folder::Indexes,
-        } => d == db && s == schema,
+            ..
+        } => d == db,
         Node::TablePart {
             db: d,
             schema: s,

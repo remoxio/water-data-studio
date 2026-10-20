@@ -1,10 +1,9 @@
-//! SQL Server: the object tree and its catalog queries, laid out like
-//! PostgreSQL's. The server has Databases, Management and Security (logins
-//! and server roles); each database its schemas, users and roles. System
-//! folders list the `sys` and `INFORMATION_SCHEMA` objects under every
-//! schema.
+//! SQL Server: the object tree and its catalog queries. The server has
+//! Databases, Management and Security (logins and server roles); a database
+//! has its folders, each listing the objects of every schema, its users,
+//! roles and schemas among them.
 
-use crate::tree::{Catalog, Parts};
+use crate::tree::{Catalog, Layout, Parts};
 use crate::{Folder, Node, TablePart};
 
 mod alter;
@@ -15,23 +14,28 @@ pub mod script;
 mod scripting;
 pub mod table;
 
-const FOLDERS: [Folder; 16] = [
+const FOLDERS: [Folder; 21] = [
     Folder::Tables,
-    Folder::SystemTables,
     Folder::Views,
-    Folder::SystemViews,
     Folder::Synonyms,
     Folder::Sequences,
     Folder::Constraints,
     Folder::Indexes,
     Folder::Triggers,
     Folder::Procedures,
-    Folder::SystemProcedures,
     Folder::Functions,
-    Folder::SystemFunctions,
-    Folder::Rules,
-    Folder::Defaults,
     Folder::Datatypes,
+    Folder::Assemblies,
+    Folder::XmlSchemaCollections,
+    Folder::Defaults,
+    Folder::Rules,
+    Folder::Users,
+    Folder::Roles,
+    Folder::Schemas,
+    Folder::AsymmetricKeys,
+    Folder::Certificates,
+    Folder::SymmetricKeys,
+    Folder::AuditSpecifications,
 ];
 
 const TABLE_PARTS: [TablePart; 5] = [
@@ -62,8 +66,42 @@ impl Catalog for SqlServer {
         DATABASES
     }
 
-    fn schemas(&self) -> Option<&'static str> {
-        Some(SCHEMAS)
+    fn layout(&self) -> Layout {
+        Layout::Folders
+    }
+
+    fn schemas(&self) -> &'static str {
+        SCHEMAS
+    }
+
+    fn folder_label(&self, folder: Folder) -> &'static str {
+        match folder {
+            Folder::Procedures => "Stored Procedures",
+            Folder::Functions => "User Defined Functions",
+            Folder::Datatypes => "User Defined Data Types",
+            Folder::SystemProcedures => "System Stored Procedures",
+            folder => folder.label(),
+        }
+    }
+
+    fn system_folder(&self, folder: Folder) -> Option<Folder> {
+        match folder {
+            Folder::Tables => Some(Folder::SystemTables),
+            Folder::Views => Some(Folder::SystemViews),
+            Folder::Indexes => Some(Folder::SystemIndexes),
+            Folder::Triggers => Some(Folder::DatabaseTriggers),
+            Folder::Procedures => Some(Folder::SystemProcedures),
+            Folder::Functions => Some(Folder::SystemFunctions),
+            _ => None,
+        }
+    }
+
+    fn roles_label(&self, in_database: bool, logins: bool) -> &'static str {
+        match (in_database, logins) {
+            (_, true) => "Users",
+            (true, false) => "Roles",
+            (false, false) => "Groups",
+        }
     }
 
     fn roles(&self, in_database: bool, logins: bool) -> &'static str {
@@ -88,33 +126,37 @@ impl Catalog for SqlServer {
     }
 
     fn folder_query(&self, folder: Folder) -> (&'static str, bool) {
-        match folder {
-            Folder::Tables => (TABLES, true),
-            Folder::SystemTables => (SYSTEM_TABLES, false),
-            Folder::Views => (VIEWS, true),
-            Folder::SystemViews => (SYSTEM_VIEWS, false),
-            Folder::Synonyms => (SYNONYMS, true),
-            Folder::Sequences => (SEQUENCES, true),
-            Folder::Constraints => (CONSTRAINTS, true),
-            Folder::Indexes => (INDEXES, true),
-            Folder::Triggers => (TRIGGERS, true),
-            Folder::Procedures => (PROCEDURES, true),
-            Folder::SystemProcedures => (SYSTEM_PROCEDURES, false),
-            Folder::Functions => (FUNCTIONS, true),
-            Folder::SystemFunctions => (SYSTEM_FUNCTIONS, false),
-            Folder::Rules => (RULES, true),
-            Folder::Defaults => (DEFAULTS, true),
-            Folder::Datatypes => (DATATYPES, true),
-            Folder::MaterializedViews
-            | Folder::Languages
-            | Folder::Aggregates
-            | Folder::Operators
-            | Folder::Domains
-            | Folder::Packages
-            | Folder::Events
-            | Folder::Tablespaces
-            | Folder::Processes => (NONE, false),
-        }
+        let sql = match folder {
+            Folder::Tables => TABLES,
+            Folder::SystemTables => SYSTEM_TABLES,
+            Folder::Views => VIEWS,
+            Folder::SystemViews => SYSTEM_VIEWS,
+            Folder::Synonyms => SYNONYMS,
+            Folder::Sequences => SEQUENCES,
+            Folder::Constraints => CONSTRAINTS,
+            Folder::Indexes => INDEXES,
+            Folder::SystemIndexes => SYSTEM_INDEXES,
+            Folder::Triggers => TRIGGERS,
+            Folder::DatabaseTriggers => DATABASE_TRIGGERS,
+            Folder::Procedures => PROCEDURES,
+            Folder::SystemProcedures => SYSTEM_PROCEDURES,
+            Folder::Functions => FUNCTIONS,
+            Folder::SystemFunctions => SYSTEM_FUNCTIONS,
+            Folder::Datatypes => DATATYPES,
+            Folder::Assemblies => ASSEMBLIES,
+            Folder::XmlSchemaCollections => XML_SCHEMA_COLLECTIONS,
+            Folder::Defaults => DEFAULTS,
+            Folder::Rules => RULES,
+            Folder::Users => USERS,
+            Folder::Roles => ROLES,
+            Folder::Schemas => SCHEMAS,
+            Folder::AsymmetricKeys => ASYMMETRIC_KEYS,
+            Folder::Certificates => CERTIFICATES,
+            Folder::SymmetricKeys => SYMMETRIC_KEYS,
+            Folder::AuditSpecifications => AUDIT_SPECIFICATIONS,
+            _ => NONE,
+        };
+        (sql, false)
     }
 
     fn parts(&self, of: Parts) -> &'static [TablePart] {
@@ -171,7 +213,8 @@ where schema_id < 16384 or schema_id > 16399
 order by name";
 
 const ROLES: &str = "\
-select name from sys.database_principals where type = 'R' order by name";
+select name from sys.database_principals where type = 'R'
+order by name";
 
 const USERS: &str = "\
 select name from sys.database_principals
@@ -194,21 +237,21 @@ select cast(session_id as varchar(10)),
 from sys.dm_exec_sessions
 order by session_id";
 
-/// The schema's own objects of the given types.
+/// The own objects of the given types, of every schema.
 macro_rules! own_objects {
     ($types:literal) => {
         concat!(
             "select s.name as schema_name, o.name as object_name from sys.objects o\n",
             "join sys.schemas s on s.schema_id = o.schema_id\n",
-            "where s.name = ? and o.type in (",
+            "where o.type in (",
             $types,
             ") and o.is_ms_shipped = 0\n",
-            "order by o.name"
+            "order by s.name, o.name"
         )
     };
 }
 
-/// The system objects of the given types, in `sys` and `INFORMATION_SCHEMA`.
+/// The `sys` and `INFORMATION_SCHEMA` objects of the given types.
 macro_rules! system_objects {
     ($types:literal) => {
         concat!(
@@ -243,40 +286,86 @@ const RULES: &str = own_objects!("'R'");
 const DEFAULTS: &str = "\
 select s.name as schema_name, o.name as object_name from sys.objects o
 join sys.schemas s on s.schema_id = o.schema_id
-where s.name = ? and o.type = 'D' and o.parent_object_id = 0
-order by o.name";
+where o.type = 'D' and o.parent_object_id = 0
+order by s.name, o.name";
 
-/// Constraints of the schema's tables, defaults included.
+/// Constraints of the tables, defaults included.
 const CONSTRAINTS: &str = "\
 select s.name as schema_name, o.name as object_name, t.name as table_name from sys.objects o
 join sys.objects t on t.object_id = o.parent_object_id
 join sys.schemas s on s.schema_id = o.schema_id
-where s.name = ? and o.type in ('PK', 'UQ', 'F', 'C', 'D', 'EC') and t.is_ms_shipped = 0
-order by o.name, t.name";
+where o.type in ('PK', 'UQ', 'F', 'C', 'D', 'EC') and t.is_ms_shipped = 0
+order by o.name, s.name, t.name";
 
-/// Indexes of the schema's tables and views; heaps have none.
+/// Indexes of the tables and views; heaps have none.
 const INDEXES: &str = "\
 select s.name as schema_name, i.name as object_name, t.name as table_name from sys.indexes i
 join sys.objects t on t.object_id = i.object_id
 join sys.schemas s on s.schema_id = t.schema_id
-where s.name = ? and i.type > 0 and i.is_hypothetical = 0
+where i.type > 0 and i.is_hypothetical = 0
 and t.type in ('U', 'V') and t.is_ms_shipped = 0
-order by i.name, t.name";
+order by i.name, s.name, t.name";
 
-/// DML triggers; database and server triggers have no schema.
+/// Indexes of the system and internal tables.
+const SYSTEM_INDEXES: &str = "\
+select s.name as schema_name, i.name as object_name, t.name as table_name from sys.indexes i
+join sys.objects t on t.object_id = i.object_id
+join sys.schemas s on s.schema_id = t.schema_id
+where i.type > 0 and t.type in ('S', 'IT')
+order by i.name, s.name, t.name";
+
+/// DML triggers, of tables and views.
 const TRIGGERS: &str = "\
-select s.name as schema_name, o.name as object_name from sys.triggers tr
+select s.name as schema_name, o.name as object_name, t.name as table_name from sys.triggers tr
 join sys.objects o on o.object_id = tr.object_id
+join sys.objects t on t.object_id = tr.parent_id
 join sys.schemas s on s.schema_id = o.schema_id
-where s.name = ? and tr.parent_class = 1 and tr.is_ms_shipped = 0
-order by o.name";
+where tr.parent_class = 1 and tr.is_ms_shipped = 0
+order by o.name, s.name, t.name";
+
+/// DDL triggers of the database; they have no schema.
+const DATABASE_TRIGGERS: &str = "\
+select '' as schema_name, name as object_name from sys.triggers
+where parent_class = 0 and is_ms_shipped = 0
+order by name";
 
 /// Alias and table types.
 const DATATYPES: &str = "\
 select s.name as schema_name, t.name as object_name from sys.types t
 join sys.schemas s on s.schema_id = t.schema_id
-where s.name = ? and t.is_user_defined = 1
-order by t.name";
+where t.is_user_defined = 1
+order by s.name, t.name";
+
+const ASSEMBLIES: &str = "\
+select '' as schema_name, name as object_name from sys.assemblies
+where is_user_defined = 1
+order by name";
+
+/// The built-in collection of the `sys` schema is left out.
+const XML_SCHEMA_COLLECTIONS: &str = "\
+select s.name as schema_name, x.name as object_name from sys.xml_schema_collections x
+join sys.schemas s on s.schema_id = x.schema_id
+where x.xml_collection_id > 1
+order by s.name, x.name";
+
+const ASYMMETRIC_KEYS: &str = "\
+select '' as schema_name, name as object_name from sys.asymmetric_keys
+order by name";
+
+/// Keys and certificates named `##…##` are the server's own.
+const CERTIFICATES: &str = "\
+select '' as schema_name, name as object_name from sys.certificates
+where name not like '##%'
+order by name";
+
+const SYMMETRIC_KEYS: &str = "\
+select '' as schema_name, name as object_name from sys.symmetric_keys
+where name not like '##%'
+order by name";
+
+const AUDIT_SPECIFICATIONS: &str = "\
+select '' as schema_name, name as object_name from sys.database_audit_specifications
+order by name";
 
 /// The object named by the two parameters, schema and name.
 macro_rules! object_id {

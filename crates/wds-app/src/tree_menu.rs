@@ -174,7 +174,10 @@ fn database_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let schemas = target.dialect().is_none_or(|d| d.has_schemas());
+    // SQL Server creates schemas from its Schemas folder.
+    let schemas = target
+        .dialect()
+        .is_none_or(|d| d.layout() == wds_catalog::tree::Layout::Schemas);
     let menu = menu
         .when(schemas, |menu| {
             menu.menu_icon("Create Schema", AppIcon::Plus, Box::new(CreateSchema))
@@ -238,6 +241,7 @@ fn folder_menu(
             Folder::Tables => Box::new(CreateTable),
             Folder::Views | Folder::MaterializedViews => Box::new(CreateView),
             Folder::Indexes => Box::new(CreateIndex),
+            Folder::Schemas => Box::new(CreateSchema),
             _ => pending(folder.label(), create.clone()),
         };
         menu.menu_icon(create, AppIcon::Plus, action).separator()

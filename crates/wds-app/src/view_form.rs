@@ -252,7 +252,7 @@ impl ViewForm {
                         let _ = this.servers.update(cx, |servers, cx| {
                             servers.reload_matching(
                                 &server,
-                                |node| lists_views(node, &database, &schema),
+                                |node| lists_views(node, &database),
                                 window,
                                 cx,
                             )
@@ -300,15 +300,15 @@ impl ViewForm {
     }
 }
 
-/// Whether `node` lists the views of `schema`, or what a view depends on.
-pub fn lists_views(node: &Node, db: &str, schema: &str) -> bool {
+/// Whether `node` lists the views of `db`, or what a view depends on.
+pub fn lists_views(node: &Node, db: &str) -> bool {
     match node {
         Node::Folder {
             db: d,
-            schema: s,
             folder: Folder::Views | Folder::MaterializedViews,
-        } => d == db && s == schema,
-        Node::ReferencedBy { db: d, .. } => d == db,
+            ..
+        }
+        | Node::ReferencedBy { db: d, .. } => d == db,
         _ => false,
     }
 }

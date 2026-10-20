@@ -44,14 +44,15 @@ pub struct Lists {
 }
 
 /// Whether `node` lists indexes of `schema`, so it changes with them.
+/// Folders are matched by database: SQL Server's list every schema.
 pub fn lists_indexes(node: &Node, db: &str, schema: &str) -> bool {
     match node {
         Node::Folder {
             db: d,
-            schema: s,
             folder: Folder::Indexes,
-        }
-        | Node::TablePart {
+            ..
+        } => d == db,
+        Node::TablePart {
             db: d,
             schema: s,
             part: TablePart::Indexes,

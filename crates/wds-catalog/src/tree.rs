@@ -15,9 +15,20 @@ pub trait Catalog: Sync {
     fn server_nodes(&self) -> Vec<Node>;
     /// (name, "1" if it can be browsed). No parameters.
     fn databases(&self) -> &'static str;
-    /// Runs in the database. No parameters. `None` when a database is a
-    /// schema: its folders sit right under it.
-    fn schemas(&self) -> Option<&'static str>;
+    /// How a database groups its objects.
+    fn layout(&self) -> Layout {
+        Layout::Schemas
+    }
+    /// The database's schemas: (name). Runs in the database. No parameters.
+    fn schemas(&self) -> &'static str;
+    /// What a folder is called; SQL Server names some its own way.
+    fn folder_label(&self, folder: Folder) -> &'static str {
+        folder.label()
+    }
+    /// The folder of system objects shown first inside a folder.
+    fn system_folder(&self, _folder: Folder) -> Option<Folder> {
+        None
+    }
     /// The users (`logins`) or roles of a database, or of the server.
     fn roles(&self, in_database: bool, logins: bool) -> &'static str;
     fn tablespaces(&self) -> &'static str;
@@ -47,6 +58,17 @@ pub trait Catalog: Sync {
     fn index_columns(&self) -> &'static str;
     /// Takes the schema, table and constraint.
     fn constraint_columns(&self) -> &'static str;
+}
+
+/// How a database's objects are grouped in the tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    /// Database › schemas › folders (PostgreSQL).
+    Schemas,
+    /// Database › folders, each holding every schema's objects (SQL Server).
+    Folders,
+    /// A database is a schema: database › folders (MySQL).
+    DatabaseIsSchema,
 }
 
 /// What a relation node lists.
@@ -116,11 +138,10 @@ pub fn expand(dialect: Dialect, node: &Node) -> Expand {
                 })
                 .collect()
         }),
-        Node::Database { db } => {
-            let Some(sql) = catalog.schemas() else {
-                return folders(dialect, db, db);
-            };
-            query(Some(db), sql, vec![], |_, parent, rows| {
+        Node::Database { db } => match catalog.layout() {
+            Layout::Folders => folders(dialect, db, dialect.completion().default_schema),
+            Layout::DatabaseIsSchema => folders(dialect, db, db),
+            Layout::Schemas => query(Some(db), catalog.schemas(), vec![], |_, parent, rows| {
                 let Node::Database { db } = parent else {
                     unreachable!("schemas are listed under a database");
                 };
@@ -137,8 +158,8 @@ pub fn expand(dialect: Dialect, node: &Node) -> Expand {
                     })
                 });
                 schemas.chain(roles).collect()
-            })
-        }
+            }),
+        },
         Node::Schema { db, schema } => folders(dialect, db, schema),
         Node::Folder { db, schema, folder } => {
             let (sql, takes_schema) = catalog.folder_query(*folder);
@@ -147,12 +168,32 @@ pub fn expand(dialect: Dialect, node: &Node) -> Expand {
             } else {
                 vec![]
             };
-            query(Some(db), sql, params, |_, parent, rows| {
-                let Node::Folder { db, folder, .. } = parent else {
+            query(Some(db), sql, params, |dialect, parent, rows| {
+                let Node::Folder { db, schema, folder } = parent else {
                     unreachable!("objects are listed under a folder");
                 };
-                rows.iter()
-                    .map(|row| {
+                if *folder == Folder::Schemas {
+                    return rows
+                        .iter()
+                        .map(|row| Child {
+                            node: Node::Schema {
+                                db: db.clone(),
+                                schema: text(row, 0),
+                            },
+                            empty: true,
+                        })
+                        .collect();
+                }
+                let system = dialect.catalog().system_folder(*folder).map(|system| {
+                    Child::new(Node::Folder {
+                        db: db.clone(),
+                        schema: schema.clone(),
+                        folder: system,
+                    })
+                });
+                system
+                    .into_iter()
+                    .chain(rows.iter().map(|row| {
                         Child::new(Node::Object {
                             db: db.clone(),
                             schema: text(row, 0),
@@ -160,7 +201,7 @@ pub fn expand(dialect: Dialect, node: &Node) -> Expand {
                             name: text(row, 1),
                             table: text(row, 2),
                         })
-                    })
+                    }))
                     .collect()
             })
         }
@@ -379,23 +420,32 @@ fn folders(dialect: Dialect, db: &str, schema: &str) -> Expand {
         children: Lister {
             dialect,
             list: |dialect, parent, rows| {
+                let catalog = dialect.catalog();
                 let (db, schema) = match parent {
-                    Node::Schema { db, schema } => (db, schema),
-                    Node::Database { db } => (db, db),
+                    Node::Schema { db, schema } => (db, schema.clone()),
+                    Node::Database { db } if catalog.layout() == Layout::Folders => {
+                        (db, dialect.completion().default_schema.to_owned())
+                    }
+                    Node::Database { db } => (db, db.clone()),
                     _ => unreachable!("folders are listed under a schema or database"),
                 };
-                dialect
-                    .catalog()
+                catalog
                     .folders()
                     .iter()
                     .enumerate()
                     .map(|(ix, folder)| Child {
-                        node: Node::Folder {
-                            db: db.clone(),
-                            schema: schema.clone(),
-                            folder: *folder,
+                        node: match folder {
+                            Folder::Users | Folder::Roles => Node::Roles {
+                                db: Some(db.clone()),
+                                logins: *folder == Folder::Users,
+                            },
+                            _ => Node::Folder {
+                                db: db.clone(),
+                                schema: schema.clone(),
+                                folder: *folder,
+                            },
                         },
-                        empty: is_zero(rows, ix),
+                        empty: is_zero(rows, ix) && catalog.system_folder(*folder).is_none(),
                     })
                     .collect()
             },
@@ -497,7 +547,9 @@ pub fn sql_name(dialect: Dialect, node: &Node, quote: Quote) -> Option<String> {
             name: object,
             ..
         } => {
-            if folder.qualifies_names() && dialect.has_schemas() {
+            let layout = dialect.catalog().layout();
+            let qualifies = folder.qualifies_names() || layout == Layout::Folders;
+            if qualifies && dialect.has_schemas() && !schema.is_empty() {
                 format!("{}.{}", name(schema), name(object))
             } else {
                 name(object)
@@ -522,18 +574,29 @@ pub fn sql_name(dialect: Dialect, node: &Node, quote: Quote) -> Option<String> {
 }
 
 /// The node's text in the tree. Where databases are schemas, objects go
-/// without one.
+/// without one; where folders hold every schema, with theirs.
 pub fn label(dialect: Dialect, node: &Node) -> String {
+    let catalog = dialect.catalog();
     match node {
-        Node::Roles { db, logins } => dialect
-            .catalog()
-            .roles_label(db.is_some(), *logins)
-            .to_owned(),
+        Node::Roles { db, logins } => catalog.roles_label(db.is_some(), *logins).to_owned(),
+        Node::Folder { folder, .. } => catalog.folder_label(*folder).to_owned(),
         Node::Object { name, table, .. } if !dialect.has_schemas() => {
             if table.is_empty() {
                 name.clone()
             } else {
                 format!("{name} [{table}]")
+            }
+        }
+        Node::Object {
+            schema,
+            name,
+            table,
+            ..
+        } if catalog.layout() == Layout::Folders && table.is_empty() => {
+            if schema.is_empty() {
+                name.clone()
+            } else {
+                format!("{schema}.{name}")
             }
         }
         _ => node.label(),
@@ -636,20 +699,21 @@ mod tests {
 
     #[test]
     fn folders_know_whether_they_are_empty() {
-        let schema = Node::Schema {
+        let database = Node::Database {
             db: "waterdata".into(),
-            schema: "hydro".into(),
         };
-        let Expand::Query(query) = expand(Dialect::SqlServer, &schema) else {
+        let Expand::Query(query) = expand(Dialect::SqlServer, &database) else {
             panic!("folders are counted");
         };
         let folders = Dialect::SqlServer.catalog().folders();
+        assert_eq!(folders[..3], [Folder::Tables, Folder::Views, Folder::Synonyms]);
         let counts: Vec<Row> = (0..folders.len())
-            .map(|ix| row(&[&ix.to_string(), if ix == 0 { "12" } else { "0" }]))
+            .map(|ix| row(&[&ix.to_string(), if ix == 2 { "12" } else { "0" }]))
             .collect();
-        let children = query.children.list(&schema, &counts);
+        let children = query.children.list(&database, &counts);
         assert_eq!(children.len(), folders.len());
-        assert!(!children[0].empty && children[1].empty);
+        // Tables holds its System Tables folder.
+        assert!(!children[0].empty && !children[2].empty && children[3].empty);
         assert!(!query.sql.contains("order by s.name"), "{}", query.sql);
     }
 

@@ -401,7 +401,9 @@ pub enum Folder {
     Sequences,
     Constraints,
     Indexes,
+    SystemIndexes,
     Triggers,
+    DatabaseTriggers,
     Procedures,
     SystemProcedures,
     Functions,
@@ -419,6 +421,17 @@ pub enum Folder {
     /// server's tablespaces and sessions.
     Tablespaces,
     Processes,
+    /// A database's users and roles, and its schemas, where they sit among
+    /// the folders (SQL Server).
+    Users,
+    Roles,
+    Schemas,
+    Assemblies,
+    XmlSchemaCollections,
+    AsymmetricKeys,
+    Certificates,
+    SymmetricKeys,
+    AuditSpecifications,
 }
 
 impl Folder {
@@ -433,7 +446,9 @@ impl Folder {
             Folder::Sequences => "Sequences",
             Folder::Constraints => "Constraints",
             Folder::Indexes => "Indexes",
+            Folder::SystemIndexes => "System Indexes",
             Folder::Triggers => "Triggers",
+            Folder::DatabaseTriggers => "Database Triggers",
             Folder::Procedures => "Procedures",
             Folder::SystemProcedures => "System Procedures",
             Folder::Functions => "Functions",
@@ -449,6 +464,15 @@ impl Folder {
             Folder::Events => "Events",
             Folder::Tablespaces => "Tablespaces",
             Folder::Processes => "Processes",
+            Folder::Users => "Users",
+            Folder::Roles => "Roles",
+            Folder::Schemas => "Schemas",
+            Folder::Assemblies => "Assemblies",
+            Folder::XmlSchemaCollections => "XML Schema Collections",
+            Folder::AsymmetricKeys => "Asymmetric Keys",
+            Folder::Certificates => "Certificates",
+            Folder::SymmetricKeys => "Symmetric Keys",
+            Folder::AuditSpecifications => "Database Audit Specifications",
         }
     }
 
@@ -464,7 +488,9 @@ impl Folder {
             Folder::Sequences => "Sequence",
             Folder::Constraints => "Constraint",
             Folder::Indexes => "Index",
+            Folder::SystemIndexes => "System Index",
             Folder::Triggers => "Trigger",
+            Folder::DatabaseTriggers => "Database Trigger",
             Folder::Procedures => "Procedure",
             Folder::SystemProcedures => "System Procedure",
             Folder::Functions => "Function",
@@ -480,6 +506,15 @@ impl Folder {
             Folder::Events => "Event",
             Folder::Tablespaces => "Tablespace",
             Folder::Processes => "Process",
+            Folder::Users => "User",
+            Folder::Roles => "Role",
+            Folder::Schemas => "Schema",
+            Folder::Assemblies => "Assembly",
+            Folder::XmlSchemaCollections => "XML Schema Collection",
+            Folder::AsymmetricKeys => "Asymmetric Key",
+            Folder::Certificates => "Certificate",
+            Folder::SymmetricKeys => "Symmetric Key",
+            Folder::AuditSpecifications => "Database Audit Specification",
         }
     }
 
@@ -490,6 +525,7 @@ impl Folder {
             self,
             Folder::SystemTables
                 | Folder::SystemViews
+                | Folder::SystemIndexes
                 | Folder::SystemProcedures
                 | Folder::SystemFunctions
         )

@@ -1187,8 +1187,8 @@ fn object_icon(folder: Folder) -> AppIcon {
         Folder::Synonyms => AppIcon::ArrowRightLeft,
         Folder::Sequences => AppIcon::ListOrdered,
         Folder::Constraints => AppIcon::KeyRound,
-        Folder::Indexes => AppIcon::ListTree,
-        Folder::Triggers => AppIcon::Zap,
+        Folder::Indexes | Folder::SystemIndexes => AppIcon::ListTree,
+        Folder::Triggers | Folder::DatabaseTriggers => AppIcon::Zap,
         Folder::Procedures | Folder::SystemProcedures => AppIcon::SquareTerminal,
         Folder::Functions | Folder::SystemFunctions => AppIcon::SquareFunction,
         Folder::Languages => AppIcon::Languages,
@@ -1202,6 +1202,14 @@ fn object_icon(folder: Folder) -> AppIcon {
         Folder::Events => AppIcon::CalendarTime,
         Folder::Tablespaces => AppIcon::Container,
         Folder::Processes => AppIcon::Cpu,
+        Folder::Users | Folder::Roles => AppIcon::Shield,
+        Folder::Schemas => AppIcon::Schema,
+        Folder::Assemblies => AppIcon::Binary,
+        Folder::XmlSchemaCollections => AppIcon::FileTypeXml,
+        Folder::AsymmetricKeys => AppIcon::LockShare,
+        Folder::Certificates => AppIcon::Certificate,
+        Folder::SymmetricKeys => AppIcon::Lock,
+        Folder::AuditSpecifications => AppIcon::ReportSearch,
     }
 }
 

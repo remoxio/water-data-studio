@@ -85,8 +85,8 @@ impl Catalog for Postgres {
         DATABASES
     }
 
-    fn schemas(&self) -> Option<&'static str> {
-        Some(SCHEMAS)
+    fn schemas(&self) -> &'static str {
+        SCHEMAS
     }
 
     /// Roles belong to the server; a database lists them too.
@@ -132,7 +132,18 @@ impl Catalog for Postgres {
             | Folder::Packages
             | Folder::Events
             | Folder::Tablespaces
-            | Folder::Processes => (NONE, false),
+            | Folder::Processes
+            | Folder::Users
+            | Folder::Roles
+            | Folder::Schemas
+            | Folder::Assemblies
+            | Folder::XmlSchemaCollections
+            | Folder::AsymmetricKeys
+            | Folder::Certificates
+            | Folder::SymmetricKeys
+            | Folder::AuditSpecifications
+            | Folder::SystemIndexes
+            | Folder::DatabaseTriggers => (NONE, false),
         }
     }
 

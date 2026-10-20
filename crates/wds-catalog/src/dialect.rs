@@ -86,7 +86,23 @@ impl Dialect {
 
     /// Whether databases hold schemas; MySQL's databases are schemas.
     pub fn has_schemas(self) -> bool {
-        self.catalog().schemas().is_some()
+        self.layout() != tree::Layout::DatabaseIsSchema
+    }
+
+    pub fn layout(self) -> tree::Layout {
+        self.catalog().layout()
+    }
+
+    /// The node listing a database's schemas, to reload when they change.
+    pub fn schemas_node(self, db: &str) -> Node {
+        match self.layout() {
+            tree::Layout::Folders => Node::Folder {
+                db: db.to_owned(),
+                schema: self.completion().default_schema.to_owned(),
+                folder: crate::Folder::Schemas,
+            },
+            _ => Node::Database { db: db.to_owned() },
+        }
     }
 
     /// The node's text in the tree.

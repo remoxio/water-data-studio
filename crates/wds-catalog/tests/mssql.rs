@@ -43,14 +43,14 @@ fn children(conn: &Connection, node: &Node) -> Vec<Child> {
 }
 
 fn labels(children: &[Child]) -> Vec<String> {
-    children.iter().map(|c| c.node.label()).collect()
+    children.iter().map(|c| DIALECT.label(&c.node)).collect()
 }
 
 /// Expands `node` and everything below it, checking that nodes counted as
 /// empty list nothing.
 fn walk(conn: &Connection, node: &Node, depth: usize, out: &mut Vec<String>) {
     for child in children(conn, node) {
-        out.push(format!("{}{}", "  ".repeat(depth), child.node.label()));
+        out.push(format!("{}{}", "  ".repeat(depth), DIALECT.label(&child.node)));
         if child.empty {
             assert!(
                 child.node.is_leaf() || children(conn, &child.node).is_empty(),
@@ -91,22 +91,96 @@ fn sample_database_fills_every_folder() {
     let db = Node::Database {
         db: "waterdata".into(),
     };
-    let db_children = labels(&children(&conn, &db));
-    println!("waterdata: {db_children:?}");
-    assert!(db_children.contains(&"hydro".to_owned()));
-    assert!(!db_children.contains(&"db_owner".to_owned()));
-    assert_eq!(&db_children[db_children.len() - 2..], ["Groups", "Users"]);
-
-    let schema = Node::Schema {
-        db: "waterdata".into(),
-        schema: "hydro".into(),
-    };
-    for folder in children(&conn, &schema) {
+    let folders = children(&conn, &db);
+    assert_eq!(
+        labels(&folders),
+        [
+            "Tables",
+            "Views",
+            "Synonyms",
+            "Sequences",
+            "Constraints",
+            "Indexes",
+            "Triggers",
+            "Stored Procedures",
+            "User Defined Functions",
+            "User Defined Data Types",
+            "Assemblies",
+            "XML Schema Collections",
+            "Defaults",
+            "Rules",
+            "Users",
+            "Roles",
+            "Schemas",
+            "Asymmetric Keys",
+            "Certificates",
+            "Symmetric Keys",
+            "Database Audit Specifications",
+        ]
+    );
+    let mut listed = std::collections::HashMap::new();
+    for folder in &folders {
         let objects = children(&conn, &folder.node);
-        println!("{}: {:?}", folder.node.label(), labels(&objects));
-        assert!(!objects.is_empty(), "{:?} is empty", folder.node);
-        assert!(!folder.empty);
+        let names = labels(&objects);
+        println!("{}: {names:?}", DIALECT.label(&folder.node));
+        assert_eq!(folder.empty, objects.is_empty(), "{:?}", folder.node);
+        listed.insert(DIALECT.label(&folder.node), (objects, names));
     }
+    // The sample has no assemblies.
+    for label in [
+        "Tables",
+        "Views",
+        "Synonyms",
+        "Sequences",
+        "Constraints",
+        "Indexes",
+        "Triggers",
+        "Stored Procedures",
+        "User Defined Functions",
+        "User Defined Data Types",
+        "Defaults",
+        "Rules",
+        "Users",
+        "Roles",
+        "Schemas",
+        "XML Schema Collections",
+        "Asymmetric Keys",
+        "Certificates",
+        "Symmetric Keys",
+        "Database Audit Specifications",
+    ] {
+        assert!(!listed[label].0.is_empty(), "{label} is empty");
+    }
+    let first = |label: &str| listed[label].1[0].clone();
+    assert_eq!(first("Tables"), "System Tables");
+    assert_eq!(first("Views"), "System Views");
+    assert_eq!(first("Indexes"), "System Indexes");
+    assert_eq!(first("Triggers"), "Database Triggers");
+    assert_eq!(first("Stored Procedures"), "System Stored Procedures");
+    assert_eq!(first("User Defined Functions"), "System Functions");
+    assert!(listed["Tables"].1.contains(&"hydro.stations".to_owned()));
+    assert!(listed["Tables"].1.contains(&"history.stations_history".to_owned()));
+    assert!(
+        listed["Triggers"]
+            .1
+            .contains(&"measurement_alert [hydro.measurements]".to_owned())
+    );
+    assert!(listed["Schemas"].1.contains(&"hydro".to_owned()));
+    assert!(listed["Schemas"].0.iter().all(|c| c.empty));
+    assert!(listed["Roles"].1.contains(&"db_owner".to_owned()));
+
+    let system = |label: &str| {
+        let folder = &listed[label].0[0];
+        let objects = labels(&children(&conn, &folder.node));
+        println!("{}: {} objects", DIALECT.label(&folder.node), objects.len());
+        objects
+    };
+    assert!(system("Tables").contains(&"sys.sysschobjs".to_owned()));
+    assert!(system("Views").contains(&"INFORMATION_SCHEMA.TABLES".to_owned()));
+    assert!(system("Indexes").iter().any(|l| l.starts_with("cl [sys.")));
+    assert_eq!(system("Triggers"), ["waterdata_schema_changes"]);
+    assert!(!system("Stored Procedures").is_empty());
+    assert!(!system("User Defined Functions").is_empty());
 }
 
 /// Every table of the sample with its columns, constraints, indexes,
@@ -118,7 +192,7 @@ fn walks_the_sample_tables() {
     let conn = connect("waterdata");
     let tables = Node::Folder {
         db: "waterdata".into(),
-        schema: "hydro".into(),
+        schema: "dbo".into(),
         folder: Folder::Tables,
     };
     let mut out = Vec::new();
@@ -138,7 +212,7 @@ fn walks_the_sample_tables() {
 
     let indexes = Node::Folder {
         db: "waterdata".into(),
-        schema: "hydro".into(),
+        schema: "dbo".into(),
         folder: Folder::Indexes,
     };
     let alerts_open = children(&conn, &indexes)
@@ -239,9 +313,12 @@ fn scripts_and_recreates_every_table() {
         folder: Folder::Tables,
     };
     for child in children(&conn, &tables) {
-        let Node::Object { name, .. } = &child.node else {
+        let Node::Object { schema, name, .. } = &child.node else {
             continue;
         };
+        if schema != "hydro" {
+            continue;
+        }
         let read = |sql| rows(&conn, sql, &["hydro", name]);
         let mut def = table::table_def(
             "hydro",
@@ -308,6 +385,7 @@ fn scripts_every_object() {
         Folder::Tables,
         Folder::Views,
         Folder::Indexes,
+        Folder::SystemIndexes,
         Folder::Constraints,
     ] {
         let node = Node::Folder {
