@@ -96,15 +96,13 @@ pub fn database_script(
     })
 }
 
-/// The trigger is made in its table's schema; a table not named yet
-/// leaves the schema to the server.
+/// The trigger's schema must be its table's.
 pub fn create(def: &TriggerDef, quote: Quote) -> String {
-    let name = if def.table.is_empty() {
-        ddl::name(&def.name, quote)
-    } else {
-        ddl::qualified(&def.schema, &def.name, quote)
-    };
-    format!("CREATE TRIGGER {name} {}", def.body.trim())
+    format!(
+        "CREATE TRIGGER {} {}",
+        ddl::qualified(&def.schema, &def.name, quote),
+        def.body.trim()
+    )
 }
 
 /// The body is the ALTER TRIGGER to run; a renamed trigger is made anew

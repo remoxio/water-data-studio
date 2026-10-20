@@ -1093,3 +1093,35 @@ fn scripts_database_triggers() {
         ["DROP TRIGGER [waterdata_schema_changes] ON DATABASE"]
     );
 }
+
+/// Check Syntax compiles without making anything, reports errors, and
+/// leaves the connection running statements again.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn checks_syntax_without_making_anything() {
+    use wds_catalog::forms::SyntaxCheck;
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect("waterdata");
+    let Some(SyntaxCheck::Around(before, after)) = DIALECT.forms().syntax_check() else {
+        panic!("SQL Server checks between two statements");
+    };
+    let check = |sql: &str| {
+        conn.begin().unwrap();
+        conn.execute(before, None).unwrap();
+        let checked = conn.execute(sql, None);
+        conn.execute(after, None).unwrap();
+        conn.rollback().unwrap();
+        checked
+    };
+    let trigger = "CREATE TRIGGER hydro.wds_check ON hydro.stations AFTER INSERT AS BEGIN SET NOCOUNT ON; END";
+    check(trigger).expect("a good trigger checks");
+    let exists = "select 1 from sys.triggers where name = 'wds_check'";
+    assert!(rows(&conn, exists, &[]).is_empty(), "nothing is made");
+    let err = check(&trigger.replace("BEGIN", "BEGN")).expect_err("a bad one fails");
+    println!("{err}");
+    assert_eq!(
+        rows(&conn, "select 1", &[]).len(),
+        1,
+        "statements run again"
+    );
+}

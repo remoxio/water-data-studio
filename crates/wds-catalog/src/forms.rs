@@ -32,6 +32,17 @@ pub struct TriggerDef {
 /// Where a new trigger's or rule's table is not known yet.
 pub const TABLE_PLACEHOLDER: &str = "<table>";
 
+/// How Check Syntax runs a form's statements without making them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SyntaxCheck {
+    /// Between these two the server compiles statements without running
+    /// them.
+    Around(&'static str, &'static str),
+    /// In a transaction that is rolled back: the server's DDL is
+    /// transactional.
+    RolledBack,
+}
+
 /// Which table fields apply.
 pub struct TableFeatures {
     /// What a table's storage is called: "Tablespace", "Filegroup"; `None`
@@ -171,6 +182,11 @@ pub trait Forms: Sync {
     ) -> Vec<String>;
     fn alter_view(&self, old: &ViewDef, new: &ViewDef, quote: Quote) -> Vec<String>;
     fn drop_view(&self, schema: &str, name: &str, materialized: bool, quote: Quote) -> String;
+
+    /// `None` where statements cannot be run without making them.
+    fn syntax_check(&self) -> Option<SyntaxCheck> {
+        None
+    }
 
     /// Whether tables have rules.
     fn has_rules(&self) -> bool {

@@ -1,7 +1,9 @@
 //! The object forms for PostgreSQL.
 
 use super::{DATABASE, DATABASE_NAMES, Postgres, ddl, index, table, trigger, view};
-use crate::forms::{DatabaseFeatures, Forms, IndexFeatures, TableFeatures, TriggerDef, ViewDef};
+use crate::forms::{
+    DatabaseFeatures, Forms, IndexFeatures, SyntaxCheck, TableFeatures, TriggerDef, ViewDef,
+};
 use crate::index::IndexDef;
 use crate::scripts::Reads;
 use crate::table::{ColumnGrant, ConstraintKind, Privilege, TableDef};
@@ -240,6 +242,10 @@ impl Forms for Postgres {
 
     fn has_rules(&self) -> bool {
         true
+    }
+
+    fn syntax_check(&self) -> Option<SyntaxCheck> {
+        Some(SyntaxCheck::RolledBack)
     }
 
     fn new_trigger_body(&self, kind: Kind, schema: &str, table: &str, quote: Quote) -> String {

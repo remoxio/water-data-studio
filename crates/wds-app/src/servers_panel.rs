@@ -413,14 +413,26 @@ impl ServersPanel {
         statements: Vec<String>,
     ) -> impl Future<Output = Result<(), String>> + use<> {
         let job = self.connection_job(server, database, move |conn, reg| {
-            run_statement(conn, reg.clone(), "BEGIN")?;
-            for sql in &statements {
-                if let Err(err) = run_statement(conn, reg.clone(), sql) {
-                    let _ = run_statement(conn, reg.clone(), "ROLLBACK");
-                    return Err(err);
-                }
-            }
-            run_statement(conn, reg, "COMMIT")
+            transaction(conn, reg, &statements, None, true)
+        });
+        async move {
+            job?.await
+                .unwrap_or_else(|_| Err(THREAD_STOPPED.to_owned()))
+        }
+    }
+
+    /// Runs the statements in a transaction that is rolled back: Check
+    /// Syntax. `around` runs before them and after, after even when one
+    /// failed.
+    pub fn check_all(
+        &mut self,
+        server: &str,
+        database: &str,
+        statements: Vec<String>,
+        around: Option<(&'static str, &'static str)>,
+    ) -> impl Future<Output = Result<(), String>> + use<> {
+        let job = self.connection_job(server, database, move |conn, reg| {
+            transaction(conn, reg, &statements, around, false)
         });
         async move {
             job?.await
@@ -1040,6 +1052,44 @@ fn run_statement(
         }
         error_text(&err.to_string())
     })
+}
+
+/// Runs `statements` in one transaction, between the two of `around`;
+/// the transaction is kept when all ran and `keep` says so.
+fn transaction(
+    conn: &mut Option<Connection>,
+    reg: Registration,
+    statements: &[String],
+    around: Option<(&str, &str)>,
+    keep: bool,
+) -> Result<(), String> {
+    connect(conn, reg.clone()).map_err(|err| error_text(&err.message))?;
+    let jdbc = |done: wds_jdbc::Result<()>| done.map_err(|err| error_text(&err.to_string()));
+    jdbc(conn.as_ref().expect("connected above").begin())?;
+    let mut done = match around {
+        Some((before, _)) => run_statement(conn, reg.clone(), before),
+        None => Ok(()),
+    };
+    for sql in statements {
+        if done.is_err() {
+            break;
+        }
+        done = run_statement(conn, reg.clone(), sql);
+    }
+    if let Some((_, after)) = around {
+        let after = run_statement(conn, reg, after);
+        done = done.and(after);
+    }
+    // A lost connection has already been dropped.
+    let Some(open) = conn.as_ref() else {
+        return done;
+    };
+    if done.is_ok() && keep {
+        jdbc(open.commit())
+    } else {
+        let _ = open.rollback();
+        done
+    }
 }
 
 fn connect(conn: &mut Option<Connection>, reg: Registration) -> Result<(), LoadError> {

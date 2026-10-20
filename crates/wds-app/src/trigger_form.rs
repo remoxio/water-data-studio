@@ -3,11 +3,12 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
+use gpui_kit::component::select::Select;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{Icon, Sizable, v_flex};
+use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use wds_catalog::forms::TriggerDef;
+use wds_catalog::forms::{SyntaxCheck, TriggerDef};
 use wds_catalog::{Dialect, Folder, Kind, Node, TablePart};
 
 use crate::icons::AppIcon;
@@ -16,7 +17,7 @@ use crate::options::Options;
 use crate::register_dialog::field;
 use crate::servers_panel::ServersPanel;
 use crate::sql_highlighter;
-use crate::table_form::input;
+use crate::table_form::{Choice, choice, input, picked};
 use crate::tree_menu::Target;
 use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
 
@@ -115,15 +116,49 @@ fn reload(
     });
 }
 
+/// Under a schema's folder, the schema can be picked: its list is read
+/// first.
 pub fn create(
     target: TriggerTarget,
-    servers: WeakEntity<ServersPanel>,
+    servers: Entity<ServersPanel>,
     work_area: &Entity<WorkArea>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let form = cx.new(|cx| TriggerForm::new(target, None, servers, window, cx));
-    work_area.update(cx, |area, cx| area.open(form, window, cx));
+    if !target.dialect.has_schemas() || !target.table.is_empty() {
+        let schemas = vec![target.schema.clone().into()];
+        let servers = servers.downgrade();
+        let form = cx.new(|cx| TriggerForm::new(target, None, schemas, servers, window, cx));
+        work_area.update(cx, |area, cx| area.open(form, window, cx));
+        return;
+    }
+    let queries = target.dialect.forms().table_lists(&target.schema)[..1].to_vec();
+    let done = servers.update(cx, |servers, _| {
+        servers.query_all(&target.server, &target.db, queries)
+    });
+    let servers = servers.downgrade();
+    let work_area = work_area.downgrade();
+    window
+        .spawn(cx, async move |cx| {
+            let result = done.await;
+            let _ = cx.update(|window, cx| {
+                let rows = match result {
+                    Ok(rows) => rows,
+                    Err(err) => {
+                        let title = format!("Create {}", capitalized(target.noun()));
+                        return Message::error(title, err).show(window, cx);
+                    }
+                };
+                let schemas = rows[0]
+                    .iter()
+                    .map(|row| row.first().cloned().flatten().unwrap_or_default().into())
+                    .collect();
+                let form =
+                    cx.new(|cx| TriggerForm::new(target, None, schemas, servers, window, cx));
+                let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
+            });
+        })
+        .detach();
 }
 
 /// Reads the definition, then opens the form.
@@ -160,7 +195,9 @@ pub fn alter(
                     let text = format!("The {} {name} could not be read.", target.noun());
                     return Message::error(title, text).show(window, cx);
                 };
-                let form = cx.new(|cx| TriggerForm::new(target, Some(def), servers, window, cx));
+                let schemas = vec![target.schema.clone().into()];
+                let form =
+                    cx.new(|cx| TriggerForm::new(target, Some(def), schemas, servers, window, cx));
                 let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
             });
         })
@@ -235,19 +272,21 @@ pub struct TriggerForm {
     /// What a new one's definition starts as.
     new_body: String,
     database_field: Entity<InputState>,
-    /// The table's schema; `None` while the table is not known.
-    schema_field: Option<Entity<InputState>>,
+    /// Picked only for a new one under a schema's folder; else the table's.
+    schema: Option<Choice>,
     name: Entity<InputState>,
     body: Entity<EditorState>,
     preview: Entity<EditorState>,
     page: Page,
     running: bool,
+    checking: bool,
 }
 
 impl TriggerForm {
     fn new(
         target: TriggerTarget,
         original: Option<TriggerDef>,
+        schemas: Vec<SharedString>,
         servers: WeakEntity<ServersPanel>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -269,8 +308,10 @@ impl TriggerForm {
         };
         Self {
             database_field: input(&target.db, window, cx),
-            schema_field: (target.dialect.has_schemas() && !target.table.is_empty())
-                .then(|| input(&target.schema, window, cx)),
+            schema: target
+                .dialect
+                .has_schemas()
+                .then(|| choice(&schemas, &target.schema, window, cx)),
             name,
             body: sql_editor(&body, target.dialect, window, cx),
             preview: sql_editor("", target.dialect, window, cx),
@@ -280,6 +321,18 @@ impl TriggerForm {
             new_body,
             page: Page::General,
             running: false,
+            checking: false,
+        }
+    }
+
+    fn schema_locked(&self) -> bool {
+        self.original.is_some() || !self.target.table.is_empty()
+    }
+
+    fn picked_schema(&self, cx: &App) -> String {
+        match &self.schema {
+            Some(schema) if !self.schema_locked() => picked(schema, cx),
+            _ => self.target.schema.clone(),
         }
     }
 
@@ -300,7 +353,7 @@ impl TriggerForm {
         let forms = self.target.dialect.forms();
         let kind = self.target.kind;
         let current = TriggerDef {
-            schema: self.target.schema.clone(),
+            schema: self.picked_schema(cx),
             table: self.target.table.clone(),
             name,
             body,
@@ -341,7 +394,7 @@ impl TriggerForm {
         if statements.is_empty() {
             return Message::warning(title, "No changes have been made.").show(window, cx);
         }
-        if let Some(prelude) = self.target.dialect.forms().prelude(&self.target.schema) {
+        if let Some(prelude) = self.target.dialect.forms().prelude(&self.picked_schema(cx)) {
             statements.insert(0, prelude);
         }
         let (server, db) = (self.target.server.clone(), self.target.db.clone());
@@ -377,7 +430,53 @@ impl TriggerForm {
         .detach();
     }
 
-    fn render_general(&self) -> AnyElement {
+    /// Runs the statements without making them, as the server can.
+    fn check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        const TITLE: &str = "Check Syntax";
+        let Some(how) = self.target.dialect.forms().syntax_check() else {
+            return;
+        };
+        if self.checking {
+            return;
+        }
+        let mut statements = match self.statements(cx) {
+            Ok(statements) => statements,
+            Err(missing) => return Message::warning(TITLE, missing).show(window, cx),
+        };
+        if statements.is_empty() {
+            return Message::warning(TITLE, "No changes have been made.").show(window, cx);
+        }
+        if let Some(prelude) = self.target.dialect.forms().prelude(&self.picked_schema(cx)) {
+            statements.insert(0, prelude);
+        }
+        let around = match how {
+            SyntaxCheck::Around(before, after) => Some((before, after)),
+            SyntaxCheck::RolledBack => None,
+        };
+        let (server, db) = (self.target.server.clone(), self.target.db.clone());
+        let Ok(done) = self.servers.update(cx, |servers, _| {
+            servers.check_all(&server, &db, statements, around)
+        }) else {
+            return;
+        };
+        self.checking = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = done.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.checking = false;
+                cx.notify();
+                match result {
+                    Ok(()) => Message::information(TITLE, "No errors were found.").show(window, cx),
+                    Err(err) => Message::error(TITLE, err).show(window, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn render_general(&self, cx: &mut Context<Self>) -> AnyElement {
+        let checkable = self.target.dialect.forms().syntax_check().is_some();
         v_flex()
             .size_full()
             .gap_2()
@@ -385,12 +484,26 @@ impl TriggerForm {
                 "Database:",
                 Input::new(&self.database_field).disabled(true),
             ))
-            .when_some(self.schema_field.as_ref(), |form, schema| {
-                form.child(field("Schema:", Input::new(schema).disabled(true)))
+            .when_some(self.schema.as_ref(), |form, schema| {
+                form.child(field(
+                    "Schema:",
+                    Select::new(schema).disabled(self.schema_locked()),
+                ))
             })
             .child(field("Name:", Input::new(&self.name)))
             .child(div().pt_2().text_sm().child("Definition"))
             .child(Editor::new(&self.body).flex_1())
+            .when(checkable, |form| {
+                form.child(
+                    h_flex().child(
+                        Button::new("check-syntax")
+                            .outline()
+                            .label("Check Syntax")
+                            .loading(self.checking)
+                            .on_click(cx.listener(|this, _, window, cx| this.check(window, cx))),
+                    ),
+                )
+            })
             .into_any_element()
     }
 }
@@ -449,7 +562,7 @@ impl Render for TriggerForm {
             _ => AppIcon::Zap,
         };
         let page = match self.page {
-            Page::General => self.render_general(),
+            Page::General => self.render_general(cx),
             Page::PreviewSql => v_flex()
                 .size_full()
                 .gap_1()

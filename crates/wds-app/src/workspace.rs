@@ -1099,7 +1099,7 @@ impl Workspace {
 
     fn create_trigger(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(target) = self.trigger_target(kind, cx) {
-            let servers = self.servers.downgrade();
+            let servers = self.servers.clone();
             trigger_form::create(target, servers, &self.work_area, window, cx);
         }
     }

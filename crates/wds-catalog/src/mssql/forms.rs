@@ -2,7 +2,9 @@
 
 use super::table::{self, TABLE_PRIVILEGES};
 use super::{SqlServer, alter, ddl, script, trigger};
-use crate::forms::{DatabaseFeatures, Forms, IndexFeatures, TableFeatures, TriggerDef, ViewDef};
+use crate::forms::{
+    DatabaseFeatures, Forms, IndexFeatures, SyntaxCheck, TableFeatures, TriggerDef, ViewDef,
+};
 use crate::index::IndexDef;
 use crate::scripts::Reads;
 use crate::table::{ColumnGrant, ConstraintKind, Privilege, TableDef, grant_list, privilege_lists};
@@ -302,6 +304,10 @@ impl Forms for SqlServer {
 
     fn drop_view(&self, schema: &str, name: &str, _: bool, quote: Quote) -> String {
         format!("DROP VIEW {}", ddl::qualified(schema, name, quote))
+    }
+
+    fn syntax_check(&self) -> Option<SyntaxCheck> {
+        Some(SyntaxCheck::Around("SET NOEXEC ON", "SET NOEXEC OFF"))
     }
 
     fn new_trigger_body(&self, _: Kind, schema: &str, table: &str, quote: Quote) -> String {

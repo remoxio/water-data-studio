@@ -405,6 +405,49 @@ impl Connection {
         })
     }
 
+    /// Starts a transaction: what runs next is kept by [`Self::commit`] or
+    /// undone by [`Self::rollback`].
+    pub fn begin(&self) -> Result<()> {
+        self.set_auto_commit(false)
+    }
+
+    pub fn commit(&self) -> Result<()> {
+        self.end_transaction(true)
+    }
+
+    pub fn rollback(&self) -> Result<()> {
+        self.end_transaction(false)
+    }
+
+    /// Ends the transaction; statements commit on their own again.
+    fn end_transaction(&self, commit: bool) -> Result<()> {
+        let ended = with_env(|env| {
+            let how = if commit {
+                jni_str!("commit")
+            } else {
+                jni_str!("rollback")
+            };
+            env.call_method(&self.inner, how, jni_sig!("()V"), &[])
+                .map(drop)
+                .map_err(|err| take_exception(env, err.into()))
+        });
+        let restored = self.set_auto_commit(true);
+        ended.and(restored)
+    }
+
+    fn set_auto_commit(&self, on: bool) -> Result<()> {
+        with_env(|env| {
+            env.call_method(
+                &self.inner,
+                jni_str!("setAutoCommit"),
+                jni_sig!("(Z)V"),
+                &[JValue::Bool(on)],
+            )
+            .map(drop)
+            .map_err(|err| take_exception(env, err.into()))
+        })
+    }
+
     /// Runs one query whose `?` placeholders are bound, in order, to
     /// `params` as strings, and returns all its rows. Use this whenever
     /// values come from outside the SQL text.

@@ -18,6 +18,7 @@ enum Kind {
     Error,
     Warning,
     Question,
+    Information,
 }
 
 type Answer = Rc<RefCell<Option<Box<dyn FnOnce(Option<usize>, &mut Window, &mut App)>>>>;
@@ -37,6 +38,10 @@ impl Message {
 
     pub fn warning(title: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
         Self::new(Kind::Warning, title, text, &["OK"])
+    }
+
+    pub fn information(title: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
+        Self::new(Kind::Information, title, text, &["OK"])
     }
 
     pub fn question(title: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
@@ -80,7 +85,7 @@ impl Message {
         let answer: Answer = Rc::new(RefCell::new(Some(Box::new(answer))));
         let (width, height) = match self.kind {
             Kind::Error => (640., 300.),
-            Kind::Warning | Kind::Question => (460., 170.),
+            Kind::Warning | Kind::Question | Kind::Information => (460., 170.),
         };
         let title = self.title.clone();
         let default = self.default;
@@ -126,6 +131,7 @@ impl Render for MessageBox {
             Kind::Error => (AppIcon::CircleMinus, theme.danger),
             Kind::Warning => (AppIcon::TriangleAlert, theme.warning),
             Kind::Question => (AppIcon::CircleQuestionMark, theme.info),
+            Kind::Information => (AppIcon::Info, theme.info),
         };
         let text = div().text_sm().child(message.text.clone());
         let text = if message.kind == Kind::Error {
