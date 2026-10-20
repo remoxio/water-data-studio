@@ -495,7 +495,7 @@ pub(crate) fn field(label: impl Into<SharedString>, control: impl IntoElement) -
 }
 
 /// A section title followed by a rule, like Aqua Data Studio's titled separators.
-fn section(title: &'static str, cx: &App) -> Div {
+pub(crate) fn section(title: &'static str, cx: &App) -> Div {
     h_flex()
         .pt_2()
         .gap_2()

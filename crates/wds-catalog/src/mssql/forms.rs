@@ -1,10 +1,10 @@
 //! The object forms for SQL Server.
 
 use super::table::{self, TABLE_PRIVILEGES};
-use super::{SqlServer, alter, ddl, script, trigger};
+use super::{SqlServer, alter, database, ddl, script, trigger};
 use crate::forms::{
-    DatabaseFeatures, Forms, IndexFeatures, SyntaxCheck, TableFeatures, TriggerDef, TypeLists,
-    TypeModifiers, ViewDef,
+    DatabaseFeatures, DatabasePage, Forms, IndexFeatures, SyntaxCheck, TableFeatures, TriggerDef,
+    TypeLists, TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
@@ -108,6 +108,10 @@ impl Forms for SqlServer {
 
     fn database_reads(&self, _: &str) -> Reads {
         vec![]
+    }
+
+    fn database_pages(&self) -> Option<(&'static [DatabasePage], Reads)> {
+        Some(database::pages())
     }
 
     fn create_database(&self, database: &str, _: &str, _: &str, quote: Quote) -> String {

@@ -156,6 +156,44 @@ pub struct IndexFeatures {
     pub predicate: bool,
 }
 
+/// How a value on Database Properties shows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Shown {
+    Text,
+    /// A number of kilobytes, in the largest unit it fills.
+    Kilobytes,
+    /// `1` or `0`, as a checkbox.
+    Check,
+}
+
+/// One page of Database Properties, filled by the read of the same index.
+pub struct DatabasePage {
+    pub title: &'static str,
+    pub content: PageContent,
+}
+
+pub enum PageContent {
+    /// The read's row, one value per column: groups of labelled values,
+    /// a group's title empty for none.
+    Facts(&'static [(&'static str, &'static [(&'static str, Shown)])]),
+    /// The read's rows under these column titles.
+    Table(&'static [(&'static str, Shown)]),
+    /// The read's row, one value per option.
+    Options(&'static [DatabaseOption]),
+    /// The read's row, in kilobytes: each chart's parts in turn, the last
+    /// of them its free space.
+    Usage(&'static [(&'static str, &'static [&'static str])]),
+}
+
+/// A database setting on the Options page; consecutive ones of a group
+/// show together.
+pub struct DatabaseOption {
+    pub group: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub shown: Shown,
+}
+
 /// Which database fields apply.
 pub struct DatabaseFeatures {
     /// The database is copied from a template.
@@ -177,6 +215,12 @@ pub trait Forms: Sync {
     fn database_lists(&self) -> Reads;
     /// What Database Properties shows: one row of its tablespace.
     fn database_reads(&self, database: &str) -> Reads;
+    /// Database Properties as pages, each filled by the read of its index,
+    /// run in the database. `None` shows Create Database's General page,
+    /// read with [`Forms::database_reads`].
+    fn database_pages(&self) -> Option<(&'static [DatabasePage], Reads)> {
+        None
+    }
     /// `template` and `tablespace` are left out when empty.
     fn create_database(
         &self,

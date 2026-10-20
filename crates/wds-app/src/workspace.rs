@@ -17,6 +17,7 @@ use wds_catalog::{Dialect, Folder, Kind, Node, TablePart};
 use crate::account_form::{self, AccountForm, Place as AccountPlace};
 use crate::appearance;
 use crate::database_form::DatabaseForm;
+use crate::database_properties;
 use crate::icons::AppIcon;
 use crate::index_form::{self, IndexForm};
 use crate::login_dialog::{self, Login};
@@ -489,6 +490,27 @@ impl Workspace {
         let (server, Node::Database { db }) = (target.server, target.node) else {
             return;
         };
+        if let Some((pages, reads)) = dialect.forms().database_pages() {
+            let done = self
+                .servers
+                .update(cx, |servers, _| servers.query_all(&server, &db, reads));
+            let work_area = self.work_area.downgrade();
+            window
+                .spawn(cx, async move |cx| {
+                    let result = done.await;
+                    let _ = cx.update(|window, cx| match result {
+                        Ok(rows) => {
+                            let view = cx.new(|cx| {
+                                database_properties::DatabaseProperties::new(db, pages, rows, cx)
+                            });
+                            let _ = work_area.update(cx, |area, cx| area.open(view, window, cx));
+                        }
+                        Err(err) => Message::error("Database Properties", err).show(window, cx),
+                    });
+                })
+                .detach();
+            return;
+        }
         let Some(reg) = self.registry.read(cx).find(&server).cloned() else {
             return;
         };

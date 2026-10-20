@@ -1478,3 +1478,42 @@ fn bound_defaults_are_read_and_scripted() {
         "{statements:#?}"
     );
 }
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn database_properties_fill_their_pages() {
+    use wds_catalog::forms::PageContent;
+    let conn = connect("waterdata");
+    let (pages, reads) = DIALECT.forms().database_pages().expect("pages");
+    assert_eq!(pages.len(), reads.len());
+    for (page, (sql, _)) in pages.iter().zip(&reads) {
+        let rows = rows(&conn, sql, &[]);
+        let (width, at_least) = match page.content {
+            PageContent::Facts(groups) => (groups.iter().map(|(_, facts)| facts.len()).sum(), 1),
+            PageContent::Table(columns) => (columns.len(), 0),
+            PageContent::Options(options) => (options.len(), 1),
+            PageContent::Usage(charts) => (charts.iter().map(|(_, parts)| parts.len()).sum(), 1),
+        };
+        assert!(rows.len() >= at_least, "{}: no row", page.title);
+        for row in &rows {
+            assert_eq!(row.len(), width, "{}: {row:?}", page.title);
+        }
+    }
+
+    let general = rows(&conn, reads[0].0, &[]);
+    assert_eq!(general[0][0].as_deref(), Some("waterdata"));
+    let files = rows(&conn, reads[1].0, &[]);
+    let primary = files
+        .iter()
+        .find(|row| row[0].as_deref() == Some("waterdata"));
+    assert_eq!(
+        primary.map(|row| (row[4].as_deref(), row[7].as_deref())),
+        Some((Some("PRIMARY"), Some("ROWS")))
+    );
+    let filegroups = rows(&conn, reads[3].0, &[]);
+    assert!(
+        filegroups
+            .iter()
+            .any(|row| row[1].as_deref() == Some("Memory-optimized"))
+    );
+}

@@ -6,6 +6,7 @@ mod appearance;
 mod collation_dialog;
 mod completion;
 mod database_form;
+mod database_properties;
 mod grid;
 mod icons;
 mod index_form;

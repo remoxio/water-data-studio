@@ -40,6 +40,7 @@ icons! {
     CaseLower => "tabler/letter-case-lower.svg",
     CaseUpper => "tabler/letter-case-upper.svg",
     Certificate => "tabler/certificate.svg",
+    ChartPie => "tabler/chart-pie.svg",
     ChevronDown => "tabler/chevron-down.svg",
     ChevronRight => "tabler/chevron-right.svg",
     ChevronsDown => "tabler/chevrons-down.svg",
