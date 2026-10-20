@@ -1,4 +1,4 @@
-//! Create Database and Database Properties.
+//! Create Database.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
@@ -26,8 +26,6 @@ pub struct DatabaseForm {
     servers: WeakEntity<ServersPanel>,
     dialect: Dialect,
     server: String,
-    /// Database Properties: the database's name, shown read only.
-    existing: Option<String>,
     /// The database the statement runs in.
     connect_to: String,
     name: Entity<InputState>,
@@ -62,7 +60,6 @@ impl DatabaseForm {
             servers,
             dialect,
             server,
-            existing: None,
             connect_to,
             name: cx.new(|cx| InputState::new(window, cx).placeholder("<NEW_DATABASE_NAME>")),
             tablespace: choice(&tablespace_items, DEFAULT_TABLESPACE, window, cx),
@@ -71,35 +68,6 @@ impl DatabaseForm {
             page: GENERAL,
             creating: false,
         }
-    }
-
-    /// The database `name`, stored in `tablespace`. PostgreSQL does not
-    /// record the template a database was made from, so none is shown.
-    pub fn properties(
-        servers: WeakEntity<ServersPanel>,
-        dialect: Dialect,
-        server: String,
-        name: String,
-        tablespace: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let mut this = Self::new(
-            servers,
-            dialect,
-            server,
-            String::new(),
-            Vec::new(),
-            Vec::new(),
-            window,
-            cx,
-        );
-        let tablespace = SharedString::from(tablespace);
-        this.tablespace = choice(std::slice::from_ref(&tablespace), &tablespace, window, cx);
-        this.template = choice(&[], "", window, cx);
-        this.name = cx.new(|cx| InputState::new(window, cx).default_value(name.clone()));
-        this.existing = Some(name);
-        this
     }
 
     fn picked(state: &Choice, cx: &App) -> String {
@@ -183,26 +151,16 @@ impl DatabaseForm {
     }
 
     fn render_general(&self) -> AnyElement {
-        let read_only = self.existing.is_some();
         let features = self.dialect.forms().database_features();
         v_flex()
             .size_full()
             .gap_2()
-            .child(field("Name:", Input::new(&self.name).disabled(read_only)))
+            .child(field("Name:", Input::new(&self.name)))
             .when_some(features.tablespace, |form, label| {
-                form.child(field(
-                    format!("{label}:"),
-                    Select::new(&self.tablespace).disabled(read_only),
-                ))
+                form.child(field(format!("{label}:"), Select::new(&self.tablespace)))
             })
             .when(features.template, |form| {
-                form.child(field(
-                    "Template:",
-                    // PostgreSQL does not record a database's template.
-                    Select::new(&self.template)
-                        .placeholder("Not recorded")
-                        .disabled(read_only),
-                ))
+                form.child(field("Template:", Select::new(&self.template)))
             })
             .into_any_element()
     }
@@ -227,14 +185,11 @@ impl Focusable for DatabaseForm {
 
 impl Document for DatabaseForm {
     fn title(&self, _: &App) -> SharedString {
-        match &self.existing {
-            Some(name) => format!("Properties: Database: {name}").into(),
-            None => "Create: Database".into(),
-        }
+        "Create: Database".into()
     }
 
     fn has_changes(&self, cx: &App) -> bool {
-        self.existing.is_none() && !self.name.read(cx).value().trim().is_empty()
+        !self.name.read(cx).value().trim().is_empty()
     }
 }
 
@@ -261,13 +216,11 @@ impl Render for DatabaseForm {
                                     .prefix(Icon::new(AppIcon::Database).small())
                                     .label("General"),
                             )
-                            .when(self.existing.is_none(), |tabs| {
-                                tabs.child(
-                                    Tab::new()
-                                        .prefix(Icon::new(AppIcon::FileCode).small())
-                                        .label("Preview SQL"),
-                                )
-                            })
+                            .child(
+                                Tab::new()
+                                    .prefix(Icon::new(AppIcon::FileCode).small())
+                                    .label("Preview SQL"),
+                            )
                             .on_click(cx.listener(|this, ix: &usize, window, cx| {
                                 this.show_page(*ix, window, cx)
                             })),
@@ -276,17 +229,13 @@ impl Render for DatabaseForm {
             )
             .child(
                 button_bar(cx)
-                    .when(self.existing.is_none(), |bar| {
-                        bar.child(
-                            Button::new("create")
-                                .primary()
-                                .label("Create")
-                                .loading(self.creating)
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.create(window, cx)),
-                                ),
-                        )
-                    })
+                    .child(
+                        Button::new("create")
+                            .primary()
+                            .label("Create")
+                            .loading(self.creating)
+                            .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
+                    )
                     .child(
                         Button::new("close")
                             .outline()

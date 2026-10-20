@@ -9,6 +9,7 @@ use crate::{Folder, Node, TablePart};
 mod accounts;
 mod alter;
 pub mod completion;
+mod database;
 pub mod ddl;
 mod forms;
 pub mod script;

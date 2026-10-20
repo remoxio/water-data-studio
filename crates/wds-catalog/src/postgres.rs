@@ -17,6 +17,7 @@ use crate::{Folder, Node, TablePart};
 pub(crate) use crate::tree::text;
 
 pub mod completion;
+mod database;
 pub mod ddl;
 mod forms;
 pub mod index;
@@ -192,11 +193,6 @@ const NONE: &str = "select '', '' where false";
 pub const VERSION: &str = "select pg_catalog.version()";
 
 /// One row: the database's tablespace. Takes the database name.
-pub const DATABASE: &str = "\
-select ts.spcname from pg_catalog.pg_database d
-join pg_catalog.pg_tablespace ts on ts.oid = d.dattablespace
-where d.datname = ?";
-
 /// Every database's name, for picking a template. No parameters.
 pub const DATABASE_NAMES: &str = "select datname from pg_catalog.pg_database order by 1";
 

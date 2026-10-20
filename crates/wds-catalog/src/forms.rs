@@ -167,6 +167,7 @@ pub enum Shown {
 }
 
 /// One page of Database Properties, filled by the read of the same index.
+/// Database Properties is read only.
 pub struct DatabasePage {
     pub title: &'static str,
     pub content: PageContent,
@@ -183,6 +184,27 @@ pub enum PageContent {
     /// The read's row, in kilobytes: each chart's parts in turn, the last
     /// of them its free space.
     Usage(&'static [(&'static str, &'static [&'static str])]),
+}
+
+impl PageContent {
+    /// How many values each row of its read has.
+    pub fn columns(&self) -> usize {
+        match self {
+            Self::Facts(groups) => groups.iter().map(|(_, facts)| facts.len()).sum(),
+            Self::Table(columns) => columns.len(),
+            Self::Options(options) => options.len(),
+            Self::Usage(charts) => charts.iter().map(|(_, parts)| parts.len()).sum(),
+        }
+    }
+}
+
+/// Database Properties: its pages and the reads that fill them.
+pub struct DatabaseReads {
+    pub pages: &'static [DatabasePage],
+    /// The database the reads run in.
+    pub run_in: String,
+    /// One per page.
+    pub reads: Reads,
 }
 
 /// A database setting on the Options page; consecutive ones of a group
@@ -213,14 +235,9 @@ pub trait Forms: Sync {
     /// The dropdowns of Create Database: tablespaces and databases. No
     /// parameters.
     fn database_lists(&self) -> Reads;
-    /// What Database Properties shows: one row of its tablespace.
-    fn database_reads(&self, database: &str) -> Reads;
-    /// Database Properties as pages, each filled by the read of its index,
-    /// run in the database. `None` shows Create Database's General page,
-    /// read with [`Forms::database_reads`].
-    fn database_pages(&self) -> Option<(&'static [DatabasePage], Reads)> {
-        None
-    }
+    /// Database Properties of `database`; `registered` is the one the
+    /// server is registered with.
+    fn database_pages(&self, registered: &str, database: &str) -> DatabaseReads;
     /// `template` and `tablespace` are left out when empty.
     fn create_database(
         &self,

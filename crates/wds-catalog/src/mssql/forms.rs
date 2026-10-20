@@ -3,7 +3,7 @@
 use super::table::{self, TABLE_PRIVILEGES};
 use super::{SqlServer, alter, database, ddl, script, trigger};
 use crate::forms::{
-    DatabaseFeatures, DatabasePage, Forms, IndexFeatures, SyntaxCheck, TableFeatures, TriggerDef,
+    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, SyntaxCheck, TableFeatures, TriggerDef,
     TypeLists, TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
@@ -106,12 +106,8 @@ impl Forms for SqlServer {
         vec![]
     }
 
-    fn database_reads(&self, _: &str) -> Reads {
-        vec![]
-    }
-
-    fn database_pages(&self) -> Option<(&'static [DatabasePage], Reads)> {
-        Some(database::pages())
+    fn database_pages(&self, _: &str, database: &str) -> DatabaseReads {
+        database::pages(database)
     }
 
     fn create_database(&self, database: &str, _: &str, _: &str, quote: Quote) -> String {

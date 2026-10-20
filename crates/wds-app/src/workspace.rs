@@ -490,57 +490,26 @@ impl Workspace {
         let (server, Node::Database { db }) = (target.server, target.node) else {
             return;
         };
-        if let Some((pages, reads)) = dialect.forms().database_pages() {
-            let done = self
-                .servers
-                .update(cx, |servers, _| servers.query_all(&server, &db, reads));
-            let work_area = self.work_area.downgrade();
-            window
-                .spawn(cx, async move |cx| {
-                    let result = done.await;
-                    let _ = cx.update(|window, cx| match result {
-                        Ok(rows) => {
-                            let view = cx.new(|cx| {
-                                database_properties::DatabaseProperties::new(db, pages, rows, cx)
-                            });
-                            let _ = work_area.update(cx, |area, cx| area.open(view, window, cx));
-                        }
-                        Err(err) => Message::error("Database Properties", err).show(window, cx),
-                    });
-                })
-                .detach();
-            return;
-        }
         let Some(reg) = self.registry.read(cx).find(&server).cloned() else {
             return;
         };
-        let queries = dialect.forms().database_reads(&db);
+        let properties = dialect.forms().database_pages(&reg.database, &db);
+        let pages = properties.pages;
         let done = self.servers.update(cx, |servers, _| {
-            servers.query_all(&server, &reg.database, queries)
+            servers.query_all(&server, &properties.run_in, properties.reads)
         });
-        let servers = self.servers.downgrade();
         let work_area = self.work_area.downgrade();
         window
             .spawn(cx, async move |cx| {
                 let result = done.await;
-                let _ = cx.update(|window, cx| {
-                    let rows = match result {
-                        Ok(rows) => rows,
-                        Err(err) => {
-                            return Message::error("Database Properties", err).show(window, cx);
-                        }
-                    };
-                    let tablespace = rows
-                        .first()
-                        .and_then(|rows| rows.first())
-                        .and_then(|row| row.first().cloned().flatten())
-                        .unwrap_or_default();
-                    let form = cx.new(|cx| {
-                        DatabaseForm::properties(
-                            servers, dialect, server, db, tablespace, window, cx,
-                        )
-                    });
-                    let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
+                let _ = cx.update(|window, cx| match result {
+                    Ok(rows) => {
+                        let view = cx.new(|cx| {
+                            database_properties::DatabaseProperties::new(db, pages, rows, cx)
+                        });
+                        let _ = work_area.update(cx, |area, cx| area.open(view, window, cx));
+                    }
+                    Err(err) => Message::error("Database Properties", err).show(window, cx),
                 });
             })
             .detach();

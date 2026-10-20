@@ -1337,3 +1337,31 @@ fn sample_columns_take_their_modifiers() {
     println!("{checked} columns");
     assert!(checked > 20);
 }
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn database_properties_fill_their_pages() {
+    for db in ["waterdata", "template0"] {
+        let properties = DIALECT.forms().database_pages("postgres", db);
+        let conn = connect(&properties.run_in);
+        let mut pages = Vec::new();
+        for (page, (sql, params)) in properties.pages.iter().zip(&properties.reads) {
+            let params: Vec<&str> = params.iter().map(String::as_str).collect();
+            let rows = rows(&conn, sql, &params);
+            for row in &rows {
+                assert_eq!(row.len(), page.content.columns(), "{}: {row:?}", page.title);
+            }
+            pages.push(rows);
+        }
+        assert_eq!(pages[0][0][0].as_deref(), Some(db));
+        if db == "waterdata" {
+            assert!(
+                pages[1]
+                    .iter()
+                    .any(|row| row[0].as_deref() == Some("search_path")),
+                "{:?}",
+                pages[1]
+            );
+        }
+    }
+}

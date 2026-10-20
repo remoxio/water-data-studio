@@ -1,8 +1,7 @@
 //! SQL Server's Database Properties: its pages and the reads that fill them,
 //! run in the database.
 
-use crate::forms::{DatabaseOption, DatabasePage, PageContent, Shown};
-use crate::scripts::Reads;
+use crate::forms::{DatabaseOption, DatabasePage, DatabaseReads, PageContent, Shown};
 
 use Shown::{Check, Kilobytes, Text};
 
@@ -501,7 +500,7 @@ const PAGES: &[DatabasePage] = &[
     },
 ];
 
-pub fn pages() -> (&'static [DatabasePage], Reads) {
+pub fn pages(database: &str) -> DatabaseReads {
     let reads = [
         GENERAL,
         DATA_FILES,
@@ -511,5 +510,9 @@ pub fn pages() -> (&'static [DatabasePage], Reads) {
         EXTENDED_PROPERTIES,
         SPACE_USAGE,
     ];
-    (PAGES, reads.map(|sql| (sql, Vec::new())).into())
+    DatabaseReads {
+        pages: PAGES,
+        run_in: database.to_owned(),
+        reads: reads.map(|sql| (sql, Vec::new())).into(),
+    }
 }

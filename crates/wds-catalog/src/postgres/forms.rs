@@ -1,9 +1,9 @@
 //! The object forms for PostgreSQL.
 
-use super::{DATABASE, DATABASE_NAMES, Postgres, ddl, index, table, trigger, view};
+use super::{DATABASE_NAMES, Postgres, database, ddl, index, table, trigger, view};
 use crate::forms::{
-    DatabaseFeatures, Forms, IndexFeatures, SyntaxCheck, TableFeatures, TriggerDef, TypeLists,
-    TypeModifiers, ViewDef,
+    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, SyntaxCheck, TableFeatures, TriggerDef,
+    TypeLists, TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
@@ -41,8 +41,8 @@ impl Forms for Postgres {
         vec![(table::TABLESPACES, vec![]), (DATABASE_NAMES, vec![])]
     }
 
-    fn database_reads(&self, database: &str) -> Reads {
-        vec![(DATABASE, vec![database.to_owned()])]
+    fn database_pages(&self, registered: &str, database: &str) -> DatabaseReads {
+        database::pages(registered, database)
     }
 
     fn create_database(

@@ -1051,3 +1051,21 @@ fn sample_columns_take_their_modifiers() {
         assert!(checked > 20);
     }
 }
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn database_properties_fill_their_pages() {
+    for dialect in DIALECTS {
+        let properties = dialect.forms().database_pages("mysql", "waterdata");
+        let conn = connect(dialect, &properties.run_in);
+        let pages = read_all(&conn, &properties.reads);
+        for (page, rows) in properties.pages.iter().zip(&pages) {
+            for row in rows {
+                assert_eq!(row.len(), page.content.columns(), "{}: {row:?}", page.title);
+            }
+        }
+        let general = &pages[0][0];
+        assert_eq!(general[0].as_deref(), Some("waterdata"));
+        assert_eq!(general[1].as_deref(), Some("utf8mb4"), "{dialect:?}");
+    }
+}

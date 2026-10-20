@@ -2,10 +2,10 @@
 
 use super::script::{self, ViewSource};
 use super::table::{self, COLUMN_PRIVILEGES, VIEW_PRIVILEGES};
-use super::{MySql, alter, ddl, trigger};
+use super::{MySql, alter, database, ddl, trigger};
 use crate::forms::{
-    DatabaseFeatures, Forms, IndexFeatures, TableFeatures, TriggerDef, TypeLists, TypeModifiers,
-    ViewDef,
+    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, TableFeatures, TriggerDef, TypeLists,
+    TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
@@ -126,8 +126,8 @@ impl Forms for MySql {
         vec![]
     }
 
-    fn database_reads(&self, _: &str) -> Reads {
-        vec![]
+    fn database_pages(&self, registered: &str, database: &str) -> DatabaseReads {
+        database::pages(registered, database)
     }
 
     fn create_database(&self, database: &str, _: &str, _: &str, quote: Quote) -> String {
