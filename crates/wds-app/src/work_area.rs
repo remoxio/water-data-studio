@@ -1,12 +1,13 @@
 //! The work area: documents in tabs.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme, Icon, ResizablePanelEvent, ResizableState, Sizable, h_flex, h_resizable,
     resizable_panel, v_flex,
@@ -91,6 +92,10 @@ pub struct WorkArea {
     /// on; `None` until it has been.
     split: Entity<ResizableState>,
     split_side: Option<Position>,
+    /// Where each side tab's title is drawn, and whether it is cut short.
+    titles: Rc<RefCell<HashMap<EntityId, (Bounds<Pixels>, bool)>>>,
+    /// The side tab under the mouse.
+    hovered_tab: Option<EntityId>,
     _options: Subscription,
     _split: Subscription,
 }
@@ -117,6 +122,26 @@ impl Render for DraggedTab {
     }
 }
 
+const WHOLE_TITLE_PADDING: f32 = 6.;
+
+/// How wide `text` is in the side tabs' small text.
+fn text_width(text: &SharedString, window: &mut Window) -> Pixels {
+    let style = window.text_style();
+    let run = TextRun {
+        len: text.len(),
+        font: style.font(),
+        color: style.color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let size = rems(0.875).to_pixels(window.rem_size());
+    window
+        .text_system()
+        .shape_line(text.clone(), size, &[run], None)
+        .width
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Position {
     Top,
@@ -136,6 +161,8 @@ impl WorkArea {
             _split: Self::observe_split(&split, cx),
             split,
             split_side: None,
+            titles: Rc::default(),
+            hovered_tab: None,
             _options: cx.observe_global::<Options>(|_, cx| cx.notify()),
         }
     }
@@ -392,13 +419,19 @@ impl WorkArea {
                 let id = tab.id();
                 let title = tab.title(cx);
                 let area = cx.entity().downgrade();
+                let titles = self.titles.clone();
+                let measured = title.clone();
                 ListItem::new(("document", ix))
                     .rounded(cx.theme().radius)
                     .selected(ix == self.active)
-                    .tooltip({
-                        let title = title.clone();
-                        move |window, cx| Tooltip::new(title.clone()).build(window, cx)
-                    })
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            this.hovered_tab = Some(id);
+                        } else if this.hovered_tab == Some(id) {
+                            this.hovered_tab = None;
+                        }
+                        cx.notify();
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
                     .on_mouse_up(
                         MouseButton::Middle,
@@ -435,11 +468,56 @@ impl WorkArea {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .whitespace_nowrap()
-                                    .child(title),
+                                    .child(title)
+                                    .child(
+                                        canvas(
+                                            move |bounds, window, _| {
+                                                let width = text_width(&measured, window);
+                                                let cut = width > bounds.size.width;
+                                                titles.borrow_mut().insert(id, (bounds, cut));
+                                            },
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .size_full(),
+                                    ),
                             )
                             .child(close_button(area, ix, id).flex_none()),
                     )
             });
+        // A title cut short shows whole over its tab, text on text; the
+        // window's edge pushes it left.
+        let whole = self.hovered_tab.and_then(|id| {
+            let (bounds, cut) = *self.titles.borrow().get(&id)?;
+            let tab = self.tabs.iter().find(|tab| tab.id() == id)?;
+            cut.then(|| (bounds, tab.title(cx)))
+        });
+        let whole = whole.map(|(bounds, title)| {
+            let theme = cx.theme();
+            let inset = px(WHOLE_TITLE_PADDING + 1.);
+            deferred(
+                anchored()
+                    .position(point(bounds.origin.x - inset, bounds.origin.y - px(3.)))
+                    .snap_to_window_with_margin(px(4.))
+                    .child(
+                        div()
+                            .px(px(WHOLE_TITLE_PADDING))
+                            .py(px(2.))
+                            .text_sm()
+                            .whitespace_nowrap()
+                            .bg(theme.popover)
+                            .text_color(theme.popover_foreground)
+                            .border_1()
+                            .border_color(theme.border)
+                            .rounded(theme.radius)
+                            .shadow_md()
+                            .child(title),
+                    ),
+            )
+            .with_priority(1)
+        });
         v_flex()
             .id("document-list")
             .size_full()
@@ -448,6 +526,7 @@ impl WorkArea {
             .overflow_y_scroll()
             .bg(cx.theme().sidebar)
             .children(rows)
+            .children(whole)
             .child(
                 // Below the last tab: dropped there, a tab goes last.
                 div()
