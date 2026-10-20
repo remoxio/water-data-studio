@@ -1,8 +1,11 @@
+// Modified for Water Data Studio (Apache-2.0, section 4b): a long menu's
+// scrollbar shows while it scrolls. Changes are marked "WDS patch".
+
 use crate::ThemeStyled as _;
 use crate::actions::{Cancel, Confirm, SelectDown, SelectUp};
 use crate::actions::{SelectLeft, SelectRight};
 use crate::menu::menu_item::MenuItemElement;
-use crate::scroll::ScrollableElement;
+use crate::scroll::{Scrollbar, ScrollbarAxis, ScrollbarMode};
 use crate::{ActiveTheme, ElementExt, Icon, IconName, Sizable as _, h_flex, v_flex};
 use crate::{Side, Size, kbd::Kbd};
 use gpui::{
@@ -1523,8 +1526,19 @@ impl Render for PopupMenu {
                     )
                     .on_prepaint(move |bounds, _, cx| view.update(cx, |r, _| r.bounds = bounds)),
             )
+            // WDS patch: the scrollbar shows while scrolling, whatever the
+            // theme's mode. The app shows scrollbars always, and a menu that
+            // fits measures a few pixels taller than its box.
             .when(self.scrollable, |this| {
-                this.vertical_scrollbar(&self.scroll_handle)
+                this.child(
+                    div().absolute().inset_0().child(
+                        Scrollbar::new(&self.scroll_handle)
+                            .id("popup-menu-scrollbar")
+                            .axis(ScrollbarAxis::Vertical)
+                            .mode(ScrollbarMode::Scrolling)
+                            .viewport_from_layout(),
+                    ),
+                )
             })
     }
 }

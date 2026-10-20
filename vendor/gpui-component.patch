@@ -90,6 +90,43 @@ diff -ruN a/src/menu/app_menu_bar.rs b/src/menu/app_menu_bar.rs
                  });
                  popup_menu.update(cx, |menu, cx| {
                      menu.set_action_context(action_context.clone(), cx);
+diff -ruN a/src/menu/popup_menu.rs b/src/menu/popup_menu.rs
+--- a/src/menu/popup_menu.rs	2006-07-24 03:21:28.000000000 +0200
++++ b/src/menu/popup_menu.rs	2026-10-20 11:37:25.190689604 +0200
+@@ -1,8 +1,11 @@
++// Modified for Water Data Studio (Apache-2.0, section 4b): a long menu's
++// scrollbar shows while it scrolls. Changes are marked "WDS patch".
++
+ use crate::ThemeStyled as _;
+ use crate::actions::{Cancel, Confirm, SelectDown, SelectUp};
+ use crate::actions::{SelectLeft, SelectRight};
+ use crate::menu::menu_item::MenuItemElement;
+-use crate::scroll::ScrollableElement;
++use crate::scroll::{Scrollbar, ScrollbarAxis, ScrollbarMode};
+ use crate::{ActiveTheme, ElementExt, Icon, IconName, Sizable as _, h_flex, v_flex};
+ use crate::{Side, Size, kbd::Kbd};
+ use gpui::{
+@@ -1523,8 +1526,19 @@
+                     )
+                     .on_prepaint(move |bounds, _, cx| view.update(cx, |r, _| r.bounds = bounds)),
+             )
++            // WDS patch: the scrollbar shows while scrolling, whatever the
++            // theme's mode. The app shows scrollbars always, and a menu that
++            // fits measures a few pixels taller than its box.
+             .when(self.scrollable, |this| {
+-                this.vertical_scrollbar(&self.scroll_handle)
++                this.child(
++                    div().absolute().inset_0().child(
++                        Scrollbar::new(&self.scroll_handle)
++                            .id("popup-menu-scrollbar")
++                            .axis(ScrollbarAxis::Vertical)
++                            .mode(ScrollbarMode::Scrolling)
++                            .viewport_from_layout(),
++                    ),
++                )
+             })
+     }
+ }
 diff -ruN a/src/root.rs b/src/root.rs
 --- a/src/root.rs	2006-07-24 03:21:28.000000000 +0200
 +++ b/src/root.rs	2026-10-18 19:23:23.042597218 +0200
