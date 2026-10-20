@@ -1067,5 +1067,16 @@ fn database_properties_fill_their_pages() {
         let general = &pages[0][0];
         assert_eq!(general[0].as_deref(), Some("waterdata"));
         assert_eq!(general[1].as_deref(), Some("utf8mb4"), "{dialect:?}");
+        assert!(
+            pages[1]
+                .iter()
+                .any(|row| row[0].as_deref() == Some("measurements"))
+        );
+        assert!(
+            pages[2]
+                .iter()
+                .any(|row| row[1].as_deref() == Some("SELECT"))
+        );
+        assert_eq!(pages[3].len(), 1);
     }
 }

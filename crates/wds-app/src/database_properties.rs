@@ -13,17 +13,41 @@ use wds_catalog::forms::{DatabaseOption, DatabasePage, PageContent, Shown};
 use crate::grid::{Cell, EditGrid, GridState, check, label};
 use crate::icons::AppIcon;
 use crate::property_grid::{Property, PropertyGrid, PropertyGridState};
-use crate::register_dialog::{field, section};
+use crate::register_dialog::section;
 use crate::work_area::{Document, DocumentEvent, button_bar};
 
 const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
 const CHART_SIZE: f32 = 220.;
 
+/// Each page's rows, or why the database's own catalogs could not be read.
+type PageRows = Result<Vec<Row>, String>;
+
+/// The reads of the database's own catalogs, `local`, back among the others.
+pub fn in_page_order(
+    pages: usize,
+    local: &[usize],
+    shared: Vec<Vec<Row>>,
+    own: Result<Vec<Vec<Row>>, String>,
+) -> Vec<PageRows> {
+    let mut shared = shared.into_iter();
+    let mut own = own.map(Vec::into_iter);
+    (0..pages)
+        .map(|ix| {
+            if !local.contains(&ix) {
+                return Ok(shared.next().unwrap_or_default());
+            }
+            match &mut own {
+                Ok(own) => Ok(own.next().unwrap_or_default()),
+                Err(err) => Err(err.clone()),
+            }
+        })
+        .collect()
+}
+
 pub struct DatabaseProperties {
     name: String,
     pages: &'static [DatabasePage],
-    /// Each page's rows.
-    rows: Vec<Vec<Row>>,
+    rows: Vec<PageRows>,
     page: usize,
     grids: Vec<Entity<GridState>>,
     options: Entity<PropertyGridState>,
@@ -34,7 +58,7 @@ impl DatabaseProperties {
     pub fn new(
         name: String,
         pages: &'static [DatabasePage],
-        rows: Vec<Vec<Row>>,
+        rows: Vec<PageRows>,
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
@@ -49,7 +73,17 @@ impl DatabaseProperties {
     }
 
     fn render_page(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let rows = self.rows.get(ix).map(Vec::as_slice).unwrap_or_default();
+        let rows = match self.rows.get(ix) {
+            Some(Ok(rows)) => rows.as_slice(),
+            Some(Err(err)) => {
+                return div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("Not available: {err}"))
+                    .into_any_element();
+            }
+            None => &[],
+        };
         let first = rows.first();
         match self.pages[ix].content {
             PageContent::Facts(groups) => render_facts(ix, groups, first, cx),
@@ -67,6 +101,11 @@ fn icon(page: &DatabasePage) -> AppIcon {
         ("Data Files", _) => AppIcon::Database,
         ("Transaction Log", _) => AppIcon::ScrollText,
         ("Filegroups", _) => AppIcon::Layers,
+        ("Privileges", _) => AppIcon::Shield,
+        ("Schemas", _) => AppIcon::Schema,
+        ("Extensions", _) => AppIcon::Package,
+        ("Tables" | "Largest Tables", _) => AppIcon::Table,
+        ("Settings", _) => AppIcon::SlidersHorizontal,
         (_, PageContent::Facts(_)) => AppIcon::Info,
         (_, PageContent::Table(_)) => AppIcon::ListTree,
         (_, PageContent::Options(_)) => AppIcon::SlidersHorizontal,
@@ -118,6 +157,14 @@ fn render_facts(
     row: Option<&Row>,
     cx: &App,
 ) -> AnyElement {
+    // Wide enough for the longest label on one line.
+    let longest = groups
+        .iter()
+        .flat_map(|(_, facts)| facts.iter())
+        .map(|(name, _)| name.chars().count() + 1)
+        .max()
+        .unwrap_or_default();
+    let label_width = px((longest as f32 * 7.5 + 16.).max(140.));
     let mut col = 0;
     let mut items: Vec<AnyElement> = Vec::new();
     for (title, facts) in groups {
@@ -127,7 +174,17 @@ fn render_facts(
         for (name, kind) in *facts {
             let id = SharedString::from(format!("fact-{page}-{col}"));
             items.push(
-                field(format!("{name}:"), shown(id, value(row, col), *kind)).into_any_element(),
+                h_flex()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w(label_width)
+                            .flex_none()
+                            .text_sm()
+                            .child(format!("{name}:")),
+                    )
+                    .child(shown(id, value(row, col), *kind))
+                    .into_any_element(),
             );
             col += 1;
         }
@@ -265,7 +322,7 @@ fn render_usage(
                         .rounded_sm()
                         .when_some(swatch, |swatch, color| swatch.bg(color)),
                 )
-                .child(div().w(px(100.)).child(name))
+                .child(div().w(px(150.)).child(name))
                 .child(
                     div()
                         .w(px(90.))

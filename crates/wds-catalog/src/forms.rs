@@ -182,7 +182,7 @@ pub enum PageContent {
     /// The read's row, one value per option.
     Options(&'static [DatabaseOption]),
     /// The read's row, in kilobytes: each chart's parts in turn, the last
-    /// of them its free space.
+    /// of them what is left, free or other space.
     Usage(&'static [(&'static str, &'static [&'static str])]),
 }
 
@@ -201,10 +201,13 @@ impl PageContent {
 /// Database Properties: its pages and the reads that fill them.
 pub struct DatabaseReads {
     pub pages: &'static [DatabasePage],
-    /// The database the reads run in.
+    /// The database the reads run in, but `local`.
     pub run_in: String,
     /// One per page.
     pub reads: Reads,
+    /// The reads of the database's own catalogs, run in it: a database that
+    /// refuses connections leaves their pages empty.
+    pub local: Vec<usize>,
 }
 
 /// A database setting on the Options page; consecutive ones of a group

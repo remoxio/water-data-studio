@@ -514,5 +514,6 @@ pub fn pages(database: &str) -> DatabaseReads {
         pages: PAGES,
         run_in: database.to_owned(),
         reads: reads.map(|sql| (sql, Vec::new())).into(),
+        local: Vec::new(),
     }
 }

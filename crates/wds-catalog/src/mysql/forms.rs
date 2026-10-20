@@ -142,7 +142,7 @@ impl Forms for MySql {
     }
 
     fn database_pages(&self, registered: &str, database: &str) -> DatabaseReads {
-        database::pages(registered, database)
+        database::pages(self.maria, registered, database)
     }
 
     fn create_database(&self, database: &NewDatabase, quote: Quote) -> String {

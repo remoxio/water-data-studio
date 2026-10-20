@@ -1343,25 +1343,55 @@ fn sample_columns_take_their_modifiers() {
 fn database_properties_fill_their_pages() {
     for db in ["waterdata", "template0"] {
         let properties = DIALECT.forms().database_pages("postgres", db);
-        let conn = connect(&properties.run_in);
+        let shared = connect(&properties.run_in);
+        // template0 refuses connections: its own pages stay empty.
+        let own = (db == "waterdata").then(|| connect(db));
         let mut pages = Vec::new();
-        for (page, (sql, params)) in properties.pages.iter().zip(&properties.reads) {
+        for (ix, (page, (sql, params))) in
+            properties.pages.iter().zip(&properties.reads).enumerate()
+        {
+            let conn = match (properties.local.contains(&ix), &own) {
+                (false, _) => &shared,
+                (true, Some(own)) => own,
+                (true, None) => continue,
+            };
             let params: Vec<&str> = params.iter().map(String::as_str).collect();
-            let rows = rows(&conn, sql, &params);
+            let rows = rows(conn, sql, &params);
             for row in &rows {
                 assert_eq!(row.len(), page.content.columns(), "{}: {row:?}", page.title);
             }
-            pages.push(rows);
+            pages.push((page.title, rows));
         }
-        assert_eq!(pages[0][0][0].as_deref(), Some(db));
+        let page = |title: &str| &pages.iter().find(|(t, _)| *t == title).unwrap().1;
+        assert_eq!(page("General")[0][0].as_deref(), Some(db));
+        assert!(
+            page("Privileges")
+                .iter()
+                .any(|row| row[1].as_deref() == Some("CONNECT"))
+        );
         if db == "waterdata" {
             assert!(
-                pages[1]
+                page("Settings")
                     .iter()
-                    .any(|row| row[0].as_deref() == Some("search_path")),
+                    .any(|row| row[1].as_deref() == Some("search_path")),
                 "{:?}",
-                pages[1]
+                page("Settings")
             );
+            assert!(
+                page("Schemas")
+                    .iter()
+                    .any(|row| row[0].as_deref() == Some("hydro"))
+            );
+            assert!(
+                page("Extensions")
+                    .iter()
+                    .any(|row| row[0].as_deref() == Some("plpgsql"))
+            );
+            assert_eq!(
+                page("Largest Tables")[0][1].as_deref(),
+                Some("measurements")
+            );
+            assert_eq!(page("Space Usage").len(), 1);
         }
     }
 }

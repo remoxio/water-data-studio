@@ -486,22 +486,40 @@ impl Workspace {
             return;
         };
         let properties = dialect.forms().database_pages(&reg.database, &db);
-        let pages = properties.pages;
-        let done = self.servers.update(cx, |servers, _| {
-            servers.query_all(&server, &properties.run_in, properties.reads)
+        let (pages, local) = (properties.pages, properties.local);
+        let (mut shared, mut own) = (Vec::new(), Vec::new());
+        for (ix, read) in properties.reads.into_iter().enumerate() {
+            if local.contains(&ix) {
+                own.push(read);
+            } else {
+                shared.push(read);
+            }
+        }
+        let (shared, own) = self.servers.update(cx, |servers, _| {
+            let shared = servers.query_all(&server, &properties.run_in, shared);
+            let own = (!own.is_empty()).then(|| servers.query_all(&server, &db, own));
+            (shared, own)
         });
         let work_area = self.work_area.downgrade();
         window
             .spawn(cx, async move |cx| {
-                let result = done.await;
-                let _ = cx.update(|window, cx| match result {
-                    Ok(rows) => {
-                        let view = cx.new(|cx| {
-                            database_properties::DatabaseProperties::new(db, pages, rows, cx)
-                        });
-                        let _ = work_area.update(cx, |area, cx| area.open(view, window, cx));
-                    }
-                    Err(err) => Message::error("Database Properties", err).show(window, cx),
+                let shared = shared.await;
+                let own = match own {
+                    Some(own) => own.await,
+                    None => Ok(Vec::new()),
+                };
+                let _ = cx.update(|window, cx| {
+                    let shared = match shared {
+                        Ok(rows) => rows,
+                        Err(err) => {
+                            return Message::error("Database Properties", err).show(window, cx);
+                        }
+                    };
+                    let rows = database_properties::in_page_order(pages.len(), &local, shared, own);
+                    let view = cx.new(|cx| {
+                        database_properties::DatabaseProperties::new(db, pages, rows, cx)
+                    });
+                    let _ = work_area.update(cx, |area, cx| area.open(view, window, cx));
                 });
             })
             .detach();
