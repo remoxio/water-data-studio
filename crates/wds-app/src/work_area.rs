@@ -8,7 +8,8 @@ use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme, Icon, Sizable, h_flex, h_resizable, resizable_panel, v_flex,
+    ActiveTheme, Icon, ResizablePanelEvent, ResizableState, Sizable, h_flex, h_resizable,
+    resizable_panel, v_flex,
 };
 use gpui_kit::*;
 
@@ -86,7 +87,12 @@ pub struct WorkArea {
     subscriptions: HashMap<EntityId, [Subscription; 2]>,
     /// The tab last right-clicked, which its menu acts on.
     menu_tab: Option<EntityId>,
+    /// The side tab list beside the document, for the side it was laid out
+    /// on; `None` until it has been.
+    split: Entity<ResizableState>,
+    split_side: Option<Position>,
     _options: Subscription,
+    _split: Subscription,
 }
 
 /// A tab being dragged to another place.
@@ -121,13 +127,36 @@ enum Position {
 
 impl WorkArea {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let split = cx.new(|_| ResizableState::default());
         Self {
             tabs: Vec::new(),
             active: 0,
             subscriptions: HashMap::new(),
             menu_tab: None,
+            _split: Self::observe_split(&split, cx),
+            split,
+            split_side: None,
             _options: cx.observe_global::<Options>(|_, cx| cx.notify()),
         }
+    }
+
+    fn observe_split(split: &Entity<ResizableState>, cx: &mut Context<Self>) -> Subscription {
+        cx.subscribe(split, |this, _, _: &ResizablePanelEvent, cx| {
+            this.keep_list_width(cx)
+        })
+    }
+
+    /// The splitter gives every panel a width once laid out or dragged,
+    /// and then scales them all with the area; a document without one
+    /// takes what the area gains or loses, and the list keeps its width.
+    fn keep_list_width(&mut self, cx: &mut Context<Self>) {
+        let document = match self.split_side {
+            Some(Position::Left) => 1,
+            Some(Position::Right) => 0,
+            _ => return,
+        };
+        self.split
+            .update(cx, |split, cx| split.reset_panel(document, cx));
     }
 
     fn position(cx: &App) -> Position {
@@ -232,7 +261,7 @@ impl WorkArea {
 }
 
 impl Render for WorkArea {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.tabs.get(self.active).map(|tab| tab.view());
         let content = content.map(|content| div().size_full().min_h_0().min_w_0().child(content));
         let position = Self::position(cx);
@@ -262,7 +291,13 @@ impl Render for WorkArea {
                 root.child(column)
             }
             Position::Left | Position::Right => {
-                let list = resizable_panel().size(px(220.)).child(
+                if self.split_side != Some(position) {
+                    self.split = cx.new(|_| ResizableState::default());
+                    self._split = Self::observe_split(&self.split, cx);
+                    self.split_side = Some(position);
+                    cx.on_next_frame(window, |this, _, cx| this.keep_list_width(cx));
+                }
+                let list = resizable_panel().size(px(220.)).flex_none().child(
                     div()
                         .size_full()
                         .capture_any_mouse_down(cx.listener(Self::forget_menu_tab))
@@ -270,7 +305,7 @@ impl Render for WorkArea {
                         .context_menu(move |menu, _, cx| tab_menu(&area, menu, cx)),
                 );
                 let content = resizable_panel().children(content);
-                let row = h_resizable("document-tabs");
+                let row = h_resizable("document-tabs").with_state(&self.split);
                 let row = if position == Position::Left {
                     row.child(list).child(content)
                 } else {
