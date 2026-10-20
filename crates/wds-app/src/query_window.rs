@@ -923,7 +923,17 @@ impl Render for QueryWindow {
                     resizable_panel()
                         .size(px(320.))
                         .size_range(px(60.)..px(2000.))
-                        .child(results),
+                        .child(
+                            div().size_full().p_1().child(
+                                div()
+                                    .size_full()
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .rounded(theme.radius)
+                                    .overflow_hidden()
+                                    .child(results),
+                            ),
+                        ),
                 ),
             )
     }

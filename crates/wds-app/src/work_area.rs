@@ -94,8 +94,10 @@ pub struct WorkArea {
     split_side: Option<Position>,
     /// Where each side tab's title is drawn, and whether it is cut short.
     titles: Rc<RefCell<HashMap<EntityId, TitleBox>>>,
-    /// The side tab under the mouse.
+    /// The side tab under the mouse, and whether the mouse is on its close
+    /// button, which the whole title would cover.
     hovered_tab: Option<EntityId>,
+    on_close_button: bool,
     _options: Subscription,
     _split: Subscription,
 }
@@ -166,6 +168,7 @@ impl WorkArea {
             split_side: None,
             titles: Rc::default(),
             hovered_tab: None,
+            on_close_button: false,
             _options: cx.observe_global::<Options>(|_, cx| cx.notify()),
         }
     }
@@ -487,16 +490,26 @@ impl WorkArea {
                                         .size_full(),
                                     ),
                             )
-                            .child(close_button(area, ix, id).flex_none()),
+                            .child(
+                                close_button(area, ix, id)
+                                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                        this.on_close_button = *hovered;
+                                        cx.notify();
+                                    }))
+                                    .flex_none(),
+                            ),
                     )
             });
         // A title cut short shows whole over its tab, text on text; the
         // window's edge pushes it left.
-        let whole = self.hovered_tab.and_then(|id| {
-            let (bounds, cut) = *self.titles.borrow().get(&id)?;
-            let tab = self.tabs.iter().find(|tab| tab.id() == id)?;
-            cut.then(|| (bounds, tab.title(cx)))
-        });
+        let whole = self
+            .hovered_tab
+            .filter(|_| !self.on_close_button)
+            .and_then(|id| {
+                let (bounds, cut) = *self.titles.borrow().get(&id)?;
+                let tab = self.tabs.iter().find(|tab| tab.id() == id)?;
+                cut.then(|| (bounds, tab.title(cx)))
+            });
         let whole = whole.map(|(bounds, title)| {
             let theme = cx.theme();
             let inset = px(WHOLE_TITLE_PADDING + 1.);
