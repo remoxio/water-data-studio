@@ -1372,6 +1372,8 @@ fn views_keep_extended_properties() {
     let conn = connect("waterdata");
     let forms = DIALECT.forms();
     let quote = Quote::Needed;
+    // A run that failed may have left the view.
+    let _ = conn.execute(&format!("DROP VIEW IF EXISTS {SCHEMA}.levels"), None);
     drop_schema(&conn, SCHEMA);
     run(&conn, &[format!("CREATE SCHEMA {SCHEMA}")]);
     let property = |name: &str, value: &str| (name.to_owned(), value.to_owned());
