@@ -44,7 +44,7 @@ use crate::tree_menu::{
     CreateIndex, CreateRole, CreateRule, CreateSchema, CreateTable, CreateTrigger, CreateUser,
     CreateView, DatabaseProperties, DropAccount, DropConstraint, DropDatabase, DropIndex, DropRule,
     DropSchema, DropTrigger, DropView, IndexProperties, SchemaProperties, ScriptObject,
-    ScriptingOptions, SelectTopRows, TableProperties, Target,
+    ScriptingOptions, SelectTopRows, TableProperties, Target, ViewProperties,
 };
 use crate::trigger_form::{self, TriggerTarget};
 use crate::view_form::{self, ViewForm};
@@ -656,8 +656,17 @@ impl Workspace {
         }
     }
 
-    /// Reads the view, its grants and the roles, then opens the form.
     fn alter_view(&mut self, _: &AlterView, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_view(false, window, cx);
+    }
+
+    fn view_properties(&mut self, _: &ViewProperties, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_view(true, window, cx);
+    }
+
+    /// Reads the view, its grants and the roles, then opens the form;
+    /// `read_only` also reads what depends on it and what it depends on.
+    fn open_view(&mut self, read_only: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(SelectedView {
             server,
             db,
@@ -673,6 +682,17 @@ impl Workspace {
         let mut queries = forms.view_reads(&schema, &name);
         let reads = queries.len();
         queries.push(forms.table_lists(&schema).swap_remove(2));
+        if read_only {
+            let catalog = dialect.catalog();
+            let params = vec![schema.clone(), name.clone()];
+            queries.push((catalog.referenced_by(), params.clone()));
+            queries.push((catalog.depends_on(), params));
+        }
+        let title = if read_only {
+            "View Properties"
+        } else {
+            "Alter View"
+        };
         let done = self
             .servers
             .update(cx, |servers, _| servers.query_all(&server, &db, queries));
@@ -685,12 +705,12 @@ impl Workspace {
                 let _ = cx.update(|window, cx| {
                     let rows = match result {
                         Ok(rows) => rows,
-                        Err(err) => return Message::error("Alter View", err).show(window, cx),
+                        Err(err) => return Message::error(title, err).show(window, cx),
                     };
                     let def = forms.view_def(&schema, &name, &rows[..reads], quote);
                     let Some(def) = def else {
                         let text = format!("The view {schema}.{name} no longer exists.");
-                        return Message::error("Alter View", text).show(window, cx);
+                        return Message::error(title, text).show(window, cx);
                     };
                     let text = |row: &wds_catalog::Row, ix: usize| {
                         row.get(ix).cloned().flatten().unwrap_or_default()
@@ -700,7 +720,15 @@ impl Workspace {
                         .map(|row| (text(row, 0).into(), text(row, 1) == "1"))
                         .collect();
                     let form = cx.new(|cx| {
-                        ViewForm::alter(servers, dialect, server, db, def, roles, window, cx)
+                        let form = ViewForm::alter(
+                            servers, dialect, server, db, def, roles, read_only, window, cx,
+                        );
+                        match rows.get(reads + 1..reads + 3) {
+                            Some([referenced_by, depends_on]) if read_only => {
+                                form.with_dependencies(referenced_by, depends_on)
+                            }
+                            _ => form,
+                        }
                     });
                     let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
                 });
@@ -1772,6 +1800,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::server_support_information))
             .on_action(cx.listener(Self::create_schema))
             .on_action(cx.listener(Self::create_view))
+            .on_action(cx.listener(Self::view_properties))
             .on_action(cx.listener(Self::alter_view))
             .on_action(cx.listener(Self::drop_view))
             .on_action(cx.listener(Self::create_database))

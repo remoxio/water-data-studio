@@ -35,6 +35,7 @@ actions!(
         CreateView,
         AlterView,
         DropView,
+        ViewProperties,
         CreateRole,
         CreateUser,
         AlterAccount,
@@ -373,15 +374,20 @@ fn object_menu(
             )
             .separator();
     }
-    let properties = match folder {
-        Folder::SystemTables => "Table Properties".to_owned(),
-        _ => format!("{owner} Properties"),
+    // System objects have none, but for their tables.
+    let label = format!("{owner} Properties");
+    let properties: Option<(String, Box<dyn Action>)> = match folder {
+        Folder::Tables | Folder::SystemTables => {
+            Some(("Table Properties".into(), Box::new(TableProperties)))
+        }
+        Folder::Views | Folder::MaterializedViews => Some((label, Box::new(ViewProperties))),
+        folder if folder.is_system() => None,
+        _ => Some((label.clone(), pending(owner, label))),
     };
-    let action: Box<dyn Action> = match folder {
-        Folder::Tables | Folder::SystemTables => Box::new(TableProperties),
-        _ => pending(owner, properties.clone()),
+    let menu = match properties {
+        Some((label, action)) => menu.menu_icon(label, AppIcon::SlidersHorizontal, action),
+        None => menu,
     };
-    let menu = menu.menu_icon(properties, AppIcon::SlidersHorizontal, action);
     let menu = scripting(menu, owner, Some(folder), target, window, cx);
     let menu = tools(menu, target, window, cx);
     refresh(queries(menu).separator())

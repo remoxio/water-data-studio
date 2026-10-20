@@ -31,6 +31,7 @@ pub fn view_def(
         source: source(schema, name, &text(row, 1), &text(row, 0), quote),
         comment: text(row, 2),
         grants: grant_list(grants),
+        extended_properties: Vec::new(),
     })
 }
 

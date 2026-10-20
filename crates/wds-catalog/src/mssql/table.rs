@@ -312,6 +312,17 @@ pub const EXTENDED_PROPERTIES: &str = concat!(
     "\norder by c.column_id, ep.name"
 );
 
+/// (name, value) of a table's or view's own extended properties but its
+/// description. Takes the schema and name.
+pub const OBJECT_PROPERTIES: &str = concat!(
+    "select ep.name, coalesce(cast(ep.value as nvarchar(4000)), '')\n",
+    "from sys.extended_properties ep\n",
+    "where ep.class = 1 and ep.minor_id = 0 and ep.name <> 'MS_Description'\n",
+    "  and ep.major_id = ",
+    object_id!(),
+    "\norder by ep.name"
+);
+
 /// Gives the columns their extended properties, from the rows of
 /// [`EXTENDED_PROPERTIES`].
 pub fn add_extended_properties(def: &mut TableDef, rows: &[Row]) {

@@ -1360,3 +1360,48 @@ fn columns_keep_collation_identity_and_rowguidcol() {
     assert_eq!(by_name(&copied, "level").rule, "hydro.level_cm_rule");
     drop_schema(&conn, SCHEMA);
 }
+
+/// A view's extended properties: added with the view, read back, changed
+/// and dropped with Alter.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn views_keep_extended_properties() {
+    use wds_catalog::Quote;
+    const SCHEMA: &str = "wds_view_property_test";
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect("waterdata");
+    let forms = DIALECT.forms();
+    let quote = Quote::Needed;
+    drop_schema(&conn, SCHEMA);
+    run(&conn, &[format!("CREATE SCHEMA {SCHEMA}")]);
+    let property = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    let first = vec![property("Owner", "hydrology"), property("Unit", "cm")];
+    let mut created =
+        forms.create_view(SCHEMA, "levels", "AS\nSELECT 1 AS level", "", false, quote);
+    created.extend(forms.extended_property_changes("VIEW", SCHEMA, "levels", &[], &first));
+    run(&conn, &created);
+    let load = || {
+        let rows: Vec<Vec<wds_catalog::Row>> = forms
+            .view_reads(SCHEMA, "levels")
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        forms
+            .view_def(SCHEMA, "levels", &rows, quote)
+            .expect("view")
+    };
+    assert_eq!(load().extended_properties, first);
+    let second = vec![property("Unit", "mm"), property("Source", "gauge")];
+    run(
+        &conn,
+        &forms.extended_property_changes("VIEW", SCHEMA, "levels", &first, &second),
+    );
+    let mut after = load().extended_properties;
+    after.sort();
+    assert_eq!(after, [property("Source", "gauge"), property("Unit", "mm")]);
+    run(&conn, &[forms.drop_view(SCHEMA, "levels", false, quote)]);
+    drop_schema(&conn, SCHEMA);
+}

@@ -17,6 +17,9 @@ pub struct ViewDef {
     pub source: String,
     pub comment: String,
     pub grants: Vec<crate::table::Grant>,
+    /// (name, value) of its extended properties but its description, which
+    /// is `comment` (SQL Server).
+    pub extended_properties: Vec<(String, String)>,
 }
 
 /// A table's trigger, or its rule (PostgreSQL), as its form edits it.
@@ -255,6 +258,18 @@ pub trait Forms: Sync {
     ) -> Vec<String>;
     fn alter_view(&self, old: &ViewDef, new: &ViewDef, quote: Quote) -> Vec<String>;
     fn drop_view(&self, schema: &str, name: &str, materialized: bool, quote: Quote) -> String;
+    /// What turns an object's extended properties `before` into `after`;
+    /// `kind` is what the server calls the object ("VIEW").
+    fn extended_property_changes(
+        &self,
+        _kind: &str,
+        _schema: &str,
+        _name: &str,
+        _before: &[(String, String)],
+        _after: &[(String, String)],
+    ) -> Vec<String> {
+        Vec::new()
+    }
 
     /// `None` where statements cannot be run without making them.
     fn syntax_check(&self) -> Option<SyntaxCheck> {

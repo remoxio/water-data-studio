@@ -282,7 +282,7 @@ pub fn alter_table(old: &TableDef, new: &TableDef, quote: Quote) -> Vec<String> 
 
 /// Adds, updates or drops a description.
 /// The extended properties `before` become `after`, matched by name.
-fn property_changes(
+pub fn property_changes(
     object: (&str, &str, &str),
     level2: Option<(&str, &str)>,
     before: &[(String, String)],

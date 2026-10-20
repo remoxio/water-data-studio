@@ -1,21 +1,22 @@
-//! Create and Alter of views and materialized views.
+//! Create, Alter and Properties of views and materialized views.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
 use gpui_kit::component::select::Select;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{Icon, Sizable, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::forms::ViewDef;
-use wds_catalog::{Dialect, Folder, Node};
+use wds_catalog::{Dialect, Folder, Kind, Node, Row};
 
+use crate::grid::{Cell, EditGrid, GridState};
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
 use crate::options::Options;
 use crate::permissions::GrantsEditor;
 use crate::register_dialog::field;
-use crate::servers_panel::ServersPanel;
+use crate::servers_panel::{ServersPanel, item_icon};
 use crate::sql_highlighter;
 use crate::table_form::{Choice, choice, input};
 use crate::work_area::{Document, DocumentEvent, button_bar};
@@ -23,8 +24,10 @@ use crate::work_area::{Document, DocumentEvent, button_bar};
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     General,
+    ExtendedProperties,
     Comments,
     Permissions,
+    Dependencies,
     PreviewSql,
 }
 
@@ -32,8 +35,10 @@ impl Page {
     fn label(self) -> &'static str {
         match self {
             Page::General => "General",
+            Page::ExtendedProperties => "Extended Properties",
             Page::Comments => "Comments",
             Page::Permissions => "Permissions",
+            Page::Dependencies => "Dependencies",
             Page::PreviewSql => "Preview SQL",
         }
     }
@@ -41,12 +46,17 @@ impl Page {
     fn icon(self) -> AppIcon {
         match self {
             Page::General => AppIcon::Eye,
+            Page::ExtendedProperties => AppIcon::ListTree,
             Page::Comments => AppIcon::ScrollText,
             Page::Permissions => AppIcon::Shield,
+            Page::Dependencies => AppIcon::BinaryTree,
             Page::PreviewSql => AppIcon::FileCode,
         }
     }
 }
+
+/// (kind, schema, name) of a dependency.
+type Dependency = (Kind, String, String);
 
 pub struct ViewForm {
     servers: WeakEntity<ServersPanel>,
@@ -63,6 +73,15 @@ pub struct ViewForm {
     comment: Entity<EditorState>,
     /// Alter's Permissions page.
     permissions: Option<Entity<GrantsEditor>>,
+    /// (name, value) of the extended properties, where the server has them.
+    properties: Vec<(Entity<InputState>, Entity<InputState>)>,
+    properties_grid: Entity<GridState>,
+    /// Properties: the loaded view, read only, with what depends on it and
+    /// what it depends on.
+    read_only: bool,
+    referenced_by: Vec<Dependency>,
+    depends_on: Vec<Dependency>,
+    dependency_grids: [Entity<GridState>; 2],
     preview: Entity<EditorState>,
     page: Page,
     running: bool,
@@ -94,6 +113,12 @@ impl ViewForm {
             source: sql_editor(dialect.forms().new_view_source(), dialect, window, cx),
             comment: cx.new(|cx| EditorState::new(window, cx)),
             permissions: None,
+            properties: Vec::new(),
+            properties_grid: cx.new(GridState::new),
+            read_only: false,
+            referenced_by: Vec::new(),
+            depends_on: Vec::new(),
+            dependency_grids: [cx.new(GridState::new), cx.new(GridState::new)],
             preview: sql_editor("", dialect, window, cx),
             servers,
             dialect,
@@ -106,7 +131,8 @@ impl ViewForm {
         }
     }
 
-    /// `original` to alter; `roles` are names with whether they log in.
+    /// `original` to alter, or to show `read_only`; `roles` are names with
+    /// whether they log in.
     #[allow(clippy::too_many_arguments)]
     pub fn alter(
         servers: WeakEntity<ServersPanel>,
@@ -115,21 +141,38 @@ impl ViewForm {
         database: String,
         original: ViewDef,
         roles: Vec<(SharedString, bool)>,
+        read_only: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let grants = original.grants.clone();
+        let properties = original
+            .extended_properties
+            .iter()
+            .map(|(name, value)| property_row(name, value, window, cx))
+            .collect();
         Self {
             database_field: input(&database, window, cx),
             schema: choice(&[], &original.schema, window, cx),
             name: input(&original.name, window, cx),
-            source: sql_editor(&original.source, dialect, window, cx),
+            source: sql_editor(
+                &shown_source(&original.source, read_only),
+                dialect,
+                window,
+                cx,
+            ),
             comment: cx
                 .new(|cx| EditorState::new(window, cx).default_value(original.comment.clone())),
             permissions: Some(cx.new(|cx| {
                 let privileges = dialect.forms().privileges(Folder::Views);
-                GrantsEditor::new(roles, privileges, grants, false, window, cx)
+                GrantsEditor::new(roles, privileges, grants, read_only, window, cx)
             })),
+            properties,
+            properties_grid: cx.new(GridState::new),
+            read_only,
+            referenced_by: Vec::new(),
+            depends_on: Vec::new(),
+            dependency_grids: [cx.new(GridState::new), cx.new(GridState::new)],
             preview: sql_editor("", dialect, window, cx),
             servers,
             dialect,
@@ -142,13 +185,44 @@ impl ViewForm {
         }
     }
 
+    /// Properties: what depends on the view and what it depends on, as rows
+    /// of (kind, label, schema, name).
+    pub fn with_dependencies(mut self, referenced_by: &[Row], depends_on: &[Row]) -> Self {
+        let text = |row: &Row, ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
+        let list = |rows: &[Row]| -> Vec<Dependency> {
+            rows.iter()
+                .map(|row| (Kind::parse(&text(row, 0)), text(row, 2), text(row, 3)))
+                .collect()
+        };
+        self.referenced_by = list(referenced_by);
+        self.depends_on = list(depends_on);
+        self
+    }
+
     fn pages(&self) -> Vec<Page> {
-        let mut pages = vec![Page::General, Page::Comments];
+        let mut pages = vec![Page::General];
+        if self.dialect.forms().table_features().extended_properties {
+            pages.push(Page::ExtendedProperties);
+        }
+        pages.push(Page::Comments);
         if self.permissions.is_some() {
             pages.push(Page::Permissions);
         }
-        pages.push(Page::PreviewSql);
+        if self.read_only {
+            pages.push(Page::Dependencies);
+        } else {
+            pages.push(Page::PreviewSql);
+        }
         pages
+    }
+
+    fn property_values(&self, cx: &App) -> Vec<(String, String)> {
+        let text = |state: &Entity<InputState>| state.read(cx).value().trim().to_owned();
+        self.properties
+            .iter()
+            .map(|(name, value)| (text(name), text(value)))
+            .filter(|(name, _)| !name.is_empty())
+            .collect()
     }
 
     fn kind(&self) -> &'static str {
@@ -191,12 +265,30 @@ impl ViewForm {
                 source,
                 comment,
                 grants,
+                extended_properties: self.property_values(cx),
                 ..original.clone()
             };
-            return Ok(forms.alter_view(original, &current, quote));
+            let mut statements = forms.alter_view(original, &current, quote);
+            statements.extend(forms.extended_property_changes(
+                "VIEW",
+                &original.schema,
+                &current.name,
+                &original.extended_properties,
+                &current.extended_properties,
+            ));
+            return Ok(statements);
         }
         let schema = self.picked_schema(cx);
-        Ok(forms.create_view(&schema, &name, &source, &comment, self.materialized, quote))
+        let mut statements =
+            forms.create_view(&schema, &name, &source, &comment, self.materialized, quote);
+        statements.extend(forms.extended_property_changes(
+            "VIEW",
+            &schema,
+            &name,
+            &[],
+            &self.property_values(cx),
+        ));
+        Ok(statements)
     }
 
     fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
@@ -280,9 +372,100 @@ impl ViewForm {
                     Select::new(&self.schema).disabled(self.original.is_some()),
                 ))
             })
-            .child(field("Name:", Input::new(&self.name)))
+            .child(field(
+                "Name:",
+                Input::new(&self.name).disabled(self.read_only),
+            ))
             .child(div().pt_2().text_sm().child("Source"))
-            .child(Editor::new(&self.source).flex_1())
+            .child(Editor::new(&self.source).readonly(self.read_only).flex_1())
+            .into_any_element()
+    }
+
+    fn render_properties(&self, cx: &mut Context<Self>) -> AnyElement {
+        let ro = self.read_only;
+        let rows = self
+            .properties
+            .iter()
+            .map(|(name, value)| vec![Cell::input(name, ro, cx), Cell::input(value, ro, cx)]);
+        let selected = self
+            .properties_grid
+            .read(cx)
+            .selected_row()
+            .and_then(|row| self.properties.get(row));
+        let question = match selected {
+            Some((name, _)) => format!("Remove the property \"{}\"?", name.read(cx).value()),
+            None => String::new(),
+        };
+        EditGrid::new("view-properties", &self.properties_grid)
+            .column("Name", 220.)
+            .column("Value", 420.)
+            .rows(rows)
+            .editable(!ro)
+            .on_add(
+                "Add property",
+                cx.listener(|this, _, window, cx| {
+                    this.properties.push(property_row("", "", window, cx));
+                    cx.notify();
+                }),
+            )
+            .on_remove(
+                "Remove property",
+                cx.listener(|this, row: &usize, _, cx| {
+                    if *row < this.properties.len() {
+                        this.properties.remove(*row);
+                    }
+                    cx.notify();
+                }),
+            )
+            .remove_question(question)
+            .into_any_element()
+    }
+
+    fn render_dependencies(&self, cx: &mut Context<Self>) -> AnyElement {
+        let view = match &self.original {
+            Some(view) => format!("{}.{}.{}", self.database, view.schema, view.name),
+            None => String::new(),
+        };
+        let grid = |id: &'static str, state: &Entity<GridState>, list: &[Dependency]| {
+            let rows = list.iter().map(|(kind, schema, name)| {
+                vec![
+                    Cell::new(Icon::new(item_icon(*kind)).small(), kind.label()),
+                    Cell::text(self.database.clone()),
+                    Cell::text(schema.clone()),
+                    Cell::text(name.clone()),
+                    Cell::text(kind.label()),
+                ]
+            });
+            EditGrid::new(id, state)
+                .column("", 28.)
+                .column("Database", 140.)
+                .column("Schema", 140.)
+                .column("Object", 280.)
+                .column("Object Type", 140.)
+                .rows(rows)
+                .flex_1()
+        };
+        let caption = |text: String| {
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(text)
+        };
+        v_flex()
+            .size_full()
+            .gap_2()
+            .child(caption(format!("Objects that depend on {view}")))
+            .child(grid(
+                "referenced-by",
+                &self.dependency_grids[0],
+                &self.referenced_by,
+            ))
+            .child(caption(format!("Objects on which {view} depends")))
+            .child(grid(
+                "depends-on",
+                &self.dependency_grids[1],
+                &self.depends_on,
+            ))
             .into_any_element()
     }
 
@@ -293,7 +476,7 @@ impl ViewForm {
             .child(div().text_sm().child(title))
             .child(
                 Editor::new(editor)
-                    .readonly(self.page == Page::PreviewSql)
+                    .readonly(self.read_only || self.page == Page::PreviewSql)
                     .flex_1(),
             )
             .into_any_element()
@@ -311,6 +494,27 @@ pub fn lists_views(node: &Node, db: &str) -> bool {
         | Node::ReferencedBy { db: d, .. } => d == db,
         _ => false,
     }
+}
+
+/// Properties show what made the view: CREATE, not Alter's ALTER.
+fn shown_source(source: &str, read_only: bool) -> String {
+    match source.strip_prefix("ALTER VIEW ") {
+        Some(rest) if read_only => format!("CREATE VIEW {rest}"),
+        _ => source.to_owned(),
+    }
+}
+
+fn property_row(
+    name: &str,
+    value: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Entity<InputState>, Entity<InputState>) {
+    let input = |text: &str, window: &mut Window, cx: &mut App| {
+        let text = text.to_owned();
+        cx.new(|cx| InputState::new(window, cx).default_value(text))
+    };
+    (input(name, window, cx), input(value, window, cx))
 }
 
 fn sql_editor(
@@ -340,12 +544,18 @@ impl Focusable for ViewForm {
 impl Document for ViewForm {
     fn title(&self, _: &App) -> SharedString {
         match &self.original {
+            Some(view) if self.read_only => {
+                format!("Properties: {}: {}", self.kind(), view.name).into()
+            }
             Some(view) => format!("Alter: {}: {}", self.kind(), view.name).into(),
             None => format!("Create: {}", self.kind()).into(),
         }
     }
 
     fn has_changes(&self, cx: &App) -> bool {
+        if self.read_only {
+            return false;
+        }
         match &self.original {
             Some(_) => self
                 .statements(cx)
@@ -355,6 +565,7 @@ impl Document for ViewForm {
                     || self.source.read(cx).value().trim()
                         != self.dialect.forms().new_view_source().trim()
                     || !self.comment.read(cx).value().trim().is_empty()
+                    || !self.property_values(cx).is_empty()
             }
         }
     }
@@ -369,6 +580,8 @@ impl Render for ViewForm {
             .unwrap_or(0);
         let page = match self.page {
             Page::General => self.render_general(),
+            Page::ExtendedProperties => self.render_properties(cx),
+            Page::Dependencies => self.render_dependencies(cx),
             Page::Comments => self.render_editor(
                 if self.materialized {
                     "Materialized View Comments"
@@ -414,13 +627,15 @@ impl Render for ViewForm {
             )
             .child(
                 button_bar(cx)
-                    .child(
-                        Button::new("run")
-                            .primary()
-                            .label(action)
-                            .loading(self.running)
-                            .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
-                    )
+                    .when(!self.read_only, |bar| {
+                        bar.child(
+                            Button::new("run")
+                                .primary()
+                                .label(action)
+                                .loading(self.running)
+                                .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
+                        )
+                    })
                     .child(
                         Button::new("close")
                             .outline()

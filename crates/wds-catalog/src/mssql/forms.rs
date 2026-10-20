@@ -301,7 +301,8 @@ impl Forms for SqlServer {
         vec![
             (table::DEFINITION, params.clone()),
             (table::TABLE, params.clone()),
-            (table::GRANTS, params),
+            (table::GRANTS, params.clone()),
+            (table::OBJECT_PROPERTIES, params),
         ]
     }
 
@@ -322,6 +323,10 @@ impl Forms for SqlServer {
             source: script::view_statement(&source, "ALTER", &view),
             comment: rows[1].first().map(|row| text(row, 4)).unwrap_or_default(),
             grants: grant_list(&rows[2], &TABLE_PRIVILEGES),
+            extended_properties: rows[3]
+                .iter()
+                .map(|row| (text(row, 0), text(row, 1)))
+                .collect(),
         })
     }
 
@@ -356,6 +361,17 @@ impl Forms for SqlServer {
 
     fn drop_view(&self, schema: &str, name: &str, _: bool, quote: Quote) -> String {
         format!("DROP VIEW {}", ddl::qualified(schema, name, quote))
+    }
+
+    fn extended_property_changes(
+        &self,
+        kind: &str,
+        schema: &str,
+        name: &str,
+        before: &[(String, String)],
+        after: &[(String, String)],
+    ) -> Vec<String> {
+        alter::property_changes((schema, kind, name), None, before, after)
     }
 
     fn syntax_check(&self) -> Option<SyntaxCheck> {

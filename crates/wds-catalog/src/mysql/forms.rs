@@ -353,6 +353,7 @@ impl Forms for MySql {
             } else {
                 grant_list(&rows[1], &VIEW_PRIVILEGES)
             },
+            extended_properties: Vec::new(),
         })
     }
 
