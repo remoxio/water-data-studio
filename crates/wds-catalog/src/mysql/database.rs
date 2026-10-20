@@ -46,6 +46,14 @@ from information_schema.schema_privileges
 where table_schema = ?
 order by 1, 2";
 
+const LARGEST_TABLES: &str = "\
+select table_name, table_rows, (data_length + index_length) div 1024, data_length div 1024,
+index_length div 1024, data_free div 1024
+from information_schema.tables
+where table_schema = ? and table_type in ('BASE TABLE', 'SYSTEM VERSIONED')
+order by data_length + index_length desc, table_name
+limit 20";
+
 /// Kilobytes of data, indexes and allocated but free space.
 const SPACE_USAGE: &str = "\
 select sum(data_length) div 1024, sum(index_length) div 1024, sum(data_free) div 1024
@@ -104,6 +112,17 @@ macro_rules! pages {
                 ]),
             },
             DatabasePage {
+                title: "Largest Tables",
+                content: PageContent::Table(&[
+                    ("Name", Text),
+                    ("Rows", Text),
+                    ("Total", Kilobytes),
+                    ("Data", Kilobytes),
+                    ("Indexes", Kilobytes),
+                    ("Free", Kilobytes),
+                ]),
+            },
+            DatabasePage {
                 title: "Space Usage",
                 content: PageContent::Usage(&[("Database", &["Data", "Indexes", "Free"])]),
             },
@@ -123,7 +142,7 @@ pub fn pages(maria: bool, registered: &str, database: &str) -> DatabaseReads {
     DatabaseReads {
         pages,
         run_in: registered.to_owned(),
-        reads: [general, TABLES, PRIVILEGES, SPACE_USAGE]
+        reads: [general, TABLES, PRIVILEGES, LARGEST_TABLES, SPACE_USAGE]
             .map(|sql| (sql, vec![database.to_owned()]))
             .into(),
         local: Vec::new(),

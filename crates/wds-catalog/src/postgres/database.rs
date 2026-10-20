@@ -90,7 +90,7 @@ where ",
     user_tables!(),
     "
 order by pg_catalog.pg_total_relation_size(c.oid) desc, 1, 2
-limit 50"
+limit 20"
 );
 
 /// Kilobytes of the user tables, their indexes and TOAST, then the rest of

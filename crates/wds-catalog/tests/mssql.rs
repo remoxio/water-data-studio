@@ -1514,4 +1514,13 @@ fn database_properties_fill_their_pages() {
             .iter()
             .any(|row| row[1].as_deref() == Some("Memory-optimized"))
     );
+    let page = |title: &str| properties.pages.iter().position(|page| page.title == title);
+    let privileges = rows(&conn, reads[page("Privileges").unwrap()].0, &[]);
+    assert!(
+        privileges
+            .iter()
+            .any(|row| row[1].as_deref() == Some("CONNECT"))
+    );
+    let largest = rows(&conn, reads[page("Largest Tables").unwrap()].0, &[]);
+    assert_eq!(largest[0][1].as_deref(), Some("measurements"));
 }

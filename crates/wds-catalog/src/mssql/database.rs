@@ -402,6 +402,34 @@ select name, convert(nvarchar(4000), value) from sys.extended_properties
 where class = 0
 order by name";
 
+/// Permissions on the database itself.
+const PRIVILEGES: &str = "\
+select pr.name, pe.permission_name,
+case when pe.state = 'W' then 1 else 0 end, case when pe.state = 'D' then 1 else 0 end, g.name
+from sys.database_permissions pe
+join sys.database_principals pr on pr.principal_id = pe.grantee_principal_id
+join sys.database_principals g on g.principal_id = pe.grantor_principal_id
+where pe.class = 0
+order by 1, 2";
+
+/// The twenty user tables with the most pages reserved, in kilobytes.
+const LARGEST_TABLES: &str = "\
+select top 20 s.name, o.name,
+sum(case when p.index_id < 2 and a.type = 1 then p.rows else 0 end),
+sum(a.total_pages) * 8,
+sum(case when a.type in (2, 3) then a.used_pages when p.index_id < 2 then a.data_pages else 0 end) * 8,
+(sum(a.used_pages) - sum(case when a.type in (2, 3) then a.used_pages
+when p.index_id < 2 then a.data_pages else 0 end)) * 8,
+(sum(a.total_pages) - sum(a.used_pages)) * 8
+from sys.objects o
+join sys.schemas s on s.schema_id = o.schema_id
+join sys.partitions p on p.object_id = o.object_id
+join sys.allocation_units a
+on a.container_id = case when a.type = 2 then p.partition_id else p.hobt_id end
+where o.type = 'U' and o.is_ms_shipped = 0
+group by s.name, o.name
+order by sum(a.total_pages) desc, s.name, o.name";
+
 /// Kilobytes of data, indexes, reserved but unused and unallocated pages in
 /// the data files, then used and free in the log.
 const SPACE_USAGE: &str = "\
@@ -492,6 +520,28 @@ const PAGES: &[DatabasePage] = &[
         content: PageContent::Table(&[("Name", Text), ("Value", Text)]),
     },
     DatabasePage {
+        title: "Privileges",
+        content: PageContent::Table(&[
+            ("Grantee", Text),
+            ("Privilege", Text),
+            ("Grantable", Check),
+            ("Denied", Check),
+            ("Grantor", Text),
+        ]),
+    },
+    DatabasePage {
+        title: "Largest Tables",
+        content: PageContent::Table(&[
+            ("Schema", Text),
+            ("Name", Text),
+            ("Rows", Text),
+            ("Total", Kilobytes),
+            ("Data", Kilobytes),
+            ("Indexes", Kilobytes),
+            ("Unused", Kilobytes),
+        ]),
+    },
+    DatabasePage {
         title: "Space Usage",
         content: PageContent::Usage(&[
             ("Data Files", &["Data", "Indexes", "Unused", "Unallocated"]),
@@ -508,6 +558,8 @@ pub fn pages(database: &str) -> DatabaseReads {
         FILEGROUPS,
         OPTIONS_READ,
         EXTENDED_PROPERTIES,
+        PRIVILEGES,
+        LARGEST_TABLES,
         SPACE_USAGE,
     ];
     DatabaseReads {

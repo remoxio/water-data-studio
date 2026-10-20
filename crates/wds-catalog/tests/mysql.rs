@@ -1077,6 +1077,7 @@ fn database_properties_fill_their_pages() {
                 .iter()
                 .any(|row| row[1].as_deref() == Some("SELECT"))
         );
-        assert_eq!(pages[3].len(), 1);
+        assert_eq!(pages[3][0][0].as_deref(), Some("measurements"));
+        assert_eq!(pages[4].len(), 1);
     }
 }
