@@ -94,10 +94,10 @@ pub struct WorkArea {
     split_side: Option<Position>,
     /// Where each side tab's title is drawn, and whether it is cut short.
     titles: Rc<RefCell<HashMap<EntityId, TitleBox>>>,
-    /// The side tab under the mouse, and whether the mouse is on its close
-    /// button, which the whole title would cover.
+    /// The side tab under the mouse, and whether the mouse is in the strip
+    /// with its close button, which the whole title would cover.
     hovered_tab: Option<EntityId>,
-    on_close_button: bool,
+    near_close: bool,
     _options: Subscription,
     _split: Subscription,
 }
@@ -125,9 +125,17 @@ impl Render for DraggedTab {
 }
 
 const WHOLE_TITLE_PADDING: f32 = 6.;
+/// The strip at a side tab's end with its close button.
+const CLOSE_STRIP: f32 = 35.;
 
-/// Where a side tab's title is drawn, and whether it is cut short.
-type TitleBox = (Bounds<Pixels>, bool);
+/// Where a side tab's title is drawn, whether it is cut short, and where its
+/// row ends.
+#[derive(Clone, Copy, Default)]
+struct TitleBox {
+    title: Bounds<Pixels>,
+    cut: bool,
+    row_end: Pixels,
+}
 
 /// How wide `text` is in the side tabs' small text.
 fn text_width(text: &SharedString, window: &mut Window) -> Pixels {
@@ -168,7 +176,7 @@ impl WorkArea {
             split_side: None,
             titles: Rc::default(),
             hovered_tab: None,
-            on_close_button: false,
+            near_close: false,
             _options: cx.observe_global::<Options>(|_, cx| cx.notify()),
         }
     }
@@ -334,7 +342,7 @@ impl Render for WorkArea {
                     div()
                         .size_full()
                         .capture_any_mouse_down(cx.listener(Self::forget_menu_tab))
-                        .child(self.tab_list(cx))
+                        .child(self.tab_list(window, cx))
                         .context_menu(move |menu, _, cx| tab_menu(&area, menu, cx)),
                 );
                 let content = resizable_panel().children(content);
@@ -417,8 +425,14 @@ impl WorkArea {
             .on_click(cx.listener(|this, ix: &usize, window, cx| this.activate(*ix, window, cx)))
     }
 
+    fn near_close(&self, mouse: Point<Pixels>) -> bool {
+        self.hovered_tab
+            .and_then(|id| self.titles.borrow().get(&id).copied())
+            .is_some_and(|title| mouse.x >= title.row_end - px(CLOSE_STRIP))
+    }
+
     /// The tabs one under another, beside the document.
-    fn tab_list(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn tab_list(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let count = self.tabs.len();
         let rows =
             self.tabs.iter().enumerate().map(|(ix, tab)| {
@@ -426,6 +440,7 @@ impl WorkArea {
                 let title = tab.title(cx);
                 let area = cx.entity().downgrade();
                 let titles = self.titles.clone();
+                let row_titles = self.titles.clone();
                 let measured = title.clone();
                 ListItem::new(("document", ix))
                     .rounded(cx.theme().radius)
@@ -464,6 +479,7 @@ impl WorkArea {
                     // ellipsis, and the close buttons line up.
                     .child(
                         h_flex()
+                            .relative()
                             .w_full()
                             .gap_1()
                             .child(
@@ -479,8 +495,10 @@ impl WorkArea {
                                         canvas(
                                             move |bounds, window, _| {
                                                 let width = text_width(&measured, window);
-                                                let cut = width > bounds.size.width;
-                                                titles.borrow_mut().insert(id, (bounds, cut));
+                                                let mut titles = titles.borrow_mut();
+                                                let title = titles.entry(id).or_default();
+                                                title.title = bounds;
+                                                title.cut = width > bounds.size.width;
                                             },
                                             |_, _, _, _| {},
                                         )
@@ -490,26 +508,30 @@ impl WorkArea {
                                         .size_full(),
                                     ),
                             )
+                            .child(close_button(area, ix, id).flex_none())
                             .child(
-                                close_button(area, ix, id)
-                                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                                        this.on_close_button = *hovered;
-                                        cx.notify();
-                                    }))
-                                    .flex_none(),
+                                canvas(
+                                    move |bounds, _, _| {
+                                        row_titles.borrow_mut().entry(id).or_default().row_end =
+                                            bounds.right();
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full(),
                             ),
                     )
             });
         // A title cut short shows whole over its tab, text on text; the
         // window's edge pushes it left.
-        let whole = self
-            .hovered_tab
-            .filter(|_| !self.on_close_button)
-            .and_then(|id| {
-                let (bounds, cut) = *self.titles.borrow().get(&id)?;
-                let tab = self.tabs.iter().find(|tab| tab.id() == id)?;
-                cut.then(|| (bounds, tab.title(cx)))
-            });
+        let whole = self.hovered_tab.and_then(|id| {
+            let title = *self.titles.borrow().get(&id)?;
+            let tab = self.tabs.iter().find(|tab| tab.id() == id)?;
+            let near_close = self.near_close(window.mouse_position());
+            (title.cut && !near_close).then(|| (title.title, tab.title(cx)))
+        });
         let whole = whole.map(|(bounds, title)| {
             let theme = cx.theme();
             let inset = px(WHOLE_TITLE_PADDING + 1.);
@@ -541,6 +563,13 @@ impl WorkArea {
             .gap_px()
             .overflow_y_scroll()
             .bg(cx.theme().sidebar)
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                let near_close = this.near_close(e.position);
+                if near_close != this.near_close {
+                    this.near_close = near_close;
+                    cx.notify();
+                }
+            }))
             .children(rows)
             .children(whole)
             .child(
