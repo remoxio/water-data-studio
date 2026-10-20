@@ -21,3 +21,7 @@ clap = { version = "4", features = ["derive", "env"] }
 # GPUI Kit's component crate with WDS's menu-bar changes; see vendor/README.md.
 [patch.crates-io]
 gpui-component = { path = "vendor/gpui-component" }
+
+# Smaller downloads: release binaries carry no symbol tables.
+[profile.release]
+strip = true

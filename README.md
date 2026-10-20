@@ -15,7 +15,8 @@ Rust (wds-jdbc) ──JNI──▶ embedded JVM ──▶ URLClassLoader per dri
   `invocation` feature), so the binary is not linked against Java and needs
   only a JRE at runtime, not a JDK at build time.
   Lookup order: `--java-home`, `WDS_JAVA_HOME`, `./jre` next to the
-  executable, `JAVA_HOME`, `java` on `PATH`. Java 21 or newer: the current Hive
+  executable (`Contents/PlugIns/jre` in the macOS app), `JAVA_HOME`, `java` on
+  `PATH`. Java 21 or newer: the current Hive
   and Derby drivers need it.
   The JVM runs in UTC, so dates come back as stored, not in the local time
   zone (PostgreSQL's `timestamptz` shows `+00`).
@@ -40,7 +41,8 @@ Java exceptions come back as `Error::Java`, carrying the cause chain and SQLStat
 ## Running
 
 The drivers directory comes from `--drivers-dir`, then `WDS_DRIVERS_DIR`, then
-`./drivers` next to the executable. In development `.cargo/config.toml`
+`./drivers` next to the executable (`Contents/Resources/drivers` in the macOS
+app). In development `.cargo/config.toml`
 points `WDS_DRIVERS_DIR` at the project's `drivers/`, which you fill once with:
 
 ```sh
@@ -166,3 +168,27 @@ cargo test -p wds-catalog --test mysql -- --ignored --nocapture      # MySQL and
 
 `testenv/` creates a libvirt VM running PostgreSQL, MySQL, MariaDB, SQL Server,
 Oracle, Db2, Informix, SAP ASE (Sybase), Derby, Hive, Cassandra and MongoDB.
+
+## Packaging and releases
+
+`packaging/package.sh` builds the installers for the platform it runs on into
+`target/dist`, each with the app, `wds`, a trimmed Java runtime
+(`packaging/runtime.sh`, about 70 MB instead of a whole JDK) and the drivers
+`drivers/fetch.sh` downloads:
+
+| Platform | Installer |
+|---|---|
+| Windows | `WaterDataStudioUserSetup-x64-<version>.exe` (Inno Setup): per user, no admin rights; optional desktop icon and PATH entry |
+| macOS | `WaterDataStudio-darwin-arm64-<version>.zip` with `Water Data Studio.app` |
+| Linux | `.deb`, `.rpm` (the app in `/usr/share/waterdatastudio`, `waterdatastudio` and `wds` in `/usr/bin`) and `.tar.gz` |
+
+`runtime.sh` fails when a driver needs a Java module its list lacks: add it
+there after adding a driver. jConnect is never packaged; SAP does not allow it.
+
+`.github/workflows/release.yml` runs this on GitHub's Linux, Windows and macOS
+runners. Pushing a tag `v<version>` (the version in `Cargo.toml`) publishes the
+installers as a release of the public
+[waterdatastudio-releases](https://github.com/remoxio/water-data-studio)
+repository, using the `RELEASES_TOKEN` secret: a fine-grained token with
+Contents read and write on that repository. Run by hand, the workflow only
+builds, and the installers are the run's artifacts.

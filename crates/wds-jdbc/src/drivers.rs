@@ -1,7 +1,7 @@
 //! Built-in catalog of JDBC drivers, matched by JDBC URL prefix.
 
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy)]
 pub struct DriverSpec {
@@ -134,13 +134,21 @@ pub fn for_url(url: &str) -> Option<&'static DriverSpec> {
 }
 
 /// The drivers directory: `WDS_DRIVERS_DIR` if set, otherwise `drivers`
-/// next to the executable.
+/// next to the executable, or in the macOS app bundle's `Contents/Resources`.
 pub fn default_drivers_dir() -> PathBuf {
     if let Some(dir) = env::var_os("WDS_DRIVERS_DIR") {
         return dir.into();
     }
-    env::current_exe()
+    let Some(dir) = env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("drivers")))
-        .unwrap_or_else(|| PathBuf::from("drivers"))
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    else {
+        return PathBuf::from("drivers");
+    };
+    let bundle = dir.join("../Resources/drivers");
+    if bundle.is_dir() {
+        bundle
+    } else {
+        dir.join("drivers")
+    }
 }

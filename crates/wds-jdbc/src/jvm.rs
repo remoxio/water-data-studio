@@ -59,12 +59,15 @@ pub fn start(opts: &JvmOptions) -> Result<JavaVM> {
 /// Resolves the Java installation in priority order:
 /// 1. `explicit` (from configuration),
 /// 2. the `WDS_JAVA_HOME` environment variable,
-/// 3. a `jre` directory bundled next to the executable,
+/// 3. a `jre` directory bundled next to the executable, or in the macOS
+///    app bundle's `Contents/PlugIns`,
 /// 4. `JAVA_HOME`, then the `java` found on `PATH`.
 pub fn find_java_home(explicit: Option<&Path>) -> Result<PathBuf> {
     let bundled = env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("jre")));
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .into_iter()
+        .flat_map(|dir| [dir.join("jre"), dir.join("../PlugIns/jre")]);
 
     let candidates = explicit
         .map(Path::to_path_buf)

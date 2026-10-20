@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Water Data Studio
+Comment=Query, browse and manage databases
+Exec=waterdatastudio
+Icon=waterdatastudio
+Terminal=false
+Categories=Development;Database;
+Keywords=sql;database;jdbc;
+StartupWMClass=waterdatastudio

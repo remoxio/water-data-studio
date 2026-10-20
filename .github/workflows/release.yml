@@ -1,0 +1,87 @@
+name: Release
+
+# A version tag (v0.1.0, matching Cargo.toml) builds the installers on Linux,
+# Windows and macOS and publishes them as a release of the public repository
+# remoxio/water-data-studio, with the RELEASES_TOKEN secret. Run by
+# hand, the workflow only builds them, as artifacts of the run.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            name: linux-x64
+          - os: windows-2022
+            name: windows-x64
+          - os: macos-14
+            name: darwin-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
+            libwayland-dev libfontconfig1-dev libfreetype-dev libvulkan-dev libzstd-dev rpm
+      - name: Inno Setup
+        if: runner.os == 'Windows'
+        run: choco install innosetup --no-progress -y
+      - uses: actions/cache@v4
+        with:
+          path: drivers/*.jar
+          key: drivers-${{ hashFiles('drivers/fetch.sh') }}
+      - name: The tag names the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: test "v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)" = "$GITHUB_REF_NAME"
+      - name: Package
+        shell: bash
+        run: packaging/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: target/dist/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          (cd dist && sha256sum * > SHA256SUMS)
+          cat > notes.md <<'EOF'
+          | Platform | Download |
+          |---|---|
+          | Windows | `WaterDataStudioUserSetup-x64-*.exe`: installs for you, no admin rights needed |
+          | macOS (Apple silicon) | `WaterDataStudio-darwin-arm64-*.zip`: unzip and move to Applications |
+          | Linux | `.deb` (Debian, Ubuntu), `.rpm` (Fedora, RHEL, openSUSE) or `.tar.gz` |
+
+          The downloads are not signed with a code-signing certificate yet:
+          Windows SmartScreen asks to confirm (More info › Run anyway), and macOS
+          opens the app once allowed in System Settings › Privacy & Security.
+          EOF
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo remoxio/water-data-studio \
+            --title "Water Data Studio ${GITHUB_REF_NAME#v}" \
+            --notes-file notes.md
