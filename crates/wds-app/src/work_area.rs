@@ -93,7 +93,7 @@ pub struct WorkArea {
     split: Entity<ResizableState>,
     split_side: Option<Position>,
     /// Where each side tab's title is drawn, and whether it is cut short.
-    titles: Rc<RefCell<HashMap<EntityId, (Bounds<Pixels>, bool)>>>,
+    titles: Rc<RefCell<HashMap<EntityId, TitleBox>>>,
     /// The side tab under the mouse.
     hovered_tab: Option<EntityId>,
     _options: Subscription,
@@ -123,6 +123,9 @@ impl Render for DraggedTab {
 }
 
 const WHOLE_TITLE_PADDING: f32 = 6.;
+
+/// Where a side tab's title is drawn, and whether it is cut short.
+type TitleBox = (Bounds<Pixels>, bool);
 
 /// How wide `text` is in the side tabs' small text.
 fn text_width(text: &SharedString, window: &mut Window) -> Pixels {
