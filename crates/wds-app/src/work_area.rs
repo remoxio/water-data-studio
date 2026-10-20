@@ -274,6 +274,12 @@ impl WorkArea {
         cx.notify();
     }
 
+    pub fn ask_close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.tabs.get(self.active).map(|tab| tab.id()) {
+            self.ask_close(id, window, cx);
+        }
+    }
+
     fn ask_close(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.iter().find(|tab| tab.id() == id) else {
             return;

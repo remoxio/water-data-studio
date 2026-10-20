@@ -42,6 +42,7 @@ actions!(
         RestorePanelLayout,
         NextTab,
         PreviousTab,
+        CloseTab,
         CloseWindow,
         Quit,
         About
@@ -471,7 +472,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 sep(),
                 b.pending("Rename Current Tab", "secondary-alt-t"),
                 sep(),
-                b.pending("Close Current Tab", "secondary-f4"),
+                b.action("Close Current Tab", "secondary-w", CloseTab),
                 b.pending("Close All But Current Tab", ""),
                 b.pending("Close All Tabs", "secondary-alt-f4"),
                 sep(),
@@ -509,6 +510,8 @@ fn builder(cx: &App) -> Builder {
 pub fn init(cx: &mut App) {
     let mut builder = builder(cx);
     let menus = build(&mut builder);
+    // Before the menus' own, which they show.
+    cx.bind_keys([KeyBinding::new("secondary-f4", CloseTab, None)]);
     cx.bind_keys(builder.bindings);
     // Bound after Server › Execute, so it is tried first: F5 refreshes the
     // server tree when the tree has focus, and runs Execute anywhere else.

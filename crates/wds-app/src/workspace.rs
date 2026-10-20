@@ -23,10 +23,10 @@ use crate::icons::AppIcon;
 use crate::index_form::{self, IndexForm};
 use crate::login_dialog::{self, Login};
 use crate::menus::{
-    About, CloseWindow, Connect, Disconnect, Execute, NextTab, Pending, PreviousTab, QueryAnalyzer,
-    QueryAnalyzerAs, Reconnect, RegisterServer, RegisterServerClone, RestorePanelLayout,
-    ServerProperties, ServerSupportInformation, ShowOptions, ToggleAllPanels, ToggleFilePanel,
-    ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
+    About, CloseTab, CloseWindow, Connect, Disconnect, Execute, NextTab, Pending, PreviousTab,
+    QueryAnalyzer, QueryAnalyzerAs, Reconnect, RegisterServer, RegisterServerClone,
+    RestorePanelLayout, ServerProperties, ServerSupportInformation, ShowOptions, ToggleAllPanels,
+    ToggleFilePanel, ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
 };
 use crate::message::{Message, SQL_FAILED};
 use crate::options::{self, Options};
@@ -1866,6 +1866,10 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &NextTab, window, cx| {
                 this.work_area
                     .update(cx, |area, cx| area.cycle(1, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                this.work_area
+                    .update(cx, |area, cx| area.ask_close_active(window, cx))
             }))
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
                 this.work_area
