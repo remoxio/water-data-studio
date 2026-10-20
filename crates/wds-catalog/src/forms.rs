@@ -43,18 +43,42 @@ pub enum SyntaxCheck {
     RolledBack,
 }
 
-/// Which of a column's length, precision and scale its type takes.
+/// What a column of a type can have besides its type.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct TypeModifiers {
     pub length: bool,
     pub precision: bool,
     pub scale: bool,
+    pub collation: bool,
+    pub identity: bool,
+    pub row_guid: bool,
+}
+
+/// The types that take each of [`TypeModifiers`].
+pub struct TypeLists {
+    pub length: &'static [&'static str],
+    pub precision: &'static [&'static str],
+    pub scale: &'static [&'static str],
+    pub collation: &'static [&'static str],
+    pub identity: &'static [&'static str],
+    pub row_guid: &'static [&'static str],
+}
+
+impl TypeLists {
+    pub const NONE: Self = Self {
+        length: &[],
+        precision: &[],
+        scale: &[],
+        collation: &[],
+        identity: &[],
+        row_guid: &[],
+    };
 }
 
 impl TypeModifiers {
     /// `data_type` (any case; MySQL's may carry `unsigned`) among the types
     /// that take each.
-    pub fn of(data_type: &str, length: &[&str], precision: &[&str], scale: &[&str]) -> Self {
+    pub fn of(data_type: &str, lists: &TypeLists) -> Self {
         let data_type = data_type.trim().to_lowercase();
         let takes = |types: &[&str]| {
             types.iter().any(|t| {
@@ -65,9 +89,12 @@ impl TypeModifiers {
             })
         };
         Self {
-            length: takes(length),
-            precision: takes(precision),
-            scale: takes(scale),
+            length: takes(lists.length),
+            precision: takes(lists.precision),
+            scale: takes(lists.scale),
+            collation: takes(lists.collation),
+            identity: takes(lists.identity),
+            row_guid: takes(lists.row_guid),
         }
     }
 }
@@ -76,6 +103,11 @@ impl TypeModifiers {
 pub struct TableFeatures {
     /// What a new column's type is.
     pub new_column_type: &'static str,
+    /// Columns' collation, IDENTITY with its options, and ROWGUIDCOL can be
+    /// set (SQL Server).
+    pub column_collation: bool,
+    pub identity: bool,
+    pub row_guid: bool,
     /// What a table's storage is called: "Tablespace", "Filegroup"; `None`
     /// when it is not chosen.
     pub tablespace: Option<&'static str>,
@@ -280,7 +312,13 @@ mod tests {
 
     #[test]
     fn types_take_their_modifiers() {
-        let of = |t: &str| TypeModifiers::of(t, &["varchar"], &["decimal", "time"], &["decimal"]);
+        let lists = super::TypeLists {
+            length: &["varchar"],
+            precision: &["decimal", "time"],
+            scale: &["decimal"],
+            ..super::TypeLists::NONE
+        };
+        let of = |t: &str| TypeModifiers::of(t, &lists);
         assert!(of("VARCHAR").length);
         assert!(of("decimal unsigned").scale);
         assert!(of("time").precision);

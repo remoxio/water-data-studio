@@ -2,7 +2,9 @@
 
 use crate::index::{IndexColumn, IndexDef};
 pub(super) use crate::table::unwrap_parens;
-use crate::table::{ColumnDef, ConstraintDef, ConstraintKind, Privilege, TableDef, grant_list};
+use crate::table::{
+    ColumnDef, ConstraintDef, ConstraintKind, Identity, Privilege, TableDef, grant_list,
+};
 use crate::tree::text;
 use crate::{Quote, Row};
 
@@ -79,8 +81,7 @@ pub const COLUMNS: &str = concat!(
     "    then cast(c.scale as varchar(10)) else '' end as type_scale,\n",
     "  case when c.is_nullable = 1 then '1' else '0' end as nullable,\n",
     "  coalesce(dc.definition, '') as default_definition, coalesce(dc.name, '') as default_name,\n",
-    "  case when ic.column_id is null then '' else 'IDENTITY(' + cast(ic.seed_value as varchar(40))\n",
-    "    + ', ' + cast(ic.increment_value as varchar(40)) + ')' end as identity_clause,\n",
+    "  '' as identity_clause,\n",
     "  case when cc.column_id is null then ''\n",
     "    else 'AS ' + cc.definition + case when cc.is_persisted = 1 then ' PERSISTED' else '' end end\n",
     "    as computed,\n",
@@ -90,7 +91,14 @@ pub const COLUMNS: &str = concat!(
     "    as generated,\n",
     "  coalesce(cast(ep.value as nvarchar(4000)), '') as comment,\n",
     "  coalesce(schema_name(x.schema_id), '') as xml_schema, coalesce(x.name, '') as xml_collection,\n",
-    "  case when c.is_xml_document = 1 then 'DOCUMENT' else 'CONTENT' end as xml_kind\n",
+    "  case when c.is_xml_document = 1 then 'DOCUMENT' else 'CONTENT' end as xml_kind,\n",
+    "  case when ic.column_id is null then '0' else '1' end as is_identity,\n",
+    "  coalesce(cast(ic.seed_value as varchar(40)), '') as seed,\n",
+    "  coalesce(cast(ic.increment_value as varchar(40)), '') as increment,\n",
+    "  case when ic.is_not_for_replication = 1 then '1' else '0' end as not_for_replication,\n",
+    "  case when c.is_rowguidcol = 1 then '1' else '0' end as is_rowguidcol,\n",
+    "  case when c.collation_name <> convert(sysname, databasepropertyex(db_name(), 'Collation'))\n",
+    "    then c.collation_name else '' end as collation\n",
     "from sys.columns c\n",
     "join sys.types ty on ty.user_type_id = c.user_type_id\n",
     "left join sys.xml_schema_collections x\n",
@@ -379,6 +387,13 @@ fn column_def(row: &Row) -> ColumnDef {
         default: clause.unwrap_or_else(|| unwrap_parens(&text(row, 7)).to_owned()),
         default_name: text(row, 8),
         comment: text(row, 12),
+        identity: (text(row, 16) == "1").then(|| Identity {
+            seed: text(row, 17),
+            increment: text(row, 18),
+            not_for_replication: text(row, 19) == "1",
+        }),
+        row_guid: text(row, 20) == "1",
+        collation: text(row, 21),
         ..Default::default()
     }
 }

@@ -3,8 +3,8 @@
 use super::table::{self, TABLE_PRIVILEGES};
 use super::{SqlServer, alter, ddl, script, trigger};
 use crate::forms::{
-    DatabaseFeatures, Forms, IndexFeatures, SyntaxCheck, TableFeatures, TriggerDef, TypeModifiers,
-    ViewDef,
+    DatabaseFeatures, Forms, IndexFeatures, SyntaxCheck, TableFeatures, TriggerDef, TypeLists,
+    TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
@@ -114,6 +114,9 @@ impl Forms for SqlServer {
     fn table_features(&self) -> TableFeatures {
         TableFeatures {
             new_column_type: "varchar",
+            column_collation: true,
+            identity: true,
+            row_guid: true,
             tablespace: Some("Filegroup"),
             moves: false,
             storage_parameters: false,
@@ -161,9 +164,8 @@ impl Forms for SqlServer {
 
     /// An xml column's length is its schema collection.
     fn type_modifiers(&self, data_type: &str) -> TypeModifiers {
-        TypeModifiers::of(
-            data_type,
-            &[
+        const TYPES: TypeLists = TypeLists {
+            length: &[
                 "char",
                 "varchar",
                 "nchar",
@@ -172,7 +174,7 @@ impl Forms for SqlServer {
                 "varbinary",
                 "xml",
             ],
-            &[
+            precision: &[
                 "decimal",
                 "numeric",
                 "float",
@@ -180,8 +182,14 @@ impl Forms for SqlServer {
                 "time",
                 "datetimeoffset",
             ],
-            &["decimal", "numeric"],
-        )
+            scale: &["decimal", "numeric"],
+            collation: &[
+                "char", "varchar", "nchar", "nvarchar", "text", "ntext", "sysname",
+            ],
+            identity: &["tinyint", "smallint", "int", "bigint", "decimal", "numeric"],
+            row_guid: &["uniqueidentifier"],
+        };
+        TypeModifiers::of(data_type, &TYPES)
     }
 
     fn create_table(&self, def: &TableDef, quote: Quote) -> Vec<String> {

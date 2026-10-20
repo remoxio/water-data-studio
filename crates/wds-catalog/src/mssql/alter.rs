@@ -57,12 +57,14 @@ fn column_changed(old: &ColumnDef, new: &ColumnDef) -> bool {
         &old.precision,
         &old.scale,
         old.nullable,
+        &old.collation,
     ) != (
         &new.data_type,
         &new.length,
         &new.precision,
         &new.scale,
         new.nullable,
+        &new.collation,
     )
 }
 
@@ -178,10 +180,33 @@ pub fn alter_table(old: &TableDef, new: &TableDef, quote: Quote) -> Vec<String> 
         }
         if column_changed(o, c) && !c.default.starts_with("AS ") {
             let nullable = if c.nullable { "NULL" } else { "NOT NULL" };
+            // Without COLLATE the column would take the database's.
+            let collation = match c.collation.as_str() {
+                "" => String::new(),
+                collation => format!(" COLLATE {collation}"),
+            };
             statements.push(alter(format!(
-                "ALTER COLUMN {} {} {nullable}",
+                "ALTER COLUMN {} {}{collation} {nullable}",
                 name(&c.name),
                 script::data_type(c, &so)
+            )));
+        }
+        // An IDENTITY is made with its column; only its replication can change.
+        let replication = |c: &ColumnDef| c.identity.as_ref().map(|i| i.not_for_replication);
+        if let (Some(before), Some(after)) = (replication(o), replication(c))
+            && before != after
+        {
+            let verb = if after { "ADD" } else { "DROP" };
+            statements.push(alter(format!(
+                "ALTER COLUMN {} {verb} NOT FOR REPLICATION",
+                name(&c.name)
+            )));
+        }
+        if o.row_guid != c.row_guid {
+            let verb = if c.row_guid { "ADD" } else { "DROP" };
+            statements.push(alter(format!(
+                "ALTER COLUMN {} {verb} ROWGUIDCOL",
+                name(&c.name)
             )));
         }
         let default_changed = c.default != o.default || column_changed(o, c);

@@ -546,7 +546,16 @@ fn forms_create_alter_and_drop() {
     run(&conn, &created);
     let loaded = load("gauges");
     assert_eq!(loaded.comment, "Water gauges");
-    assert_eq!(loaded.columns[0].default, "IDENTITY(1, 1)");
+    // An IDENTITY typed as the default reads back as the column's identity.
+    assert_eq!(loaded.columns[0].default, "");
+    assert_eq!(
+        loaded.columns[0].identity,
+        Some(wds_catalog::table::Identity {
+            seed: "1".into(),
+            increment: "1".into(),
+            not_for_replication: false,
+        })
+    );
     assert_eq!(loaded.columns[1].default, "N'none'");
     assert_eq!(loaded.columns[1].comment, "Gauge code");
     assert_eq!(loaded.constraints.len(), 2);
@@ -1178,4 +1187,139 @@ fn sample_columns_take_their_modifiers() {
     }
     println!("{checked} columns");
     assert!(checked > 20);
+}
+
+/// Collation, IDENTITY with its options and ROWGUIDCOL: created, read back,
+/// altered and scripted again unchanged.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn columns_keep_collation_identity_and_rowguidcol() {
+    use wds_catalog::Quote;
+    use wds_catalog::table::{ColumnDef, Identity, TableDef};
+    const SCHEMA: &str = "wds_column_test";
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect("waterdata");
+    let forms = DIALECT.forms();
+    let quote = Quote::Needed;
+    drop_schema(&conn, SCHEMA);
+    run(&conn, &[format!("CREATE SCHEMA {SCHEMA}")]);
+    let load = |name: &str| {
+        let rows: Vec<Vec<wds_catalog::Row>> = forms
+            .table_reads(SCHEMA, name)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        forms.table_def(SCHEMA, name, &rows)
+    };
+    let column = |name: &str, data_type: &str| ColumnDef {
+        name: name.into(),
+        data_type: data_type.into(),
+        nullable: true,
+        ..Default::default()
+    };
+    let def = TableDef {
+        schema: SCHEMA.into(),
+        name: "tagged".into(),
+        columns: vec![
+            ColumnDef {
+                nullable: false,
+                identity: Some(Identity {
+                    seed: "100".into(),
+                    increment: "5".into(),
+                    not_for_replication: true,
+                }),
+                ..column("id", "int")
+            },
+            ColumnDef {
+                nullable: false,
+                row_guid: true,
+                default: "newid()".into(),
+                ..column("guid", "uniqueidentifier")
+            },
+            ColumnDef {
+                length: "20".into(),
+                collation: "Latin1_General_CS_AS".into(),
+                ..column("code", "varchar")
+            },
+        ],
+        ..Default::default()
+    };
+    let created = forms.create_table(&def, quote);
+    println!("{}", wds_catalog::script(&created, "GO"));
+    run(&conn, &created);
+    let loaded = load("tagged");
+    let by_name = |def: &TableDef, name: &str| {
+        def.columns
+            .iter()
+            .find(|c| c.name == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    assert_eq!(by_name(&loaded, "id").identity, def.columns[0].identity);
+    assert!(by_name(&loaded, "guid").row_guid);
+    assert_eq!(by_name(&loaded, "code").collation, "Latin1_General_CS_AS");
+    assert!(forms.alter_table(&loaded, &loaded, quote).is_empty());
+
+    // A rename, a new length and turned-off options; the collation stays.
+    let mut changed = loaded.clone();
+    for c in &mut changed.columns {
+        match c.name.as_str() {
+            "id" => c.identity.as_mut().unwrap().not_for_replication = false,
+            "guid" => c.row_guid = false,
+            _ => c.length = "30".into(),
+        }
+    }
+    let altered = forms.alter_table(&loaded, &changed, quote);
+    println!("{}", wds_catalog::script(&altered, "GO"));
+    run(&conn, &altered);
+    let reloaded = load("tagged");
+    assert!(
+        !by_name(&reloaded, "id")
+            .identity
+            .unwrap()
+            .not_for_replication
+    );
+    assert!(!by_name(&reloaded, "guid").row_guid);
+    let code = by_name(&reloaded, "code");
+    assert_eq!(
+        (code.length.as_str(), code.collation.as_str()),
+        ("30", "Latin1_General_CS_AS")
+    );
+
+    // The CREATE script makes the same table again.
+    let o = wds_catalog::scripts::ScriptOptions {
+        quote,
+        qualify: true,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: false,
+        grants: false,
+        format_select: false,
+    };
+    // The copy lets the server name its default: the table's has that name.
+    let mut copy = TableDef {
+        name: "tagged_copy".into(),
+        constraints: Vec::new(),
+        ..reloaded.clone()
+    };
+    for c in &mut copy.columns {
+        c.default_name.clear();
+    }
+    run(
+        &conn,
+        &wds_catalog::mssql::script::create(&copy, &o, None, &[]),
+    );
+    let copied = load("tagged_copy");
+    for (a, b) in reloaded.columns.iter().zip(&copied.columns) {
+        assert_eq!(
+            (&a.identity, a.row_guid, &a.collation),
+            (&b.identity, b.row_guid, &b.collation),
+            "{}",
+            a.name
+        );
+    }
+    drop_schema(&conn, SCHEMA);
 }

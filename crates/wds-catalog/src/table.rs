@@ -63,6 +63,20 @@ pub struct ColumnDef {
     /// `ON UPDATE …`, `INVISIBLE`, `SRID …`.
     pub options: String,
     pub comment: String,
+    /// The column's collation where it is not the database's (SQL Server);
+    /// empty for the database's.
+    pub collation: String,
+    /// SQL Server's IDENTITY; `None` for an ordinary column.
+    pub identity: Option<Identity>,
+    /// SQL Server's ROWGUIDCOL.
+    pub row_guid: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Identity {
+    pub seed: String,
+    pub increment: String,
+    pub not_for_replication: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

@@ -8,7 +8,7 @@ use gpui_kit::component::{ActiveTheme, Icon, IndexPath, Sizable, h_flex, v_flex}
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::forms::TableFeatures;
-use wds_catalog::table::{ColumnDef, ConstraintDef, ConstraintKind, TableDef};
+use wds_catalog::table::{ColumnDef, ConstraintDef, ConstraintKind, Identity, TableDef};
 use wds_catalog::{Dialect, Folder};
 use wds_catalog::{Kind, Node, Row};
 
@@ -96,6 +96,12 @@ struct ColumnRow {
     scale: Entity<InputState>,
     array_dimensions: Entity<InputState>,
     comment: Entity<InputState>,
+    collation: Entity<InputState>,
+    identity: bool,
+    seed: Entity<InputState>,
+    increment: Entity<InputState>,
+    not_for_replication: bool,
+    row_guid: bool,
 }
 
 struct KeyRow {
@@ -327,6 +333,12 @@ impl TableForm {
             scale: input(&def.scale, window, cx),
             array_dimensions: input(&def.array_dimensions, window, cx),
             comment: input(&def.comment, window, cx),
+            collation: input(&def.collation, window, cx),
+            identity: def.identity.is_some(),
+            seed: identity_input(def.identity.as_ref().map(|i| &i.seed), window, cx),
+            increment: identity_input(def.identity.as_ref().map(|i| &i.increment), window, cx),
+            not_for_replication: def.identity.as_ref().is_some_and(|i| i.not_for_replication),
+            row_guid: def.row_guid,
         };
         self.columns.push(row);
     }
@@ -543,6 +555,13 @@ impl TableForm {
                 default_name: row.default_name.clone(),
                 options: row.options.clone(),
                 comment: text(&row.comment),
+                collation: taken(takes.collation, &row.collation),
+                identity: (takes.identity && row.identity).then(|| Identity {
+                    seed: text(&row.seed),
+                    increment: text(&row.increment),
+                    not_for_replication: row.not_for_replication,
+                }),
+                row_guid: takes.row_guid && row.row_guid,
             })
             .collect();
         let constraints = self
@@ -794,50 +813,171 @@ impl TableForm {
             Some(row) => format!("Remove the column \"{}\"?", row.name.read(cx).value()),
             None => String::new(),
         });
-        let editor = |state: Option<&Entity<InputState>>| match state {
-            Some(state) => grid::input(state, ro, cx),
+        let selected_takes = selected.map(takes).unwrap_or_default();
+        let selected_ix = self
+            .columns_grid
+            .read(cx)
+            .selected_row()
+            .filter(|ix| *ix < self.columns.len());
+        // An IDENTITY is made with its column: a loaded one stays as it is.
+        let identity_fixed = selected.is_some_and(|row| row.original.is_some());
+        let identity_on = selected.is_some_and(|row| row.identity);
+        let value = |state: Option<&Entity<InputState>>, applies: bool, read_only: bool| match state
+            .filter(|_| applies)
+        {
+            Some(state) => grid::input(state, ro || read_only, cx),
             None => div().into_any_element(),
         };
-        let selected_takes = selected.map(takes).unwrap_or_default();
-        let modifier =
-            |state: Option<&Entity<InputState>>, applies: bool| editor(state.filter(|_| applies));
-        let properties = PropertyGrid::new("column-properties", &self.column_properties).group(
-            "General",
-            [
-                Property::new(
-                    "Default Value",
-                    "The value of the column in new rows that do not set it: an SQL \
-                     expression, or the GENERATED clause of identity and generated columns.",
-                    editor(selected.map(|row| &row.default)),
-                ),
-                Property::new(
-                    "Precision",
-                    "The number of digits of numeric types, or of fractional seconds of \
-                     time types.",
-                    modifier(selected.map(|row| &row.precision), selected_takes.precision),
+        let check = |id: &'static str,
+                     applies: bool,
+                     checked: fn(&ColumnRow) -> bool,
+                     set: fn(&mut ColumnRow, bool),
+                     read_only: bool| {
+            match (selected_ix, selected) {
+                (Some(ix), Some(row)) if applies => grid::check(
+                    (id, ix),
+                    checked(row),
+                    ro || read_only,
+                    cx.listener(move |this, checked: &bool, _, cx| {
+                        set(&mut this.columns[ix], *checked);
+                        cx.notify();
+                    }),
                 )
-                .disabled(selected.is_some() && !selected_takes.precision),
+                .into_any_element(),
+                _ => div().into_any_element(),
+            }
+        };
+        let dimmed = |applies: bool| selected.is_some() && !applies;
+        let features = &self.features;
+        let mut general = Vec::new();
+        if features.column_collation {
+            general.push(
                 Property::new(
-                    "Scale",
-                    "The number of digits after the decimal point of numeric types.",
-                    modifier(selected.map(|row| &row.scale), selected_takes.scale),
+                    "Collation",
+                    "The collation of a character column; empty for the database's.",
+                    value(
+                        selected.map(|row| &row.collation),
+                        selected_takes.collation,
+                        false,
+                    ),
                 )
-                .disabled(selected.is_some() && !selected_takes.scale),
-                Property::new(
-                    "Comments",
-                    "The column's comment.",
-                    editor(selected.map(|row| &row.comment)),
-                ),
-            ]
-            .into_iter()
-            .chain(self.features.arrays.then(|| {
-                Property::new(
-                    "Array Dimension",
-                    "Empty for a single value, 1 for an array, 2 for an array of arrays.",
-                    editor(selected.map(|row| &row.array_dimensions)),
-                )
-            })),
+                .disabled(dimmed(selected_takes.collation)),
+            );
+        }
+        general.push(
+            Property::new(
+                "Default Value",
+                "The value of the column in new rows that do not set it: an SQL \
+                 expression, or the GENERATED clause of identity and generated columns.",
+                value(selected.map(|row| &row.default), !identity_on, false),
+            )
+            .disabled(identity_on),
         );
+        general.push(
+            Property::new(
+                "Precision",
+                "The number of digits of numeric types, or of fractional seconds of \
+                 time types.",
+                value(
+                    selected.map(|row| &row.precision),
+                    selected_takes.precision,
+                    false,
+                ),
+            )
+            .disabled(dimmed(selected_takes.precision)),
+        );
+        general.push(
+            Property::new(
+                "Scale",
+                "The number of digits after the decimal point of numeric types.",
+                value(selected.map(|row| &row.scale), selected_takes.scale, false),
+            )
+            .disabled(dimmed(selected_takes.scale)),
+        );
+        if features.identity {
+            let applies = selected_takes.identity;
+            general.push(
+                Property::new(
+                    "Identity",
+                    "The server numbers new rows in this column. Only a new column \
+                     can be made one.",
+                    check(
+                        "identity",
+                        applies,
+                        |row| row.identity,
+                        |row, on| row.identity = on,
+                        identity_fixed,
+                    ),
+                )
+                .disabled(dimmed(applies)),
+            );
+            general.push(
+                Property::new(
+                    "Identity Seed",
+                    "The number of the first row; 1 when empty.",
+                    value(selected.map(|row| &row.seed), identity_on, identity_fixed),
+                )
+                .disabled(dimmed(identity_on)),
+            );
+            general.push(
+                Property::new(
+                    "Identity Increment",
+                    "What each new row adds to the last number; 1 when empty.",
+                    value(
+                        selected.map(|row| &row.increment),
+                        identity_on,
+                        identity_fixed,
+                    ),
+                )
+                .disabled(dimmed(identity_on)),
+            );
+            general.push(
+                Property::new(
+                    "Not For Replication",
+                    "Rows that replication adds keep their own numbers.",
+                    check(
+                        "not-for-replication",
+                        identity_on,
+                        |row| row.not_for_replication,
+                        |row, on| row.not_for_replication = on,
+                        false,
+                    ),
+                )
+                .disabled(dimmed(identity_on)),
+            );
+        }
+        if features.row_guid {
+            let applies = selected_takes.row_guid;
+            general.push(
+                Property::new(
+                    "Row GUID Column",
+                    "The table's ROWGUIDCOL: the uniqueidentifier column that \
+                     identifies its rows, as merge replication and FILESTREAM need.",
+                    check(
+                        "row-guid",
+                        applies,
+                        |row| row.row_guid,
+                        |row, on| row.row_guid = on,
+                        false,
+                    ),
+                )
+                .disabled(dimmed(applies)),
+            );
+        }
+        general.push(Property::new(
+            "Comments",
+            "The column's comment.",
+            value(selected.map(|row| &row.comment), true, false),
+        ));
+        if features.arrays {
+            general.push(Property::new(
+                "Array Dimension",
+                "Empty for a single value, 1 for an array, 2 for an array of arrays.",
+                value(selected.map(|row| &row.array_dimensions), true, false),
+            ));
+        }
+        let properties = PropertyGrid::new("column-properties", &self.column_properties)
+            .group("General", general);
         v_flex()
             .size_full()
             .gap_2()
@@ -854,7 +994,7 @@ impl TableForm {
             .child(field("Name:", Input::new(&self.name).disabled(ro)))
             .child(columns.flex_1())
             .child(section("Column", cx))
-            .child(properties.flex_none().h(px(230.)))
+            .child(properties.flex_none().h(px(340.)))
             .into_any_element()
     }
 
@@ -1340,6 +1480,16 @@ pub(crate) fn input(value: &str, window: &mut Window, cx: &mut App) -> Entity<In
 }
 
 /// A dropdown with `current` selected, added when missing.
+/// A seed or increment, with 1 as its hint.
+fn identity_input(value: Option<&String>, window: &mut Window, cx: &mut App) -> Entity<InputState> {
+    let value = value.cloned().unwrap_or_default();
+    cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder("1")
+            .default_value(value)
+    })
+}
+
 pub(crate) fn choice(
     items: &[SharedString],
     current: &str,

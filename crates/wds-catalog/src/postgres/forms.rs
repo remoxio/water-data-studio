@@ -2,8 +2,8 @@
 
 use super::{DATABASE, DATABASE_NAMES, Postgres, ddl, index, table, trigger, view};
 use crate::forms::{
-    DatabaseFeatures, Forms, IndexFeatures, SyntaxCheck, TableFeatures, TriggerDef, TypeModifiers,
-    ViewDef,
+    DatabaseFeatures, Forms, IndexFeatures, SyntaxCheck, TableFeatures, TriggerDef, TypeLists,
+    TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
@@ -70,6 +70,9 @@ impl Forms for Postgres {
     fn table_features(&self) -> TableFeatures {
         TableFeatures {
             new_column_type: "character varying",
+            column_collation: false,
+            identity: false,
+            row_guid: false,
             tablespace: Some("Tablespace"),
             moves: true,
             storage_parameters: true,
@@ -123,9 +126,8 @@ impl Forms for Postgres {
 
     /// A time type's precision is its fractional seconds.
     fn type_modifiers(&self, data_type: &str) -> TypeModifiers {
-        TypeModifiers::of(
-            data_type,
-            &[
+        const TYPES: TypeLists = TypeLists {
+            length: &[
                 "character varying",
                 "character",
                 "varchar",
@@ -135,7 +137,7 @@ impl Forms for Postgres {
                 "bit",
                 "varbit",
             ],
-            &[
+            precision: &[
                 "numeric",
                 "decimal",
                 "time without time zone",
@@ -148,8 +150,10 @@ impl Forms for Postgres {
                 "timestamptz",
                 "interval",
             ],
-            &["numeric", "decimal"],
-        )
+            scale: &["numeric", "decimal"],
+            ..TypeLists::NONE
+        };
+        TypeModifiers::of(data_type, &TYPES)
     }
 
     fn create_table(&self, def: &TableDef, quote: Quote) -> Vec<String> {

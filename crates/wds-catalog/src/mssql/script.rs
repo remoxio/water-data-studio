@@ -7,7 +7,7 @@ use super::ddl;
 use super::table::Index;
 pub(super) use crate::scripts::replace_create;
 use crate::scripts::{ColumnPrivilege, ScriptOptions, by_column};
-use crate::table::{ColumnDef, ConstraintDef, ConstraintKind, Privilege, TableDef};
+use crate::table::{ColumnDef, ConstraintDef, ConstraintKind, Identity, Privilege, TableDef};
 
 /// What CREATE (Full) adds.
 #[derive(Default)]
@@ -51,7 +51,7 @@ impl<'a> Script<'a> {
     /// generated, nor a row version.
     fn writable(&self) -> Vec<&'a ColumnDef> {
         self.columns()
-            .filter(|c| !is_clause(&c.default))
+            .filter(|c| c.identity.is_none() && !is_clause(&c.default))
             .filter(|c| !matches!(c.data_type.as_str(), "timestamp" | "rowversion"))
             .collect()
     }
@@ -83,9 +83,19 @@ impl<'a> Script<'a> {
             return column.default.clone();
         }
         let mut sql = self.data_type(column);
+        if !column.collation.is_empty() {
+            sql.push_str(&format!(" COLLATE {}", column.collation));
+        }
+        if let Some(identity) = &column.identity {
+            sql.push(' ');
+            sql.push_str(&identity_clause(identity));
+        }
         if is_clause(&column.default) {
             sql.push(' ');
             sql.push_str(&column.default);
+        }
+        if column.row_guid {
+            sql.push_str(" ROWGUIDCOL");
         }
         sql.push_str(if column.nullable {
             " NULL"
@@ -208,7 +218,25 @@ pub(super) fn constraint_clause(def: &TableDef, c: &ConstraintDef, o: &ScriptOpt
     Script::new(def, o).constraint(c).join(" ")
 }
 
-/// Identity, computed and generated columns keep their clause in `default`.
+/// `IDENTITY(seed, increment)`, seed and increment 1 when not given.
+pub(super) fn identity_clause(identity: &Identity) -> String {
+    let or_one = |value: &str| match value.trim() {
+        "" => "1".to_owned(),
+        value => value.to_owned(),
+    };
+    let mut clause = format!(
+        "IDENTITY({}, {})",
+        or_one(&identity.seed),
+        or_one(&identity.increment)
+    );
+    if identity.not_for_replication {
+        clause.push_str(" NOT FOR REPLICATION");
+    }
+    clause
+}
+
+/// Computed and generated columns keep their clause in `default`, as does
+/// an IDENTITY written there by hand.
 pub(super) fn is_clause(default: &str) -> bool {
     default.starts_with("IDENTITY(")
         || default.starts_with("AS ")
@@ -744,7 +772,11 @@ mod tests {
                 ColumnDef {
                     name: "station_id".into(),
                     data_type: "int".into(),
-                    default: "IDENTITY(1, 1)".into(),
+                    identity: Some(Identity {
+                        seed: "1".into(),
+                        increment: "1".into(),
+                        not_for_replication: false,
+                    }),
                     ..Default::default()
                 },
                 ColumnDef {
