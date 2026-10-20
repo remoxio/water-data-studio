@@ -129,11 +129,10 @@ objects listed as a table's dependencies expand and have their own menus. A
 server's menu connects, disconnects, reconnects, clones and unregisters it,
 and shows what the server and its driver report (Server Support
 Information). Forms and query windows open as
-tabs in the work area; closing one with unsaved input asks first. Query
-Analyzer Window (Ctrl+Shift+W) opens a query window in a window of its own;
-a tab's right-click menu moves a query window between that window and the
-main one, with its connection, text and results. Query Analyzer as … opens one
-logged in as another user. F5 or Ctrl+E runs the query.
+tabs in the work area, the only window; the tabs sit at the top, bottom, left
+or right (Options › General › Documents) and drag to reorder. Closing one with
+unsaved input asks first. Query Analyzer as opens a query window logged in as
+another user. F5 or Ctrl+E runs the query.
 File › Options (Ctrl+,) is saved to `options.json` next to `servers.json`.
 Icons are [Tabler](https://tabler.io/icons) (MIT) and, where Tabler has none,
 [Material Design Icons](https://pictogrammers.com/library/mdi/) (Apache-2.0),

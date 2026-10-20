@@ -558,7 +558,7 @@ fn queries(menu: PopupMenu) -> PopupMenu {
             Box::new(QueryAnalyzer),
         )
         .menu_icon(
-            "Query Analyzer as ...",
+            "Query Analyzer as",
             AppIcon::UserCog,
             Box::new(QueryAnalyzerAs),
         )

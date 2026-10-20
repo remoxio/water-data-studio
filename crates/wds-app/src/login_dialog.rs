@@ -1,5 +1,5 @@
 //! The login prompt: asks for a server's password when none is saved, or
-//! for another login to the server (Query Analyzer as ...), as a modal
+//! for another login to the server (Query Analyzer as), as a modal
 //! dialog centred on the window.
 
 use std::cell::RefCell;
