@@ -64,7 +64,7 @@ impl OptionsDialog {
                     let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
                     texts.insert(setting.key, input);
                 }
-                Kind::Choice(items) => {
+                Kind::Choice(items, _) => {
                     let selected = items.iter().position(|item| *item == value).unwrap_or(0);
                     let select = cx.new(|cx| {
                         SelectState::new(
@@ -190,7 +190,7 @@ impl OptionsDialog {
                         }
                     }
                 }
-                Kind::Choice(_) => match self.choices[setting.key].read(cx).selected_value() {
+                Kind::Choice(..) => match self.choices[setting.key].read(cx).selected_value() {
                     Some(choice) => Value::String((*choice).to_owned()),
                     None => continue,
                 },
@@ -260,7 +260,7 @@ impl OptionsDialog {
                     .small()
                     .appearance(false)
                     .into_any_element(),
-                Kind::Choice(_) => Select::new(&self.choices[setting.key])
+                Kind::Choice(..) => Select::new(&self.choices[setting.key])
                     .small()
                     .appearance(false)
                     .into_any_element(),

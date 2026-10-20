@@ -219,10 +219,14 @@ pub(super) fn is_clause(default: &str) -> bool {
 pub(super) fn data_type(column: &ColumnDef, o: &ScriptOptions) -> String {
     let name = if !column.type_schema.is_empty() && o.qualify {
         ddl::qualified(&column.type_schema, &column.data_type, o.quote)
+    } else if column.data_type.contains('.') {
+        ddl::requote(&column.data_type, o.quote)
     } else {
         column.data_type.clone()
     };
-    if !column.length.is_empty() {
+    if let Some((kind @ ("DOCUMENT" | "CONTENT"), collection)) = column.length.split_once(' ') {
+        format!("{name}({kind} {})", ddl::requote(collection, o.quote))
+    } else if !column.length.is_empty() {
         format!("{name}({})", column.length)
     } else if !column.scale.is_empty() {
         format!("{name}({}, {})", column.precision, column.scale)
@@ -385,7 +389,11 @@ pub fn create(
             s.name(&c.name)
         ));
     }
-    elements.extend(def.elements.iter().map(|e| format!("{}{e}", s.indent)));
+    elements.extend(
+        def.elements
+            .iter()
+            .map(|e| format!("{}{}", s.indent, element(e, o))),
+    );
     let mut create = format!("CREATE TABLE {} (\n{}\n)", s.table, elements.join(",\n"));
     if !def.suffix.is_empty() {
         create.push_str(&format!(" {}", def.suffix));
@@ -393,8 +401,13 @@ pub fn create(
     if full.is_some() && !def.tablespace.is_empty() {
         create.push_str(&format!("\nON {}", data_space(&def.tablespace, o)));
     }
+    if full.is_some() && !def.lob_tablespace.is_empty() {
+        let space = ddl::name(&def.lob_tablespace, o.quote);
+        create.push_str(&format!("\nTEXTIMAGE_ON {space}"));
+    }
     if !def.storage_parameters.is_empty() {
-        create.push_str(&format!("\nWITH ({})", def.storage_parameters));
+        let parameters = after_keyword(&def.storage_parameters, "HISTORY_TABLE = ", o);
+        create.push_str(&format!("\nWITH ({parameters})"));
     }
     statements.push(create);
     statements.extend(others.into_iter().map(|c| s.add_constraint(c)));
@@ -424,10 +437,27 @@ pub fn create(
 /// A filegroup by name, or a partition scheme with its column as loaded.
 fn data_space(space: &str, o: &ScriptOptions) -> String {
     if space.contains('(') {
-        space.to_owned()
+        ddl::requote(space, o.quote)
     } else {
         ddl::name(space, o.quote)
     }
+}
+
+/// `PERIOD FOR SYSTEM_TIME (…)` with its columns in the script's quoting.
+fn element(element: &str, o: &ScriptOptions) -> String {
+    match element.strip_prefix("PERIOD FOR SYSTEM_TIME ") {
+        Some(columns) => format!("PERIOD FOR SYSTEM_TIME {}", ddl::requote(columns, o.quote)),
+        None => element.to_owned(),
+    }
+}
+
+/// `text` with the name after `keyword` in the script's quoting.
+fn after_keyword(text: &str, keyword: &str, o: &ScriptOptions) -> String {
+    let Some((head, rest)) = text.split_once(keyword) else {
+        return text.to_owned();
+    };
+    let (name, tail) = rest.split_at(ddl::name_len(rest));
+    format!("{head}{keyword}{}{tail}", ddl::requote(name, o.quote))
 }
 
 /// The view's CREATE VIEW as written, or the same as ALTER VIEW; then its
@@ -598,7 +628,8 @@ pub fn create_index(index: &Index, o: &ScriptOptions, full: bool) -> Vec<String>
                 def.method
             );
             if !def.definition.is_empty() {
-                sql.push_str(&format!("\n{indent}{}", def.definition));
+                let using = after_keyword(&def.definition, "USING XML INDEX ", o);
+                sql.push_str(&format!("\n{indent}{using}"));
             }
             sql
         }
@@ -613,6 +644,12 @@ pub fn create_index(index: &Index, o: &ScriptOptions, full: bool) -> Vec<String>
     }
     if !def.predicate.is_empty() {
         sql.push_str(&format!("\n{indent}WHERE {}", def.predicate));
+    }
+    if !index.compression.is_empty() && !index.memory_optimized {
+        let compression = &index.compression;
+        sql.push_str(&format!(
+            "\n{indent}WITH (DATA_COMPRESSION = {compression})"
+        ));
     }
     if full && !def.tablespace.is_empty() && !index.memory_optimized && !def.method.contains("XML")
     {

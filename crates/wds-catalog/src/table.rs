@@ -24,6 +24,8 @@ pub struct TableDef {
     /// follows the element list (`AS NODE`).
     pub elements: Vec<String>,
     pub suffix: String,
+    /// SQL Server's filegroup of large values (TEXTIMAGE_ON); empty for none.
+    pub lob_tablespace: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

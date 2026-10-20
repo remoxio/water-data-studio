@@ -706,7 +706,10 @@ mod tests {
             panic!("folders are counted");
         };
         let folders = Dialect::SqlServer.catalog().folders();
-        assert_eq!(folders[..3], [Folder::Tables, Folder::Views, Folder::Synonyms]);
+        assert_eq!(
+            folders[..3],
+            [Folder::Tables, Folder::Views, Folder::Synonyms]
+        );
         let counts: Vec<Row> = (0..folders.len())
             .map(|ix| row(&[&ix.to_string(), if ix == 2 { "12" } else { "0" }]))
             .collect();

@@ -50,7 +50,11 @@ fn labels(children: &[Child]) -> Vec<String> {
 /// empty list nothing.
 fn walk(conn: &Connection, node: &Node, depth: usize, out: &mut Vec<String>) {
     for child in children(conn, node) {
-        out.push(format!("{}{}", "  ".repeat(depth), DIALECT.label(&child.node)));
+        out.push(format!(
+            "{}{}",
+            "  ".repeat(depth),
+            DIALECT.label(&child.node)
+        ));
         if child.empty {
             assert!(
                 child.node.is_leaf() || children(conn, &child.node).is_empty(),
@@ -159,7 +163,11 @@ fn sample_database_fills_every_folder() {
     assert_eq!(first("Stored Procedures"), "System Stored Procedures");
     assert_eq!(first("User Defined Functions"), "System Functions");
     assert!(listed["Tables"].1.contains(&"hydro.stations".to_owned()));
-    assert!(listed["Tables"].1.contains(&"history.stations_history".to_owned()));
+    assert!(
+        listed["Tables"]
+            .1
+            .contains(&"history.stations_history".to_owned())
+    );
     assert!(
         listed["Triggers"]
             .1
@@ -769,4 +777,82 @@ fn completion_lists() {
     assert_eq!(columns[2][1].as_deref(), Some("nvarchar(100)"));
     let system = rows(&conn, queries.objects, &["sys"; 2]);
     assert!(system.iter().any(|row| row[0].as_deref() == Some("tables")));
+}
+
+/// With Quote Identifier Always every name is bracketed, types too.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn scripts_with_brackets() {
+    use wds_catalog::Quote;
+    use wds_catalog::scripts::{ScriptOptions, Scripted, Verb};
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect("waterdata");
+    let scripts = DIALECT.scripts();
+    let o = ScriptOptions {
+        quote: Quote::Always,
+        qualify: true,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: false,
+        grants: false,
+        format_select: false,
+    };
+    let object = Scripted {
+        folder: Some(Folder::Tables),
+        schema: "history".into(),
+        name: "stations_history".into(),
+        table: String::new(),
+    };
+    let read: Vec<Vec<wds_catalog::Row>> = scripts
+        .reads(&object, Verb::CreateFull, &o)
+        .iter()
+        .map(|(sql, params)| {
+            let params: Vec<&str> = params.iter().map(String::as_str).collect();
+            rows(&conn, sql, &params)
+        })
+        .collect();
+    let statements = scripts
+        .script(&object, Verb::CreateFull, &read, &o)
+        .expect("scripts");
+    let text = wds_catalog::script(&statements, "GO");
+    println!("{text}");
+    for expected in [
+        "CREATE TABLE [history].[stations_history] (",
+        "[code]                [hydro].[station_code] NOT NULL,",
+        "[equipment]           xml(DOCUMENT [hydro].[station_equipment]) NULL,",
+        "TEXTIMAGE_ON [PRIMARY]",
+        "ON [history].[stations_history]([valid_to], [valid_from])\n    WITH (DATA_COMPRESSION = PAGE)",
+    ] {
+        assert!(text.contains(expected), "{expected}");
+    }
+
+    // The script recreates the table as it is, compression and xml schema
+    // collection included.
+    const COPY: &str = "wds_brackets";
+    drop_schema(&conn, COPY);
+    run(&conn, &[format!("CREATE SCHEMA [{COPY}]")]);
+    let copied: Vec<String> = statements
+        .iter()
+        .map(|sql| {
+            sql.replace(
+                "[history].[stations_history]",
+                &format!("[{COPY}].[stations_history]"),
+            )
+        })
+        .collect();
+    run(&conn, &copied);
+    let facts = |schema: &str| {
+        rows(
+            &conn,
+            "select p.data_compression_desc, schema_name(x.schema_id) + '.' + x.name
+from sys.partitions p
+join sys.columns c on c.object_id = p.object_id and c.name = 'equipment'
+join sys.xml_schema_collections x on x.xml_collection_id = c.xml_collection_id
+where p.object_id = object_id(quotename(?) + '.stations_history') and p.index_id = 1",
+            &[schema],
+        )
+    };
+    assert_eq!(facts(COPY), facts("history"));
+    assert!(!facts(COPY).is_empty());
+    drop_schema(&conn, COPY);
 }

@@ -622,6 +622,11 @@ impl TableForm {
                 .as_ref()
                 .map(|def| def.suffix.clone())
                 .unwrap_or_default(),
+            lob_tablespace: self
+                .original
+                .as_ref()
+                .map(|def| def.lob_tablespace.clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -705,9 +710,7 @@ impl TableForm {
         };
         let db = self.database.clone();
         // SQL Server's Tables folder lists every schema.
-        let lists_tables = move |node: &Node| {
-            matches!(node, Node::Folder { db: d, folder: wds_catalog::Folder::Tables, .. } if *d == db)
-        };
+        let lists_tables = move |node: &Node| matches!(node, Node::Folder { db: d, folder: wds_catalog::Folder::Tables, .. } if *d == db);
         self.running = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {

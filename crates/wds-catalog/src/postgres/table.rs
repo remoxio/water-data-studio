@@ -318,6 +318,7 @@ pub fn table_def(
         grants: grant_list(grants),
         elements: Vec::new(),
         suffix: String::new(),
+        lob_tablespace: String::new(),
     }
 }
 

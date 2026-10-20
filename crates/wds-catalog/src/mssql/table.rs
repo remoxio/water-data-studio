@@ -43,9 +43,11 @@ pub const TABLE: &str = concat!(
     "  case when p.data_compression in (1, 2) then p.data_compression_desc else '' end as compression,\n",
     "  coalesce(col_name(pe.object_id, pe.start_column_id), '') as period_start,\n",
     "  coalesce(col_name(pe.object_id, pe.end_column_id), '') as period_end,\n",
-    "  case when t.is_node = 1 then 'AS NODE' when t.is_edge = 1 then 'AS EDGE' else '' end as suffix\n",
+    "  case when t.is_node = 1 then 'AS NODE' when t.is_edge = 1 then 'AS EDGE' else '' end as suffix,\n",
+    "  case when lds.type = 'FG' then lds.name else '' end as lob_data_space\n",
     "from sys.objects o\n",
     "left join sys.tables t on t.object_id = o.object_id\n",
+    "left join sys.data_spaces lds on lds.data_space_id = t.lob_data_space_id\n",
     "left join sys.indexes i on i.object_id = o.object_id and i.index_id in (0, 1)\n",
     "left join sys.data_spaces ds on ds.data_space_id = i.data_space_id\n",
     "left join sys.partitions p\n",
@@ -86,9 +88,13 @@ pub const COLUMNS: &str = concat!(
     "    when 2 then 'GENERATED ALWAYS AS ROW END' else '' end\n",
     "    + case when c.generated_always_type in (1, 2) and c.is_hidden = 1 then ' HIDDEN' else '' end\n",
     "    as generated,\n",
-    "  coalesce(cast(ep.value as nvarchar(4000)), '') as comment\n",
+    "  coalesce(cast(ep.value as nvarchar(4000)), '') as comment,\n",
+    "  coalesce(schema_name(x.schema_id), '') as xml_schema, coalesce(x.name, '') as xml_collection,\n",
+    "  case when c.is_xml_document = 1 then 'DOCUMENT' else 'CONTENT' end as xml_kind\n",
     "from sys.columns c\n",
     "join sys.types ty on ty.user_type_id = c.user_type_id\n",
+    "left join sys.xml_schema_collections x\n",
+    "  on c.xml_collection_id > 0 and x.xml_collection_id = c.xml_collection_id\n",
     "left join sys.default_constraints dc on dc.object_id = c.default_object_id\n",
     "left join sys.identity_columns ic on ic.object_id = c.object_id and ic.column_id = c.column_id\n",
     "left join sys.computed_columns cc on cc.object_id = c.object_id and cc.column_id = c.column_id\n",
@@ -224,9 +230,13 @@ pub const INDEXES: &str = concat!(
     "  coalesce(si.tessellation_scheme, '') as tessellation,\n",
     "  coalesce(cast(hi.bucket_count as varchar(20)), '') as buckets,\n",
     "  coalesce(cast(ep.value as nvarchar(4000)), '') as comment,\n",
-    "  cast(objectproperty(i.object_id, 'TableIsMemoryOptimized') as varchar(1)) as memory_optimized\n",
+    "  cast(objectproperty(i.object_id, 'TableIsMemoryOptimized') as varchar(1)) as memory_optimized,\n",
+    "  case when pa.data_compression in (1, 2, 4) then pa.data_compression_desc else '' end\n",
+    "    as compression\n",
     "from sys.indexes i\n",
     "join p on i.object_id = p.id\n",
+    "left join sys.partitions pa\n",
+    "  on pa.object_id = i.object_id and pa.index_id = i.index_id and pa.partition_number = 1\n",
     "left join sys.data_spaces ds on ds.data_space_id = i.data_space_id\n",
     "left join sys.xml_indexes xi on xi.object_id = i.object_id and xi.index_id = i.index_id\n",
     "left join sys.indexes px on px.object_id = i.object_id and px.index_id = xi.using_xml_index_id\n",
@@ -324,6 +334,7 @@ pub fn table_def(
         grants: grant_list(grants, &TABLE_PRIVILEGES),
         elements,
         suffix: field(11),
+        lob_tablespace: field(12),
     }
 }
 
@@ -337,7 +348,8 @@ fn data_space(name: &str, kind: &str, column: &str) -> String {
 }
 
 /// Alias types are named with their schema, which unqualified type names
-/// do not resolve to.
+/// do not resolve to. A typed xml column has its schema collection as its
+/// length: "DOCUMENT hydro.station_equipment".
 fn column_def(row: &Row) -> ColumnDef {
     let clause = [9, 10, 11]
         .into_iter()
@@ -347,11 +359,19 @@ fn column_def(row: &Row) -> ColumnDef {
         schema if schema.is_empty() => text(row, 1),
         schema => format!("{}.{}", ddl::ident(&schema), ddl::ident(&text(row, 1))),
     };
+    let length = match text(row, 14) {
+        collection if collection.is_empty() => text(row, 3),
+        collection => format!(
+            "{} {}",
+            text(row, 15),
+            ddl::qualified(&text(row, 13), &collection, Quote::Needed)
+        ),
+    };
     ColumnDef {
         original: Some(text(row, 0)),
         name: text(row, 0),
         data_type,
-        length: text(row, 3),
+        length,
         precision: text(row, 4),
         scale: text(row, 5),
         nullable: text(row, 6) == "1",
@@ -411,6 +431,8 @@ pub struct Index {
     pub constraint: String,
     /// Its table's indexes are added with ALTER TABLE.
     pub memory_optimized: bool,
+    /// ROW, PAGE or COLUMNSTORE_ARCHIVE; empty for none.
+    pub compression: String,
 }
 
 /// Builds the indexes from the rows of INDEXES and INDEX_KEYS. `method`
@@ -474,6 +496,7 @@ pub fn indexes(schema: &str, table: &str, indexes: &[Row], keys: &[Row]) -> Vec<
                 },
                 constraint: text(row, 4),
                 memory_optimized: text(row, 14) == "1",
+                compression: text(row, 15),
             }
         })
         .collect()

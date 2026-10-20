@@ -37,6 +37,66 @@ pub fn qualified(schema: &str, name: &str, quote: Quote) -> String {
     }
 }
 
+/// Names as [`ident`] writes them, between dots, commas, spaces and
+/// parentheses, written again in the given quoting.
+pub fn requote(text: &str, quote: Quote) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if is_separator(c) {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        let len = part_len(rest);
+        out.push_str(&name(&unquote(&rest[..len]), quote));
+        rest = &rest[len..];
+    }
+    out
+}
+
+/// The length of the dotted name `text` starts with.
+pub fn name_len(text: &str) -> usize {
+    let mut len = 0;
+    loop {
+        len += part_len(&text[len..]);
+        if text[len..].starts_with('.') {
+            len += 1;
+        } else {
+            return len;
+        }
+    }
+}
+
+fn is_separator(c: char) -> bool {
+    matches!(c, '.' | ',' | ' ' | '(' | ')')
+}
+
+/// The length of the name part `text` starts with, brackets included.
+fn part_len(text: &str) -> usize {
+    if !text.starts_with('[') {
+        return text.find(is_separator).unwrap_or(text.len());
+    }
+    let mut chars = text.char_indices().skip(1).peekable();
+    while let Some((at, c)) = chars.next() {
+        if c == ']' {
+            if chars.peek().is_some_and(|(_, next)| *next == ']') {
+                chars.next();
+            } else {
+                return at + 1;
+            }
+        }
+    }
+    text.len()
+}
+
+fn unquote(part: &str) -> String {
+    match part.strip_prefix('[').and_then(|p| p.strip_suffix(']')) {
+        Some(inner) => inner.replace("]]", "]"),
+        None => part.to_owned(),
+    }
+}
+
 /// Transact-SQL's reserved keywords, sorted.
 pub const RESERVED: &[&str] = &[
     "ADD",
@@ -258,6 +318,26 @@ mod tests {
         assert_eq!(ident("a]b"), "[a]]b]");
         assert_eq!(ident(""), "[]");
         assert!(RESERVED.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn requoting() {
+        assert_eq!(
+            requote("hydro.station_code", Quote::Always),
+            "[hydro].[station_code]"
+        );
+        assert_eq!(
+            requote("[a]]b].[two words]", Quote::Needed),
+            "[a]]b].[two words]"
+        );
+        assert_eq!(requote("[a]]b].x", Quote::Always), "[a]]b].[x]");
+        assert_eq!(
+            requote("ps(valid_from)", Quote::Always),
+            "[ps]([valid_from])"
+        );
+        assert_eq!(requote("(a, [b, c])", Quote::Always), "([a], [b, c])");
+        assert_eq!(name_len("history.[x)y]) rest"), 13);
+        assert_eq!(name_len("parent FOR PATH"), 6);
     }
 
     #[test]

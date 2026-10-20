@@ -13,8 +13,8 @@ pub enum Kind {
     Check(bool),
     Text(&'static str),
     Number(u32),
-    /// The first choice is the default.
-    Choice(&'static [&'static str]),
+    /// The choices, and the default.
+    Choice(&'static [&'static str], &'static str),
 }
 
 pub struct Setting {
@@ -103,12 +103,15 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: THEME,
                 label: "Theme",
-                kind: Kind::Choice(&["Follow system", "Light mode", "Dark mode"]),
+                kind: Kind::Choice(
+                    &["Follow system", "Light mode", "Dark mode"],
+                    "Follow system",
+                ),
             },
             Setting {
                 key: TAB_POSITION,
                 label: "Document Tabs",
-                kind: Kind::Choice(&["Top", "Bottom", "Left", "Right"]),
+                kind: Kind::Choice(&["Top", "Bottom", "Left", "Right"], "Top"),
             },
         ],
     },
@@ -176,7 +179,7 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: "postgres.quote_identifier",
                 label: "Quote Identifier",
-                kind: Kind::Choice(QUOTE),
+                kind: Kind::Choice(QUOTE, "None"),
             },
             Setting {
                 key: "postgres.qualify_with_schema",
@@ -191,12 +194,12 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: "postgres.quote_table_completion",
                 label: "Quote Identifier for Table Completion",
-                kind: Kind::Choice(QUOTE),
+                kind: Kind::Choice(QUOTE, "None"),
             },
             Setting {
                 key: "postgres.quote_column_completion",
                 label: "Quote Identifier for Column Completion",
-                kind: Kind::Choice(QUOTE),
+                kind: Kind::Choice(QUOTE, "None"),
             },
             Setting {
                 key: "postgres.statement_separator",
@@ -211,7 +214,7 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: "postgres.completion_case",
                 label: "Case for Auto Completion",
-                kind: Kind::Choice(COMPLETION_CASE),
+                kind: Kind::Choice(COMPLETION_CASE, "Default"),
             },
             Setting {
                 key: "postgres.dollar_quote",
@@ -226,7 +229,7 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: "sqlserver.quote_identifier",
                 label: "Quote Identifier",
-                kind: Kind::Choice(QUOTE),
+                kind: Kind::Choice(QUOTE, "Always"),
             },
             Setting {
                 key: "sqlserver.qualify_with_schema",
@@ -236,12 +239,12 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: "sqlserver.quote_table_completion",
                 label: "Quote Identifier for Table Completion",
-                kind: Kind::Choice(QUOTE),
+                kind: Kind::Choice(QUOTE, "None"),
             },
             Setting {
                 key: "sqlserver.quote_column_completion",
                 label: "Quote Identifier for Column Completion",
-                kind: Kind::Choice(QUOTE),
+                kind: Kind::Choice(QUOTE, "None"),
             },
             Setting {
                 key: "sqlserver.statement_separator",
@@ -251,7 +254,7 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: "sqlserver.completion_case",
                 label: "Case for Auto Completion",
-                kind: Kind::Choice(COMPLETION_CASE),
+                kind: Kind::Choice(COMPLETION_CASE, "Default"),
             },
         ],
     },
@@ -261,7 +264,7 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: "mysql.quote_identifier",
                 label: "Quote Identifier",
-                kind: Kind::Choice(QUOTE),
+                kind: Kind::Choice(QUOTE, "None"),
             },
             Setting {
                 key: "mysql.qualify_with_database",
@@ -271,12 +274,12 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: "mysql.quote_table_completion",
                 label: "Quote Identifier for Table Completion",
-                kind: Kind::Choice(QUOTE),
+                kind: Kind::Choice(QUOTE, "None"),
             },
             Setting {
                 key: "mysql.quote_column_completion",
                 label: "Quote Identifier for Column Completion",
-                kind: Kind::Choice(QUOTE),
+                kind: Kind::Choice(QUOTE, "None"),
             },
             Setting {
                 key: "mysql.statement_separator",
@@ -286,7 +289,7 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: "mysql.completion_case",
                 label: "Case for Auto Completion",
-                kind: Kind::Choice(COMPLETION_CASE),
+                kind: Kind::Choice(COMPLETION_CASE, "Default"),
             },
         ],
     },
@@ -296,7 +299,7 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: "mariadb.quote_identifier",
                 label: "Quote Identifier",
-                kind: Kind::Choice(QUOTE),
+                kind: Kind::Choice(QUOTE, "None"),
             },
             Setting {
                 key: "mariadb.qualify_with_database",
@@ -306,12 +309,12 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: "mariadb.quote_table_completion",
                 label: "Quote Identifier for Table Completion",
-                kind: Kind::Choice(QUOTE),
+                kind: Kind::Choice(QUOTE, "None"),
             },
             Setting {
                 key: "mariadb.quote_column_completion",
                 label: "Quote Identifier for Column Completion",
-                kind: Kind::Choice(QUOTE),
+                kind: Kind::Choice(QUOTE, "None"),
             },
             Setting {
                 key: "mariadb.statement_separator",
@@ -321,7 +324,7 @@ pub const PAGES: &[Page] = &[
             Setting {
                 key: "mariadb.completion_case",
                 label: "Case for Auto Completion",
-                kind: Kind::Choice(COMPLETION_CASE),
+                kind: Kind::Choice(COMPLETION_CASE, "Default"),
             },
         ],
     },
@@ -358,17 +361,9 @@ impl Options {
     }
 
     pub fn text(&self, key: &str) -> String {
-        if let Some(value) = self.0.get(key) {
-            return match value {
-                Value::String(text) => text.clone(),
-                other => other.to_string(),
-            };
-        }
-        match &setting(key).kind {
-            Kind::Text(default) => (*default).to_owned(),
-            Kind::Number(default) => default.to_string(),
-            Kind::Choice(choices) => choices[0].to_owned(),
-            Kind::Check(default) => default.to_string(),
+        match self.0.get(key).cloned().unwrap_or_else(|| default(key)) {
+            Value::String(text) => text,
+            other => other.to_string(),
         }
     }
 
@@ -400,8 +395,21 @@ impl Options {
         }
     }
 
+    /// Defaults are not stored, so a changed default applies.
     pub fn set(&mut self, key: &str, value: Value) {
-        self.0.insert(key.to_owned(), value);
+        if value == default(key) {
+            self.0.remove(key);
+        } else {
+            self.0.insert(key.to_owned(), value);
+        }
+    }
+}
+
+fn default(key: &str) -> Value {
+    match setting(key).kind {
+        Kind::Check(default) => Value::Bool(default),
+        Kind::Text(default) | Kind::Choice(_, default) => Value::String(default.to_owned()),
+        Kind::Number(default) => Value::from(default),
     }
 }
 
@@ -423,12 +431,15 @@ mod tests {
         assert_eq!(options.text(SEPARATOR), "GO");
         assert_eq!(options.text("scripting.indentation"), "4");
         assert_eq!(options.text(script_keys(Dialect::Postgres).quote), "None");
+        assert_eq!(options.quote(Dialect::SqlServer), Quote::Always);
         assert!(options.qualify(Dialect::SqlServer));
         assert!(options.check("postgres.comment_block"));
         options.set(DROP_ON_CREATE, Value::Bool(true));
         options.set(SEPARATOR, Value::String(String::new()));
         assert!(options.check(DROP_ON_CREATE));
         assert_eq!(options.text(SEPARATOR), "");
+        options.set(SEPARATOR, Value::String("GO".into()));
+        assert!(!options.0.contains_key(SEPARATOR));
     }
 
     #[test]
