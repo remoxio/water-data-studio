@@ -733,6 +733,14 @@ fn forms_create_alter_and_drop() {
         .view_def(SCHEMA, "very_high", &view_rows("very_high"), quote)
         .expect("renamed view");
     assert!(altered.source.contains("200"));
+    // The text keeps the old name; the form shows the new one.
+    assert!(
+        altered
+            .source
+            .starts_with(&format!("ALTER VIEW {SCHEMA}.very_high")),
+        "{}",
+        altered.source
+    );
     assert_eq!(altered.comment, "Above 200");
     run(&conn, &[forms.drop_view(SCHEMA, "very_high", false, quote)]);
 
@@ -987,6 +995,42 @@ fn scripts_triggers_with_their_opening_rewritten() {
             .expect("the trigger is scripted");
         println!("{trigger}");
         assert!(trigger.starts_with(opening), "{trigger}");
-        assert!(trigger.ends_with("must not overlap.', 1;\nend;"), "{trigger}");
+        assert!(
+            trigger.ends_with("must not overlap.', 1;\nend;"),
+            "{trigger}"
+        );
     }
+}
+
+/// Alter View opens with ALTER VIEW and the view's name the script's way;
+/// the rest is the view as written.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn alter_view_source_opens_with_alter_view() {
+    use wds_catalog::Quote;
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect("waterdata");
+    let forms = DIALECT.forms();
+    let rows: Vec<Vec<wds_catalog::Row>> = forms
+        .view_reads("hydro", "active_stations")
+        .iter()
+        .map(|(sql, params)| {
+            let params: Vec<&str> = params.iter().map(String::as_str).collect();
+            rows(&conn, sql, &params)
+        })
+        .collect();
+    let view = forms
+        .view_def("hydro", "active_stations", &rows, Quote::Always)
+        .expect("view");
+    assert_eq!(
+        view.source,
+        "ALTER VIEW [hydro].[active_stations]\n\
+         as\n\
+         select station_id, code, name, river_id, status, warning_level_cm, alarm_level_cm\n\
+         from hydro.stations\n\
+         where status = 'active'\n\
+         with check option;"
+    );
+    // Running it leaves the view as it was.
+    run(&conn, std::slice::from_ref(&view.source));
 }

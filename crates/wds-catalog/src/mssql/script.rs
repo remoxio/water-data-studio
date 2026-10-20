@@ -474,12 +474,8 @@ pub fn create_view(
     if o.drop_first && !alter {
         statements.push(drop_view(def, o));
     }
-    let definition = definition.trim();
-    statements.push(if alter {
-        replace_create(definition, "ALTER")
-    } else {
-        definition.to_owned()
-    });
+    let verb = if alter { "ALTER" } else { "CREATE" };
+    statements.push(view_statement(definition, verb, &s.table));
     if !alter {
         statements.extend(s.descriptions("VIEW"));
     }
@@ -487,6 +483,17 @@ pub fn create_view(
         statements.extend(grant(def, o, privileges));
     }
     statements
+}
+
+/// The view's statement as written, opening with `verb VIEW name` the
+/// script's way; all after the name stays.
+pub(super) fn view_statement(definition: &str, verb: &str, name: &str) -> String {
+    let definition = definition.trim();
+    match ddl::split_opening(definition, "VIEW") {
+        Some((lead, rest)) => format!("{lead}{verb} VIEW {name}{rest}"),
+        None if verb == "ALTER" => replace_create(definition, verb),
+        None => definition.to_owned(),
+    }
 }
 
 /// A GRANT per column and grantee, with grant option apart; then what is
@@ -846,8 +853,16 @@ mod tests {
     fn view_scripts() {
         let definition = "-- Newest\n/* level */ create view hydro.latest\nas select 1 as a";
         assert_eq!(
-            replace_create(definition, "ALTER"),
-            "-- Newest\n/* level */ ALTER view hydro.latest\nas select 1 as a"
+            view_statement(definition, "ALTER", "[hydro].[latest]"),
+            "-- Newest\n/* level */ ALTER VIEW [hydro].[latest]\nas select 1 as a"
+        );
+        assert_eq!(
+            view_statement(
+                "CREATE VIEW v(a) WITH SCHEMABINDING AS SELECT 1",
+                "CREATE",
+                "[dbo].[v]"
+            ),
+            "CREATE VIEW [dbo].[v](a) WITH SCHEMABINDING AS SELECT 1"
         );
     }
 

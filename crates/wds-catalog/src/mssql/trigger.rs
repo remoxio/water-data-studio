@@ -28,16 +28,12 @@ pub fn reads(schema: &str, table: &str, name: &str) -> Reads {
 /// Comments before CREATE are left out.
 pub fn trigger_def(schema: &str, table: &str, name: &str, rows: &[Vec<Row>]) -> Option<TriggerDef> {
     let definition = text(rows.first()?.first()?, 0);
-    let mut rest = keyword(skip_comments(&definition), "CREATE")?;
-    if let Some(or) = keyword(rest, "OR") {
-        rest = keyword(or, "ALTER")?;
-    }
-    let rest = keyword(rest, "TRIGGER")?;
+    let (_, rest) = ddl::split_opening(&definition, "TRIGGER")?;
     Some(TriggerDef {
         schema: schema.into(),
         table: table.into(),
         name: name.into(),
-        body: rest[ddl::name_len(rest)..].trim().to_owned(),
+        body: rest.trim().to_owned(),
     })
 }
 
@@ -45,42 +41,15 @@ pub fn trigger_def(schema: &str, table: &str, name: &str, rows: &[Vec<Row>]) -> 
 /// `name` and `table`: comments before it and all after the table stay.
 pub fn with_opening(definition: &str, name: &str, table: &str) -> String {
     let rewritten = || {
-        let start = skip_comments(definition);
-        let lead = &definition[..definition.len() - start.len()];
-        let mut rest = keyword(start, "CREATE")?;
-        if let Some(or) = keyword(rest, "OR") {
-            rest = keyword(or, "ALTER")?;
-        }
-        let rest = keyword(rest, "TRIGGER")?;
-        let rest = keyword(&rest[ddl::name_len(rest)..], "ON")?;
-        if keyword(rest, "DATABASE").is_some() || keyword(rest, "ALL").is_some() {
+        let (lead, rest) = ddl::split_opening(definition, "TRIGGER")?;
+        let rest = ddl::keyword(rest, "ON")?;
+        if ddl::keyword(rest, "DATABASE").is_some() || ddl::keyword(rest, "ALL").is_some() {
             return None;
         }
         let rest = &rest[ddl::name_len(rest)..];
         Some(format!("{lead}CREATE TRIGGER {name} ON {table}{rest}"))
     };
     rewritten().unwrap_or_else(|| definition.to_owned())
-}
-
-/// What follows `word` (any case) and the space after it.
-fn keyword<'a>(text: &'a str, word: &str) -> Option<&'a str> {
-    let text = text.trim_start();
-    let rest = text.get(word.len()..)?;
-    (text[..word.len()].eq_ignore_ascii_case(word) && rest.starts_with(char::is_whitespace))
-        .then(|| rest.trim_start())
-}
-
-fn skip_comments(mut text: &str) -> &str {
-    loop {
-        let trimmed = text.trim_start();
-        if let Some(rest) = trimmed.strip_prefix("--") {
-            text = rest.split_once('\n').map_or("", |(_, rest)| rest);
-        } else if let Some(rest) = trimmed.strip_prefix("/*") {
-            text = rest.split_once("*/").map_or("", |(_, rest)| rest);
-        } else {
-            return trimmed;
-        }
-    }
 }
 
 /// The trigger is made in its table's schema; a table not named yet

@@ -97,6 +97,40 @@ fn unquote(part: &str) -> String {
     }
 }
 
+/// A module as written (view, trigger, routine) around its `CREATE [OR
+/// ALTER] <kind> <name>`: the comments before it, and all after the name.
+pub fn split_opening<'a>(definition: &'a str, kind: &str) -> Option<(&'a str, &'a str)> {
+    let start = skip_comments(definition);
+    let lead = &definition[..definition.len() - start.len()];
+    let mut rest = keyword(start, "CREATE")?;
+    if let Some(or) = keyword(rest, "OR") {
+        rest = keyword(or, "ALTER")?;
+    }
+    let rest = keyword(rest, kind)?;
+    Some((lead, &rest[name_len(rest)..]))
+}
+
+/// What follows `word` (any case) and the space after it.
+pub fn keyword<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+    let text = text.trim_start();
+    let rest = text.get(word.len()..)?;
+    (text[..word.len()].eq_ignore_ascii_case(word) && rest.starts_with(char::is_whitespace))
+        .then(|| rest.trim_start())
+}
+
+fn skip_comments(mut text: &str) -> &str {
+    loop {
+        let trimmed = text.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("--") {
+            text = rest.split_once('\n').map_or("", |(_, rest)| rest);
+        } else if let Some(rest) = trimmed.strip_prefix("/*") {
+            text = rest.split_once("*/").map_or("", |(_, rest)| rest);
+        } else {
+            return trimmed;
+        }
+    }
+}
+
 /// Transact-SQL's reserved keywords, sorted.
 pub const RESERVED: &[&str] = &[
     "ADD",

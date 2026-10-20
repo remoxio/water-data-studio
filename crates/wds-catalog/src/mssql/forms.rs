@@ -251,12 +251,21 @@ impl Forms for SqlServer {
         ]
     }
 
-    fn view_def(&self, schema: &str, name: &str, rows: &[Vec<Row>], _: Quote) -> Option<ViewDef> {
+    /// The source opens with ALTER VIEW and the view's name as it is now:
+    /// a renamed view's text still has its old one.
+    fn view_def(
+        &self,
+        schema: &str,
+        name: &str,
+        rows: &[Vec<Row>],
+        quote: Quote,
+    ) -> Option<ViewDef> {
         let source = text(rows[0].first()?, 0);
+        let view = ddl::qualified(schema, name, quote);
         Some(ViewDef {
             schema: schema.to_owned(),
             name: name.to_owned(),
-            source: source.trim().to_owned(),
+            source: script::view_statement(&source, "ALTER", &view),
             comment: rows[1].first().map(|row| text(row, 4)).unwrap_or_default(),
             grants: grant_list(&rows[2], &TABLE_PRIVILEGES),
         })
