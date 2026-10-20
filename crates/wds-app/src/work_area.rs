@@ -256,6 +256,15 @@ impl WorkArea {
         self.tabs.get(self.active)?.view().downcast::<T>().ok()
     }
 
+    /// The tab `step` places after the active one, round the ends.
+    pub fn cycle(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.tabs.len() as isize;
+        if count > 1 {
+            let ix = (self.active as isize + step).rem_euclid(count);
+            self.activate(ix as usize, window, cx);
+        }
+    }
+
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(ix) else {
             return;

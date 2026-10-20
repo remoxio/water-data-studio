@@ -21,10 +21,10 @@ use crate::icons::AppIcon;
 use crate::index_form::{self, IndexForm};
 use crate::login_dialog::{self, Login};
 use crate::menus::{
-    About, CloseWindow, Connect, Disconnect, Execute, Pending, QueryAnalyzer, QueryAnalyzerAs,
-    Reconnect, RegisterServer, RegisterServerClone, RestorePanelLayout, ServerProperties,
-    ServerSupportInformation, ShowOptions, ToggleAllPanels, ToggleFilePanel, ToggleProjectPanel,
-    ToggleServerPanel, UnregisterServer,
+    About, CloseWindow, Connect, Disconnect, Execute, NextTab, Pending, PreviousTab, QueryAnalyzer,
+    QueryAnalyzerAs, Reconnect, RegisterServer, RegisterServerClone, RestorePanelLayout,
+    ServerProperties, ServerSupportInformation, ShowOptions, ToggleAllPanels, ToggleFilePanel,
+    ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
 };
 use crate::message::{Message, SQL_FAILED};
 use crate::options::{self, Options};
@@ -1860,6 +1860,14 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_all_panels))
             .on_action(cx.listener(Self::restore_panel_layout))
             .on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| {
+                this.work_area
+                    .update(cx, |area, cx| area.cycle(1, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
+                this.work_area
+                    .update(cx, |area, cx| area.cycle(-1, window, cx))
+            }))
             .on_action(
                 cx.listener(|this, _: &ToggleServerPanel, _, cx| {
                     this.toggle(SidePanel::Servers, cx)
