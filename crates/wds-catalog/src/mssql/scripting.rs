@@ -30,7 +30,8 @@ impl Scripts for SqlServer {
             Some(Folder::Indexes) => &[&[Create, CreateFull, Drop]],
             Some(Folder::SystemIndexes) => &[&[Create, CreateFull]],
             Some(Folder::Constraints) => &[&[Create, Drop]],
-            Some(Folder::Triggers | Folder::DatabaseTriggers | Folder::Rules) => &[DDL],
+            Some(Folder::Triggers | Folder::Rules) => &[DDL],
+            Some(Folder::DatabaseTriggers) => &[&[Create, Drop]],
             Some(
                 Folder::MaterializedViews
                 | Folder::Languages
@@ -66,6 +67,7 @@ impl Scripts for SqlServer {
             Some(Folder::Views) => &[Select, Create, Alter, Drop, Grant, Revoke],
             Some(Folder::Indexes) => &[Create, CreateFull, Drop],
             Some(Folder::SystemIndexes) => &[Create, CreateFull],
+            Some(Folder::DatabaseTriggers) => &[Create, Drop],
             Some(Folder::Processes) => &[Drop],
             _ => &[],
         }
@@ -80,6 +82,9 @@ impl Scripts for SqlServer {
         } = object;
         match folder {
             None | Some(Folder::Processes) => vec![],
+            Some(Folder::DatabaseTriggers) => {
+                vec![(trigger::DATABASE_DEFINITION, vec![name.clone()])]
+            }
             Some(Folder::Indexes | Folder::SystemIndexes) => {
                 let params = vec![schema.clone(), table.clone(), name.clone()];
                 vec![
@@ -151,6 +156,7 @@ impl Scripts for SqlServer {
             Some(Folder::Processes) => {
                 vec![format!("KILL {}", crate::mysql::process_id(name)?)]
             }
+            Some(Folder::DatabaseTriggers) => trigger::database_script(name, verb, &rows[0], o)?,
             Some(folder) => relation_script(*folder, verb, schema, name, rows, o)?,
         })
     }

@@ -395,6 +395,7 @@ fn scripts_every_object() {
         Folder::Indexes,
         Folder::SystemIndexes,
         Folder::Constraints,
+        Folder::DatabaseTriggers,
     ] {
         let node = Node::Folder {
             db: "waterdata".into(),
@@ -1040,4 +1041,55 @@ fn alter_view_source_opens_with_alter_view() {
     );
     // Running it leaves the view as it was.
     run(&conn, std::slice::from_ref(&view.source));
+}
+
+/// A database trigger scripts as CREATE, its opening the script's way and
+/// the rest as written, and as DROP … ON DATABASE.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn scripts_database_triggers() {
+    use wds_catalog::Quote;
+    use wds_catalog::scripts::{ScriptOptions, Scripted, Verb};
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect("waterdata");
+    let scripts = DIALECT.scripts();
+    let o = ScriptOptions {
+        quote: Quote::Always,
+        qualify: true,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: false,
+        grants: false,
+        format_select: false,
+    };
+    let object = Scripted {
+        folder: Some(Folder::DatabaseTriggers),
+        schema: String::new(),
+        name: "waterdata_schema_changes".into(),
+        table: String::new(),
+    };
+    let script = |verb: Verb| {
+        let read: Vec<Vec<wds_catalog::Row>> = scripts
+            .reads(&object, verb, &o)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        scripts.script(&object, verb, &read, &o).expect("scripts")
+    };
+    let create = script(Verb::Create);
+    println!("{}", create[0]);
+    assert!(
+        create[0].starts_with(
+            "CREATE TRIGGER [waterdata_schema_changes] on database\nfor ddl_database_level_events\nas"
+        ),
+        "{}",
+        create[0]
+    );
+    assert_eq!(
+        script(Verb::Drop),
+        ["DROP TRIGGER [waterdata_schema_changes] ON DATABASE"]
+    );
 }

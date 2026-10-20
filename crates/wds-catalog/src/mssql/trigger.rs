@@ -2,7 +2,7 @@
 
 use super::ddl;
 use crate::forms::{TABLE_PLACEHOLDER, TriggerDef};
-use crate::scripts::Reads;
+use crate::scripts::{Reads, ScriptOptions, Verb};
 use crate::tree::text;
 use crate::{Quote, Row};
 
@@ -58,6 +58,42 @@ pub fn with_opening(definition: &str, name: &str, table: &str) -> String {
         Some(format!("{lead}CREATE TRIGGER {name} ON {table}{rest}"))
     };
     rewritten().unwrap_or_else(|| definition.to_owned())
+}
+
+/// A database trigger's CREATE TRIGGER as written. Takes the name.
+pub const DATABASE_DEFINITION: &str = "\
+select m.definition from sys.triggers t
+join sys.sql_modules m on m.object_id = t.object_id
+where t.parent_class = 0 and t.name = ?";
+
+/// CREATE or DROP of a database trigger from the rows of
+/// [`DATABASE_DEFINITION`]: CREATE opens with the name the script's way
+/// and keeps the rest as written.
+pub fn database_script(
+    name: &str,
+    verb: Verb,
+    rows: &[Row],
+    o: &ScriptOptions,
+) -> Result<Vec<String>, String> {
+    let trigger = ddl::name(name, o.quote);
+    let drop = format!("DROP TRIGGER {trigger} ON DATABASE");
+    if verb == Verb::Drop {
+        return Ok(vec![drop]);
+    }
+    let definition = rows
+        .first()
+        .map(|row| text(row, 0))
+        .ok_or_else(|| format!("The database trigger {name} no longer exists."))?;
+    let definition = definition.trim();
+    let create = match ddl::split_opening(definition, "TRIGGER") {
+        Some((lead, rest)) => format!("{lead}CREATE TRIGGER {trigger}{rest}"),
+        None => definition.to_owned(),
+    };
+    Ok(if o.drop_first {
+        vec![drop, create]
+    } else {
+        vec![create]
+    })
 }
 
 /// The trigger is made in its table's schema; a table not named yet

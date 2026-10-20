@@ -125,6 +125,21 @@ pub fn build(
             table,
             ..
         } if has_rules(target) && !table.is_empty() => trigger_menu(Kind::Rule, menu),
+        Node::Object {
+            folder: Folder::DatabaseTriggers,
+            ..
+        } => {
+            let owner = Folder::DatabaseTriggers.singular();
+            let menu = scripting(
+                menu,
+                owner,
+                Some(Folder::DatabaseTriggers),
+                target,
+                window,
+                cx,
+            );
+            refresh(queries(menu.separator()).separator())
+        }
         Node::Object { folder, .. } => object_menu(*folder, target, menu, window, cx),
         Node::Item {
             kind: Kind::Index, ..
@@ -286,7 +301,8 @@ fn folder_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let menu = if folder.is_system() {
+    // Database triggers are only scripted.
+    let menu = if folder.is_system() || folder == Folder::DatabaseTriggers {
         menu
     } else {
         let create = format!("Create {}", folder.singular());
