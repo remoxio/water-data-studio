@@ -40,6 +40,9 @@ pub struct Lists {
     pub rules: Vec<SharedString>,
 }
 
+/// Opens a dialog for the column at the index.
+type ColumnDialog = fn(&mut TableForm, usize, &mut Window, &mut Context<TableForm>);
+
 /// A column bound to no rule of its own.
 const NO_RULE: &str = "<None>";
 
@@ -875,32 +878,31 @@ impl TableForm {
         let features = &self.features;
         let mut general = Vec::new();
         // A value with a button that opens its dialog.
-        let picker =
-            |value: AnyElement,
-             id: &'static str,
-             tooltip: &'static str,
-             open: Option<fn(&mut Self, usize, &mut Window, &mut Context<Self>)>| {
-                match (selected_ix, open) {
-                    // Clear of the panel's scrollbar.
-                    (Some(ix), Some(open)) if !ro => h_flex()
-                        .w_full()
-                        .gap_1()
-                        .pr_3()
-                        .child(div().flex_1().min_w_0().child(value))
-                        .child(
-                            Button::new((id, ix))
-                                .icon(AppIcon::Dots)
-                                .xsmall()
-                                .outline()
-                                .tooltip(tooltip)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    open(this, ix, window, cx)
-                                })),
-                        )
-                        .into_any_element(),
-                    _ => value,
-                }
-            };
+        let picker = |value: AnyElement,
+                      id: &'static str,
+                      tooltip: &'static str,
+                      open: Option<ColumnDialog>| {
+            match (selected_ix, open) {
+                // Clear of the panel's scrollbar.
+                (Some(ix), Some(open)) if !ro => h_flex()
+                    .w_full()
+                    .gap_1()
+                    .pr_3()
+                    .child(div().flex_1().min_w_0().child(value))
+                    .child(
+                        Button::new((id, ix))
+                            .icon(AppIcon::Dots)
+                            .xsmall()
+                            .outline()
+                            .tooltip(tooltip)
+                            .on_click(
+                                cx.listener(move |this, _, window, cx| open(this, ix, window, cx)),
+                            ),
+                    )
+                    .into_any_element(),
+                _ => value,
+            }
+        };
         if features.column_collation {
             let applies = selected_takes.collation;
             general.push(
