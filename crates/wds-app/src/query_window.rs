@@ -225,7 +225,7 @@ fn second_row(auto_complete: bool) -> Vec<Tool> {
         tool(I::Schema, "Refresh Auto Schema", RefreshAutoSchema).tint(Blue),
         Sep,
         pending(
-            I::Brackets,
+            I::Variable,
             "Parameterized Script",
             "Query Analyzer",
             "Parameterized Script",
