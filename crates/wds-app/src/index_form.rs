@@ -464,10 +464,14 @@ impl IndexForm {
     }
 
     /// Index Properties changes nothing, so it has no Preview SQL.
+    /// Include Columns and Comments where the dialect has them.
     fn pages(&self) -> Vec<Page> {
+        let features = self.dialect.forms().index_features();
         Page::ALL
             .into_iter()
             .filter(|page| self.mode != Mode::Properties || *page != Page::PreviewSql)
+            .filter(|page| *page != Page::IncludeColumns || features.include)
+            .filter(|page| *page != Page::Comments || features.comment)
             .collect()
     }
 
@@ -613,27 +617,28 @@ impl IndexForm {
         PropertyGrid::new("index-options", &self.options)
             .group(
                 "General",
-                [
-                    Property::new(
-                        "Unique",
-                        "No two rows may have the same values in the indexed columns.",
-                        grid::check(
-                            "unique",
-                            self.unique,
-                            !create,
-                            cx.listener(|this, checked: &bool, _, cx| {
-                                this.unique = *checked;
-                                cx.notify();
-                            }),
-                        ),
+                [Property::new(
+                    "Unique",
+                    "No two rows may have the same values in the indexed columns.",
+                    grid::check(
+                        "unique",
+                        self.unique,
+                        !create,
+                        cx.listener(|this, checked: &bool, _, cx| {
+                            this.unique = *checked;
+                            cx.notify();
+                        }),
                     ),
+                )]
+                .into_iter()
+                // Where indexes are of one kind, none is chosen.
+                .chain((!features.method.is_empty()).then(|| {
                     Property::new(
                         features.method,
                         features.method_hint,
                         grid::select(&self.method, !create, cx),
-                    ),
-                ]
-                .into_iter()
+                    )
+                }))
                 .chain(features.tablespace.map(|tablespace| {
                     Property::new(
                         tablespace,

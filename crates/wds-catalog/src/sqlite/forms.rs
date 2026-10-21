@@ -8,7 +8,7 @@ use crate::forms::{
     DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, SyntaxCheck,
     TABLE_PLACEHOLDER, TableFeatures, TriggerDef, TypeModifiers, ViewDef,
 };
-use crate::index::IndexDef;
+use crate::index::{IndexColumn, IndexDef};
 use crate::scripts::Reads;
 use crate::table::{ColumnGrant, ConstraintKind, Privilege, TableDef};
 use crate::tree::text;
@@ -40,6 +40,20 @@ select column1 from (values ('INTEGER'), ('REAL'), ('TEXT'), ('BLOB'), ('NUMERIC
 /// One row: NOT NULL constraints have no names.
 const SERVER: &str = "select '0'";
 
+/// One row: whether the index is unique, and the statement that made it,
+/// NULL for one SQLite makes for a key. Takes the database, the table and
+/// the index.
+const INDEX: &str = "\
+select i.\"unique\", s.sql from pragma_index_list(?2, ?1) i
+left join sqlite_schema s on ?1 = 'main' and s.type = 'index' and s.name = i.name
+where i.name = ?3";
+
+/// A key index's columns: (name, '1' when descending). Takes the database,
+/// the table and the index.
+const INDEX_COLUMNS: &str = "\
+select name, \"desc\" from pragma_index_xinfo(?3, ?1) where key = 1 and ?2 is not null
+order by seqno";
+
 /// One row: the statement that made the view or trigger. Takes the
 /// database and its name.
 const DEFINITION: &str = "\
@@ -66,7 +80,7 @@ fn renamed(statement: &str, span: Option<(usize, usize)>, name: &str, quote: Quo
 
 impl Forms for Sqlite {
     fn has_form(&self, kind: Folder) -> bool {
-        matches!(kind, Folder::Views | Folder::Triggers)
+        matches!(kind, Folder::Views | Folder::Indexes | Folder::Triggers)
     }
 
     /// SQLite's DDL is transactional.
@@ -213,40 +227,128 @@ impl Forms for Sqlite {
         }
     }
 
-    fn index_lists(&self, _schema: &str) -> Reads {
-        Vec::new()
+    /// No tablespaces or kinds of index.
+    fn index_lists(&self, schema: &str) -> Reads {
+        vec![
+            (DATABASES, vec![]),
+            (TABLES, vec![schema.to_owned()]),
+            (NONE, vec![]),
+            (NONE, vec![]),
+            ("select ''", vec![]),
+        ]
     }
 
     fn index_tables(&self) -> &'static str {
         TABLES
     }
 
-    fn index_reads(&self, _schema: &str, _table: &str, _name: &str) -> Reads {
-        Vec::new()
+    fn index_reads(&self, schema: &str, table: &str, name: &str) -> Reads {
+        let named = vec![schema.to_owned(), table.to_owned(), name.to_owned()];
+        vec![(INDEX, named.clone()), (INDEX_COLUMNS, named)]
     }
 
+    /// Its columns and condition as its statement writes them; those of an
+    /// index SQLite makes for a key, as SQLite tells them.
     fn index_def(
         &self,
-        _schema: &str,
-        _table: &str,
-        _name: &str,
-        _rows: &[Vec<Row>],
+        schema: &str,
+        table: &str,
+        name: &str,
+        rows: &[Vec<Row>],
     ) -> Option<IndexDef> {
-        None
+        let row = rows.first()?.first()?;
+        let definition = text(row, 1);
+        let (columns, predicate) = match ddl::index_parts(&definition) {
+            Some((columns, predicate)) => (
+                columns
+                    .into_iter()
+                    .map(|(column, descending)| {
+                        let expression = !ddl::is_name(&column);
+                        IndexColumn {
+                            name: if expression {
+                                column
+                            } else {
+                                ddl::unquoted(&column)
+                            },
+                            expression,
+                            descending,
+                        }
+                    })
+                    .collect(),
+                predicate,
+            ),
+            None => (
+                rows.get(1)
+                    .into_iter()
+                    .flatten()
+                    .map(|row| IndexColumn {
+                        name: text(row, 0),
+                        expression: false,
+                        descending: text(row, 1) == "1",
+                    })
+                    .collect(),
+                String::new(),
+            ),
+        };
+        Some(IndexDef {
+            schema: schema.to_owned(),
+            name: name.to_owned(),
+            table: table.to_owned(),
+            unique: text(row, 0) == "1",
+            columns,
+            predicate,
+            definition,
+            ..IndexDef::default()
+        })
     }
 
-    fn create_index(&self, _def: &IndexDef, _quote: Quote) -> Vec<String> {
-        Vec::new()
+    fn create_index(&self, def: &IndexDef, quote: Quote) -> Vec<String> {
+        let columns: Vec<String> = def
+            .columns
+            .iter()
+            .map(|column| {
+                let name = if column.expression {
+                    column.name.clone()
+                } else {
+                    ddl::name(&column.name, quote)
+                };
+                if column.descending {
+                    format!("{name} DESC")
+                } else {
+                    name
+                }
+            })
+            .collect();
+        let unique = if def.unique { "UNIQUE " } else { "" };
+        let mut statement = format!(
+            "CREATE {unique}INDEX {} ON {} ({})",
+            ddl::name(&def.name, quote),
+            ddl::name(&def.table, quote),
+            columns.join(", ")
+        );
+        if !def.predicate.trim().is_empty() {
+            statement.push_str(&format!("\nWHERE {}", def.predicate.trim()));
+        }
+        vec![statement]
     }
 
+    /// SQLite alters no index: it is made again.
     fn alter_index(
         &self,
-        _old: &IndexDef,
-        _new: &IndexDef,
+        old: &IndexDef,
+        new: &IndexDef,
         _default_tablespace: &str,
-        _quote: Quote,
+        quote: Quote,
     ) -> Vec<String> {
-        Vec::new()
+        fn kept(def: &IndexDef) -> (&String, bool, &Vec<IndexColumn>, &str) {
+            (&def.name, def.unique, &def.columns, def.predicate.trim())
+        }
+        if kept(old) == kept(new) {
+            return Vec::new();
+        }
+        let mut statements = vec![self.drop_index(&old.schema, &old.table, &old.name, quote)];
+        statements.extend(self.create_index(new, quote));
+        statements
     }
 
     fn drop_index(&self, schema: &str, _table: &str, name: &str, quote: Quote) -> String {

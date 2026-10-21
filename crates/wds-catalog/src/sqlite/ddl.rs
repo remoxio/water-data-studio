@@ -229,6 +229,82 @@ pub fn trigger_table(statement: &str) -> Option<(usize, usize)> {
     Some(name_at(statement, tokens.next()?))
 }
 
+/// A CREATE INDEX statement's key columns, as written, each with whether it
+/// is descending, and its WHERE condition.
+pub fn index_parts(statement: &str) -> Option<(Vec<(String, bool)>, String)> {
+    let mut tokens = tokens_from(statement, 0);
+    tokens.find(|&(start, end)| statement[start..end].eq_ignore_ascii_case("ON"))?;
+    let open = tokens.find(|&(start, end)| &statement[start..end] == "(")?;
+    let (mut depth, mut from) = (1, open.1);
+    let mut items = Vec::new();
+    let mut close = None;
+    for (start, end) in tokens.by_ref() {
+        match &statement[start..end] {
+            "(" => depth += 1,
+            ")" => {
+                depth -= 1;
+                if depth == 0 {
+                    items.push(&statement[from..start]);
+                    close = Some(end);
+                    break;
+                }
+            }
+            "," if depth == 1 => {
+                items.push(&statement[from..start]);
+                from = end;
+            }
+            _ => {}
+        }
+    }
+    let close = close?;
+    let columns = items
+        .into_iter()
+        .map(|item| {
+            let item = item.trim();
+            let last = item.rsplit(char::is_whitespace).next().unwrap_or_default();
+            if last.eq_ignore_ascii_case("DESC") || last.eq_ignore_ascii_case("ASC") {
+                let column = item[..item.len() - last.len()].trim_end().to_owned();
+                (column, last.eq_ignore_ascii_case("DESC"))
+            } else {
+                (item.to_owned(), false)
+            }
+        })
+        .collect();
+    let predicate = match token(statement, close) {
+        Some((start, end)) if statement[start..end].eq_ignore_ascii_case("WHERE") => statement
+            [end..]
+            .trim()
+            .trim_end_matches(';')
+            .trim_end()
+            .to_owned(),
+        _ => String::new(),
+    };
+    Some((columns, predicate))
+}
+
+/// Whether `text` is one name, quoted or not, rather than an expression.
+pub fn is_name(text: &str) -> bool {
+    tokens_from(text, 0).count() == 1
+        && token(text, 0).is_some_and(|(start, end)| {
+            let first = text.as_bytes()[start];
+            end == text.len()
+                && (first.is_ascii_alphabetic() || matches!(first, b'_' | b'"' | b'`' | b'['))
+        })
+}
+
+/// A name as written, without its quotes.
+pub fn unquoted(name: &str) -> String {
+    match name.as_bytes().first() {
+        Some(b'"') => name.trim_matches('"').replace("\"\"", "\""),
+        Some(b'`') => name.trim_matches('`').replace("``", "`"),
+        Some(b'[') => name
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_owned(),
+        _ => name.to_owned(),
+    }
+}
+
 /// SQLite's keywords, sorted, which a name must be quoted to be.
 pub const RESERVED: &[&str] = &[
     "ABORT",
@@ -412,6 +488,26 @@ mod tests {
         let index = "CREATE UNIQUE INDEX stations_name ON stations (lower(name))";
         let (start, end) = created_name(index).unwrap();
         assert_eq!(&index[start..end], "stations_name");
+    }
+
+    #[test]
+    fn reads_an_index() {
+        let (columns, predicate) = index_parts(
+            "CREATE INDEX i ON t (station_id, lower(name) COLLATE nocase DESC, \"day\" ASC) WHERE acknowledged = 0",
+        )
+        .unwrap();
+        assert_eq!(
+            columns,
+            [
+                ("station_id".to_owned(), false),
+                ("lower(name) COLLATE nocase".to_owned(), true),
+                ("\"day\"".to_owned(), false)
+            ]
+        );
+        assert_eq!(predicate, "acknowledged = 0");
+        assert!(is_name("station_id") && is_name("\"day x\""));
+        assert!(!is_name("lower(name)") && !is_name("a COLLATE b"));
+        assert_eq!(unquoted("\"day x\""), "day x");
     }
 
     #[test]

@@ -442,3 +442,54 @@ fn alters_views_and_triggers() {
     drop(conn);
     let _ = std::fs::remove_file(file);
 }
+
+/// Every index made again under another name reads as it did.
+#[test]
+#[ignore = "needs testenv/sqlite/waterdata.db, see testenv/README.md"]
+fn makes_every_index_again() {
+    let file = sample("indexes");
+    let conn = connect(&file);
+    let forms = SQLITE.forms();
+    let def = |table: &str, name: &str| {
+        let read: Vec<Vec<Row>> = forms
+            .index_reads(MAIN, table, name)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        forms.index_def(MAIN, table, name, &read).unwrap()
+    };
+    let expressions = def("stations", "stations_name");
+    assert!(expressions.columns[0].expression, "{expressions:?}");
+    assert_eq!(expressions.columns[0].name, "lower(name)");
+    let partial = def("alerts", "alerts_open");
+    assert_eq!(partial.predicate, "acknowledged = 0");
+    assert!(def("alerts", "alerts_raised").columns[0].descending);
+    assert!(def("stations", "sqlite_autoindex_stations_1").unique);
+
+    for object in objects(&conn, Folder::Indexes) {
+        if object.name.starts_with("sqlite_") {
+            continue;
+        }
+        let old = def(&object.table, &object.name);
+        let new = wds_catalog::index::IndexDef {
+            name: format!("{}_again", old.name),
+            ..old.clone()
+        };
+        for sql in forms.alter_index(&old, &new, "", Quote::Needed) {
+            conn.execute(&sql, None)
+                .unwrap_or_else(|err| panic!("{sql}\n{err}"));
+        }
+        let again = def(&object.table, &new.name);
+        assert_eq!(
+            (&again.columns, again.unique, &again.predicate),
+            (&old.columns, old.unique, &old.predicate),
+            "{}",
+            again.definition
+        );
+    }
+    drop(conn);
+    let _ = std::fs::remove_file(file);
+}
