@@ -32,8 +32,10 @@ use crate::menus::{
     ToggleFilePanel, ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
 };
 use crate::message::{Message, SQL_FAILED};
+use crate::name_dialog;
 use crate::options::{self, Options};
 use crate::options_dialog;
+use crate::pick_dialog::{self, Pick};
 use crate::query_window::QueryWindow;
 use crate::register_dialog::{self, Opening};
 use crate::registry::ServerRegistry;
@@ -49,9 +51,10 @@ use crate::tree_menu::{
     AlterAccount, AlterDomain, AlterIndex, AlterRoutine, AlterRule, AlterTable, AlterTrigger,
     AlterView, CreateDatabase, CreateDatatype, CreateDomain, CreateIndex, CreateRole,
     CreateRoutine, CreateRule, CreateSchema, CreateTable, CreateTrigger, CreateUser, CreateView,
-    DatabaseProperties, DropAccount, DropConstraint, DropDatabase, DropDomain, DropIndex,
-    DropRoutine, DropRule, DropSchema, DropTrigger, DropView, IndexProperties, SchemaProperties,
-    ScriptObject, ScriptingOptions, SelectTopRows, TableProperties, Target, ViewProperties,
+    DatabaseProperties, DeleteServerGroup, DropAccount, DropConstraint, DropDatabase, DropDomain,
+    DropIndex, DropRoutine, DropRule, DropSchema, DropTrigger, DropView, IndexProperties,
+    MoveToServerGroup, NewServerGroup, RenameServerGroup, SchemaProperties, ScriptObject,
+    ScriptingOptions, SelectTopRows, TableProperties, Target, ViewProperties,
 };
 use crate::trigger_form::{self, TriggerTarget};
 use crate::view_form::{self, ViewForm};
@@ -317,7 +320,8 @@ impl Workspace {
     }
 
     fn register_server(&mut self, _: &RegisterServer, window: &mut Window, cx: &mut Context<Self>) {
-        register_dialog::open(self.registry.clone(), Opening::Register, window, cx);
+        let group = self.servers.read(cx).group_for_new_server(cx);
+        register_dialog::open(self.registry.clone(), Opening::Register(group), window, cx);
     }
 
     fn server_properties(
@@ -422,6 +426,138 @@ impl Workspace {
                 });
                 if let Err(err) = removed {
                     window.push_notification(Notification::error(err).autohide(false), cx);
+                }
+            },
+        );
+    }
+
+    /// In the selected group, or the selected server's.
+    fn new_server_group(
+        &mut self,
+        _: &NewServerGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let parent = self.servers.read(cx).group_for_new_server(cx);
+        let registry = self.registry.clone();
+        name_dialog::open(
+            "New Server Group",
+            "Name:",
+            "",
+            window,
+            cx,
+            move |name, _, cx| {
+                registry.update(cx, |registry, cx| {
+                    let created = registry.create_group(&parent, &name);
+                    cx.notify();
+                    created
+                })
+            },
+        );
+    }
+
+    fn rename_server_group(
+        &mut self,
+        _: &RenameServerGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(group) = self
+            .servers
+            .read(cx)
+            .selected_group(cx)
+            .filter(|g| !g.is_empty())
+        else {
+            return;
+        };
+        let name = group.rsplit('/').next().unwrap_or(&group).to_owned();
+        let registry = self.registry.clone();
+        name_dialog::open(
+            "Rename Server Group",
+            "Name:",
+            &name,
+            window,
+            cx,
+            move |name, _, cx| {
+                registry.update(cx, |registry, cx| {
+                    let renamed = registry.rename_group(&group, &name);
+                    cx.notify();
+                    renamed
+                })
+            },
+        );
+    }
+
+    /// Only an empty group: its servers are moved out or unregistered first.
+    fn delete_server_group(
+        &mut self,
+        _: &DeleteServerGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(group) = self
+            .servers
+            .read(cx)
+            .selected_group(cx)
+            .filter(|g| !g.is_empty())
+        else {
+            return;
+        };
+        let registry = self.registry.clone();
+        let question = format!("Are you sure you want to delete the server group {group}?");
+        Message::question("Delete Server Group", question).ask(
+            window,
+            cx,
+            move |answer, window, cx| {
+                if answer != Some(0) {
+                    return;
+                }
+                let deleted = registry.update(cx, |registry, cx| {
+                    let deleted = registry.delete_group(&group);
+                    cx.notify();
+                    deleted
+                });
+                if let Err(err) = deleted {
+                    Message::error("Delete Server Group", err).show(window, cx);
+                }
+            },
+        );
+    }
+
+    fn move_to_server_group(
+        &mut self,
+        _: &MoveToServerGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(server) = self.servers.read(cx).selected_server(cx) else {
+            return;
+        };
+        let registry = self.registry.read(cx);
+        let current = registry
+            .find(&server)
+            .map(|reg| reg.group.clone())
+            .unwrap_or_default();
+        let groups: Vec<SharedString> = registry.groups().iter().map(|g| g.into()).collect();
+        let pick = Pick {
+            title: "Move to Server Group",
+            none: Some("(None)"),
+            current,
+        };
+        let registry = self.registry.clone();
+        pick_dialog::open(
+            pick,
+            async move { Ok(groups) },
+            window,
+            cx,
+            move |group, window, cx| {
+                let moved = registry.update(cx, |registry, cx| {
+                    let moved = registry.move_server(&server, &group);
+                    cx.notify();
+                    moved
+                });
+                if let Err(err) = moved {
+                    Message::error("Move to Server Group", err).show(window, cx);
                 }
             },
         );
@@ -2128,6 +2264,10 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(Self::create_routine))
             .on_action(cx.listener(Self::create_datatype))
+            .on_action(cx.listener(Self::new_server_group))
+            .on_action(cx.listener(Self::rename_server_group))
+            .on_action(cx.listener(Self::delete_server_group))
+            .on_action(cx.listener(Self::move_to_server_group))
             .on_action(cx.listener(Self::create_domain))
             .on_action(cx.listener(Self::alter_domain))
             .on_action(cx.listener(Self::drop_domain))

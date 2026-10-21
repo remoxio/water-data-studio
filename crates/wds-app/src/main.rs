@@ -18,6 +18,7 @@ mod index_form;
 mod login_dialog;
 mod menus;
 mod message;
+mod name_dialog;
 mod options;
 mod options_dialog;
 mod permissions;

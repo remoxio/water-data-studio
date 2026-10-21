@@ -38,7 +38,12 @@ enum Load {
 
 enum Kind {
     Root,
-    Catalog { server: String, node: Node },
+    /// A server group: its path, "/"-separated.
+    Group(String),
+    Catalog {
+        server: String,
+        node: Node,
+    },
 }
 
 struct TreeNode {
@@ -51,6 +56,52 @@ struct TreeNode {
 }
 
 impl TreeNode {
+    fn group(path: &str, expanded: bool) -> Self {
+        Self {
+            // Starts with SEP: no server's id does.
+            id: format!("{SEP}group{SEP}{path}").into(),
+            label: path.rsplit('/').next().unwrap_or(path).to_owned().into(),
+            kind: Kind::Group(path.to_owned()),
+            expanded,
+            load: Load::Loaded,
+            children: Vec::new(),
+        }
+    }
+
+    /// Takes the servers' nodes out of this one and its groups.
+    fn take_servers(&mut self, servers: &mut HashMap<String, TreeNode>) {
+        for mut node in self.children.drain(..) {
+            match &node.kind {
+                Kind::Catalog { server, .. } => {
+                    servers.insert(server.clone(), node);
+                }
+                Kind::Group(_) => node.take_servers(servers),
+                Kind::Root => {}
+            }
+        }
+    }
+
+    /// Lists the groups in `path` ("" for none), then its servers.
+    fn fill(
+        &mut self,
+        path: &str,
+        groups: &[String],
+        servers: &[Registration],
+        nodes: &mut HashMap<String, TreeNode>,
+        collapsed: &HashSet<String>,
+    ) {
+        for group in groups.iter().filter(|g| parent_group(g) == path) {
+            let mut node = TreeNode::group(group, !collapsed.contains(group));
+            node.fill(group, groups, servers, nodes, collapsed);
+            self.children.push(node);
+        }
+        for reg in servers.iter().filter(|s| s.group == path) {
+            if let Some(node) = nodes.remove(&reg.name) {
+                self.children.push(node);
+            }
+        }
+    }
+
     fn server(server: &str) -> Self {
         Self::catalog(server, server, None, Child::new(Node::Server))
     }
@@ -187,6 +238,8 @@ pub struct ServersPanel {
     hidden_selection: Option<SharedString>,
     /// The tree highlights the last right-clicked row until a rebuild.
     right_clicked: bool,
+    /// Server groups shown closed.
+    collapsed: HashSet<String>,
     /// Rows selected with Ctrl or Shift; see [`Self::selected_ids`].
     selection: Vec<SharedString>,
     /// Where a Shift click's range starts.
@@ -239,6 +292,7 @@ impl ServersPanel {
             awaiting_login: HashMap::new(),
             hidden_selection: None,
             right_clicked: false,
+            collapsed: HashSet::new(),
             selection: Vec::new(),
             anchor: None,
             pressed: None,
@@ -293,7 +347,31 @@ impl ServersPanel {
 
     pub fn selected_server(&self, cx: &App) -> Option<String> {
         let item = self.tree.read(cx).selected_item()?;
-        (item.id.as_ref() != ROOT_ID).then(|| server_of(&item.id))
+        match &self.root.find(&item.id)?.kind {
+            Kind::Catalog { server, .. } => Some(server.clone()),
+            _ => None,
+        }
+    }
+
+    /// The selected server group's path; "" for the root.
+    pub fn selected_group(&self, cx: &App) -> Option<String> {
+        let item = self.tree.read(cx).selected_item()?;
+        match &self.root.find(&item.id)?.kind {
+            Kind::Root => Some(String::new()),
+            Kind::Group(path) => Some(path.clone()),
+            Kind::Catalog { .. } => None,
+        }
+    }
+
+    /// Where a server registered now goes: the selected group, or the
+    /// selected server's.
+    pub fn group_for_new_server(&self, cx: &App) -> String {
+        self.selected_group(cx)
+            .or_else(|| {
+                let server = self.selected_server(cx)?;
+                Some(self.known.get(&server)?.group.clone())
+            })
+            .unwrap_or_default()
     }
 
     pub fn login_name(&self, server: &str) -> Option<String> {
@@ -551,16 +629,11 @@ impl ServersPanel {
 
     /// A server whose connection settings changed starts over.
     fn sync_servers(&mut self, cx: &mut Context<Self>) {
-        let servers = self.registry.read(cx).servers().to_vec();
-        let mut previous: HashMap<String, TreeNode> = self
-            .root
-            .children
-            .drain(..)
-            .filter_map(|node| match &node.kind {
-                Kind::Catalog { server, .. } => Some((server.clone(), node)),
-                Kind::Root => None,
-            })
-            .collect();
+        let registry = self.registry.read(cx);
+        let (servers, groups) = (registry.servers().to_vec(), registry.groups().to_vec());
+        let mut previous = HashMap::new();
+        self.root.take_servers(&mut previous);
+        let mut nodes = HashMap::new();
         for reg in &servers {
             let unchanged = self
                 .known
@@ -574,12 +647,15 @@ impl ServersPanel {
                     TreeNode::server(&reg.name)
                 }
             };
-            self.root.children.push(node);
+            nodes.insert(reg.name.clone(), node);
         }
         for gone in previous.keys() {
             self.close_sessions(gone);
             self.credentials.remove(gone);
         }
+        self.collapsed.retain(|group| groups.contains(group));
+        self.root
+            .fill("", &groups, &servers, &mut nodes, &self.collapsed);
         self.known = servers
             .into_iter()
             .map(|reg| (reg.name.clone(), reg))
@@ -619,6 +695,15 @@ impl ServersPanel {
             return;
         };
         node.expanded = expanded;
+        if let Kind::Group(path) = &node.kind {
+            let path = path.clone();
+            if expanded {
+                self.collapsed.remove(&path);
+            } else {
+                self.collapsed.insert(path);
+            }
+            return;
+        }
         // A failed load is retried by expanding the node again.
         if expanded && matches!(node.load, Load::NotLoaded | Load::Failed(_)) {
             self.load(id.clone(), window, cx);
@@ -1027,8 +1112,9 @@ impl ServersPanel {
     }
 }
 
-fn server_of(id: &str) -> String {
-    id.split(SEP).next().unwrap_or_default().to_owned()
+/// The group a group is in; "" for none.
+pub(crate) fn parent_group(group: &str) -> &str {
+    group.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
 fn catalog_for(reg: &Registration) -> Option<Dialect> {
@@ -1197,6 +1283,8 @@ fn note(
 fn look(node: &TreeNode, naming: &Naming) -> Look {
     let icon = match &node.kind {
         Kind::Root => AppIcon::ServerCog,
+        Kind::Group(_) if node.expanded => AppIcon::FolderOpen,
+        Kind::Group(_) => AppIcon::FolderClosed,
         Kind::Catalog { node, .. } => match node {
             Node::Server => AppIcon::Server,
             Node::Database { .. } => AppIcon::Database,
@@ -1223,7 +1311,7 @@ fn look(node: &TreeNode, naming: &Naming) -> Look {
         },
     };
     let text = match &node.kind {
-        Kind::Root => None,
+        Kind::Root | Kind::Group(_) => None,
         Kind::Catalog {
             node: Node::Server, ..
         } => Some(node.label.clone()),
@@ -1357,11 +1445,16 @@ impl Render for ServersPanel {
                 .context_menu(move |ix, entry, menu, window, cx| {
                     // Right-click selects, so the commands act on this row.
                     tree.update(cx, |tree, cx| tree.set_selected_index(Some(ix), cx));
-                    let target = panel.upgrade().and_then(|panel| {
-                        panel.update(cx, |this, _| this.right_clicked = true);
-                        panel.read(cx).menu_target(&entry.item().id)
-                    });
+                    let Some(panel) = panel.upgrade() else {
+                        return menu;
+                    };
+                    panel.update(cx, |this, _| this.right_clicked = true);
+                    let id = &entry.item().id;
                     let menu = menu.action_context(focus_handle.clone());
+                    if let Some(Kind::Group(_)) = panel.read(cx).root.find(id).map(|n| &n.kind) {
+                        return tree_menu::group_menu(false, menu);
+                    }
+                    let target = panel.read(cx).menu_target(id);
                     tree_menu::build(target.as_ref(), menu, window, cx)
                 })
                 .flex_1(),

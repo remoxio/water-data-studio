@@ -1,52 +1,108 @@
-//! Registered servers, saved as JSON in the user's config directory.
-//! Passwords never go into that file: with "Remember Password" they are kept
-//! in the operating system's credential store (Secret Service, Keychain,
-//! Windows Credential Manager).
+//! Registered servers, one JSON file each under `connections/` in the
+//! user's config directory; a server group is a folder there, and may hold
+//! groups of its own. Passwords never go into those files: with "Remember
+//! Password" they are kept in the operating system's credential store
+//! (Secret Service, Keychain, Windows Credential Manager).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 
 use crate::servers::Registration;
 
 const KEYRING_SERVICE: &str = "Water Data Studio";
+const EXTENSION: &str = "json";
 
 pub struct ServerRegistry {
-    path: PathBuf,
+    /// The `connections` folder.
+    dir: PathBuf,
     servers: Vec<Registration>,
+    /// Every group's path, "/"-separated, sorted; empty ones too.
+    groups: Vec<String>,
 }
 
 impl ServerRegistry {
-    /// Loads `servers.json` from `WDS_CONFIG_DIR`, or else from the
-    /// platform's config directory. A missing file means no servers yet.
+    /// Loads `connections/` from `WDS_CONFIG_DIR`, or else from the
+    /// platform's config directory. The `servers.json` of earlier versions
+    /// is moved there first and kept as `servers.json.bak`.
     pub fn load() -> io::Result<Self> {
-        let path = config_dir().join("servers.json");
-        let servers = match fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).map_err(io::Error::other)?,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(err) => return Err(err),
+        Self::load_from(&config_dir())
+    }
+
+    fn load_from(config: &Path) -> io::Result<Self> {
+        let dir = config.join("connections");
+        let old = config.join("servers.json");
+        if !dir.exists() && old.exists() {
+            let servers: Vec<Registration> =
+                serde_json::from_str(&fs::read_to_string(&old)?).map_err(io::Error::other)?;
+            fs::create_dir_all(&dir)?;
+            for reg in &servers {
+                write_server(&dir, reg)?;
+            }
+            fs::rename(&old, config.join("servers.json.bak"))?;
+        }
+        let mut registry = Self {
+            dir,
+            servers: Vec::new(),
+            groups: Vec::new(),
         };
-        Ok(Self { path, servers })
+        if registry.dir.exists() {
+            registry.read_folder("")?;
+        }
+        registry.sort();
+        Ok(registry)
     }
 
     /// A registry that is never written, used when loading failed.
     pub fn empty() -> Self {
         Self {
-            path: config_dir().join("servers.json"),
+            dir: config_dir().join("connections"),
             servers: Vec::new(),
+            groups: Vec::new(),
         }
+    }
+
+    fn read_folder(&mut self, group: &str) -> io::Result<()> {
+        for entry in fs::read_dir(self.dir.join(group))? {
+            let path = entry?.path();
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if path.is_dir() {
+                let child = join(group, &name);
+                self.groups.push(child.clone());
+                self.read_folder(&child)?;
+            } else if path.extension().is_some_and(|e| e == EXTENSION) {
+                let text = fs::read_to_string(&path)?;
+                let reg: Registration = serde_json::from_str(&text)
+                    .map_err(|e| io::Error::other(format!("{}: {e}", path.display())))?;
+                self.servers.push(Registration {
+                    group: group.to_owned(),
+                    ..reg
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn sort(&mut self) {
+        self.servers.sort_by_key(|s| s.name.to_lowercase());
+        self.groups.sort_by_key(|g| g.to_lowercase());
     }
 
     pub fn servers(&self) -> &[Registration] {
         &self.servers
     }
 
+    pub fn groups(&self) -> &[String] {
+        &self.groups
+    }
+
     pub fn find(&self, name: &str) -> Option<&Registration> {
         self.servers.iter().find(|s| s.name == name)
     }
 
-    /// Adds `reg`, or replaces the registration called `previous_name`, and
-    /// writes the file. The password goes to the credential store only when
-    /// `reg.remember_password` is set; otherwise any stored one is removed.
+    /// Adds `reg` to its group, or replaces the registration called
+    /// `previous_name`, and writes its file. The password goes to the
+    /// credential store only when `reg.remember_password` is set; otherwise
+    /// any stored one is removed.
     pub fn save(&mut self, previous_name: Option<&str>, reg: Registration) -> Result<(), String> {
         let name = reg.name.trim();
         if name.is_empty() {
@@ -77,21 +133,102 @@ impl ServerRegistry {
             name: name.to_owned(),
             ..reg
         };
-        match previous_name.and_then(|p| self.servers.iter().position(|s| s.name == p)) {
-            Some(ix) => self.servers[ix] = reg,
-            None => self.servers.push(reg),
+        let previous = previous_name.and_then(|p| self.servers.iter().position(|s| s.name == p));
+        self.write(&reg)?;
+        if let Some(ix) = previous {
+            let old = &self.servers[ix];
+            if old.name != reg.name || old.group != reg.group {
+                self.delete_file(old)?;
+            }
+            self.servers[ix] = reg;
+        } else {
+            self.servers.push(reg);
         }
-        self.servers.sort_by_key(|s| s.name.to_lowercase());
-        self.write()
-            .map_err(|e| format!("Could not save {}: {e}", self.path.display()))
+        self.sort();
+        Ok(())
     }
 
-    /// Unregisters `name`, forgetting its password, and writes the file.
+    /// Unregisters `name`, forgetting its password, and deletes its file.
     pub fn remove(&mut self, name: &str) -> Result<(), String> {
+        if let Some(reg) = self.find(name).cloned() {
+            self.delete_file(&reg)?;
+        }
         self.servers.retain(|s| s.name != name);
         forget_password(name);
-        self.write()
-            .map_err(|e| format!("Could not save {}: {e}", self.path.display()))
+        Ok(())
+    }
+
+    /// Moves the server to `group` ("" for none).
+    pub fn move_server(&mut self, name: &str, group: &str) -> Result<(), String> {
+        let Some(ix) = self.servers.iter().position(|s| s.name == name) else {
+            return Ok(());
+        };
+        let from = file_of(&self.dir, &self.servers[ix]);
+        self.servers[ix].group = group.to_owned();
+        let to = file_of(&self.dir, &self.servers[ix]);
+        fs::rename(&from, &to).map_err(|e| format!("Could not move {}: {e}", from.display()))
+    }
+
+    /// Makes the group `name` in `parent` ("" for none).
+    pub fn create_group(&mut self, parent: &str, name: &str) -> Result<(), String> {
+        let path = join(parent, &group_name(name)?);
+        if self.groups.iter().any(|g| g.eq_ignore_ascii_case(&path)) {
+            return Err(format!(
+                "There is a server group named \"{name}\" there already."
+            ));
+        }
+        let dir = self.dir.join(&path);
+        fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+        self.groups.push(path);
+        self.sort();
+        Ok(())
+    }
+
+    /// Renames the group, with all it holds.
+    pub fn rename_group(&mut self, group: &str, name: &str) -> Result<(), String> {
+        let parent = group.rsplit_once('/').map_or("", |(parent, _)| parent);
+        let renamed = join(parent, &group_name(name)?);
+        if renamed == group {
+            return Ok(());
+        }
+        if self.groups.iter().any(|g| g.eq_ignore_ascii_case(&renamed)) {
+            return Err(format!(
+                "There is a server group named \"{name}\" there already."
+            ));
+        }
+        let (from, to) = (self.dir.join(group), self.dir.join(&renamed));
+        fs::rename(&from, &to).map_err(|e| format!("Could not rename {}: {e}", from.display()))?;
+        let moved = |path: &str| {
+            path.strip_prefix(group)
+                .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+                .map(|rest| format!("{renamed}{rest}"))
+        };
+        for g in &mut self.groups {
+            if let Some(path) = moved(g) {
+                *g = path;
+            }
+        }
+        for s in &mut self.servers {
+            if let Some(path) = moved(&s.group) {
+                s.group = path;
+            }
+        }
+        self.sort();
+        Ok(())
+    }
+
+    /// Deletes the group; it must hold no servers, in it or its groups.
+    pub fn delete_group(&mut self, group: &str) -> Result<(), String> {
+        let within = |path: &str| path == group || path.starts_with(&format!("{group}/"));
+        if self.servers.iter().any(|s| within(&s.group)) {
+            return Err(format!(
+                "The server group \"{group}\" has servers: move them out or unregister them first."
+            ));
+        }
+        let dir = self.dir.join(group);
+        fs::remove_dir_all(&dir).map_err(|e| format!("Could not delete {}: {e}", dir.display()))?;
+        self.groups.retain(|g| !within(g));
+        Ok(())
     }
 
     /// The remembered password of `reg`, if any.
@@ -104,13 +241,76 @@ impl ServerRegistry {
             .ok()
     }
 
-    fn write(&self) -> io::Result<()> {
-        if let Some(dir) = self.path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let json = serde_json::to_string_pretty(&self.servers).map_err(io::Error::other)?;
-        fs::write(&self.path, json)
+    fn write(&self, reg: &Registration) -> Result<(), String> {
+        write_server(&self.dir, reg).map_err(|e| {
+            let path = file_of(&self.dir, reg);
+            format!("Could not save {}: {e}", path.display())
+        })
     }
+
+    fn delete_file(&self, reg: &Registration) -> Result<(), String> {
+        let path = file_of(&self.dir, reg);
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                Err(format!("Could not delete {}: {e}", path.display()))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+fn write_server(dir: &Path, reg: &Registration) -> io::Result<()> {
+    let path = file_of(dir, reg);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(reg).map_err(io::Error::other)?;
+    fs::write(path, json)
+}
+
+/// The server's name as a file name: characters no file system takes are
+/// written as %XX.
+fn file_of(dir: &Path, reg: &Registration) -> PathBuf {
+    let mut file = String::new();
+    for c in reg.name.chars() {
+        if matches!(
+            c,
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '%'
+        ) || c.is_control()
+        {
+            file.push_str(&format!("%{:02X}", c as u32));
+        } else {
+            file.push(c);
+        }
+    }
+    dir.join(&reg.group).join(format!("{file}.{EXTENSION}"))
+}
+
+fn join(parent: &str, name: &str) -> String {
+    if parent.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{parent}/{name}")
+    }
+}
+
+/// A group's name, which is a folder's.
+fn group_name(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Enter a name for the server group.".into());
+    }
+    if name == "."
+        || name == ".."
+        || name.chars().any(|c| {
+            matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control()
+        })
+    {
+        return Err(format!(
+            "\"{name}\" cannot be a server group's name: leave out / \\ : * ? \" < > |."
+        ));
+    }
+    Ok(name.to_owned())
 }
 
 fn forget_password(name: &str) {
@@ -125,4 +325,72 @@ pub(crate) fn config_dir() -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| dirs::config_dir().map(|dir| dir.join("waterdatastudio")))
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server(name: &str, group: &str) -> Registration {
+        Registration {
+            name: name.into(),
+            group: group.into(),
+            server_type: "PostgreSQL".into(),
+            ..Default::default()
+        }
+    }
+
+    fn scratch(test: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("wds-registry-{test}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn moves_servers_json_into_files() {
+        let config = scratch("migrate");
+        let old = vec![server("VM PostgreSQL", ""), server("a/b", "")];
+        fs::write(
+            config.join("servers.json"),
+            serde_json::to_string(&old).unwrap(),
+        )
+        .unwrap();
+        let registry = ServerRegistry::load_from(&config).unwrap();
+        assert_eq!(registry.servers().len(), 2);
+        assert!(config.join("servers.json.bak").exists());
+        assert!(config.join("connections/VM PostgreSQL.json").exists());
+        assert!(config.join("connections/a%2Fb.json").exists());
+        fs::remove_dir_all(&config).unwrap();
+    }
+
+    #[test]
+    fn groups_are_folders() {
+        let config = scratch("groups");
+        let mut registry = ServerRegistry::load_from(&config).unwrap();
+        registry.create_group("", "MySQL and MariaDB").unwrap();
+        registry.create_group("MySQL and MariaDB", "Old").unwrap();
+        let mut reg = server("VM MySQL", "MySQL and MariaDB/Old");
+        reg.remember_password = false;
+        // The credential store is not needed without a remembered password.
+        registry.servers.push(reg.clone());
+        registry.write(&reg).unwrap();
+        assert!(
+            config
+                .join("connections/MySQL and MariaDB/Old/VM MySQL.json")
+                .exists()
+        );
+        assert!(registry.delete_group("MySQL and MariaDB").is_err());
+        registry.rename_group("MySQL and MariaDB", "MySQL").unwrap();
+        assert_eq!(registry.find("VM MySQL").unwrap().group, "MySQL/Old");
+        registry.move_server("VM MySQL", "").unwrap();
+        assert!(config.join("connections/VM MySQL.json").exists());
+        registry.delete_group("MySQL").unwrap();
+
+        let loaded = ServerRegistry::load_from(&config).unwrap();
+        assert!(loaded.groups().is_empty());
+        assert_eq!(loaded.find("VM MySQL").unwrap().group, "");
+        assert!(group_name("a/b").is_err());
+        fs::remove_dir_all(&config).unwrap();
+    }
 }

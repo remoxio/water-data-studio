@@ -52,7 +52,11 @@ actions!(
         CreateDatatype,
         CreateDomain,
         AlterDomain,
-        DropDomain
+        DropDomain,
+        NewServerGroup,
+        RenameServerGroup,
+        DeleteServerGroup,
+        MoveToServerGroup
     ]
 );
 
@@ -107,7 +111,7 @@ pub fn build(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let Some(target) = target else {
-        return menu.menu_icon("Register Server", AppIcon::Plus, Box::new(RegisterServer));
+        return group_menu(true, menu);
     };
     match &target.node {
         Node::Server => server_node_menu(target, menu, window, cx),
@@ -530,6 +534,11 @@ fn server_node_menu(
             AppIcon::CopyPlus,
             Box::new(RegisterServerClone),
         )
+        .menu_icon(
+            "Move to Server Group...",
+            AppIcon::FolderOpen,
+            Box::new(MoveToServerGroup),
+        )
         .separator()
         .menu_icon("Unregister Server", AppIcon::X, Box::new(UnregisterServer))
         .menu_icon(
@@ -544,6 +553,31 @@ fn server_node_menu(
         );
     let menu = tools(menu, target, window, cx);
     refresh(queries(menu).separator())
+}
+
+/// The servers' root, or a server group.
+pub fn group_menu(root: bool, menu: PopupMenu) -> PopupMenu {
+    let menu = menu.menu_icon(
+        "New Server Group",
+        AppIcon::FolderClosed,
+        Box::new(NewServerGroup),
+    );
+    let menu = if root {
+        menu
+    } else {
+        menu.menu_icon(
+            "Rename Server Group",
+            AppIcon::Pencil,
+            Box::new(RenameServerGroup),
+        )
+        .menu_icon(
+            "Delete Server Group",
+            AppIcon::Trash,
+            Box::new(DeleteServerGroup),
+        )
+    };
+    menu.separator()
+        .menu_icon("Register Server", AppIcon::Plus, Box::new(RegisterServer))
 }
 
 /// The other nodes: the server's folders, roles, ….

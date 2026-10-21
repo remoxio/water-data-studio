@@ -47,7 +47,8 @@ const BODY_HEIGHT: f32 = 720.;
 const FRAME_HEIGHT: f32 = 76.;
 
 pub enum Opening {
-    Register,
+    /// Into the server group with this path ("" for none).
+    Register(String),
     /// A new registration with the settings of this one.
     Clone(String),
     /// Server Properties.
@@ -94,6 +95,8 @@ pub struct RegisterDialog {
     port: Entity<InputState>,
     database: Entity<InputState>,
     scripts_folder: Entity<InputState>,
+    /// Where the server is kept.
+    group: String,
     testing: bool,
 }
 
@@ -104,10 +107,10 @@ impl RegisterDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (source, editing) = match opening {
-            Opening::Register => (None, None),
-            Opening::Clone(name) => (Some(name), None),
-            Opening::Edit(name) => (Some(name.clone()), Some(name)),
+        let (source, editing, group) = match opening {
+            Opening::Register(group) => (None, None, group),
+            Opening::Clone(name) => (Some(name), None, String::new()),
+            Opening::Edit(name) => (Some(name.clone()), Some(name), String::new()),
         };
         let existing = source.and_then(|name| registry.read(cx).find(&name).cloned());
         let password = existing
@@ -122,6 +125,7 @@ impl RegisterDialog {
             },
         });
         let reg = existing.unwrap_or_else(|| Registration {
+            group,
             server_type: "PostgreSQL".into(),
             environment: ENVIRONMENTS[0].into(),
             tab_title_format: DEFAULT_TITLE_FORMAT.into(),
@@ -156,6 +160,7 @@ impl RegisterDialog {
             port: text_input(port, window, cx),
             database: text_input(reg.database, window, cx),
             scripts_folder: text_input(reg.scripts_folder, window, cx),
+            group: reg.group,
             registry,
             editing,
             type_ix,
@@ -222,6 +227,7 @@ impl RegisterDialog {
             port,
             database: text(&self.database),
             scripts_folder: text(&self.scripts_folder),
+            group: self.group.clone(),
         })
     }
 

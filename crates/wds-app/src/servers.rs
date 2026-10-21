@@ -193,6 +193,10 @@ pub struct Registration {
     pub port: Option<u16>,
     pub database: String,
     pub scripts_folder: String,
+    /// The server group's path, "/"-separated; its folder, so not in the
+    /// file.
+    #[serde(skip)]
+    pub group: String,
 }
 
 impl Registration {
