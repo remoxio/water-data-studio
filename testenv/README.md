@@ -118,6 +118,24 @@ server they are:
   5 cm higher, the Tisza alerts acknowledged, DR001's alerts gone,
   `station_audit` empty.
 
+### Test users
+
+For Query Analyzer as and the forms with limited rights, PostgreSQL, SQL
+Server, MySQL and MariaDB have the same seven users, each with the password
+`Wds_Test_2026`, with these rights in `waterdata` (schema `hydro`).
+`<server>/users.sql` makes them (MariaDB runs MySQL's), and loading the
+sample runs it again.
+
+| User | Can |
+|---|---|
+| `wds_reader` | read every table and view |
+| `wds_writer` | read and change rows; no DDL |
+| `wds_developer` | read and change rows, run routines, create, alter and drop objects (PostgreSQL: only its own; the sample's belong to `postgres`) |
+| `wds_executor` | run the procedures and functions; read no table itself |
+| `wds_stations` | read `stations` and `rivers`, and `station_id`, `measured_at`, `level` of `measurements` |
+| `wds_noaccess` | log in; nothing in `waterdata` (SQL Server: no user there, starts in `master`) |
+| `wds_dba` | everything in `waterdata`, with grant option; PostgreSQL CREATEDB, CREATEROLE and `pg_monitor`, SQL Server `db_owner`, `dbcreator` and VIEW SERVER STATE, MySQL and MariaDB CREATE USER, PROCESS and SHOW DATABASES |
+
 ## Not testable in the VM
 
 - **MongoDB Community**: MongoDB's official JDBC driver works only with

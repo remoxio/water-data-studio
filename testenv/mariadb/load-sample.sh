@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Loads the waterdata sample into the MariaDB service of the test VM, then
-# copies it into waterdata2 and changes that.
+# copies it into waterdata2 and changes that, then the test users (MySQL's
+# script).
 set -euo pipefail
 HOST=${WDS_TESTENV_HOST:-192.168.122.60}
 here="$(dirname "$0")"
@@ -21,4 +22,5 @@ mariadb-dump -uroot --routines --triggers --events --single-transaction --skip-a
     | mariadb -uroot --default-character-set=utf8mb4 waterdata2
 EOF
 sql < "$here/waterdata2.sql"
+sql < "$here/../mysql/users.sql"
 echo "waterdata and waterdata2 loaded into MariaDB on $HOST in $(($(date +%s) - start)) s"
