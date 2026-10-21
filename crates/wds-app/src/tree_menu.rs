@@ -385,8 +385,9 @@ fn object_menu(
     let mut menu = menu;
     // Create is on the folder.
     if !folder.is_system() {
-        // A materialized view cannot be replaced, so it has no Alter.
-        let alters = folder != Folder::MaterializedViews;
+        // A materialized view cannot be replaced; an operator is listed by
+        // its name alone, which ALTER OPERATOR does not take.
+        let alters = !matches!(folder, Folder::MaterializedViews | Folder::Operators);
         for (verb, icon) in [("Alter", AppIcon::Pencil), ("Drop", AppIcon::Trash)]
             .into_iter()
             .filter(|(verb, _)| alters || *verb != "Alter")
