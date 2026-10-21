@@ -62,6 +62,9 @@ actions!(
         CreateAggregate,
         AlterAggregate,
         DropAggregate,
+        CreateSequence,
+        AlterSequence,
+        DropSequence,
         NewServerGroup,
         RenameServerGroup,
         DeleteServerGroup,
@@ -207,6 +210,10 @@ fn has_domains(target: &Target) -> bool {
 
 fn has_datatypes(target: &Target) -> bool {
     target.dialect().is_some_and(|d| d.forms().has_datatypes())
+}
+
+fn has_sequences(target: &Target) -> bool {
+    target.dialect().is_some_and(|d| d.forms().has_sequences())
 }
 
 fn has_operators(target: &Target) -> bool {
@@ -382,6 +389,7 @@ fn folder_menu(
             Folder::Datatypes if has_datatypes(target) => Box::new(CreateDatatype),
             Folder::Domains if has_domains(target) => Box::new(CreateDomain),
             Folder::Operators if has_operators(target) => Box::new(CreateOperator),
+            Folder::Sequences if has_sequences(target) => Box::new(CreateSequence),
             Folder::Aggregates if has_aggregates(target) => Box::new(CreateAggregate),
             _ => pending(folder.label(), create.clone()),
         };
@@ -423,6 +431,8 @@ fn object_menu(
                 (Folder::Domains, "Drop") if has_domains(target) => Box::new(DropDomain),
                 (Folder::Datatypes, "Alter") if has_datatypes(target) => Box::new(AlterDatatype),
                 (Folder::Datatypes, "Drop") if has_datatypes(target) => Box::new(DropDatatype),
+                (Folder::Sequences, "Alter") if has_sequences(target) => Box::new(AlterSequence),
+                (Folder::Sequences, "Drop") if has_sequences(target) => Box::new(DropSequence),
                 (Folder::Operators, "Alter") if has_operators(target) => Box::new(AlterOperator),
                 (Folder::Operators, "Drop") if has_operators(target) => Box::new(DropOperator),
                 (Folder::Aggregates, "Alter") if has_aggregates(target) => Box::new(AlterAggregate),

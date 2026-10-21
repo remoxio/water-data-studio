@@ -37,6 +37,7 @@ mod result_grid;
 mod routine_form;
 mod schema_forms;
 mod secret;
+mod sequence_form;
 mod server_info;
 mod servers;
 mod servers_panel;

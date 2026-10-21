@@ -47,6 +47,7 @@ use crate::register_dialog::{self, Opening};
 use crate::registry::ServerRegistry;
 use crate::routine_form::{self, RoutineTarget};
 use crate::schema_forms;
+use crate::sequence_form::{self, SequenceTarget};
 use crate::server_info;
 use crate::servers::Registration;
 use crate::servers_panel::ServersPanel;
@@ -55,14 +56,14 @@ use crate::session::{self, Session};
 use crate::table_form::{Lists, TableForm};
 use crate::tree_menu::{
     AlterAccount, AlterAggregate, AlterDatatype, AlterDomain, AlterIndex, AlterOperator,
-    AlterRoutine, AlterRule, AlterTable, AlterTrigger, AlterView, CreateAggregate, CreateDatabase,
-    CreateDatatype, CreateDomain, CreateIndex, CreateOperator, CreateRole, CreateRoutine,
-    CreateRule, CreateSchema, CreateTable, CreateTrigger, CreateUser, CreateView,
-    DatabaseProperties, DeleteServerGroup, DropAccount, DropAggregate, DropConstraint,
-    DropDatabase, DropDatatype, DropDomain, DropIndex, DropOperator, DropRoutine, DropRule,
-    DropSchema, DropTable, DropTrigger, DropView, IndexProperties, MoveToServerGroup,
-    NewServerGroup, RenameServerGroup, SchemaProperties, ScriptObject, ScriptingOptions,
-    SelectTopRows, TableProperties, Target, ViewProperties,
+    AlterRoutine, AlterRule, AlterSequence, AlterTable, AlterTrigger, AlterView, CreateAggregate,
+    CreateDatabase, CreateDatatype, CreateDomain, CreateIndex, CreateOperator, CreateRole,
+    CreateRoutine, CreateRule, CreateSchema, CreateSequence, CreateTable, CreateTrigger,
+    CreateUser, CreateView, DatabaseProperties, DeleteServerGroup, DropAccount, DropAggregate,
+    DropConstraint, DropDatabase, DropDatatype, DropDomain, DropIndex, DropOperator, DropRoutine,
+    DropRule, DropSchema, DropSequence, DropTable, DropTrigger, DropView, IndexProperties,
+    MoveToServerGroup, NewServerGroup, RenameServerGroup, SchemaProperties, ScriptObject,
+    ScriptingOptions, SelectTopRows, TableProperties, Target, ViewProperties,
 };
 use crate::trigger_form::{self, TriggerTarget};
 use crate::view_form::{self, ViewForm};
@@ -1182,6 +1183,30 @@ impl Workspace {
     fn drop_domain(&mut self, _: &DropDomain, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(target) = self.selected_domain(cx) {
             domain_form::drop(target, self.servers.downgrade(), window, cx);
+        }
+    }
+
+    fn selected_sequence(&self, cx: &App) -> Option<SequenceTarget> {
+        SequenceTarget::of(self.servers.read(cx).selected_target(cx)?)
+    }
+
+    fn create_sequence(&mut self, _: &CreateSequence, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_sequence(cx) {
+            let servers = self.servers.clone();
+            sequence_form::create(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn alter_sequence(&mut self, _: &AlterSequence, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_sequence(cx) {
+            let servers = self.servers.clone();
+            sequence_form::alter(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn drop_sequence(&mut self, _: &DropSequence, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_sequence(cx) {
+            sequence_form::drop(target, self.servers.downgrade(), window, cx);
         }
     }
 
@@ -2463,6 +2488,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::create_domain))
             .on_action(cx.listener(Self::alter_domain))
             .on_action(cx.listener(Self::drop_domain))
+            .on_action(cx.listener(Self::create_sequence))
+            .on_action(cx.listener(Self::alter_sequence))
+            .on_action(cx.listener(Self::drop_sequence))
             .on_action(cx.listener(Self::create_operator))
             .on_action(cx.listener(Self::alter_operator))
             .on_action(cx.listener(Self::drop_operator))

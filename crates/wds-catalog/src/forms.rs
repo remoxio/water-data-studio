@@ -75,6 +75,8 @@ pub struct SequenceFeatures {
     pub alters_start: bool,
     /// It can go with a column (OWNED BY).
     pub owned_by: bool,
+    /// A cache of 0 caches none.
+    pub caches_none: bool,
 }
 
 /// A domain (PostgreSQL) as its form edits it.

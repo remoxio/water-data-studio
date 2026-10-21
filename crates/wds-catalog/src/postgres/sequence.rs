@@ -35,6 +35,7 @@ pub const FEATURES: SequenceFeatures = SequenceFeatures {
     retypes: true,
     alters_start: true,
     owned_by: true,
+    caches_none: false,
 };
 
 pub fn reads(schema: &str, name: &str) -> Reads {
