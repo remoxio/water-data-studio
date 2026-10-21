@@ -1,10 +1,10 @@
 diff -ruN a/src/dialog/dialog.rs b/src/dialog/dialog.rs
 --- a/src/dialog/dialog.rs	2006-07-24 03:21:28.000000000 +0200
-+++ b/src/dialog/dialog.rs	2026-10-21 10:40:00.200159270 +0200
++++ b/src/dialog/dialog.rs	2026-10-21 14:15:30.164426927 +0200
 @@ -1,13 +1,18 @@
 +// Modified for Water Data Studio (Apache-2.0, section 4b): a dialog moves by
-+// its title, and can open centred over a part of the window. Changes are
-+// marked "WDS patch".
++// its title, can open centred over a part of the window, and fades in
++// without sliding. Changes are marked "WDS patch".
 +
  use super::entrance::{DialogEntrance, EntranceSurface};
  use crate::root::WindowState;
@@ -60,7 +60,17 @@ diff -ruN a/src/dialog/dialog.rs b/src/dialog/dialog.rs
              width: px(448.),
              max_width: None,
              overlay: true,
-@@ -475,6 +494,13 @@
+@@ -225,7 +244,8 @@
+             overlay_visible: false,
+             close_button: true,
+             overlay_closable: true,
+-            entrance: DialogEntrance::default(),
++            // WDS patch: a dialog fades in where it opens, without sliding.
++            entrance: DialogEntrance::Fade,
+         }
+     }
+ }
+@@ -475,6 +495,13 @@
          self
      }
  
@@ -74,7 +84,7 @@ diff -ruN a/src/dialog/dialog.rs b/src/dialog/dialog.rs
      /// Sets the width of the dialog, defaults to 448px.
      ///
      /// The dialog is never wider than the viewport minus a margin on each side.
-@@ -598,6 +624,13 @@
+@@ -598,6 +625,13 @@
  
          let layer_ix = self.layer_ix;
          let selection_scope = self.selection_scope;
@@ -88,7 +98,7 @@ diff -ruN a/src/dialog/dialog.rs b/src/dialog/dialog.rs
          let on_close = self.button_props.close_handler();
          let on_ok = self.button_props.ok_handler();
          let on_cancel = self.button_props.cancel_handler();
-@@ -632,6 +665,23 @@
+@@ -632,6 +666,23 @@
          let base_size = window.text_style().font_size;
          let rem_size = window.rem_size();
  
@@ -112,7 +122,7 @@ diff -ruN a/src/dialog/dialog.rs b/src/dialog/dialog.rs
          let mut paddings = Edges::all(px(16.));
          if let Some(pl) = self.style.padding.left {
              paddings.left = pl.to_pixels(base_size, rem_size);
-@@ -708,9 +758,12 @@
+@@ -708,9 +759,12 @@
                              })
                              .popup(
                                  gpui_base::Positioner::corner(
@@ -127,7 +137,7 @@ diff -ruN a/src/dialog/dialog.rs b/src/dialog/dialog.rs
                                  .margin(margin)
                                  .child(
                                      v_flex()
-@@ -731,6 +784,32 @@
+@@ -731,6 +785,32 @@
                                          .w(width)
                                          .when_some(self.props.max_width, |this, w| this.max_w(w))
                                          .max_h(max_height)
@@ -160,7 +170,7 @@ diff -ruN a/src/dialog/dialog.rs b/src/dialog/dialog.rs
                                          .child(
                                              v_flex()
                                                  .flex_1()
-@@ -841,7 +920,8 @@
+@@ -841,7 +921,8 @@
                                          }),
                                  )
                                  .map(|positioner| {
@@ -170,7 +180,7 @@ diff -ruN a/src/dialog/dialog.rs b/src/dialog/dialog.rs
                                          positioner
                                              .with_animation(
                                                  "slide-down",
-@@ -876,6 +956,38 @@
+@@ -876,6 +957,38 @@
      }
  }
  

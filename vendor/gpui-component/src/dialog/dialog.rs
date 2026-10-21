@@ -1,6 +1,6 @@
 // Modified for Water Data Studio (Apache-2.0, section 4b): a dialog moves by
-// its title, and can open centred over a part of the window. Changes are
-// marked "WDS patch".
+// its title, can open centred over a part of the window, and fades in
+// without sliding. Changes are marked "WDS patch".
 
 use super::entrance::{DialogEntrance, EntranceSurface};
 use crate::root::WindowState;
@@ -244,7 +244,8 @@ impl Default for DialogProps {
             overlay_visible: false,
             close_button: true,
             overlay_closable: true,
-            entrance: DialogEntrance::default(),
+            // WDS patch: a dialog fades in where it opens, without sliding.
+            entrance: DialogEntrance::Fade,
         }
     }
 }
