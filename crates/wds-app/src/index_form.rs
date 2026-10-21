@@ -4,7 +4,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
 use gpui_kit::component::select::{Select, SelectEvent};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{Icon, IndexPath, Sizable, v_flex};
+use gpui_kit::component::{Icon, IndexPath, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::index::{IndexColumn, IndexDef};
@@ -110,7 +110,8 @@ struct KeyRow {
     name: SharedString,
     expression: bool,
     data_type: SharedString,
-    sequence: Entity<InputState>,
+    /// Its place in the index; none when it is not indexed.
+    sequence: Option<usize>,
     order: Choice,
 }
 
@@ -330,12 +331,12 @@ impl IndexForm {
                 .map(|(_, data_type)| data_type.clone())
                 .unwrap_or_default()
         };
-        let keys: Vec<(IndexColumn, String)> = match &self.original {
+        let keys: Vec<(IndexColumn, Option<usize>)> = match &self.original {
             Some(original) if !self.is_create() => original
                 .columns
                 .iter()
                 .enumerate()
-                .map(|(ix, column)| (column.clone(), (ix + 1).to_string()))
+                .map(|(ix, column)| (column.clone(), Some(ix + 1)))
                 .collect(),
             _ => columns
                 .iter()
@@ -344,7 +345,7 @@ impl IndexForm {
                         name: name.to_string(),
                         ..Default::default()
                     };
-                    (column, String::new())
+                    (column, None)
                 })
                 .collect(),
         };
@@ -362,7 +363,7 @@ impl IndexForm {
                 },
                 name: column.name.into(),
                 expression: column.expression,
-                sequence: input(&sequence, window, cx),
+                sequence,
                 order: choice(
                     &orders,
                     if column.descending {
@@ -404,21 +405,15 @@ impl IndexForm {
         let columns = match &self.original {
             Some(original) if !self.is_create() => original.columns.clone(),
             _ => {
-                let mut numbered = Vec::new();
-                for (ix, row) in self.keys.iter().enumerate() {
-                    let sequence = text(&row.sequence);
-                    if sequence.is_empty() {
-                        continue;
-                    }
-                    match sequence.parse::<u32>() {
-                        Ok(number) if number > 0 => numbered.push((number, ix, row)),
-                        _ => return Err(format!("Invalid: Sequence of the column {}", row.name)),
-                    }
-                }
-                numbered.sort_by_key(|(number, ix, _)| (*number, *ix));
+                let mut numbered: Vec<_> = self
+                    .keys
+                    .iter()
+                    .filter_map(|row| Some((row.sequence?, row)))
+                    .collect();
+                numbered.sort_by_key(|(sequence, _)| *sequence);
                 numbered
                     .into_iter()
-                    .map(|(_, _, row)| IndexColumn {
+                    .map(|(_, row)| IndexColumn {
                         name: row.name.to_string(),
                         expression: row.expression,
                         descending: Self::picked(&row.order, cx) == DESCENDING,
@@ -427,7 +422,7 @@ impl IndexForm {
             }
         };
         if columns.is_empty() {
-            return Err("Required: a Sequence for each column to index".into());
+            return Err("Required: a column to index; click its Sequence".into());
         }
         let tablespace = Self::picked(&self.tablespace, cx);
         let original = self.original.clone().unwrap_or_default();
@@ -539,13 +534,43 @@ impl IndexForm {
         .detach();
     }
 
+    /// A click numbers the column next; another takes it out, and the
+    /// columns after it move up.
+    fn toggle_sequence(&mut self, ix: usize, cx: &mut Context<Self>) {
+        match self.keys[ix].sequence.take() {
+            Some(removed) => {
+                for row in &mut self.keys {
+                    if let Some(sequence) = row.sequence.as_mut().filter(|s| **s > removed) {
+                        *sequence -= 1;
+                    }
+                }
+            }
+            None => {
+                let next = self.keys.iter().filter_map(|row| row.sequence).max();
+                self.keys[ix].sequence = Some(next.unwrap_or(0) + 1);
+            }
+        }
+        cx.notify();
+    }
+
     fn render_general(&self, cx: &mut Context<Self>) -> AnyElement {
         let create = self.is_create();
-        let rows = self.keys.iter().map(|row| {
+        let rows = self.keys.iter().enumerate().map(|(ix, row)| {
+            let number = row.sequence.map(|s| s.to_string()).unwrap_or_default();
+            let sequence = h_flex()
+                .id(("sequence", ix))
+                .size_full()
+                .justify_center()
+                .text_sm()
+                .child(number.clone())
+                .when(create, |cell| {
+                    cell.cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_sequence(ix, cx)))
+                });
             vec![
                 Cell::text(row.name.clone()),
                 Cell::text(row.data_type.clone()),
-                Cell::input(&row.sequence, !create, cx),
+                Cell::new(sequence, number),
                 Cell::select(&row.order, !create, cx),
             ]
         });
@@ -711,10 +736,7 @@ impl Document for IndexForm {
         match self.mode {
             Mode::Create => {
                 !self.name.read(cx).value().trim().is_empty()
-                    || self
-                        .keys
-                        .iter()
-                        .any(|row| !row.sequence.read(cx).value().trim().is_empty())
+                    || self.keys.iter().any(|row| row.sequence.is_some())
             }
             Mode::Alter => self
                 .statements(cx)
