@@ -665,6 +665,8 @@ impl Workspace {
         let theme = cx.theme();
         v_flex()
             .w(px(68.))
+            // Not squeezed when the panel beside it opens.
+            .flex_none()
             .h_full()
             .py_1()
             .gap_1()
