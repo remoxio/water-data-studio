@@ -6,8 +6,8 @@ use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{
-    ActiveTheme, Icon, ResizableState, Sizable, WindowExt, h_flex, h_resizable, resizable_panel,
-    v_flex,
+    ActiveTheme, Icon, ResizablePanelEvent, ResizableState, Sizable, WindowExt, h_flex,
+    h_resizable, resizable_panel, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -77,6 +77,9 @@ pub struct Workspace {
     active_area: EntityId,
     /// Splits the areas evenly anew when one comes or goes.
     area_split: Entity<ResizableState>,
+    /// The side panel beside the areas.
+    side_split: Entity<ResizableState>,
+    _side_split: Subscription,
     side: Option<SidePanel>,
     /// The panel "Restore/Hide All Panels" brings back.
     last_side: SidePanel,
@@ -126,6 +129,11 @@ impl Workspace {
             this.menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx))
         });
         let area = Self::new_area(cx);
+        let side_split = cx.new(|_| ResizableState::default());
+        let side_resized = cx.subscribe(&side_split, |this, _, _: &ResizablePanelEvent, cx| {
+            this.keep_side_width(cx)
+        });
+        cx.on_next_frame(window, |this, _, cx| this.keep_side_width(cx));
         Self {
             focus,
             menu_bar,
@@ -133,6 +141,8 @@ impl Workspace {
             active_area: area.view.entity_id(),
             areas: vec![area],
             area_split: cx.new(|_| ResizableState::default()),
+            side_split,
+            _side_split: side_resized,
             registry,
             side: Some(SidePanel::Servers),
             last_side: SidePanel::Servers,
@@ -140,6 +150,13 @@ impl Workspace {
             _appearance: appearance,
             _options: options,
         }
+    }
+
+    /// Once laid out or dragged, the splitter scales every panel with the
+    /// window; the areas without a width take what it gains or loses.
+    fn keep_side_width(&mut self, cx: &mut Context<Self>) {
+        self.side_split
+            .update(cx, |split, cx| split.reset_panel(1, cx));
     }
 
     fn new_area(cx: &mut Context<Self>) -> Area {
@@ -2091,9 +2108,11 @@ impl Render for Workspace {
                     .child(self.render_side_tabs(cx))
                     .child(
                         h_resizable("workspace")
+                            .with_state(&self.side_split)
                             .child(
                                 resizable_panel()
                                     .size(px(300.))
+                                    .flex_none()
                                     .size_range(px(180.)..Pixels::MAX)
                                     .visible(side.is_some())
                                     .when_some(side, |panel, side| {
