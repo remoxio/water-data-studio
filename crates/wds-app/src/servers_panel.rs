@@ -1154,18 +1154,24 @@ impl ServersPanel {
         }
     }
 
+    /// Closes the tree's connections to the server and closes its node,
+    /// in whatever group it is.
     pub fn disconnect(&mut self, name: &str, cx: &mut Context<Self>) {
         self.close_sessions(name);
-        if let Some(node) = self
-            .root
-            .children
-            .iter_mut()
-            .find(|node| matches!(&node.kind, Kind::Catalog { server, .. } if server == name))
-        {
+        let Some(id) = self.root.find_catalog(name, &Node::Server) else {
+            return self.rebuild(cx);
+        };
+        if let Some(node) = self.root.find_mut(&id) {
             node.reset();
             node.expanded = false;
         }
+        // What was selected inside it is gone: the server is selected.
+        self.hidden_selection = None;
         self.rebuild(cx);
+        self.tree.update(cx, |tree, cx| {
+            let ix = tree.index_of(&id);
+            tree.set_selected_index(ix, cx);
+        });
     }
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
