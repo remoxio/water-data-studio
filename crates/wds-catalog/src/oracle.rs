@@ -16,6 +16,7 @@ pub mod ddl;
 mod debug;
 mod forms;
 mod scripting;
+mod table;
 
 pub struct Oracle;
 

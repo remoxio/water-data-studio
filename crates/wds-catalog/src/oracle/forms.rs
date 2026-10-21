@@ -1,9 +1,9 @@
-//! The object forms for Oracle. Views and triggers are made with CREATE OR
-//! REPLACE, which keeps a view's grants. Indexes are made NORMAL or
-//! BITMAP; Alter renames one or moves it. The table and database forms are
-//! still to come, so [`Forms::has_form`] keeps them from opening.
+//! The object forms for Oracle. Tables are in [`table`]. Views and triggers
+//! are made with CREATE OR REPLACE, which keeps a view's grants. Indexes
+//! are made NORMAL or BITMAP; Alter renames one or moves it. The database
+//! forms are still to come, so [`Forms::has_form`] keeps them from opening.
 
-use super::{Oracle, ddl};
+use super::{Oracle, ddl, table};
 use crate::forms::{
     DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, TABLE_PLACEHOLDER,
     TableFeatures, TriggerDef, TypeModifiers, ViewDef,
@@ -198,7 +198,10 @@ fn comment_on(object: &str, comment: &str) -> String {
 
 impl Forms for Oracle {
     fn has_form(&self, kind: Folder) -> bool {
-        matches!(kind, Folder::Views | Folder::Indexes | Folder::Triggers)
+        matches!(
+            kind,
+            Folder::Tables | Folder::Views | Folder::Indexes | Folder::Triggers
+        )
     }
 
     fn prelude(&self, schema: &str) -> Option<String> {
@@ -257,7 +260,8 @@ impl Forms for Oracle {
         TableFeatures {
             new_column_type: "VARCHAR2",
             column_collation: false,
-            identity: true,
+            // An identity's clause is its default.
+            identity: false,
             row_guid: false,
             rules: false,
             extended_properties: false,
@@ -291,32 +295,52 @@ impl Forms for Oracle {
         ]
     }
 
-    fn table_reads(&self, _schema: &str, _name: &str) -> Reads {
-        Vec::new()
+    fn table_reads(&self, schema: &str, name: &str) -> Reads {
+        [
+            table::TABLE,
+            table::COLUMNS,
+            table::CONSTRAINTS,
+            table::CONSTRAINT_COLUMNS,
+            GRANTS,
+        ]
+        .into_iter()
+        .map(|sql| (sql, vec![schema.to_owned(), name.to_owned()]))
+        .collect()
     }
 
-    fn table_def(&self, schema: &str, name: &str, _rows: &[Vec<Row>]) -> TableDef {
-        TableDef {
-            schema: schema.to_owned(),
-            name: name.to_owned(),
-            ..TableDef::default()
-        }
+    fn table_def(&self, schema: &str, name: &str, rows: &[Vec<Row>]) -> TableDef {
+        let grants = grant_list(rows.get(4).map_or(&[], Vec::as_slice), &TABLE_PRIVILEGES);
+        table::def(schema, name, rows, grants)
     }
 
     fn table_columns(&self) -> &'static str {
         TABLE_COLUMNS
     }
 
-    fn type_modifiers(&self, _data_type: &str) -> TypeModifiers {
-        TypeModifiers::default()
+    fn type_modifiers(&self, data_type: &str) -> TypeModifiers {
+        TypeModifiers {
+            length: matches!(
+                data_type,
+                "VARCHAR2" | "NVARCHAR2" | "CHAR" | "NCHAR" | "RAW"
+            ),
+            precision: matches!(data_type, "NUMBER" | "FLOAT"),
+            scale: data_type == "NUMBER",
+            ..TypeModifiers::default()
+        }
     }
 
-    fn create_table(&self, _def: &TableDef, _quote: Quote) -> Vec<String> {
-        Vec::new()
+    fn create_table(&self, def: &TableDef, quote: Quote) -> Vec<String> {
+        let mut statements = table::create(def, quote);
+        let object = ddl::qualified(&def.schema, &def.name, quote);
+        statements.extend(alter_grants(&object, &[], &def.grants, quote));
+        statements
     }
 
-    fn alter_table(&self, _old: &TableDef, _new: &TableDef, _quote: Quote) -> Vec<String> {
-        Vec::new()
+    fn alter_table(&self, old: &TableDef, new: &TableDef, quote: Quote) -> Vec<String> {
+        let mut statements = table::alter(old, new, quote);
+        let object = ddl::qualified(&old.schema, &new.name, quote);
+        statements.extend(alter_grants(&object, &old.grants, &new.grants, quote));
+        statements
     }
 
     fn drop_constraint(&self, schema: &str, table: &str, name: &str, quote: Quote) -> String {
