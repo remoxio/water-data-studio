@@ -59,6 +59,11 @@ fn drivers_list_their_properties() {
     }
     for (id, properties) in &counts {
         println!("{id:<13} {} properties", properties.len());
+        let mut names: Vec<&str> = properties.iter().map(|p| p.name.as_str()).collect();
+        names.sort_unstable();
+        let told = names.len();
+        names.dedup();
+        assert_eq!(names.len(), told, "{id} tells a property twice");
     }
     let of = |id: &str| &counts.iter().find(|(i, _)| *i == id).expect(id).1;
     let ssl = of("postgresql")

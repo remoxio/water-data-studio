@@ -1,3 +1,6 @@
+// Modified for Water Data Studio (Apache-2.0, section 4b): a list can take
+// a single click as selecting only. Changes are marked "WDS patch".
+
 use instant::Duration;
 use std::ops::Range;
 
@@ -82,6 +85,8 @@ pub struct ListState<D: ListDelegate> {
     reset_on_cancel: bool,
     searchable: bool,
     selectable: bool,
+    // WDS patch: a click selects, a double click confirms.
+    confirm_on_double_click: bool,
     _search_task: Task<()>,
     _load_more_task: Task<()>,
     _query_input_subscription: Subscription,
@@ -108,6 +113,7 @@ where
             selected_index: None,
             selectable: true,
             searchable: false,
+            confirm_on_double_click: false,
             item_to_measure_index: IndexPath::default(),
             deferred_scroll_to_index: None,
             mouse_right_clicked_index: None,
@@ -124,6 +130,12 @@ where
     /// When `true`, there will be a search input at the top of the list.
     pub fn searchable(mut self, searchable: bool) -> Self {
         self.searchable = searchable;
+        self
+    }
+
+    /// WDS patch: a click only selects; a double click or Enter confirms.
+    pub fn confirm_on_double_click(mut self, on: bool) -> Self {
+        self.confirm_on_double_click = on;
         self
     }
 
@@ -504,6 +516,12 @@ where
                 this.on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     this.set_right_clicked_index(None, window, cx);
                     this.selected_index = Some(ix);
+                    // WDS patch: see `confirm_on_double_click`.
+                    if this.confirm_on_double_click && e.click_count() < 2 {
+                        this.delegate.set_selected_index(Some(ix), window, cx);
+                        cx.notify();
+                        return;
+                    }
                     this.on_action_confirm(
                         &Confirm {
                             secondary: e.modifiers().secondary(),

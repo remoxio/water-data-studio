@@ -54,8 +54,12 @@ pub fn open_described(
 ) {
     let done: Done = Rc::new(RefCell::new(Some(Box::new(done))));
     let title = pick.title;
-    let list =
-        cx.new(|cx| ListState::new(Names::new(pick, done.clone()), window, cx).searchable(true));
+    // A click selects, so the description can be read first.
+    let list = cx.new(|cx| {
+        ListState::new(Names::new(pick, done.clone()), window, cx)
+            .searchable(true)
+            .confirm_on_double_click(true)
+    });
     let view = cx.new(|cx| {
         cx.observe(&list, |_, _, cx| cx.notify()).detach();
         PickDialog {

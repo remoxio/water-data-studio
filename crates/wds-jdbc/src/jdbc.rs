@@ -188,13 +188,22 @@ pub fn driver_properties(opts: &ConnectOptions) -> Result<Vec<DriverProperty>> {
                 }
                 list
             };
-            properties.push(DriverProperty {
+            let property = DriverProperty {
                 name: string_field(env, &info, jni_str!("name"))?,
                 value: string_field(env, &info, jni_str!("value"))?,
                 required,
                 description: string_field(env, &info, jni_str!("description"))?,
                 choices,
-            });
+            };
+            // MySQL's driver tells some twice: the described one is kept.
+            match properties
+                .iter_mut()
+                .find(|p: &&mut DriverProperty| p.name == property.name)
+            {
+                Some(told) if told.description.is_empty() => *told = property,
+                Some(_) => {}
+                None => properties.push(property),
+            }
         }
         Ok(properties)
     })
