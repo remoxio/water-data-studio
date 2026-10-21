@@ -980,3 +980,84 @@ end;"
         conn.execute(sql, None).unwrap();
     }
 }
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn reads_makes_and_renames_indexes() {
+    use wds_catalog::index::{IndexColumn, IndexDef};
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect();
+    let forms = ORACLE.forms();
+    let def = |table: &str, name: &str| {
+        forms
+            .index_def(
+                HYDRO,
+                table,
+                name,
+                &read_all(&conn, &forms.index_reads(HYDRO, table, name)),
+            )
+            .unwrap()
+    };
+    let time = def("ALERTS", "ALERTS_STATION_TIME_IX");
+    assert_eq!(
+        time.columns,
+        [
+            IndexColumn {
+                name: "STATION_ID".into(),
+                expression: false,
+                descending: false
+            },
+            IndexColumn {
+                name: "RAISED_AT".into(),
+                expression: false,
+                descending: true
+            },
+        ]
+    );
+    let lower = def("STATIONS", "STATIONS_NAME_LOWER_IX");
+    assert!(lower.columns[0].expression, "{lower:?}");
+    assert_eq!(def("ALERTS", "ALERTS_LEVEL_BIX").method, "BITMAP");
+    assert!(def("STATIONS", "STATIONS_CODE_UQ").unique);
+
+    let _ = conn.execute("drop table hydro.wds_form_ix purge", None);
+    run(
+        &conn,
+        &["create table hydro.wds_form_ix (a number, b varchar2(10))".into()],
+    );
+    let new = IndexDef {
+        schema: HYDRO.into(),
+        table: "WDS_FORM_IX".into(),
+        name: "WDS_FORM_IX_AB".into(),
+        unique: true,
+        columns: vec![
+            IndexColumn {
+                name: "A".into(),
+                expression: false,
+                descending: true,
+            },
+            IndexColumn {
+                name: "LOWER(B)".into(),
+                expression: true,
+                descending: false,
+            },
+        ],
+        ..IndexDef::default()
+    };
+    run(&conn, &forms.create_index(&new, Quote::Needed));
+    let made = def("WDS_FORM_IX", "WDS_FORM_IX_AB");
+    assert!(
+        made.unique && made.columns[0].descending && made.columns[1].expression,
+        "{made:?}"
+    );
+    let renamed = IndexDef {
+        name: "WDS_FORM_IX_BA".into(),
+        ..made.clone()
+    };
+    run(
+        &conn,
+        &forms.alter_index(&made, &renamed, "HYDRO_DATA", Quote::Needed),
+    );
+    assert_eq!(def("WDS_FORM_IX", "WDS_FORM_IX_BA").columns, made.columns);
+    conn.execute("drop table hydro.wds_form_ix purge", None)
+        .unwrap();
+}

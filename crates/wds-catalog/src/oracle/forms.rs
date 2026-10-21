@@ -1,13 +1,14 @@
 //! The object forms for Oracle. Views and triggers are made with CREATE OR
-//! REPLACE, which keeps a view's grants; the table, index and database
-//! forms are still to come, so [`Forms::has_form`] keeps them from opening.
+//! REPLACE, which keeps a view's grants. Indexes are made NORMAL or
+//! BITMAP; Alter renames one or moves it. The table and database forms are
+//! still to come, so [`Forms::has_form`] keeps them from opening.
 
 use super::{Oracle, ddl};
 use crate::forms::{
     DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, TABLE_PLACEHOLDER,
     TableFeatures, TriggerDef, TypeModifiers, ViewDef,
 };
-use crate::index::IndexDef;
+use crate::index::{IndexColumn, IndexDef};
 use crate::scripts::Reads;
 use crate::table::{ColumnGrant, ConstraintKind, Privilege, TableDef, privilege_lists};
 use crate::table::{Grant, grant_list};
@@ -88,6 +89,29 @@ order by grantee, privilege";
 
 /// One row: a table's or view's comment. Takes the schema and the name.
 const COMMENT: &str = "select comments from all_tab_comments where owner = ? and table_name = ?";
+
+const TABLESPACES: &str = "\
+select tablespace_name from user_tablespaces where contents = 'PERMANENT' order by 1";
+
+const INDEX_TYPES: &str = "select 'NORMAL' from dual union all select 'BITMAP' from dual";
+
+/// One row: where the login's objects go when no tablespace is named.
+const DEFAULT_TABLESPACE: &str = "select default_tablespace from user_users";
+
+/// One row: whether the index is unique, its type and tablespace. Takes the
+/// schema, the table and the index.
+const INDEX: &str = "\
+select uniqueness, index_type, tablespace_name from all_indexes
+where owner = ? and table_name = ? and index_name = ?";
+
+/// The index's key columns: (column, ASC or DESC, the expression of a
+/// function-based one). Takes the schema, the table and the index.
+const INDEX_COLUMNS: &str = "\
+select c.column_name, c.descend, e.column_expression from all_ind_columns c
+left join all_ind_expressions e on e.index_owner = c.index_owner and e.index_name = c.index_name
+  and e.column_position = c.column_position
+where c.index_owner = ? and c.table_name = ? and c.index_name = ?
+order by c.column_position";
 
 /// One row: the trigger's header after its name, its WHEN condition and its
 /// body. Takes the schema and the trigger.
@@ -174,7 +198,7 @@ fn comment_on(object: &str, comment: &str) -> String {
 
 impl Forms for Oracle {
     fn has_form(&self, kind: Folder) -> bool {
-        matches!(kind, Folder::Views | Folder::Triggers)
+        matches!(kind, Folder::Views | Folder::Indexes | Folder::Triggers)
     }
 
     fn prelude(&self, schema: &str) -> Option<String> {
@@ -306,7 +330,7 @@ impl Forms for Oracle {
     fn index_features(&self) -> IndexFeatures {
         IndexFeatures {
             method: "Type",
-            method_hint: "",
+            method_hint: "NORMAL is a B-tree; BITMAP suits columns of few values.",
             default_method: "NORMAL",
             tablespace: Some("Tablespace"),
             include: false,
@@ -315,40 +339,151 @@ impl Forms for Oracle {
         }
     }
 
-    fn index_lists(&self, _schema: &str) -> Reads {
-        Vec::new()
+    fn index_lists(&self, schema: &str) -> Reads {
+        vec![
+            (SCHEMAS, vec![]),
+            (TABLES, vec![schema.to_owned()]),
+            (TABLESPACES, vec![]),
+            (INDEX_TYPES, vec![]),
+            (DEFAULT_TABLESPACE, vec![]),
+        ]
     }
 
     fn index_tables(&self) -> &'static str {
         TABLES
     }
 
-    fn index_reads(&self, _schema: &str, _table: &str, _name: &str) -> Reads {
-        Vec::new()
+    fn index_reads(&self, schema: &str, table: &str, name: &str) -> Reads {
+        let named = vec![schema.to_owned(), table.to_owned(), name.to_owned()];
+        vec![(INDEX, named.clone()), (INDEX_COLUMNS, named)]
     }
 
+    /// A DESC column is an expression, its column's name in quotes: it
+    /// reads as that column.
     fn index_def(
         &self,
-        _schema: &str,
-        _table: &str,
-        _name: &str,
-        _rows: &[Vec<Row>],
+        schema: &str,
+        table: &str,
+        name: &str,
+        rows: &[Vec<Row>],
     ) -> Option<IndexDef> {
-        None
+        let row = rows.first()?.first()?;
+        let index_type = text(row, 1);
+        let columns = rows
+            .get(1)
+            .into_iter()
+            .flatten()
+            .map(|row| {
+                let expression = text(row, 2);
+                let descending = text(row, 1) == "DESC";
+                let quoted = expression.starts_with('"')
+                    && expression.ends_with('"')
+                    && !expression[1..expression.len() - 1].contains('"');
+                match (expression.is_empty(), quoted) {
+                    (true, _) => IndexColumn {
+                        name: text(row, 0),
+                        expression: false,
+                        descending,
+                    },
+                    (false, true) => IndexColumn {
+                        name: expression.trim_matches('"').to_owned(),
+                        expression: false,
+                        descending,
+                    },
+                    (false, false) => IndexColumn {
+                        name: expression,
+                        expression: true,
+                        descending,
+                    },
+                }
+            })
+            .collect();
+        Some(IndexDef {
+            schema: schema.to_owned(),
+            name: name.to_owned(),
+            table: table.to_owned(),
+            unique: text(row, 0) == "UNIQUE",
+            method: if index_type.contains("BITMAP") {
+                "BITMAP".into()
+            } else if index_type.starts_with("NORMAL") || index_type.starts_with("FUNCTION-BASED") {
+                "NORMAL".into()
+            } else {
+                index_type
+            },
+            columns,
+            tablespace: text(row, 2),
+            ..IndexDef::default()
+        })
     }
 
-    fn create_index(&self, _def: &IndexDef, _quote: Quote) -> Vec<String> {
-        Vec::new()
+    fn create_index(&self, def: &IndexDef, quote: Quote) -> Vec<String> {
+        let columns: Vec<String> = def
+            .columns
+            .iter()
+            .map(|column| {
+                let name = if column.expression {
+                    column.name.clone()
+                } else {
+                    ddl::name(&column.name, quote)
+                };
+                if column.descending {
+                    format!("{name} DESC")
+                } else {
+                    name
+                }
+            })
+            .collect();
+        let kind = if def.method == "BITMAP" {
+            "BITMAP "
+        } else if def.unique {
+            "UNIQUE "
+        } else {
+            ""
+        };
+        let mut statement = format!(
+            "CREATE {kind}INDEX {} ON {} ({})",
+            ddl::qualified(&def.schema, &def.name, quote),
+            ddl::qualified(&def.schema, &def.table, quote),
+            columns.join(", ")
+        );
+        if !def.tablespace.is_empty() {
+            statement.push_str(&format!(
+                " TABLESPACE {}",
+                ddl::name(&def.tablespace, quote)
+            ));
+        }
+        vec![statement]
     }
 
+    /// Renamed, or rebuilt in another tablespace.
     fn alter_index(
         &self,
-        _old: &IndexDef,
-        _new: &IndexDef,
-        _default_tablespace: &str,
-        _quote: Quote,
+        old: &IndexDef,
+        new: &IndexDef,
+        default_tablespace: &str,
+        quote: Quote,
     ) -> Vec<String> {
-        Vec::new()
+        let mut statements = Vec::new();
+        if old.name != new.name {
+            statements.push(format!(
+                "ALTER INDEX {} RENAME TO {}",
+                ddl::qualified(&old.schema, &old.name, quote),
+                ddl::name(&new.name, quote)
+            ));
+        }
+        if old.tablespace != new.tablespace {
+            let tablespace = if new.tablespace.is_empty() {
+                default_tablespace
+            } else {
+                &new.tablespace
+            };
+            statements.push(format!(
+                "ALTER INDEX {} REBUILD TABLESPACE {}",
+                ddl::qualified(&old.schema, &new.name, quote),
+                ddl::name(tablespace, quote)
+            ));
+        }
+        statements
     }
 
     /// An index's name is its schema's, whatever its table.
