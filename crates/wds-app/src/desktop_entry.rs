@@ -5,18 +5,32 @@
 use std::sync::Arc;
 
 pub const APP_ID: &str = "waterdatastudio";
-const ICON: &[u8] = include_bytes!("../../../packaging/icons/waterdatastudio.png");
+
+macro_rules! icons {
+    ($($size:literal),*) => {
+        &[$((
+            $size,
+            include_bytes!(concat!(
+                "../../../packaging/icons/hicolor/", $size, "x", $size, "/apps/waterdatastudio.png"
+            )) as &[u8],
+        )),*]
+    };
+}
+
+/// The icon in each size the desktop may want, as the packages install it.
+const ICONS: &[(u32, &[u8])] = icons!(16, 22, 24, 32, 36, 48, 64, 72, 96, 128, 192, 256, 512);
 
 /// The window's icon, for X11.
 pub fn window_icon() -> Option<Arc<image::RgbaImage>> {
-    let icon = image::load_from_memory_with_format(ICON, image::ImageFormat::Png).ok()?;
+    let (_, png) = ICONS.iter().find(|(size, _)| *size == 256)?;
+    let icon = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
     Some(Arc::new(icon.into_rgba8()))
 }
 
-/// Writes the user's launcher entry and icon, unless a package installed
+/// Writes the user's launcher entry and icons, unless a package installed
 /// them or an entry starts another program that is still there: copies run
 /// from different places do not take it from each other. An entry of this
-/// program gets its icon brought up to date.
+/// program gets its icons brought up to date.
 #[cfg(target_os = "linux")]
 pub fn install() {
     use std::path::Path;
@@ -38,25 +52,25 @@ pub fn install() {
         let _ = fs::write(path, contents);
     };
     let entry_path = data.join("applications").join(file);
-    let icon_path = data
-        .join("icons/hicolor/512x512/apps")
-        .join(format!("{APP_ID}.png"));
+    let icons = || {
+        for (size, png) in ICONS {
+            let path = data.join(format!("icons/hicolor/{size}x{size}/apps/{APP_ID}.png"));
+            if fs::read(&path).ok().as_deref() != Some(*png) {
+                write(&path, png);
+            }
+        }
+    };
     let starts = fs::read_to_string(&entry_path)
         .ok()
         .and_then(|entry| exec_program(&entry));
     match starts {
-        Some(program) if program == exe => {
-            if fs::read(&icon_path).ok().as_deref() != Some(ICON) {
-                write(&icon_path, ICON);
-            }
-            return;
-        }
+        Some(program) if program == exe => return icons(),
         Some(program) if !program.is_absolute() || program.exists() => return,
         _ => {}
     }
     let entry = ENTRY.replace("Exec=waterdatastudio", &format!("Exec={}", exec_arg(&exe)));
     write(&entry_path, entry.as_bytes());
-    write(&icon_path, ICON);
+    icons();
 }
 
 /// The program of the entry's Exec line.
@@ -106,7 +120,7 @@ mod tests {
     #[test]
     fn the_icon_decodes() {
         let icon = window_icon().expect("decodes");
-        assert_eq!((icon.width(), icon.height()), (512, 512));
+        assert_eq!((icon.width(), icon.height()), (256, 256));
     }
 
     #[test]

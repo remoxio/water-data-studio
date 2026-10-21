@@ -27,4 +27,4 @@ cp -a %{wds_root}/. %{buildroot}/
 /usr/bin/waterdatastudio
 /usr/bin/wds
 /usr/share/applications/waterdatastudio.desktop
-/usr/share/pixmaps/waterdatastudio.png
+/usr/share/icons/hicolor/*/apps/waterdatastudio.png

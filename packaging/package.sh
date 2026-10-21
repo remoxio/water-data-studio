@@ -40,12 +40,12 @@ linux() {
 
   # VS Code's layout: the app in /usr/share, its commands linked from /usr/bin.
   local root=$stage/root
-  mkdir -p "$root/usr/bin" "$root/usr/share/applications" "$root/usr/share/pixmaps"
+  mkdir -p "$root/usr/bin" "$root/usr/share/applications" "$root/usr/share/icons"
   cp -a "$stage/$name" "$root/usr/share/waterdatastudio"
   ln -s ../share/waterdatastudio/waterdatastudio "$root/usr/bin/waterdatastudio"
   ln -s ../share/waterdatastudio/wds "$root/usr/bin/wds"
   cp packaging/linux/waterdatastudio.desktop "$root/usr/share/applications/"
-  cp packaging/icons/waterdatastudio.png "$root/usr/share/pixmaps/"
+  cp -R packaging/icons/hicolor "$root/usr/share/icons/"
 
   local glibc
   glibc=$(objdump -T target/release/waterdatastudio | grep -o 'GLIBC_[0-9.]*' | cut -d_ -f2 | sort -V | tail -1)
