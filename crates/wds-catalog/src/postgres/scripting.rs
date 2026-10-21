@@ -1,6 +1,6 @@
 //! Script Object for PostgreSQL.
 
-use super::{Postgres, datatype, ddl, domain, index, script, table, trigger};
+use super::{Postgres, aggregate, datatype, ddl, domain, index, operator, script, table, trigger};
 use crate::Row;
 use crate::scripts::{ColumnPrivilege, Reads, ScriptOptions, Scripted, Scripts, Verb};
 use crate::{Folder, Kind};
@@ -71,7 +71,10 @@ impl Scripts for Postgres {
             Some(Folder::MaterializedViews) => &[SelectAll, Select, Create, Drop, Grant, Revoke],
             Some(Folder::Indexes) => &[Create, CreateFull, Drop],
             Some(Folder::Triggers | Folder::Rules) => &[Create, Alter, Drop],
-            Some(Folder::Datatypes | Folder::Domains) => &[Create, Alter, Drop, Grant, Revoke],
+            Some(Folder::Datatypes | Folder::Domains | Folder::Aggregates) => {
+                &[Create, Alter, Drop, Grant, Revoke]
+            }
+            Some(Folder::Operators) => &[Create, Alter, Drop],
             _ => &[],
         }
     }
@@ -107,6 +110,8 @@ impl Scripts for Postgres {
                 trigger::reads(trigger_kind(*folder), schema, table, name)
             }
             Some(Folder::Domains) => domain::reads(schema, name),
+            Some(Folder::Operators) => operator::reads(schema, name),
+            Some(Folder::Aggregates) => aggregate::reads(schema, name),
             Some(Folder::Datatypes) => match verb {
                 Create | Alter => datatype::reads(schema, name),
                 Grant | Revoke => datatype::grant_reads(schema, name),
@@ -188,6 +193,8 @@ impl Scripts for Postgres {
                 trigger_script(trigger_kind(*folder), object, verb, rows, o)?
             }
             Some(Folder::Domains) => domain::script(schema, name, verb, rows, o)?,
+            Some(Folder::Operators) => operator::script(schema, name, verb, rows, o)?,
+            Some(Folder::Aggregates) => aggregate::script(schema, name, verb, rows, o)?,
             Some(Folder::Datatypes) => match verb {
                 Drop => vec![datatype::drop(schema, name, o)],
                 Alter => datatype::alter_script(schema, name, rows, o)?,

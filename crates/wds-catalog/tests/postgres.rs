@@ -356,8 +356,15 @@ fn loads_table_definitions() {
     assert_eq!(fkey.ref_columns, ["station_id"]);
     assert!(fkey.definition.ends_with("ON DELETE CASCADE"), "{fkey:?}");
 
+    // The sample's own roles; the test users of users.sql have theirs too.
+    let sample: Vec<_> = alerts
+        .grants
+        .iter()
+        .filter(|g| g.grantee.starts_with("hydro_"))
+        .cloned()
+        .collect();
     assert_eq!(
-        alerts.grants,
+        sample,
         [
             Grant {
                 grantee: "hydro_readers".into(),
@@ -1922,4 +1929,323 @@ fn scripts_types_and_domains() {
     }
     conn.rollback().unwrap();
     assert!(scripted >= 25, "{scripted} scripts");
+}
+
+/// Operators through the forms: the sample's read back by its listed name;
+/// an infix and a prefix operator created, given estimators, a commutator,
+/// HASHES and a comment, refused what PostgreSQL cannot change, and dropped.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn operators_through_the_forms() {
+    use wds_catalog::forms::OperatorDef;
+    const SCHEMA: &str = "wds_operator_test";
+    let conn = connect("waterdata");
+    let forms = DIALECT.forms();
+    let quote = Quote::Needed;
+    let listed = |schema: &str| -> Vec<String> {
+        let node = Node::Folder {
+            db: "waterdata".into(),
+            schema: schema.into(),
+            folder: Folder::Operators,
+        };
+        children(&conn, &node)
+            .into_iter()
+            .filter_map(|child| match child.node {
+                Node::Object { name, .. } => Some(name),
+                _ => None,
+            })
+            .collect()
+    };
+    let load = |schema: &str, listed: &str| {
+        let rows: Vec<Vec<wds_catalog::Row>> = forms
+            .operator_reads(schema, listed)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        forms.operator_def(schema, &rows)
+    };
+    let sample = listed("hydro");
+    println!("{sample:?}");
+    let distance = load("hydro", &sample[0]).expect("sample operator");
+    println!("{distance:?}");
+    assert_eq!(distance.name, "<->");
+    assert_eq!(distance.function, "hydro.geo_distance_km");
+    assert_eq!(distance.commutator, "OPERATOR(hydro.<->)");
+
+    run(
+        &conn,
+        &[
+            format!("DROP SCHEMA IF EXISTS {SCHEMA} CASCADE"),
+            format!("CREATE SCHEMA {SCHEMA}"),
+            format!(
+                "CREATE FUNCTION {SCHEMA}.near(a numeric, b numeric) RETURNS boolean \
+                 LANGUAGE sql IMMUTABLE AS 'select abs(a - b) < 1'"
+            ),
+            format!(
+                "CREATE FUNCTION {SCHEMA}.halve(a numeric) RETURNS numeric \
+                 LANGUAGE sql IMMUTABLE AS 'select a / 2'"
+            ),
+        ],
+    );
+    let near = OperatorDef {
+        schema: SCHEMA.into(),
+        name: "~==".into(),
+        left: "numeric".into(),
+        right: "numeric".into(),
+        function: format!("{SCHEMA}.near"),
+        restrict: "eqsel".into(),
+        ..Default::default()
+    };
+    let halve = OperatorDef {
+        schema: SCHEMA.into(),
+        name: "~/".into(),
+        right: "numeric".into(),
+        function: format!("{SCHEMA}.halve"),
+        comment: "Half of it".into(),
+        ..Default::default()
+    };
+    run(&conn, &forms.create_operator(&near, quote));
+    run(&conn, &forms.create_operator(&halve, quote));
+    let names = listed(SCHEMA);
+    assert_eq!(names, ["~/(NONE, numeric)", "~==(numeric, numeric)"]);
+    let created = load(SCHEMA, &names[1]).expect("created");
+    assert_eq!(created.restrict, "eqsel");
+    assert_eq!(created.commutator, "");
+    let prefix = load(SCHEMA, &names[0]).expect("prefix");
+    assert_eq!(prefix.left, "");
+    assert_eq!(prefix.comment, "Half of it");
+
+    let changed = OperatorDef {
+        restrict: String::new(),
+        join: "eqjoinsel".into(),
+        commutator: format!("OPERATOR({SCHEMA}.~==)"),
+        hashes: true,
+        comment: "Within one".into(),
+        ..created.clone()
+    };
+    let statements = forms.alter_operator(&created, &changed, quote).unwrap();
+    println!("{statements:?}");
+    run(&conn, &statements);
+    let altered = load(SCHEMA, &names[1]).expect("altered");
+    println!("{altered:?}");
+    assert_eq!(altered, changed);
+    assert!(
+        forms
+            .alter_operator(&altered, &altered, quote)
+            .unwrap()
+            .is_empty()
+    );
+    let unhashed = OperatorDef {
+        hashes: false,
+        ..altered.clone()
+    };
+    assert!(forms.alter_operator(&altered, &unhashed, quote).is_err());
+    let retyped = OperatorDef {
+        right: "integer".into(),
+        ..altered.clone()
+    };
+    assert!(forms.alter_operator(&altered, &retyped, quote).is_err());
+
+    run(&conn, &[forms.drop_operator(&altered, quote)]);
+    run(&conn, &[forms.drop_operator(&prefix, quote)]);
+    assert!(listed(SCHEMA).is_empty());
+    run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
+}
+
+/// Aggregates through the forms: the sample's read back; one created with
+/// its options, renamed, commented, granted EXECUTE, refused a new state
+/// type, and dropped.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn aggregates_through_the_forms() {
+    use wds_catalog::forms::AggregateDef;
+    use wds_catalog::table::{Grant, Privilege};
+    const SCHEMA: &str = "wds_aggregate_test";
+    let conn = connect("waterdata");
+    let forms = DIALECT.forms();
+    let quote = Quote::Needed;
+    let load = |schema: &str, listed: &str| {
+        let rows: Vec<Vec<wds_catalog::Row>> = forms
+            .aggregate_reads(schema, listed)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        forms.aggregate_def(schema, &rows)
+    };
+    let spread = load("hydro", "spread(numeric)").expect("sample aggregate");
+    println!("{spread:?}");
+    assert_eq!(spread.state_function, "hydro.spread_step");
+    assert_eq!(spread.state_type, "numeric[]");
+    assert_eq!(spread.final_function, "hydro.spread_final");
+    assert_eq!(spread.comment, "Maximum minus minimum");
+
+    run(
+        &conn,
+        &[
+            format!("DROP SCHEMA IF EXISTS {SCHEMA} CASCADE"),
+            format!("CREATE SCHEMA {SCHEMA}"),
+            format!(
+                "CREATE FUNCTION {SCHEMA}.add_up(total numeric, value numeric) RETURNS numeric \
+                 LANGUAGE sql IMMUTABLE AS 'select total + coalesce(value, 0)'"
+            ),
+        ],
+    );
+    let def = AggregateDef {
+        schema: SCHEMA.into(),
+        name: "total".into(),
+        arguments: "numeric".into(),
+        state_function: format!("{SCHEMA}.add_up"),
+        state_type: "numeric".into(),
+        initial_condition: "0".into(),
+        combine_function: format!("{SCHEMA}.add_up"),
+        parallel: "SAFE".into(),
+        comment: "Sum, zero when empty".into(),
+        ..Default::default()
+    };
+    run(&conn, &forms.create_aggregate(&def, quote));
+    let node = Node::Folder {
+        db: "waterdata".into(),
+        schema: SCHEMA.into(),
+        folder: Folder::Aggregates,
+    };
+    let names: Vec<String> = children(&conn, &node)
+        .into_iter()
+        .filter_map(|child| match child.node {
+            Node::Object { name, .. } => Some(name),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, ["total(numeric)"]);
+    let created = load(SCHEMA, "total(numeric)").expect("created");
+    println!("{created:?}");
+    assert_eq!(created.initial_condition, "0");
+    assert_eq!(created.combine_function, format!("{SCHEMA}.add_up"));
+    assert_eq!(created.parallel, "SAFE");
+    assert_eq!(created.comment, "Sum, zero when empty");
+
+    let changed = AggregateDef {
+        name: "grand_total".into(),
+        comment: String::new(),
+        grants: vec![Grant {
+            grantee: "analyst".into(),
+            privileges: BTreeMap::from([(Privilege::Execute, false)]),
+        }],
+        ..created.clone()
+    };
+    let statements = forms.alter_aggregate(&created, &changed, quote).unwrap();
+    println!("{statements:?}");
+    run(&conn, &statements);
+    assert_eq!(load(SCHEMA, "total(numeric)"), None);
+    let altered = load(SCHEMA, "grand_total(numeric)").expect("renamed");
+    assert_eq!(altered.comment, "");
+    assert!(altered.grants.iter().any(|g| g.grantee == "analyst"));
+    assert!(
+        forms
+            .alter_aggregate(&altered, &altered, quote)
+            .unwrap()
+            .is_empty()
+    );
+    let restated = AggregateDef {
+        state_type: "integer".into(),
+        ..altered.clone()
+    };
+    assert!(forms.alter_aggregate(&altered, &restated, quote).is_err());
+
+    run(&conn, &[forms.drop_aggregate(&altered, quote)]);
+    assert_eq!(load(SCHEMA, "grand_total(numeric)"), None);
+    run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
+}
+
+/// Every Script Object of the sample's operators and aggregates; each
+/// CREATE makes a copy, and EXECUTE granted comes back in GRANT and REVOKE,
+/// in a transaction rolled back.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn scripts_operators_and_aggregates() {
+    use wds_catalog::scripts::{ScriptOptions, Scripted, Verb};
+    let conn = connect("waterdata");
+    let scripts = DIALECT.scripts();
+    let o = ScriptOptions {
+        quote: Quote::Needed,
+        qualify: true,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: false,
+        grants: false,
+        format_select: false,
+    };
+    conn.begin().unwrap();
+    run(
+        &conn,
+        &["GRANT EXECUTE ON FUNCTION hydro.spread(numeric) TO analyst".into()],
+    );
+    let mut scripted = 0;
+    for folder in [Folder::Operators, Folder::Aggregates] {
+        let node = Node::Folder {
+            db: "waterdata".into(),
+            schema: "hydro".into(),
+            folder,
+        };
+        for child in children(&conn, &node) {
+            let Node::Object { schema, name, .. } = &child.node else {
+                continue;
+            };
+            let object = Scripted {
+                folder: Some(folder),
+                schema: schema.clone(),
+                name: name.clone(),
+                table: String::new(),
+            };
+            for &verb in scripts.scripted(Some(folder)) {
+                let rows: Vec<Vec<wds_catalog::Row>> = scripts
+                    .reads(&object, verb, &o)
+                    .iter()
+                    .map(|(sql, params)| {
+                        let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                        rows(&conn, sql, &params)
+                    })
+                    .collect();
+                let statements = scripts
+                    .script(&object, verb, &rows, &o)
+                    .unwrap_or_else(|err| panic!("{name} {verb:?}: {err}"));
+                println!("{name} {verb:?}: {statements:?}");
+                match (name.as_str(), verb) {
+                    ("spread(numeric)", Verb::Grant) => assert!(
+                        statements.contains(
+                            &"GRANT EXECUTE ON FUNCTION hydro.spread(numeric) TO analyst".into()
+                        ),
+                        "{statements:?}"
+                    ),
+                    ("spread(numeric)", Verb::Revoke) => assert!(
+                        statements.contains(
+                            &"REVOKE EXECUTE ON FUNCTION hydro.spread(numeric) FROM analyst".into()
+                        ),
+                        "{statements:?}"
+                    ),
+                    (_, Verb::Alter) => assert!(statements[0].starts_with("ALTER ")),
+                    (_, Verb::Create) => {
+                        // Another symbol or name, the commutator following.
+                        let copy: Vec<String> = statements
+                            .iter()
+                            .map(|s| {
+                                s.replace("hydro.<->", "hydro.<~>")
+                                    .replace("hydro.spread(", "hydro.spread_copy(")
+                            })
+                            .collect();
+                        run(&conn, &copy);
+                    }
+                    _ => {}
+                }
+                scripted += 1;
+            }
+        }
+    }
+    conn.rollback().unwrap();
+    assert_eq!(scripted, 8, "{scripted} scripts");
 }

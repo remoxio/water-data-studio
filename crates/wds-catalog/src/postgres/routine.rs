@@ -40,7 +40,7 @@ const ROUTINE: &str = concat!(
 
 /// (grantee, privilege, grantable) but the owner's. Takes the schema and
 /// the name with its arguments.
-const GRANTS: &str = concat!(
+pub(super) const GRANTS: &str = concat!(
     "select case when x.grantee = 0 then 'PUBLIC' else pg_catalog.pg_get_userbyid(x.grantee) end,\n",
     "  x.privilege_type, case when x.is_grantable then '1' else '0' end\n",
     routine!(),

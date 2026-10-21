@@ -1,11 +1,13 @@
 //! The object forms for PostgreSQL.
 
 use super::{
-    DATABASE_NAMES, Postgres, database, datatype, ddl, domain, index, routine, table, trigger, view,
+    DATABASE_NAMES, Postgres, aggregate, database, datatype, ddl, domain, index, operator, routine,
+    table, trigger, view,
 };
 use crate::forms::{
-    DatabaseFeatures, DatabaseReads, DomainDef, Forms, IndexFeatures, NewDatabase, RoutineDef,
-    SyntaxCheck, TableFeatures, TriggerDef, TypeDef, TypeLists, TypeModifiers, ViewDef,
+    AggregateDef, DatabaseFeatures, DatabaseReads, DomainDef, Forms, IndexFeatures, NewDatabase,
+    OperatorDef, RoutineDef, SyntaxCheck, TableFeatures, TriggerDef, TypeDef, TypeLists,
+    TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
@@ -400,6 +402,60 @@ impl Forms for Postgres {
         domain::drop(schema, name, quote)
     }
 
+    fn has_operators(&self) -> bool {
+        true
+    }
+
+    fn operator_reads(&self, schema: &str, listed: &str) -> Reads {
+        operator::reads(schema, listed)
+    }
+
+    fn operator_def(&self, schema: &str, rows: &[Vec<Row>]) -> Option<OperatorDef> {
+        operator::def(schema, rows)
+    }
+
+    fn create_operator(&self, def: &OperatorDef, quote: Quote) -> Vec<String> {
+        operator::create(def, quote)
+    }
+
+    fn alter_operator(
+        &self,
+        old: &OperatorDef,
+        new: &OperatorDef,
+        quote: Quote,
+    ) -> Result<Vec<String>, String> {
+        operator::alter(old, new, quote)
+    }
+
+    fn drop_operator(&self, def: &OperatorDef, quote: Quote) -> String {
+        operator::drop(def, quote)
+    }
+
+    fn aggregate_reads(&self, schema: &str, listed: &str) -> Reads {
+        aggregate::reads(schema, listed)
+    }
+
+    fn aggregate_def(&self, schema: &str, rows: &[Vec<Row>]) -> Option<AggregateDef> {
+        aggregate::def(schema, rows)
+    }
+
+    fn create_aggregate(&self, def: &AggregateDef, quote: Quote) -> Vec<String> {
+        aggregate::create(def, quote)
+    }
+
+    fn alter_aggregate(
+        &self,
+        old: &AggregateDef,
+        new: &AggregateDef,
+        quote: Quote,
+    ) -> Result<Vec<String>, String> {
+        aggregate::alter(old, new, quote)
+    }
+
+    fn drop_aggregate(&self, def: &AggregateDef, quote: Quote) -> String {
+        aggregate::drop(def, quote)
+    }
+
     fn has_datatypes(&self) -> bool {
         true
     }
@@ -434,6 +490,7 @@ impl Forms for Postgres {
             Folder::Tables => &Privilege::ALL,
             Folder::Domains => &domain::PRIVILEGES,
             Folder::Datatypes => &datatype::PRIVILEGES,
+            Folder::Aggregates => &aggregate::PRIVILEGES,
             _ => &Privilege::VIEW,
         }
     }

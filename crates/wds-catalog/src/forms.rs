@@ -93,6 +93,47 @@ pub struct TypeDef {
     pub grants: Vec<crate::table::Grant>,
 }
 
+/// An operator (PostgreSQL) as its form edits it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OperatorDef {
+    pub schema: String,
+    pub name: String,
+    /// Empty for a prefix operator.
+    pub left: String,
+    pub right: String,
+    pub function: String,
+    /// Empty for none.
+    pub commutator: String,
+    pub negator: String,
+    pub restrict: String,
+    pub join: String,
+    pub hashes: bool,
+    pub merges: bool,
+    pub comment: String,
+}
+
+/// An aggregate (PostgreSQL) as its form edits it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AggregateDef {
+    pub schema: String,
+    pub name: String,
+    /// What it takes, as CREATE AGGREGATE lists it: "numeric".
+    pub arguments: String,
+    pub state_function: String,
+    pub state_type: String,
+    /// Empty for none.
+    pub final_function: String,
+    pub initial_condition: String,
+    pub combine_function: String,
+    pub sort_operator: String,
+    /// "SAFE", "RESTRICTED" or "UNSAFE".
+    pub parallel: String,
+    /// An ordered-set aggregate's "HYPOTHETICAL", else empty.
+    pub hypothetical: bool,
+    pub comment: String,
+    pub grants: Vec<crate::table::Grant>,
+}
+
 /// A table's trigger, or its rule (PostgreSQL), as its form edits it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TriggerDef {
@@ -511,6 +552,57 @@ pub trait Forms: Sync {
         Vec::new()
     }
     fn drop_domain(&self, _schema: &str, _name: &str, _quote: Quote) -> String {
+        String::new()
+    }
+
+    /// Whether the forms make operators and aggregates.
+    fn has_operators(&self) -> bool {
+        false
+    }
+    /// What [`Self::operator_def`] reads; `listed` is its name with its
+    /// operand types, as the tree lists it.
+    fn operator_reads(&self, _schema: &str, _listed: &str) -> Reads {
+        Vec::new()
+    }
+    fn operator_def(&self, _schema: &str, _rows: &[Vec<Row>]) -> Option<OperatorDef> {
+        None
+    }
+    fn create_operator(&self, _def: &OperatorDef, _quote: Quote) -> Vec<String> {
+        Vec::new()
+    }
+    /// `Err` says what the server cannot change.
+    fn alter_operator(
+        &self,
+        _old: &OperatorDef,
+        _new: &OperatorDef,
+        _quote: Quote,
+    ) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    fn drop_operator(&self, _def: &OperatorDef, _quote: Quote) -> String {
+        String::new()
+    }
+    /// What [`Self::aggregate_def`] reads; `listed` is its name with its
+    /// arguments, as the tree lists it.
+    fn aggregate_reads(&self, _schema: &str, _listed: &str) -> Reads {
+        Vec::new()
+    }
+    fn aggregate_def(&self, _schema: &str, _rows: &[Vec<Row>]) -> Option<AggregateDef> {
+        None
+    }
+    fn create_aggregate(&self, _def: &AggregateDef, _quote: Quote) -> Vec<String> {
+        Vec::new()
+    }
+    /// `Err` says what the server cannot change.
+    fn alter_aggregate(
+        &self,
+        _old: &AggregateDef,
+        _new: &AggregateDef,
+        _quote: Quote,
+    ) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    fn drop_aggregate(&self, _def: &AggregateDef, _quote: Quote) -> String {
         String::new()
     }
 

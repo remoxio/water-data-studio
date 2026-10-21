@@ -7,15 +7,79 @@
 //! Under each schema, the System Tables, System Views and System Functions
 //! folders list the database's system objects (`pg_catalog`,
 //! `information_schema`) with their schema; the other folders list the
-//! schema's own objects, and are empty for the system schemas. Aggregates
-//! and Operators include the system ones. A schema counts its folders when
-//! it is expanded, so empty folders show no expander.
+//! schema's own objects, and are empty for the system schemas; functions,
+//! aggregates and operators with their arguments, as overloaded ones share
+//! a name. A schema counts its folders when it is expanded, so empty
+//! folders show no expander.
 
 use crate::tree::{Catalog, Parts};
 use crate::{Folder, Node, TablePart};
 
 pub(crate) use crate::tree::text;
 
+/// An operator as the tree lists it: its name with its operand types.
+macro_rules! operator_listed {
+    () => {
+        concat!(
+            "o.oprname || '(' || case when o.oprleft = 0 then 'NONE' ",
+            "else pg_catalog.format_type(o.oprleft, null) end || ', ' || ",
+            "pg_catalog.format_type(o.oprright, null) || ')'"
+        )
+    };
+}
+
+// Names by oid for scripts, schema-qualified unless the system's: they
+// read the same whatever the search path.
+
+/// A function's name, or '' for none.
+macro_rules! function_name {
+    ($oid:literal) => {
+        concat!(
+            "coalesce((select case when fn.nspname = 'pg_catalog' then pg_catalog.quote_ident(f.proname)\n",
+            "  else pg_catalog.quote_ident(fn.nspname) || '.' || pg_catalog.quote_ident(f.proname) end\n",
+            "  from pg_catalog.pg_proc f\n",
+            "  join pg_catalog.pg_namespace fn on fn.oid = f.pronamespace\n",
+            "  where f.oid = ",
+            $oid,
+            "), '')"
+        )
+    };
+}
+
+/// A type's name, an array's as its element's with "[]", or '' for none.
+macro_rules! type_name {
+    ($oid:literal) => {
+        concat!(
+            "coalesce((select case when tn.nspname = 'pg_catalog' then pg_catalog.format_type(t.oid, null)\n",
+            "    else pg_catalog.quote_ident(tn.nspname) || '.' || pg_catalog.quote_ident(t.typname) end\n",
+            "  || case when x.oid = t.oid then '' else '[]' end\n",
+            "  from pg_catalog.pg_type x\n",
+            "  join pg_catalog.pg_type t on t.oid = case when x.typcategory = 'A' and x.typelem <> 0\n",
+            "    then x.typelem else x.oid end\n",
+            "  join pg_catalog.pg_namespace tn on tn.oid = t.typnamespace\n",
+            "  where x.oid = ",
+            $oid,
+            "), '')"
+        )
+    };
+}
+
+/// An operator's name, as OPERATOR(schema.name) unless the system's, or ''.
+macro_rules! operator_name {
+    ($oid:literal) => {
+        concat!(
+            "coalesce((select case when cn.nspname = 'pg_catalog' then c.oprname\n",
+            "  else 'OPERATOR(' || pg_catalog.quote_ident(cn.nspname) || '.' || c.oprname || ')' end\n",
+            "  from pg_catalog.pg_operator c\n",
+            "  join pg_catalog.pg_namespace cn on cn.oid = c.oprnamespace\n",
+            "  where c.oid = ",
+            $oid,
+            "), '')"
+        )
+    };
+}
+
+mod aggregate;
 pub mod completion;
 mod database;
 mod datatype;
@@ -23,6 +87,7 @@ pub mod ddl;
 mod domain;
 mod forms;
 pub mod index;
+mod operator;
 mod routine;
 pub mod script;
 mod scripting;
@@ -346,22 +411,25 @@ order by 2";
 const LANGUAGES: &str = "\
 select '', lanname from pg_catalog.pg_language order by 2";
 
-/// Aggregate names of the schema and the system, once per name.
+/// The schema's aggregates, each with its arguments: "spread(numeric)".
 const AGGREGATES: &str = "\
-select min(n.nspname), p.proname from pg_catalog.pg_proc p
+select n.nspname, p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')'
+from pg_catalog.pg_proc p
 join pg_catalog.pg_namespace n on n.oid = p.pronamespace
-where p.prokind = 'a'
-and (n.nspname = ? or n.nspname in ('pg_catalog', 'information_schema'))
-group by p.proname
+where p.prokind = 'a' and n.nspname = ?
+and n.nspname not in ('pg_catalog', 'information_schema')
 order by 2";
 
-/// Operator names of the schema and the system, once per name.
-const OPERATORS: &str = "\
-select min(n.nspname), o.oprname from pg_catalog.pg_operator o
-join pg_catalog.pg_namespace n on n.oid = o.oprnamespace
-where n.nspname = ? or n.nspname in ('pg_catalog', 'information_schema')
-group by o.oprname
-order by 2";
+/// The schema's operators, each with its operand types:
+/// "<->(hydro.geo_point, hydro.geo_point)", "~(NONE, bigint)".
+const OPERATORS: &str = concat!(
+    "select n.nspname, ",
+    operator_listed!(),
+    "\nfrom pg_catalog.pg_operator o\n",
+    "join pg_catalog.pg_namespace n on n.oid = o.oprnamespace\n",
+    "where n.nspname = ? and n.nspname not in ('pg_catalog', 'information_schema')\n",
+    "order by 2"
+);
 
 /// Rewrite rules, without the implicit `_RETURN` rule behind every view.
 const RULES: &str = "\
