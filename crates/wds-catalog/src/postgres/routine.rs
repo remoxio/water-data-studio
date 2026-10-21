@@ -2,11 +2,11 @@
 //! so they are found by their name and arguments as the tree lists them:
 //! "cm_to_m(cm numeric)".
 
-use super::table::{alter_grants, literal, qualified};
+use super::table::{alter_grants, grantee, literal, qualified};
 use super::{ddl, text};
 use crate::forms::RoutineDef;
 use crate::postgres::ddl::Quote;
-use crate::scripts::{Reads, replace_create};
+use crate::scripts::{Reads, ScriptOptions, Verb, replace_create};
 use crate::table::{Privilege, grant_list};
 use crate::{Folder, Row};
 
@@ -183,6 +183,67 @@ pub fn drop(folder: Folder, schema: &str, listed: &str, quote: Quote) -> String 
         keyword(folder == Folder::Procedures),
         signature(schema, listed, quote)
     )
+}
+
+/// Script Object of a procedure or function, from the rows of [`reads`]:
+/// CREATE and ALTER write its definition, made to replace the one there.
+pub fn script(
+    folder: Folder,
+    schema: &str,
+    listed: &str,
+    verb: Verb,
+    rows: &[Vec<Row>],
+    o: &ScriptOptions,
+) -> Result<Vec<String>, String> {
+    let def = def(folder, schema, listed, rows)?;
+    let kind = keyword(def.procedure);
+    let routine = format!(
+        "{}({})",
+        qualified(schema, &def.name, o.quote),
+        def.arguments
+    );
+    let exists = if o.conditional_drop { "IF EXISTS " } else { "" };
+    let drop = format!("DROP {kind} {exists}{routine}");
+    Ok(match verb {
+        Verb::Drop => vec![drop],
+        Verb::Grant | Verb::Revoke => def
+            .grants
+            .iter()
+            .flat_map(|g| {
+                let to = grantee(&g.grantee, o.quote);
+                let routine = &routine;
+                g.privileges
+                    .values()
+                    .map(move |&option| match (verb, option) {
+                        (Verb::Grant, false) => {
+                            format!("GRANT EXECUTE ON {kind} {routine} TO {to}")
+                        }
+                        (Verb::Grant, true) => {
+                            format!("GRANT EXECUTE ON {kind} {routine} TO {to} WITH GRANT OPTION")
+                        }
+                        (_, false) => format!("REVOKE EXECUTE ON {kind} {routine} FROM {to}"),
+                        (_, true) => {
+                            format!("REVOKE EXECUTE ON {kind} {routine} FROM {to} CASCADE")
+                        }
+                    })
+            })
+            .collect(),
+        _ => {
+            let mut statements = if o.drop_first && verb == Verb::Create {
+                vec![drop]
+            } else {
+                Vec::new()
+            };
+            statements.push(or_replace(&def.source));
+            if !def.comment.is_empty() {
+                statements.push(format!(
+                    "COMMENT ON {kind} {routine} IS {}",
+                    literal(&def.comment)
+                ));
+            }
+            statements
+        }
+    })
 }
 
 #[cfg(test)]

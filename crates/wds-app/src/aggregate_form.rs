@@ -173,19 +173,48 @@ pub fn alter(
     window: &mut Window,
     cx: &mut App,
 ) {
+    open(target, servers, work_area, false, window, cx);
+}
+
+/// The aggregate as Alter shows it, read only.
+pub fn properties(
+    target: AggregateTarget,
+    servers: Entity<ServersPanel>,
+    work_area: &Entity<WorkArea>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open(target, servers, work_area, true, window, cx);
+}
+
+fn open(
+    target: AggregateTarget,
+    servers: Entity<ServersPanel>,
+    work_area: &Entity<WorkArea>,
+    read_only: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let weak = servers.downgrade();
     let work_area = work_area.downgrade();
+    let title = if read_only {
+        "Aggregate Properties"
+    } else {
+        "Alter Aggregate"
+    };
     read(
         target,
         &servers,
-        "Alter Aggregate",
+        title,
         true,
         window,
         cx,
         move |target, def, roles, window, cx| {
             let schemas = vec![target.schema.clone().into()];
-            let form = cx
-                .new(|cx| AggregateForm::new(target, Some(def), schemas, roles, weak, window, cx));
+            let form = cx.new(|cx| {
+                let form = AggregateForm::new(target, Some(def), schemas, roles, weak, window, cx);
+                if read_only { form.shown_only(cx) } else { form }
+            });
             let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
         },
     );
@@ -287,6 +316,8 @@ pub struct AggregateForm {
     /// Alter's Permissions page.
     permissions: Option<Entity<GrantsEditor>>,
     preview: Entity<EditorState>,
+    /// Properties: shown, not altered.
+    read_only: bool,
     page: Page,
     running: bool,
 }
@@ -356,9 +387,18 @@ impl AggregateForm {
             servers,
             target,
             original,
+            read_only: false,
             page: Page::General,
             running: false,
         }
+    }
+
+    fn shown_only(mut self, cx: &mut Context<Self>) -> Self {
+        self.read_only = true;
+        if let Some(permissions) = &self.permissions {
+            permissions.update(cx, |permissions, _| permissions.set_read_only());
+        }
+        self
     }
 
     fn pages(&self) -> Vec<Page> {
@@ -366,7 +406,9 @@ impl AggregateForm {
         if self.permissions.is_some() {
             pages.push(Page::Permissions);
         }
-        pages.push(Page::PreviewSql);
+        if !self.read_only {
+            pages.push(Page::PreviewSql);
+        }
         pages
     }
 
@@ -497,7 +539,10 @@ impl AggregateForm {
             .when_some(self.schema.as_ref(), |form, schema| {
                 form.child(field("Schema:", Select::new(schema).disabled(altering)))
             })
-            .child(field("Name:", Input::new(&self.name)))
+            .child(field(
+                "Name:",
+                Input::new(&self.name).disabled(self.read_only),
+            ))
             .child(entry("Arguments:", &self.arguments))
             .child(entry("State Function:", &self.state_function))
             .child(entry("State Type:", &self.state_type))
@@ -535,12 +580,16 @@ impl Focusable for AggregateForm {
 impl Document for AggregateForm {
     fn title(&self, _: &App) -> SharedString {
         match &self.original {
+            Some(def) if self.read_only => format!("Properties: Aggregate: {}", def.name).into(),
             Some(def) => format!("Alter: Aggregate: {}", def.name).into(),
             None => "Create: Aggregate".into(),
         }
     }
 
     fn has_changes(&self, cx: &App) -> bool {
+        if self.read_only {
+            return false;
+        }
         match &self.original {
             Some(_) => self
                 .statements(cx)
@@ -574,7 +623,7 @@ impl Render for AggregateForm {
         };
         let page = match self.page {
             Page::General => self.render_general(cx),
-            Page::Comments => editor("Aggregate Comments", &self.comment, false),
+            Page::Comments => editor("Aggregate Comments", &self.comment, self.read_only),
             Page::Permissions => match &self.permissions {
                 Some(permissions) => permissions.clone().into_any_element(),
                 None => div().into_any_element(),
@@ -612,13 +661,15 @@ impl Render for AggregateForm {
             )
             .child(
                 button_bar(cx)
-                    .child(
-                        Button::new("run")
-                            .primary()
-                            .label(action)
-                            .loading(self.running)
-                            .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
-                    )
+                    .when(!self.read_only, |bar| {
+                        bar.child(
+                            Button::new("run")
+                                .primary()
+                                .label(action)
+                                .loading(self.running)
+                                .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
+                        )
+                    })
                     .child(
                         Button::new("close")
                             .outline()

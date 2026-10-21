@@ -227,6 +227,11 @@ impl GrantsEditor {
         &self.grants
     }
 
+    /// Shows the grants without changing them.
+    pub fn set_read_only(&mut self) {
+        self.read_only = true;
+    }
+
     /// The grantees listed: users or groups, matching the search.
     fn grantees(&self, cx: &App) -> Vec<SharedString> {
         let search = self.search.read(cx).value().to_lowercase();

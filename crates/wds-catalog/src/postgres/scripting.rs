@@ -1,6 +1,8 @@
 //! Script Object for PostgreSQL.
 
-use super::{Postgres, aggregate, datatype, ddl, domain, index, operator, script, table, trigger};
+use super::{
+    Postgres, aggregate, datatype, ddl, domain, index, operator, routine, script, table, trigger,
+};
 use crate::Row;
 use crate::scripts::{ColumnPrivilege, Reads, ScriptOptions, Scripted, Scripts, Verb};
 use crate::{Folder, Kind};
@@ -23,17 +25,13 @@ impl Scripts for Postgres {
             // DROP is scripted, not on the menu.
             Some(Folder::SystemTables) => &[READ, &[Create, Drop]],
             Some(Folder::SystemViews) => &[READ, &[Create]],
-            Some(
-                Folder::SystemFunctions
-                | Folder::SystemProcedures
-                | Folder::SystemAggregates
-                | Folder::SystemOperators,
-            ) => &[&[Create]],
+            // A system function's definition is worth reading; a system
+            // aggregate's or operator's only names internal functions.
+            Some(Folder::SystemFunctions | Folder::SystemProcedures) => &[&[Create]],
             Some(
                 Folder::Sequences
                 | Folder::Procedures
                 | Folder::Functions
-                | Folder::Languages
                 | Folder::Aggregates
                 | Folder::Domains
                 | Folder::Datatypes,
@@ -56,7 +54,10 @@ impl Scripts for Postgres {
                 | Folder::SymmetricKeys
                 | Folder::AuditSpecifications
                 | Folder::SystemIndexes
-                | Folder::DatabaseTriggers,
+                | Folder::DatabaseTriggers
+                | Folder::Languages
+                | Folder::SystemAggregates
+                | Folder::SystemOperators,
             ) => &[],
             Some(Folder::Tablespaces) => &[&[Create, Drop]],
             Some(Folder::Processes) => &[&[Drop]],
@@ -80,7 +81,8 @@ impl Scripts for Postgres {
                 &[Create, Alter, Drop, Grant, Revoke]
             }
             Some(Folder::Operators) => &[Create, Alter, Drop],
-            Some(Folder::SystemAggregates | Folder::SystemOperators) => &[Create],
+            Some(Folder::Functions | Folder::Procedures) => &[Create, Alter, Drop, Grant, Revoke],
+            Some(Folder::SystemFunctions) => &[Create],
             _ => &[],
         }
     }
@@ -116,8 +118,11 @@ impl Scripts for Postgres {
                 trigger::reads(trigger_kind(*folder), schema, table, name)
             }
             Some(Folder::Domains) => domain::reads(schema, name),
-            Some(Folder::Operators | Folder::SystemOperators) => operator::reads(schema, name),
-            Some(Folder::Aggregates | Folder::SystemAggregates) => aggregate::reads(schema, name),
+            Some(Folder::Operators) => operator::reads(schema, name),
+            Some(Folder::Aggregates) => aggregate::reads(schema, name),
+            Some(Folder::Functions | Folder::Procedures | Folder::SystemFunctions) => {
+                routine::reads(schema, name)
+            }
             Some(Folder::Datatypes) => match verb {
                 Create | Alter => datatype::reads(schema, name),
                 Grant | Revoke => datatype::grant_reads(schema, name),
@@ -199,11 +204,10 @@ impl Scripts for Postgres {
                 trigger_script(trigger_kind(*folder), object, verb, rows, o)?
             }
             Some(Folder::Domains) => domain::script(schema, name, verb, rows, o)?,
-            Some(Folder::Operators | Folder::SystemOperators) => {
-                operator::script(schema, name, verb, rows, o)?
-            }
-            Some(Folder::Aggregates | Folder::SystemAggregates) => {
-                aggregate::script(schema, name, verb, rows, o)?
+            Some(Folder::Operators) => operator::script(schema, name, verb, rows, o)?,
+            Some(Folder::Aggregates) => aggregate::script(schema, name, verb, rows, o)?,
+            Some(folder @ (Folder::Functions | Folder::Procedures | Folder::SystemFunctions)) => {
+                routine::script(*folder, schema, name, verb, rows, o)?
             }
             Some(Folder::Datatypes) => match verb {
                 Drop => vec![datatype::drop(schema, name, o)],

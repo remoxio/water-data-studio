@@ -62,6 +62,7 @@ actions!(
         CreateAggregate,
         AlterAggregate,
         DropAggregate,
+        AggregateProperties,
         CreateSequence,
         AlterSequence,
         DropSequence,
@@ -372,7 +373,7 @@ fn folder_menu(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     // Database triggers are only scripted.
-    let menu = if folder.is_system() || folder == Folder::DatabaseTriggers {
+    let menu = if folder.is_read_only() || folder == Folder::DatabaseTriggers {
         menu
     } else {
         let create = format!("Create {}", folder.singular());
@@ -409,7 +410,7 @@ fn object_menu(
     let owner = folder.singular();
     let mut menu = menu;
     // Create is on the folder.
-    if !folder.is_system() {
+    if !folder.is_read_only() {
         // A materialized view cannot be replaced, so it has no Alter.
         let alters = folder != Folder::MaterializedViews;
         for (verb, icon) in [("Alter", AppIcon::Pencil), ("Drop", AppIcon::Trash)]
@@ -482,7 +483,10 @@ fn object_menu(
             Some(("Table Properties".into(), Box::new(TableProperties)))
         }
         Folder::Views | Folder::MaterializedViews => Some((label, Box::new(ViewProperties))),
-        folder if folder.is_system() => None,
+        Folder::Aggregates if has_aggregates(target) => {
+            Some((label.clone(), Box::new(AggregateProperties)))
+        }
+        folder if folder.is_read_only() => None,
         _ => Some((label.clone(), pending(owner, label))),
     };
     let menu = match properties {
@@ -623,6 +627,9 @@ fn scripting(
         ),
         None => (&[][..], &[][..]),
     };
+    if verbs.is_empty() {
+        return menu;
+    }
     let mut menu = menu.separator();
     for (ix, to) in SCRIPT_TO.into_iter().enumerate() {
         let path: SharedString = format!("{owner} › {to}").into();

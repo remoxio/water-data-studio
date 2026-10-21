@@ -2217,10 +2217,9 @@ fn aggregates_through_the_forms() {
     run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
 }
 
-/// Every Script Object of the sample's operators and aggregates, and of the
-/// system's listed with them; each of the sample's CREATE makes a copy, and
-/// EXECUTE granted comes back in GRANT and REVOKE, in a transaction rolled
-/// back.
+/// Every Script Object of the sample's operators and aggregates; each
+/// CREATE makes a copy, and EXECUTE granted comes back in GRANT and REVOKE,
+/// in a transaction rolled back. The system's have none.
 #[test]
 #[ignore = "needs the test VM, see testenv/README.md"]
 fn scripts_operators_and_aggregates() {
@@ -2241,13 +2240,11 @@ fn scripts_operators_and_aggregates() {
         &conn,
         &["GRANT EXECUTE ON FUNCTION hydro.spread(numeric) TO analyst".into()],
     );
-    let (mut scripted, mut system) = (0, 0);
-    for folder in [
-        Folder::Operators,
-        Folder::SystemOperators,
-        Folder::Aggregates,
-        Folder::SystemAggregates,
-    ] {
+    for folder in [Folder::SystemOperators, Folder::SystemAggregates] {
+        assert!(scripts.menu(Some(folder)).is_empty());
+    }
+    let mut scripted = 0;
+    for folder in [Folder::Operators, Folder::Aggregates] {
         let node = Node::Folder {
             db: "waterdata".into(),
             schema: "hydro".into(),
@@ -2275,11 +2272,6 @@ fn scripts_operators_and_aggregates() {
                 let statements = scripts
                     .script(&object, verb, &rows, &o)
                     .unwrap_or_else(|err| panic!("{schema}.{name} {verb:?}: {err}"));
-                if folder.is_system() {
-                    assert!(!statements.is_empty(), "{schema}.{name} {verb:?}");
-                    system += 1;
-                    continue;
-                }
                 println!("{name} {verb:?}: {statements:?}");
                 match (name.as_str(), verb) {
                     ("spread(numeric)", Verb::Grant) => assert!(
@@ -2314,8 +2306,94 @@ fn scripts_operators_and_aggregates() {
     }
     conn.rollback().unwrap();
     assert_eq!(scripted, 8, "{scripted} scripts");
-    println!("{system} scripts of the system's");
-    assert!(system > 900, "{system} scripts of the system's");
+}
+
+/// Every Script Object of the sample's procedures and functions, run where
+/// it makes sense in a transaction rolled back, and CREATE of the system
+/// functions listed.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn scripts_procedures_and_functions() {
+    use wds_catalog::scripts::{ScriptOptions, Scripted, Verb};
+    let conn = connect("waterdata");
+    let scripts = DIALECT.scripts();
+    let o = ScriptOptions {
+        quote: Quote::Needed,
+        qualify: true,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: true,
+        grants: false,
+        format_select: false,
+    };
+    conn.begin().unwrap();
+    let (mut scripted, mut system) = (0, 0);
+    for folder in [Folder::Functions, Folder::Procedures] {
+        let node = Node::Folder {
+            db: "waterdata".into(),
+            schema: "hydro".into(),
+            folder,
+        };
+        let listed = children(&conn, &node);
+        let system_folder = listed
+            .iter()
+            .find(|child| matches!(child.node, Node::Folder { .. }))
+            .map(|child| children(&conn, &child.node))
+            .unwrap_or_default();
+        for child in listed.iter().chain(&system_folder) {
+            let Node::Object {
+                schema,
+                name,
+                folder,
+                ..
+            } = &child.node
+            else {
+                continue;
+            };
+            let object = Scripted {
+                folder: Some(*folder),
+                schema: schema.clone(),
+                name: name.clone(),
+                table: String::new(),
+            };
+            for &verb in scripts.scripted(Some(*folder)) {
+                let rows: Vec<Vec<wds_catalog::Row>> = scripts
+                    .reads(&object, verb, &o)
+                    .iter()
+                    .map(|(sql, params)| {
+                        let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                        rows(&conn, sql, &params)
+                    })
+                    .collect();
+                let statements = scripts
+                    .script(&object, verb, &rows, &o)
+                    .unwrap_or_else(|err| panic!("{schema}.{name} {verb:?}: {err}"));
+                if folder.is_system() {
+                    assert_eq!(verb, Verb::Create);
+                    assert!(
+                        statements[0].starts_with("CREATE OR REPLACE"),
+                        "{statements:?}"
+                    );
+                    system += 1;
+                    continue;
+                }
+                println!("{name} {verb:?}: {statements:?}");
+                match verb {
+                    Verb::Create | Verb::Alter => {
+                        assert!(statements[0].starts_with("CREATE OR REPLACE"));
+                        run(&conn, &statements);
+                    }
+                    Verb::Drop => assert!(statements[0].starts_with("DROP ")),
+                    _ => {}
+                }
+                scripted += 1;
+            }
+        }
+    }
+    conn.rollback().unwrap();
+    println!("{scripted} scripts, {system} of the system's");
+    assert!(scripted >= 10, "{scripted} scripts");
+    assert!(system >= 1, "{system} of the system's");
 }
 
 /// A view and a materialized view expand like a table: their columns, what

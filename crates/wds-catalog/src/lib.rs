@@ -541,6 +541,12 @@ impl Folder {
         )
     }
 
+    /// Folders listed only to be looked at: the system's objects, and
+    /// languages, which come with the server or an extension.
+    pub fn is_read_only(self) -> bool {
+        self.is_system() || self == Folder::Languages
+    }
+
     /// Folders whose object names show their schema.
     pub fn qualifies_names(self) -> bool {
         matches!(
