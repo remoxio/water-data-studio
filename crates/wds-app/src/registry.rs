@@ -134,6 +134,7 @@ impl ServerRegistry {
         };
         let previous = previous_name.and_then(|p| self.servers.iter().position(|s| s.name == p));
         self.write(&reg)?;
+        self.add_group(&reg.group);
         if let Some(ix) = previous {
             let old = &self.servers[ix];
             if old.name != reg.name || old.group != reg.group {
@@ -181,6 +182,18 @@ impl ServerRegistry {
         self.groups.push(path);
         self.sort();
         Ok(())
+    }
+
+    /// Lists `group` and the groups it is in, as writing a server made
+    /// their folders.
+    fn add_group(&mut self, group: &str) {
+        let mut path = String::new();
+        for part in group.split('/').filter(|p| !p.is_empty()) {
+            path = join(&path, part);
+            if !self.groups.contains(&path) {
+                self.groups.push(path.clone());
+            }
+        }
     }
 
     /// Renames the group, with all it holds.

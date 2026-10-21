@@ -44,6 +44,7 @@ actions!(
         PreviousTab,
         CloseTab,
         DataCompare,
+        ImportFromAds,
         CloseWindow,
         Quit,
         About
@@ -232,6 +233,8 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 sep(),
                 b.pending("Mount Directory", ""),
                 b.pending("Unmount Directory", ""),
+                sep(),
+                b.action("Import from Aqua Data Studio...", "", ImportFromAds),
                 sep(),
                 b.pending("New Window", "secondary-alt-n"),
                 b.pending("Set Window Title", ""),

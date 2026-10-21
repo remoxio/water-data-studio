@@ -16,6 +16,8 @@ use wds_catalog::scripts::{ScriptOptions, Scripted};
 use wds_catalog::{Dialect, Folder, Kind, Node, TablePart};
 
 use crate::account_form::{self, AccountForm, Place as AccountPlace};
+use crate::ads_import;
+use crate::ads_import_dialog;
 use crate::appearance;
 use crate::data_compare;
 use crate::database_form::DatabaseForm;
@@ -26,10 +28,11 @@ use crate::icons::AppIcon;
 use crate::index_form::{self, IndexForm};
 use crate::login_dialog::{self, Login};
 use crate::menus::{
-    About, CloseTab, CloseWindow, Connect, DataCompare, Disconnect, Execute, NextTab, Pending,
-    PreviousTab, QueryAnalyzer, QueryAnalyzerAs, Reconnect, RegisterServer, RegisterServerClone,
-    RestorePanelLayout, ServerProperties, ServerSupportInformation, ShowOptions, ToggleAllPanels,
-    ToggleFilePanel, ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
+    About, CloseTab, CloseWindow, Connect, DataCompare, Disconnect, Execute, ImportFromAds,
+    NextTab, Pending, PreviousTab, QueryAnalyzer, QueryAnalyzerAs, Reconnect, RegisterServer,
+    RegisterServerClone, RestorePanelLayout, ServerProperties, ServerSupportInformation,
+    ShowOptions, ToggleAllPanels, ToggleFilePanel, ToggleProjectPanel, ToggleServerPanel,
+    UnregisterServer,
 };
 use crate::message::{Message, SQL_FAILED};
 use crate::name_dialog;
@@ -115,13 +118,34 @@ pub fn open(registry: Entity<ServerRegistry>, load_error: Option<String>, cx: &m
         ..Default::default()
     };
     gpui_kit::open_window(options, cx, |window, cx| {
-        let workspace = cx.new(|cx| Workspace::new(registry, window, cx));
+        let workspace = cx.new(|cx| Workspace::new(registry.clone(), window, cx));
         if let Some(err) = load_error {
             window.push_notification(Notification::error(err).autohide(false), cx);
         }
+        window.defer(cx, move |window, cx| offer_ads_import(registry, window, cx));
         workspace
     })
     .expect("open the main window");
+}
+
+const ADS_IMPORT_OFFERED: &str = "ads_import.offered";
+
+/// Where Aqua Data Studio has registered servers, its import opens once.
+fn offer_ads_import(registry: Entity<ServerRegistry>, window: &mut Window, cx: &mut App) {
+    let options = cx.global::<Options>();
+    if options.flag(ADS_IMPORT_OFFERED)
+        || !ads_import::default_folder().is_some_and(|folder| folder.is_dir())
+    {
+        return;
+    }
+    let mut options = options.clone();
+    options.raise_flag(ADS_IMPORT_OFFERED);
+    if let Err(err) = options.save() {
+        let text = format!("Could not save the options: {err}");
+        window.push_notification(Notification::error(text), cx);
+    }
+    cx.set_global(options);
+    ads_import_dialog::open(registry, window, cx);
 }
 
 impl Workspace {
@@ -266,7 +290,11 @@ impl Workspace {
                     .text_color(foreground)
                     .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(div().flex_1().child(format!("Workspace #{}", ix + 1)))
+                    .child(div().flex_1().child(if self.areas.len() == 1 {
+                        "Workspace".to_owned()
+                    } else {
+                        format!("Workspace #{}", ix + 1)
+                    }))
                     .child(
                         Button::new(("add-area", ix))
                             .ghost()
@@ -2264,6 +2292,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(Self::create_routine))
             .on_action(cx.listener(Self::create_datatype))
+            .on_action(cx.listener(|this, _: &ImportFromAds, window, cx| {
+                ads_import_dialog::open(this.registry.clone(), window, cx)
+            }))
             .on_action(cx.listener(Self::new_server_group))
             .on_action(cx.listener(Self::rename_server_group))
             .on_action(cx.listener(Self::delete_server_group))

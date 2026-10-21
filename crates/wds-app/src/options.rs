@@ -394,6 +394,15 @@ impl Options {
     }
 
     /// Defaults are not stored, so a changed default applies.
+    /// A flag of WDS's own, not a setting the dialog shows.
+    pub fn flag(&self, key: &str) -> bool {
+        matches!(self.0.get(key), Some(Value::Bool(true)))
+    }
+
+    pub fn raise_flag(&mut self, key: &str) {
+        self.0.insert(key.to_owned(), Value::Bool(true));
+    }
+
     pub fn set(&mut self, key: &str, value: Value) {
         if value == default(key) {
             self.0.remove(key);

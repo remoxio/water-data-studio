@@ -197,6 +197,16 @@ pub struct Registration {
     /// file.
     #[serde(skip)]
     pub group: String,
+    /// The Aqua Data Studio connection it was imported from, by its path
+    /// there, and when that file had last changed (seconds).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub imported_from: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub imported_modified: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl Registration {

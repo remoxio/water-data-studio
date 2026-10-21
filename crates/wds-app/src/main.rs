@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod account_form;
+mod ads_import;
+mod ads_import_dialog;
 mod appearance;
 mod collation_dialog;
 mod completion;

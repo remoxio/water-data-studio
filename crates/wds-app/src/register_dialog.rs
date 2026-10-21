@@ -228,6 +228,7 @@ impl RegisterDialog {
             database: text(&self.database),
             scripts_folder: text(&self.scripts_folder),
             group: self.group.clone(),
+            ..Default::default()
         })
     }
 
