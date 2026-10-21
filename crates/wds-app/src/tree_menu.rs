@@ -399,12 +399,8 @@ fn object_menu(
 ) -> PopupMenu {
     let owner = folder.singular();
     let mut menu = menu;
-    // The system's aggregates and operators share their folders.
-    let system = folder.is_system()
-        || matches!(&target.node, Node::Object { schema, .. }
-            if target.dialect().is_some_and(|d| d.catalog().is_system_schema(schema)));
     // Create is on the folder.
-    if !system {
+    if !folder.is_system() {
         // A materialized view cannot be replaced, so it has no Alter.
         let alters = folder != Folder::MaterializedViews;
         for (verb, icon) in [("Alter", AppIcon::Pencil), ("Drop", AppIcon::Trash)]

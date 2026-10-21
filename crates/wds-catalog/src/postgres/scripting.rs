@@ -23,7 +23,12 @@ impl Scripts for Postgres {
             // DROP is scripted, not on the menu.
             Some(Folder::SystemTables) => &[READ, &[Create, Drop]],
             Some(Folder::SystemViews) => &[READ, &[Create]],
-            Some(Folder::SystemFunctions | Folder::SystemProcedures) => &[&[Create]],
+            Some(
+                Folder::SystemFunctions
+                | Folder::SystemProcedures
+                | Folder::SystemAggregates
+                | Folder::SystemOperators,
+            ) => &[&[Create]],
             Some(
                 Folder::Sequences
                 | Folder::Procedures
@@ -75,6 +80,7 @@ impl Scripts for Postgres {
                 &[Create, Alter, Drop, Grant, Revoke]
             }
             Some(Folder::Operators) => &[Create, Alter, Drop],
+            Some(Folder::SystemAggregates | Folder::SystemOperators) => &[Create],
             _ => &[],
         }
     }
@@ -110,8 +116,8 @@ impl Scripts for Postgres {
                 trigger::reads(trigger_kind(*folder), schema, table, name)
             }
             Some(Folder::Domains) => domain::reads(schema, name),
-            Some(Folder::Operators) => operator::reads(schema, name),
-            Some(Folder::Aggregates) => aggregate::reads(schema, name),
+            Some(Folder::Operators | Folder::SystemOperators) => operator::reads(schema, name),
+            Some(Folder::Aggregates | Folder::SystemAggregates) => aggregate::reads(schema, name),
             Some(Folder::Datatypes) => match verb {
                 Create | Alter => datatype::reads(schema, name),
                 Grant | Revoke => datatype::grant_reads(schema, name),
@@ -193,8 +199,12 @@ impl Scripts for Postgres {
                 trigger_script(trigger_kind(*folder), object, verb, rows, o)?
             }
             Some(Folder::Domains) => domain::script(schema, name, verb, rows, o)?,
-            Some(Folder::Operators) => operator::script(schema, name, verb, rows, o)?,
-            Some(Folder::Aggregates) => aggregate::script(schema, name, verb, rows, o)?,
+            Some(Folder::Operators | Folder::SystemOperators) => {
+                operator::script(schema, name, verb, rows, o)?
+            }
+            Some(Folder::Aggregates | Folder::SystemAggregates) => {
+                aggregate::script(schema, name, verb, rows, o)?
+            }
             Some(Folder::Datatypes) => match verb {
                 Drop => vec![datatype::drop(schema, name, o)],
                 Alter => datatype::alter_script(schema, name, rows, o)?,

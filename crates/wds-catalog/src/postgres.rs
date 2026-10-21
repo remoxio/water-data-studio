@@ -4,14 +4,13 @@
 //! and Security (roles). PostgreSQL connects to one database at a time, so
 //! everything below a database is queried in that database.
 //!
-//! Under each schema, the System Tables, System Views and System Functions
-//! folders list the database's system objects (`pg_catalog`,
-//! `information_schema`) with their schema; the other folders list the
-//! schema's own objects, and are empty for the system schemas. Aggregates
-//! and Operators list the system ones too, after the schema's own.
-//! Functions, aggregates and operators show their arguments, as overloaded
-//! ones share a name. A schema counts its folders when it is expanded, so
-//! empty folders show no expander.
+//! Under each schema, the folders list the schema's own objects, and are
+//! empty for the system schemas. Tables, Views, Functions, Aggregates and
+//! Operators each start with a System folder listing the database's system
+//! objects (`pg_catalog`, `information_schema`). Functions, aggregates and
+//! operators show their arguments, as overloaded ones share a name. A
+//! schema counts its folders when it is expanded, so empty folders show no
+//! expander.
 
 use crate::tree::{Catalog, Parts};
 use crate::{Folder, Node, TablePart};
@@ -97,19 +96,16 @@ mod trigger;
 pub mod view;
 
 /// The folders under a schema, in display order.
-const FOLDERS: [Folder; 18] = [
+const FOLDERS: [Folder; 15] = [
     Folder::Tables,
-    Folder::SystemTables,
     Folder::MaterializedViews,
     Folder::Views,
-    Folder::SystemViews,
     Folder::Sequences,
     Folder::Constraints,
     Folder::Indexes,
     Folder::Triggers,
     Folder::Procedures,
     Folder::Functions,
-    Folder::SystemFunctions,
     Folder::Languages,
     Folder::Aggregates,
     Folder::Operators,
@@ -160,8 +156,15 @@ impl Catalog for Postgres {
         SCHEMAS
     }
 
-    fn is_system_schema(&self, schema: &str) -> bool {
-        matches!(schema, "pg_catalog" | "information_schema")
+    fn system_folder(&self, folder: Folder) -> Option<Folder> {
+        match folder {
+            Folder::Tables => Some(Folder::SystemTables),
+            Folder::Views => Some(Folder::SystemViews),
+            Folder::Functions => Some(Folder::SystemFunctions),
+            Folder::Aggregates => Some(Folder::SystemAggregates),
+            Folder::Operators => Some(Folder::SystemOperators),
+            _ => None,
+        }
     }
 
     /// Roles belong to the server; a database lists them too.
@@ -197,7 +200,9 @@ impl Catalog for Postgres {
             Folder::SystemFunctions => (SYSTEM_FUNCTIONS, false),
             Folder::Languages => (LANGUAGES, false),
             Folder::Aggregates => (AGGREGATES, true),
+            Folder::SystemAggregates => (SYSTEM_AGGREGATES, false),
             Folder::Operators => (OPERATORS, true),
+            Folder::SystemOperators => (SYSTEM_OPERATORS, false),
             Folder::Rules => (RULES, true),
             Folder::Domains => (DOMAINS, true),
             Folder::Datatypes => (DATATYPES, true),
@@ -416,25 +421,40 @@ order by 2";
 const LANGUAGES: &str = "\
 select '', lanname from pg_catalog.pg_language order by 2";
 
-/// The schema's aggregates, then the system's, each with its arguments:
-/// "spread(numeric)".
+/// The schema's aggregates, each with its arguments: "spread(numeric)".
 const AGGREGATES: &str = "\
 select n.nspname, p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')'
 from pg_catalog.pg_proc p
 join pg_catalog.pg_namespace n on n.oid = p.pronamespace
-where p.prokind = 'a'
-and (n.nspname = ? or n.nspname in ('pg_catalog', 'information_schema'))
-order by n.nspname in ('pg_catalog', 'information_schema'), 2";
+where p.prokind = 'a' and n.nspname = ?
+and n.nspname not in ('pg_catalog', 'information_schema')
+order by 2";
 
-/// The schema's operators, then the system's, each with its operand types:
+const SYSTEM_AGGREGATES: &str = "\
+select n.nspname, p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')'
+from pg_catalog.pg_proc p
+join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+where p.prokind = 'a' and n.nspname in ('pg_catalog', 'information_schema')
+order by 2";
+
+/// The schema's operators, each with its operand types:
 /// "<->(hydro.geo_point, hydro.geo_point)", "~(NONE, bigint)".
 const OPERATORS: &str = concat!(
     "select n.nspname, ",
     operator_listed!(),
     "\nfrom pg_catalog.pg_operator o\n",
     "join pg_catalog.pg_namespace n on n.oid = o.oprnamespace\n",
-    "where n.nspname = ? or n.nspname in ('pg_catalog', 'information_schema')\n",
-    "order by n.nspname in ('pg_catalog', 'information_schema'), 2"
+    "where n.nspname = ? and n.nspname not in ('pg_catalog', 'information_schema')\n",
+    "order by 2"
+);
+
+const SYSTEM_OPERATORS: &str = concat!(
+    "select n.nspname, ",
+    operator_listed!(),
+    "\nfrom pg_catalog.pg_operator o\n",
+    "join pg_catalog.pg_namespace n on n.oid = o.oprnamespace\n",
+    "where n.nspname in ('pg_catalog', 'information_schema')\n",
+    "order by 2"
 );
 
 /// Rewrite rules, without the implicit `_RETURN` rule behind every view.

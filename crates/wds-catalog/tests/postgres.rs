@@ -109,7 +109,8 @@ fn walks_the_postgres_server() {
 }
 
 /// The sample database (`testenv/postgres/waterdata.sql`) has at least one
-/// object in every folder of its `hydro` schema.
+/// object in every folder of its `hydro` schema; Tables, Views, Functions,
+/// Aggregates and Operators start with their System folder.
 #[test]
 #[ignore = "needs the test VM, see testenv/README.md"]
 fn sample_database_fills_every_folder() {
@@ -118,13 +119,39 @@ fn sample_database_fills_every_folder() {
         db: "waterdata".into(),
         schema: "hydro".into(),
     };
-    for folder in children(&conn, &schema) {
-        let objects = children(&conn, &folder.node);
+    let folders = children(&conn, &schema);
+    assert!(
+        labels(&folders)
+            .iter()
+            .all(|label| !label.starts_with("System")),
+        "{:?}",
+        labels(&folders)
+    );
+    for folder in folders {
+        let mut objects = children(&conn, &folder.node);
         println!(
             "{}: {:?}",
             folder.node.label(),
             labels(&objects).iter().take(6).collect::<Vec<_>>()
         );
+        if let Node::Folder {
+            folder:
+                kind @ (Folder::Tables
+                | Folder::Views
+                | Folder::Functions
+                | Folder::Aggregates
+                | Folder::Operators),
+            ..
+        } = folder.node
+        {
+            let system = objects.remove(0);
+            assert_eq!(system.node.label(), format!("System {}", kind.label()));
+            assert!(
+                !children(&conn, &system.node).is_empty(),
+                "{} is empty",
+                system.node.label()
+            );
+        }
         assert!(
             !folder.empty && !objects.is_empty(),
             "{} is empty",
@@ -1506,7 +1533,12 @@ fn procedures_and_functions_through_the_forms() {
             schema: SCHEMA.into(),
             folder,
         };
-        let listed = labels(&children(&conn, &node));
+        // Functions starts with System Functions.
+        let objects: Vec<Child> = children(&conn, &node)
+            .into_iter()
+            .filter(|child| matches!(child.node, Node::Object { .. }))
+            .collect();
+        let listed = labels(&objects);
         assert_eq!(listed.len(), 1);
         // A procedure's arguments say IN.
         let touch = load(folder, SCHEMA, &listed[0]).expect("created");
@@ -1541,7 +1573,11 @@ fn procedures_and_functions_through_the_forms() {
             &conn,
             &[forms.drop_routine(folder, SCHEMA, &renamed, quote)],
         );
-        assert!(children(&conn, &node).is_empty());
+        assert!(
+            children(&conn, &node)
+                .iter()
+                .all(|child| !matches!(child.node, Node::Object { .. }))
+        );
     }
     run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
 
@@ -2126,13 +2162,10 @@ fn aggregates_through_the_forms() {
         })
         .collect();
     assert_eq!(names, ["total(numeric)"]);
-    // Then the system's, with their schema.
-    let labels: Vec<String> = listed.iter().map(|child| child.node.label()).collect();
-    assert_eq!(labels[0], format!("{SCHEMA}.total(numeric)"));
-    assert!(
-        labels.contains(&"pg_catalog.avg(integer)".to_owned()),
-        "{labels:?}"
-    );
+    // The system's come first, in their own folder.
+    assert_eq!(labels(&listed), ["System Aggregates", "total(numeric)"]);
+    let system = labels(&children(&conn, &listed[0].node));
+    assert!(system.contains(&"avg(integer)".to_owned()), "{system:?}");
     let created = load(SCHEMA, "total(numeric)").expect("created");
     println!("{created:?}");
     assert_eq!(created.initial_condition, "0");
@@ -2198,7 +2231,12 @@ fn scripts_operators_and_aggregates() {
         &["GRANT EXECUTE ON FUNCTION hydro.spread(numeric) TO analyst".into()],
     );
     let (mut scripted, mut system) = (0, 0);
-    for folder in [Folder::Operators, Folder::Aggregates] {
+    for folder in [
+        Folder::Operators,
+        Folder::SystemOperators,
+        Folder::Aggregates,
+        Folder::SystemAggregates,
+    ] {
         let node = Node::Folder {
             db: "waterdata".into(),
             schema: "hydro".into(),
@@ -2226,13 +2264,8 @@ fn scripts_operators_and_aggregates() {
                 let statements = scripts
                     .script(&object, verb, &rows, &o)
                     .unwrap_or_else(|err| panic!("{schema}.{name} {verb:?}: {err}"));
-                if schema != "hydro" {
-                    // Never granted, they have no grants to write.
-                    let privileges = matches!(verb, Verb::Grant | Verb::Revoke);
-                    assert!(
-                        privileges || !statements.is_empty(),
-                        "{schema}.{name} {verb:?}"
-                    );
+                if folder.is_system() {
+                    assert!(!statements.is_empty(), "{schema}.{name} {verb:?}");
                     system += 1;
                     continue;
                 }
@@ -2271,5 +2304,5 @@ fn scripts_operators_and_aggregates() {
     conn.rollback().unwrap();
     assert_eq!(scripted, 8, "{scripted} scripts");
     println!("{system} scripts of the system's");
-    assert!(system > 1000, "{system} scripts of the system's");
+    assert!(system > 900, "{system} scripts of the system's");
 }

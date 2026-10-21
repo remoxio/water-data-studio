@@ -411,7 +411,9 @@ pub enum Folder {
     SystemFunctions,
     Languages,
     Aggregates,
+    SystemAggregates,
     Operators,
+    SystemOperators,
     Rules,
     Defaults,
     Domains,
@@ -456,7 +458,9 @@ impl Folder {
             Folder::SystemFunctions => "System Functions",
             Folder::Languages => "Languages",
             Folder::Aggregates => "Aggregates",
+            Folder::SystemAggregates => "System Aggregates",
             Folder::Operators => "Operators",
+            Folder::SystemOperators => "System Operators",
             Folder::Rules => "Rules",
             Folder::Defaults => "Defaults",
             Folder::Domains => "Domains",
@@ -498,7 +502,9 @@ impl Folder {
             Folder::SystemFunctions => "System Function",
             Folder::Languages => "Language",
             Folder::Aggregates => "Aggregate",
+            Folder::SystemAggregates => "System Aggregate",
             Folder::Operators => "Operator",
+            Folder::SystemOperators => "System Operator",
             Folder::Rules => "Rule",
             Folder::Defaults => "Default",
             Folder::Domains => "Domain",
@@ -529,6 +535,8 @@ impl Folder {
                 | Folder::SystemIndexes
                 | Folder::SystemProcedures
                 | Folder::SystemFunctions
+                | Folder::SystemAggregates
+                | Folder::SystemOperators
         )
     }
 
@@ -536,12 +544,7 @@ impl Folder {
     pub fn qualifies_names(self) -> bool {
         matches!(
             self,
-            Folder::Tables
-                | Folder::SystemTables
-                | Folder::SystemViews
-                | Folder::Domains
-                | Folder::Aggregates
-                | Folder::Operators
+            Folder::Tables | Folder::SystemTables | Folder::SystemViews | Folder::Domains
         )
     }
 }

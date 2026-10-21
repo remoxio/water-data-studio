@@ -36,7 +36,9 @@ impl Scripts for SqlServer {
                 Folder::MaterializedViews
                 | Folder::Languages
                 | Folder::Aggregates
+                | Folder::SystemAggregates
                 | Folder::Operators
+                | Folder::SystemOperators
                 | Folder::Domains
                 | Folder::Packages
                 | Folder::Events
