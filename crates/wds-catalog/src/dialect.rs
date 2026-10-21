@@ -54,6 +54,14 @@ impl Dialect {
         }
     }
 
+    /// Debugging procedures, where WDS can.
+    pub fn debugger(self) -> Option<&'static dyn crate::debugger::Debugger> {
+        match self {
+            Dialect::SqlServer => Some(&mssql::SqlServer),
+            _ => None,
+        }
+    }
+
     /// Users and roles, where the Security forms edit them.
     pub fn accounts(self) -> Option<&'static dyn crate::accounts::Accounts> {
         match self {

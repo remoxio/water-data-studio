@@ -7,6 +7,7 @@
 pub mod accounts;
 pub mod completion;
 pub mod data_compare;
+pub mod debugger;
 mod dialect;
 pub mod forms;
 pub mod index;
