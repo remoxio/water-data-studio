@@ -513,6 +513,11 @@ pub trait Forms: Sync {
         true
     }
 
+    /// Whether procedures and functions have comments.
+    fn routine_comments(&self) -> bool {
+        self.has_comments()
+    }
+
     /// Whether tables have rules.
     fn has_rules(&self) -> bool {
         false

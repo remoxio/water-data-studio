@@ -422,7 +422,7 @@ impl RoutineForm {
             .extended_properties
         {
             pages.push(Page::ExtendedProperties);
-        } else if self.original.is_some() {
+        } else if self.original.is_some() && self.target.dialect.forms().routine_comments() {
             pages.push(Page::Comments);
         }
         if self.permissions.is_some() {

@@ -197,6 +197,11 @@ fn comment_on(object: &str, comment: &str) -> String {
 }
 
 impl Forms for Oracle {
+    /// Oracle's routines have none.
+    fn routine_comments(&self) -> bool {
+        false
+    }
+
     fn has_form(&self, kind: Folder) -> bool {
         matches!(
             kind,
