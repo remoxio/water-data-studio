@@ -102,6 +102,10 @@ impl ServerRegistry {
                 if !has_properties {
                     reg.properties = crate::servers::default_properties(&reg.server_type);
                 }
+                // A type renamed since.
+                if let Some(ty) = crate::servers::by_name(&reg.server_type) {
+                    reg.server_type = ty.name.to_owned();
+                }
                 for property in reg.properties.iter_mut().filter(|p| p.is_secret()) {
                     if let Some(value) = secret::open(&settings, &property.value) {
                         property.value = value;

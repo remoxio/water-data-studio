@@ -9,7 +9,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::select::{SearchableVec, Select, SelectState};
+use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
     ActiveTheme, Disableable, IndexPath, Sizable, WindowExt, h_flex, v_flex,
@@ -94,6 +94,11 @@ pub struct RegisterDialog {
     tab_color: Choice,
     title_format: Entity<InputState>,
     auth: Choice,
+    /// Oracle's: what to connect as, and how the database is named.
+    role: Choice,
+    naming: Choice,
+    domain: Entity<InputState>,
+    tns_folder: Entity<InputState>,
     login: Entity<InputState>,
     password: Entity<InputState>,
     remember_password: bool,
@@ -160,7 +165,11 @@ impl RegisterDialog {
             environment: choice(&ENVIRONMENTS, &reg.environment, window, cx),
             tab_color: choice(&TAB_COLORS, &reg.tab_color, window, cx),
             title_format: text_input(reg.tab_title_format, window, cx),
-            auth: auth_choice(ty, window, cx),
+            auth: auth_choice(ty, &reg.auth, window, cx),
+            role: watched(&role_choices(ty), &reg.role, window, cx),
+            naming: watched(&NAMINGS, &reg.naming, window, cx),
+            domain: text_input(reg.domain, window, cx),
+            tns_folder: text_input(reg.tns_folder, window, cx),
             login: text_input(reg.login, window, cx),
             password: cx.new(|cx| {
                 InputState::new(window, cx)
@@ -223,7 +232,8 @@ impl RegisterDialog {
                 input.set_value(new_default.unwrap_or_default(), window, cx)
             });
         }
-        self.auth = auth_choice(self.server_type(), window, cx);
+        self.auth = auth_choice(self.server_type(), "", window, cx);
+        self.role = watched(&role_choices(self.server_type()), "", window, cx);
         cx.notify();
     }
 
@@ -253,6 +263,17 @@ impl RegisterDialog {
             login: text(&self.login),
             password: self.password.read(cx).value().to_string(),
             remember_password: self.remember_password,
+            auth: choice(&self.auth),
+            domain: text(&self.domain),
+            role: match self.server_type().naming {
+                Some(_) => choice(&self.role).replace(servers::NORMAL, ""),
+                None => String::new(),
+            },
+            naming: match self.server_type().naming {
+                Some(_) => choice(&self.naming).replace(servers::SERVICE, ""),
+                None => String::new(),
+            },
+            tns_folder: text(&self.tns_folder),
             host: text(&self.host),
             port,
             database: text(&self.database),
@@ -461,7 +482,13 @@ impl RegisterDialog {
         .detach();
     }
 
-    fn browse_scripts_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Fills `input` with a folder picked.
+    fn browse_folder(
+        &mut self,
+        input: Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -472,8 +499,8 @@ impl RegisterDialog {
             if let Ok(Ok(Some(paths))) = picked.await
                 && let Some(path) = paths.into_iter().next()
             {
-                let _ = this.update_in(cx, |this, window, cx| {
-                    this.scripts_folder.update(cx, |input, cx| {
+                let _ = this.update_in(cx, |_, window, cx| {
+                    input.update(cx, |input, cx| {
                         input.set_value(path.display().to_string(), window, cx)
                     });
                 });
@@ -552,6 +579,9 @@ impl RegisterDialog {
                             ))
                             .child(section("Authentication", cx))
                             .child(field("Type:", Select::new(&self.auth)))
+                            .when(ty.naming.is_some(), |form| {
+                                form.child(field("Connect As:", Select::new(&self.role)))
+                            })
                             .child(field("Login Name:", Input::new(&self.login)))
                             .child(field("Password:", Input::new(&self.password).mask_toggle()))
                             .child(field(
@@ -564,13 +594,17 @@ impl RegisterDialog {
                                         cx.notify();
                                     })),
                             ))
+                            .when(self.needs_domain(cx), |form| {
+                                form.child(field("Domain:", Input::new(&self.domain)))
+                            })
                             .child(section("Location", cx))
-                            .map(|form| match ty.location {
-                                Location::Network { default_port } => form
+                            .map(|form| match (ty.location, ty.naming) {
+                                (Location::Network { .. }, Some(_)) => self.oracle_location(form, cx),
+                                (Location::Network { default_port }, None) => form
                                     .child(field("Host:", Input::new(&self.host)))
                                     .child(field(format!("Port: <{default_port}>"), Input::new(&self.port)))
                                     .child(field("Database:", Input::new(&self.database))),
-                                Location::File => form.child(field("Database File:", Input::new(&self.database))),
+                                (Location::File, _) => form.child(field("Database File:", Input::new(&self.database))),
                             }),
                     ),
             )
@@ -584,9 +618,115 @@ impl RegisterDialog {
                         Button::new("browse")
                             .outline()
                             .label("Browse")
-                            .on_click(cx.listener(|this, _, window, cx| this.browse_scripts_folder(window, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.browse_folder(this.scripts_folder.clone(), window, cx)
+                            })),
                     ),
             ))
+    }
+
+    fn needs_domain(&self, cx: &App) -> bool {
+        let label = self
+            .auth
+            .read(cx)
+            .selected_value()
+            .copied()
+            .unwrap_or_default();
+        self.server_type().auth(label).domain
+    }
+
+    fn naming_choice(&self, cx: &App) -> &'static str {
+        self.naming
+            .read(cx)
+            .selected_value()
+            .copied()
+            .unwrap_or(servers::SERVICE)
+    }
+
+    /// The host and port with a service name or SID, or a TNS alias or
+    /// descriptor with the folder of tnsnames.ora.
+    fn oracle_location(&self, form: Div, cx: &mut Context<Self>) -> Div {
+        let naming = self.naming_choice(cx);
+        let form = form.child(field("Connect By:", Select::new(&self.naming)));
+        if naming == servers::TNS {
+            return form
+                .child(field(
+                    "Alias or Descriptor:",
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(Input::new(&self.database)))
+                        .child(
+                            Button::new("pick-alias")
+                                .outline()
+                                .label("Pick")
+                                .tooltip("Pick from the aliases of tnsnames.ora in the folder")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.pick_alias(window, cx)),
+                                ),
+                        ),
+                ))
+                .child(field(
+                    "TNS Folder:",
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(Input::new(&self.tns_folder)))
+                        .child(
+                            Button::new("browse-tns")
+                                .outline()
+                                .label("Browse")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.browse_folder(this.tns_folder.clone(), window, cx)
+                                })),
+                        ),
+                ))
+                .child(field(
+                    "",
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(
+                            "The folder of tnsnames.ora, and of the wallet for cloud databases.",
+                        ),
+                ));
+        }
+        let default_port = default_port(self.server_type()).unwrap_or_default();
+        let name = if naming == servers::SID {
+            "SID:"
+        } else {
+            "Service Name:"
+        };
+        form.child(field("Host:", Input::new(&self.host)))
+            .child(field(
+                format!("Port: <{default_port}>"),
+                Input::new(&self.port),
+            ))
+            .child(field(name, Input::new(&self.database)))
+    }
+
+    /// Picks an alias of the tnsnames.ora in the TNS folder.
+    fn pick_alias(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = self.tns_folder.read(cx).value().trim().to_owned();
+        let names = async move {
+            if folder.is_empty() {
+                return Err("Choose the TNS folder first.".to_owned());
+            }
+            let path = std::path::Path::new(&folder).join("tnsnames.ora");
+            let text = std::fs::read_to_string(&path)
+                .map_err(|err| format!("{}: {err}", path.display()))?;
+            Ok(servers::tns_aliases(&text)
+                .into_iter()
+                .map(SharedString::from)
+                .collect())
+        };
+        let pick = Pick {
+            title: "TNS Alias",
+            none: None,
+            current: self.database.read(cx).value().to_string(),
+        };
+        let database = self.database.clone();
+        pick_dialog::open(pick, names, window, cx, move |picked, window, cx| {
+            database.update(cx, |input, cx| input.set_value(picked, window, cx));
+        });
     }
 
     fn render_driver(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -758,8 +898,37 @@ fn choice(
     })
 }
 
-fn auth_choice(ty: &ServerType, window: &mut Window, cx: &mut Context<RegisterDialog>) -> Choice {
-    choice(&[ty.auth], ty.auth, window, cx)
+const NAMINGS: [&str; 3] = [servers::SERVICE, servers::SID, servers::TNS];
+
+/// A choice whose change shows or hides fields.
+fn watched(
+    items: &[&'static str],
+    current: &str,
+    window: &mut Window,
+    cx: &mut Context<RegisterDialog>,
+) -> Choice {
+    let select = choice(items, current, window, cx);
+    cx.subscribe(&select, |_, _, _: &SelectEvent<_>, cx| cx.notify())
+        .detach();
+    select
+}
+
+fn auth_choice(
+    ty: &ServerType,
+    current: &str,
+    window: &mut Window,
+    cx: &mut Context<RegisterDialog>,
+) -> Choice {
+    let labels: Vec<&'static str> = ty.auths.iter().map(|auth| auth.label).collect();
+    watched(&labels, current, window, cx)
+}
+
+/// Normal, then the type's administrator roles.
+fn role_choices(ty: &ServerType) -> Vec<&'static str> {
+    let roles = ty.naming.map(|naming| naming.roles).unwrap_or_default();
+    std::iter::once(servers::NORMAL)
+        .chain(roles.iter().copied())
+        .collect()
 }
 
 fn default_port(ty: &ServerType) -> Option<u16> {

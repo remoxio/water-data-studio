@@ -25,44 +25,99 @@ pub struct ServerType {
     /// JDBC URL with `{host}`, `{port}`, `{database}` placeholders.
     pub url: &'static str,
     pub location: Location,
-    /// Label of the default authentication type.
-    pub auth: &'static str,
+    /// The ways to log in, the default first.
+    pub auths: &'static [Auth],
     /// Driver properties a new registration starts with.
     pub properties: &'static [(&'static str, &'static str)],
+    /// Oracle's ways of naming the database and connecting as an
+    /// administrator.
+    pub naming: Option<Naming>,
+    /// Names the type had before, which registrations may still have.
+    pub formerly: &'static [&'static str],
 }
 
 impl ServerType {
     const fn with_properties(self, properties: &'static [(&'static str, &'static str)]) -> Self {
         Self { properties, ..self }
     }
+
+    /// The way to log in called `label`, else the default.
+    pub fn auth(&self, label: &str) -> &'static Auth {
+        self.auths
+            .iter()
+            .find(|auth| auth.label == label)
+            .unwrap_or(&self.auths[0])
+    }
 }
+
+/// A way to log in, and what it tells the driver.
+#[derive(Debug, Clone, Copy)]
+pub struct Auth {
+    pub label: &'static str,
+    pub properties: &'static [(&'static str, &'static str)],
+    /// The login belongs to a Windows domain, which is asked for.
+    pub domain: bool,
+}
+
+macro_rules! auth {
+    ($label:literal) => {
+        &[Auth {
+            label: $label,
+            properties: &[],
+            domain: false,
+        }]
+    };
+}
+
+/// Naming a database by SID, a TNS alias or descriptor beside its service,
+/// and connecting as an administrator: Oracle's.
+#[derive(Debug, Clone, Copy)]
+pub struct Naming {
+    /// The URL with a SID for `{database}`.
+    pub sid_url: &'static str,
+    /// The URL with a TNS alias or connect descriptor for `{database}`.
+    pub tns_url: &'static str,
+    /// The property naming the folder of tnsnames.ora and wallets.
+    pub tns_folder: &'static str,
+    /// What one connects as but a normal session, and the property for it.
+    pub roles: &'static [&'static str],
+    pub role_property: &'static str,
+}
+
+/// How a registration's Oracle database is named.
+pub const SERVICE: &str = "Service Name";
+pub const SID: &str = "SID";
+pub const TNS: &str = "TNS";
+pub const NORMAL: &str = "Normal";
 
 const fn network(
     name: &'static str,
     title: &'static str,
     url: &'static str,
     default_port: u16,
-    auth: &'static str,
+    auths: &'static [Auth],
 ) -> ServerType {
     ServerType {
         name,
         title,
         url,
         location: Location::Network { default_port },
-        auth,
+        auths,
         properties: &[],
+        naming: None,
+        formerly: &[],
     }
 }
 
 /// The SQL dialect of the type's servers: their catalog, names and scripts.
 /// `None` for types WDS cannot browse yet.
 pub fn dialect(server_type: &str) -> Option<Dialect> {
-    match server_type {
+    match by_name(server_type)?.name {
         "PostgreSQL" | "Apache Cloudberry" => Some(Dialect::Postgres),
         "MS SQL Server" => Some(Dialect::SqlServer),
         "MySQL" => Some(Dialect::MySql),
         "MariaDB 10.x" => Some(Dialect::MariaDb),
-        "Oracle 9i/10g/11g/12c/18c/19c/21c" => Some(Dialect::Oracle),
+        "Oracle" => Some(Dialect::Oracle),
         _ => None,
     }
 }
@@ -78,57 +133,73 @@ pub const SERVER_TYPES: &[ServerType] = &[
         "Apache Cassandra",
         "jdbc:cassandra://{host}:{port}/{database}?localdatacenter=datacenter1",
         9042,
-        "Cassandra Authentication",
+        auth!("Cassandra Authentication"),
     ),
     network(
         "Apache Cloudberry",
         "Apache Cloudberry",
         "jdbc:postgresql://{host}:{port}/{database}",
         5432,
-        "Cloudberry Authentication",
+        auth!("Cloudberry Authentication"),
     ),
     network(
         "Apache Derby",
         "Apache Derby (Network Server)",
         "jdbc:derby://{host}:{port}/{database};create=true",
         1527,
-        "Derby Authentication",
+        auth!("Derby Authentication"),
     ),
     ServerType {
         name: "Apache Derby - Embedded",
         title: "Apache Derby (Embedded)",
         url: "jdbc:derby:{database};create=true",
         location: Location::File,
-        auth: "No Authentication",
+        auths: auth!("No Authentication"),
         properties: &[],
+        naming: None,
+        formerly: &[],
     },
     network(
         "Apache Hive",
         "Apache Hive",
         "jdbc:hive2://{host}:{port}/{database}",
         10000,
-        "Hive Authentication",
+        auth!("Hive Authentication"),
     ),
     network(
         "DB2 - LUW 8.x/9.x/10.x/11.x",
         "DB2 - LUW 8.x/9.x/10.x/11.x",
         "jdbc:db2://{host}:{port}/{database}",
         50000,
-        "DB2 Authentication",
+        auth!("DB2 Authentication"),
     ),
     network(
         "Informix",
         "Informix",
         "jdbc:informix-sqli://{host}:{port}/{database}:INFORMIXSERVER=informix",
         9088,
-        "Informix Authentication",
+        auth!("Informix Authentication"),
     ),
     network(
         "MS SQL Server",
         "MS SQL Server/Azure SQL",
         "jdbc:sqlserver://{host}:{port};databaseName={database}",
         1433,
-        "SQL Server Authentication",
+        &[
+            Auth {
+                label: "SQL Server Authentication",
+                properties: &[],
+                domain: false,
+            },
+            Auth {
+                label: "Windows Authentication (NTLM)",
+                properties: &[
+                    ("integratedSecurity", "true"),
+                    ("authenticationScheme", "NTLM"),
+                ],
+                domain: true,
+            },
+        ],
     )
     // A server has a certificate of its own making until one is installed;
     // the Driver tab has it checked.
@@ -138,55 +209,108 @@ pub const SERVER_TYPES: &[ServerType] = &[
         "MariaDB",
         "jdbc:mariadb://{host}:{port}/{database}?allowMultiQueries=true",
         3306,
-        "MariaDB Authentication",
+        auth!("MariaDB Authentication"),
     ),
     network(
         "MongoDB",
         "MongoDB (Atlas SQL / Enterprise)",
         "jdbc:mongodb://{host}:{port}/{database}?authSource=admin",
         27017,
-        "MongoDB Authentication",
+        auth!("MongoDB Authentication"),
     ),
     network(
         "MySQL",
         "MySQL/Aurora MySQL/Google MySQL/AWS RDS MySQL",
         "jdbc:mysql://{host}:{port}/{database}?allowMultiQueries=true",
         3306,
-        "MySQL Authentication",
+        auth!("MySQL Authentication"),
     ),
-    network(
-        "Oracle 9i/10g/11g/12c/18c/19c/21c",
-        "Oracle 9i/10g/11g/12c/18c/19c/21c/23ai",
-        "jdbc:oracle:thin:@//{host}:{port}/{database}",
-        1521,
-        "Oracle Authentication",
-    ),
+    ServerType {
+        naming: Some(Naming {
+            sid_url: "jdbc:oracle:thin:@{host}:{port}:{database}",
+            tns_url: "jdbc:oracle:thin:@{database}",
+            tns_folder: "oracle.net.tns_admin",
+            roles: &[
+                "SYSDBA",
+                "SYSOPER",
+                "SYSASM",
+                "SYSBACKUP",
+                "SYSDG",
+                "SYSKM",
+                "SYSRAC",
+            ],
+            role_property: "internal_logon",
+        }),
+        formerly: &["Oracle 9i/10g/11g/12c/18c/19c/21c"],
+        ..network(
+            "Oracle",
+            "Oracle Database",
+            "jdbc:oracle:thin:@//{host}:{port}/{database}",
+            1521,
+            auth!("Oracle Authentication"),
+        )
+    },
     network(
         "PostgreSQL",
         "PostgreSQL/Aurora PostgreSQL/Google PostgreSQL/AWS RDS PostgreSQL",
         "jdbc:postgresql://{host}:{port}/{database}",
         5432,
-        "PostgreSQL Authentication",
+        auth!("PostgreSQL Authentication"),
     ),
     ServerType {
         name: "SQLite",
         title: "SQLite",
         url: "jdbc:sqlite:{database}",
         location: Location::File,
-        auth: "No Authentication",
+        auths: auth!("No Authentication"),
         properties: &[],
+        naming: None,
+        formerly: &[],
     },
     network(
         "Sybase ASE 11/12/15/16",
         "Sybase ASE 11/12/15/16",
         "jdbc:sybase:Tds:{host}:{port}/{database}",
         5000,
-        "Sybase Authentication",
+        auth!("Sybase Authentication"),
     ),
 ];
 
 pub fn by_name(name: &str) -> Option<&'static ServerType> {
-    SERVER_TYPES.iter().find(|t| t.name == name)
+    SERVER_TYPES
+        .iter()
+        .find(|t| t.name == name || t.formerly.contains(&name))
+}
+
+/// The aliases a tnsnames.ora defines: the names before "=" on lines that
+/// start outside parentheses. IFILE includes another file.
+pub fn tns_aliases(text: &str) -> Vec<String> {
+    let mut aliases = Vec::new();
+    let mut depth = 0usize;
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or_default();
+        let trimmed = line.trim_start();
+        if depth == 0
+            && !trimmed.starts_with(['(', ')'])
+            && let Some((names, _)) = trimmed.split_once('=')
+        {
+            aliases.extend(
+                names
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("IFILE"))
+                    .map(str::to_owned),
+            );
+        }
+        for c in line.chars() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+    aliases
 }
 
 /// The driver properties a new registration of the type starts with.
@@ -234,6 +358,22 @@ pub struct Registration {
     #[serde(skip)]
     pub password: String,
     pub remember_password: bool,
+    /// The way to log in, by its label; empty for the type's default.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub auth: String,
+    /// The Windows domain of a login that needs one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub domain: String,
+    /// What an Oracle session connects as; empty for a normal one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub role: String,
+    /// How an Oracle database is named: [`SERVICE`] (empty), [`SID`] or
+    /// [`TNS`], when `database` is a TNS alias or connect descriptor.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub naming: String,
+    /// The folder of tnsnames.ora and wallets.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tns_folder: String,
     pub host: String,
     pub port: Option<u16>,
     pub database: String,
@@ -282,17 +422,60 @@ impl Registration {
     /// The URL of the type's form with the host, port and database.
     pub fn made_url(&self) -> Option<String> {
         let ty = by_name(&self.server_type)?;
+        let url = match (ty.naming, self.naming.as_str()) {
+            (Some(naming), TNS) => {
+                return Some(naming.tns_url.replace("{database}", self.database.trim()));
+            }
+            (Some(naming), SID) => naming.sid_url,
+            _ => ty.url,
+        };
         let port = match (self.port, ty.location) {
             (Some(port), _) => port.to_string(),
             (None, Location::Network { default_port }) => default_port.to_string(),
             (None, Location::File) => String::new(),
         };
         Some(
-            ty.url
-                .replace("{host}", self.host.trim())
+            url.replace("{host}", self.host.trim())
                 .replace("{port}", &port)
                 .replace("{database}", self.database.trim()),
         )
+    }
+
+    /// What the way to log in, the role and the TNS folder tell the driver,
+    /// then the Driver tab's properties, which can override them.
+    fn login_properties(&self) -> Vec<(String, String)> {
+        let mut properties = Vec::new();
+        let set = |properties: &mut Vec<(String, String)>, name: &str, value: &str| {
+            properties.push((name.to_owned(), value.to_owned()))
+        };
+        if let Some(ty) = by_name(&self.server_type) {
+            let auth = ty.auth(&self.auth);
+            for (name, value) in auth.properties {
+                set(&mut properties, name, value);
+            }
+            if auth.domain && !self.domain.trim().is_empty() {
+                set(&mut properties, "domain", self.domain.trim());
+            }
+            if let Some(naming) = ty.naming {
+                if !self.role.is_empty() && self.role != NORMAL {
+                    set(
+                        &mut properties,
+                        naming.role_property,
+                        &self.role.to_lowercase(),
+                    );
+                }
+                if self.naming == TNS && !self.tns_folder.trim().is_empty() {
+                    set(&mut properties, naming.tns_folder, self.tns_folder.trim());
+                }
+            }
+        }
+        properties.extend(
+            self.properties
+                .iter()
+                .filter(|p| !p.name.trim().is_empty())
+                .map(|p| (p.name.trim().to_owned(), p.value.clone())),
+        );
+        properties
     }
 
     pub fn connect_options(&self, drivers_dir: PathBuf) -> Option<ConnectOptions> {
@@ -301,12 +484,7 @@ impl Registration {
             url: self.jdbc_url()?,
             user: non_empty(self.login.trim()),
             password: non_empty(&self.password),
-            properties: self
-                .properties
-                .iter()
-                .filter(|p| !p.name.trim().is_empty())
-                .map(|p| (p.name.trim().to_owned(), p.value.clone()))
-                .collect(),
+            properties: self.login_properties(),
             drivers_dir,
             ..Default::default()
         })
@@ -336,6 +514,52 @@ mod tests {
                 ty.name
             );
         }
+    }
+
+    #[test]
+    fn reads_tns_aliases() {
+        let text = "# test\nFREEPDB1 =\n  (DESCRIPTION =\n    (ADDRESS = (PROTOCOL = TCP)(HOST = h)(PORT = 1521))\n    \
+                    (CONNECT_DATA = (SERVICE_NAME = FREEPDB1)))\n\nIFILE = /etc/more.ora\n\
+                    A, B = (DESCRIPTION = (ADDRESS = (PROTOCOL = TCP)(HOST = h)(PORT = 1)))\n";
+        assert_eq!(tns_aliases(text), ["FREEPDB1", "A", "B"]);
+    }
+
+    #[test]
+    fn oracle_names_its_database_three_ways() {
+        let reg = |naming: &str, database: &str| Registration {
+            server_type: "Oracle 9i/10g/11g/12c/18c/19c/21c".into(),
+            host: "h".into(),
+            database: database.into(),
+            naming: naming.into(),
+            role: "SYSDBA".into(),
+            tns_folder: "/w".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            reg("", "FREEPDB1").jdbc_url().unwrap(),
+            "jdbc:oracle:thin:@//h:1521/FREEPDB1"
+        );
+        assert_eq!(
+            reg(SID, "XE").jdbc_url().unwrap(),
+            "jdbc:oracle:thin:@h:1521:XE"
+        );
+        assert_eq!(
+            reg(TNS, "db_high").jdbc_url().unwrap(),
+            "jdbc:oracle:thin:@db_high"
+        );
+        let properties = reg(TNS, "db_high").login_properties();
+        assert!(properties.contains(&("internal_logon".into(), "sysdba".into())));
+        assert!(properties.contains(&("oracle.net.tns_admin".into(), "/w".into())));
+        assert!(
+            !reg("", "x")
+                .login_properties()
+                .iter()
+                .any(|(name, _)| name == "oracle.net.tns_admin")
+        );
+        assert_eq!(
+            dialect("Oracle 9i/10g/11g/12c/18c/19c/21c"),
+            Some(Dialect::Oracle)
+        );
     }
 
     #[test]

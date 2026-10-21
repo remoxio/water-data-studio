@@ -40,6 +40,10 @@ pub struct AdsConnection {
     pub password: Option<String>,
     /// The driver properties set on ADS's Driver tab.
     pub properties: Vec<DriverSetting>,
+    /// Oracle's: what it connects as, empty for a normal session, and how
+    /// the database is named; see [`Registration::naming`].
+    pub role: String,
+    pub naming: String,
 }
 
 /// What importing a connection would do.
@@ -133,8 +137,18 @@ fn connection(
             .to_owned()
     };
     let rdbms = get("connection.rdbms");
+    // Oracle's is "SERVICE:name" or "SID:name"; the database is the name.
+    let sid = get("connection.sid");
+    let naming = if sid.starts_with("SID:") {
+        crate::servers::SID.to_owned()
+    } else {
+        String::new()
+    };
     let database = match get("connection.database") {
-        database if database.is_empty() => get("connection.sid"),
+        database if database.is_empty() => match sid.split_once(':') {
+            Some((_, name)) => name.to_owned(),
+            None => sid,
+        },
         database => database,
     };
     let environment = get("connection.servertype");
@@ -174,6 +188,11 @@ fn connection(
         modified,
         password,
         properties: driver_properties(&get("connection.driverproperties")),
+        role: match get("connection.role") {
+            role if role == crate::servers::NORMAL => String::new(),
+            role => role,
+        },
+        naming,
     }
 }
 
@@ -246,7 +265,7 @@ fn server_type(rdbms: &str) -> Option<&'static str> {
         "MSSQLSERVER2000" => Some("MS SQL Server"),
         "MYSQL" => Some("MySQL"),
         "MARIADB" => Some("MariaDB 10.x"),
-        "ORACLE9I" => Some("Oracle 9i/10g/11g/12c/18c/19c/21c"),
+        oracle if oracle.starts_with("ORACLE") => Some("Oracle"),
         _ => None,
     }
 }
@@ -374,6 +393,11 @@ pub fn registration(
             connection.server_type.unwrap_or_default(),
             &connection.properties,
         ),
+        auth: String::new(),
+        domain: String::new(),
+        role: connection.role.clone(),
+        naming: connection.naming.clone(),
+        tns_folder: String::new(),
         url: String::new(),
         imported_from: connection.path.clone(),
         imported_modified: connection.modified,
