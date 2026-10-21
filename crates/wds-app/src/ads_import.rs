@@ -13,7 +13,7 @@ use des::cipher::generic_array::GenericArray;
 use des::cipher::{BlockDecrypt, KeyInit};
 
 use crate::registry::ServerRegistry;
-use crate::servers::Registration;
+use crate::servers::{DriverSetting, Registration};
 
 /// One server registered in ADS.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,6 +38,8 @@ pub struct AdsConnection {
     pub modified: u64,
     /// The password ADS saved, when it saved one and it could be read.
     pub password: Option<String>,
+    /// The driver properties set on ADS's Driver tab.
+    pub properties: Vec<DriverSetting>,
 }
 
 /// What importing a connection would do.
@@ -171,7 +173,35 @@ fn connection(
         scripts_folder: get("connection.scriptmount"),
         modified,
         password,
+        properties: driver_properties(&get("connection.driverproperties")),
     }
+}
+
+/// ADS's driver parameters: what was typed on its Driver tab after a "?",
+/// `name=value` pairs split by ";" or "&".
+fn driver_properties(text: &str) -> Vec<DriverSetting> {
+    text.trim_start_matches('?')
+        .split([';', '&'])
+        .filter_map(|pair| {
+            let (name, value) = pair.split_once('=')?;
+            Some(DriverSetting {
+                name: name.trim().to_owned(),
+                value: value.trim().to_owned(),
+            })
+        })
+        .filter(|p| !p.name.is_empty())
+        .collect()
+}
+
+/// The type's properties, with ADS's in place of those of the same name and
+/// after them.
+fn merged_properties(server_type: &str, ads: &[DriverSetting]) -> Vec<DriverSetting> {
+    let mut properties: Vec<DriverSetting> = crate::servers::default_properties(server_type)
+        .into_iter()
+        .filter(|p| !ads.iter().any(|a| a.name.eq_ignore_ascii_case(&p.name)))
+        .collect();
+    properties.extend(ads.iter().cloned());
+    properties
 }
 
 /// A password as ADS saves it: zero-padded to whole 8-byte blocks, each
@@ -216,6 +246,7 @@ fn server_type(rdbms: &str) -> Option<&'static str> {
         "MSSQLSERVER2000" => Some("MS SQL Server"),
         "MYSQL" => Some("MySQL"),
         "MARIADB" => Some("MariaDB 10.x"),
+        "ORACLE9I" => Some("Oracle 9i/10g/11g/12c/18c/19c/21c"),
         _ => None,
     }
 }
@@ -339,7 +370,10 @@ pub fn registration(
         port: connection.port,
         database: connection.database.clone(),
         scripts_folder: connection.scripts_folder.clone(),
-        properties: crate::servers::default_properties(connection.server_type.unwrap_or_default()),
+        properties: merged_properties(
+            connection.server_type.unwrap_or_default(),
+            &connection.properties,
+        ),
         url: String::new(),
         imported_from: connection.path.clone(),
         imported_modified: connection.modified,
@@ -350,6 +384,37 @@ pub fn registration(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_driver_properties() {
+        let ads = driver_properties("?oracle.jdbc.timezoneAsRegion=false;defaultRowPrefetch = 50;");
+        let pairs: Vec<(&str, &str)> = ads
+            .iter()
+            .map(|p| (p.name.as_str(), p.value.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                ("oracle.jdbc.timezoneAsRegion", "false"),
+                ("defaultRowPrefetch", "50")
+            ]
+        );
+        assert!(driver_properties("").is_empty());
+        let ssl = driver_properties("ssl=true&sslmode=require");
+        assert_eq!(ssl.len(), 2);
+        let merged = merged_properties(
+            "MS SQL Server",
+            &driver_properties("trustServerCertificate=false"),
+        );
+        let pairs: Vec<(&str, &str)> = merged
+            .iter()
+            .map(|p| (p.name.as_str(), p.value.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [("encrypt", "true"), ("trustServerCertificate", "false")]
+        );
+    }
 
     #[test]
     fn reads_java_properties() {

@@ -199,6 +199,16 @@ impl Render for ImportDialog {
                     } else {
                         "Not saved"
                     }),
+                    Cell::text(
+                        c.properties
+                            .iter()
+                            .map(|p| {
+                                let value = if p.is_secret() { HIDDEN } else { &p.value };
+                                format!("{}={value}", p.name)
+                            })
+                            .collect::<Vec<_>>()
+                            .join("; "),
+                    ),
                 ]
             })
             .collect();
@@ -234,13 +244,14 @@ impl Render for ImportDialog {
             .child(
                 EditGrid::new("ads-connections", &self.grid)
                     .column("", 32.)
-                    .column("Server", 160.)
-                    .column("Server Group", 140.)
+                    .column("Server", 150.)
+                    .column("Server Group", 120.)
                     .column("Type", 110.)
-                    .column("Host", 150.)
-                    .column("Login", 110.)
-                    .column("Status", 130.)
-                    .column("Password", 150.)
+                    .column("Host", 140.)
+                    .column("Login", 90.)
+                    .column("Status", 110.)
+                    .column("Password", 100.)
+                    .column("Driver Properties", 180.)
                     .rows(rows)
                     .editable(false)
                     .flex_1(),

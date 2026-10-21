@@ -85,6 +85,8 @@ struct Builder {
     /// Path of the menu being built, e.g. "File › New".
     menu: SharedString,
     auto_complete: bool,
+    /// Aqua Data Studio has registered servers here, to import.
+    ads: bool,
 }
 
 impl Builder {
@@ -234,8 +236,20 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.pending("Mount Directory", ""),
                 b.pending("Unmount Directory", ""),
                 sep(),
-                b.action("Import from Aqua Data Studio...", "", ImportFromAds),
-                sep(),
+            ]
+            .into_iter()
+            .chain(
+                b.ads
+                    .then(|| {
+                        [
+                            b.action("Import from Aqua Data Studio...", "", ImportFromAds),
+                            sep(),
+                        ]
+                    })
+                    .into_iter()
+                    .flatten(),
+            )
+            .chain([
                 b.pending("New Window", "secondary-alt-n"),
                 b.pending("Set Window Title", ""),
                 sep(),
@@ -244,7 +258,8 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 sep(),
                 b.action("Close Window", "alt-f4", CloseWindow),
                 b.action("Exit", "", Quit),
-            ]
+            ])
+            .collect()
         }),
         menu(b, "Edit", |b| {
             vec![
@@ -504,9 +519,12 @@ fn build(b: &mut Builder) -> Vec<Menu> {
     ]
 }
 
+/// Import from Aqua Data Studio shows while its folder is there: new
+/// users have none, and switchers delete it.
 fn builder(cx: &App) -> Builder {
     Builder {
         auto_complete: cx.global::<Options>().check(options::AUTO_COMPLETE),
+        ads: crate::ads_import::default_folder().is_some_and(|folder| folder.is_dir()),
         ..Default::default()
     }
 }
