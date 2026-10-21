@@ -243,12 +243,12 @@ impl Workspace {
                     .text_color(foreground)
                     .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(div().flex_1().child(format!("Work Area {}", ix + 1)))
+                    .child(div().flex_1().child(format!("Workspace #{}", ix + 1)))
                     .child(
                         Button::new(("add-area", ix))
                             .ghost()
                             .icon(AppIcon::Plus)
-                            .tooltip("New Work Area")
+                            .tooltip("New Workspace")
                             .on_click(cx.listener(move |this, _, _, cx| this.add_area(ix, cx))),
                     )
                     .when(ix > 0, |header| {
@@ -256,7 +256,7 @@ impl Workspace {
                             Button::new(("close-area", ix))
                                 .ghost()
                                 .icon(AppIcon::X)
-                                .tooltip("Close Work Area")
+                                .tooltip("Close Workspace")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.close_area(id, window, cx)
                                 })),
