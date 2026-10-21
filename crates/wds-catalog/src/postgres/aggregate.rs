@@ -66,13 +66,13 @@ pub fn def(schema: &str, rows: &[Vec<Row>]) -> Option<AggregateDef> {
     })
 }
 
-/// "hydro.spread(numeric)".
+/// "hydro.spread(numeric)"; one without arguments takes "*".
 fn signature(def: &AggregateDef, name: &str, quote: Quote) -> String {
-    format!(
-        "{}({})",
-        qualified(&def.schema, name, quote),
-        def.arguments.trim()
-    )
+    let arguments = match def.arguments.trim() {
+        "" => "*",
+        arguments => arguments,
+    };
+    format!("{}({arguments})", qualified(&def.schema, name, quote))
 }
 
 fn comment_on(def: &AggregateDef, name: &str, quote: Quote) -> String {

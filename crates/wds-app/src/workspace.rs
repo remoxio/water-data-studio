@@ -18,6 +18,7 @@ use wds_catalog::{Dialect, Folder, Kind, Node, TablePart};
 use crate::account_form::{self, AccountForm, Place as AccountPlace};
 use crate::ads_import;
 use crate::ads_import_dialog;
+use crate::aggregate_form::{self, AggregateTarget};
 use crate::appearance;
 use crate::data_compare;
 use crate::database_form::DatabaseForm;
@@ -37,6 +38,7 @@ use crate::menus::{
 };
 use crate::message::{Message, SQL_FAILED};
 use crate::name_dialog;
+use crate::operator_form::{self, OperatorTarget};
 use crate::options::{self, Options};
 use crate::options_dialog;
 use crate::pick_dialog::{self, Pick};
@@ -52,13 +54,15 @@ use crate::servers_panel::error_text;
 use crate::session::{self, Session};
 use crate::table_form::{Lists, TableForm};
 use crate::tree_menu::{
-    AlterAccount, AlterDatatype, AlterDomain, AlterIndex, AlterRoutine, AlterRule, AlterTable,
-    AlterTrigger, AlterView, CreateDatabase, CreateDatatype, CreateDomain, CreateIndex, CreateRole,
-    CreateRoutine, CreateRule, CreateSchema, CreateTable, CreateTrigger, CreateUser, CreateView,
-    DatabaseProperties, DeleteServerGroup, DropAccount, DropConstraint, DropDatabase, DropDatatype,
-    DropDomain, DropIndex, DropRoutine, DropRule, DropSchema, DropTrigger, DropView,
-    IndexProperties, MoveToServerGroup, NewServerGroup, RenameServerGroup, SchemaProperties,
-    ScriptObject, ScriptingOptions, SelectTopRows, TableProperties, Target, ViewProperties,
+    AlterAccount, AlterAggregate, AlterDatatype, AlterDomain, AlterIndex, AlterOperator,
+    AlterRoutine, AlterRule, AlterTable, AlterTrigger, AlterView, CreateAggregate, CreateDatabase,
+    CreateDatatype, CreateDomain, CreateIndex, CreateOperator, CreateRole, CreateRoutine,
+    CreateRule, CreateSchema, CreateTable, CreateTrigger, CreateUser, CreateView,
+    DatabaseProperties, DeleteServerGroup, DropAccount, DropAggregate, DropConstraint,
+    DropDatabase, DropDatatype, DropDomain, DropIndex, DropOperator, DropRoutine, DropRule,
+    DropSchema, DropTrigger, DropView, IndexProperties, MoveToServerGroup, NewServerGroup,
+    RenameServerGroup, SchemaProperties, ScriptObject, ScriptingOptions, SelectTopRows,
+    TableProperties, Target, ViewProperties,
 };
 use crate::trigger_form::{self, TriggerTarget};
 use crate::view_form::{self, ViewForm};
@@ -1178,6 +1182,59 @@ impl Workspace {
     fn drop_domain(&mut self, _: &DropDomain, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(target) = self.selected_domain(cx) {
             domain_form::drop(target, self.servers.downgrade(), window, cx);
+        }
+    }
+
+    fn selected_operator(&self, cx: &App) -> Option<OperatorTarget> {
+        OperatorTarget::of(self.servers.read(cx).selected_target(cx)?)
+    }
+
+    fn create_operator(&mut self, _: &CreateOperator, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_operator(cx) {
+            let servers = self.servers.clone();
+            operator_form::create(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn alter_operator(&mut self, _: &AlterOperator, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_operator(cx) {
+            let servers = self.servers.clone();
+            operator_form::alter(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn drop_operator(&mut self, _: &DropOperator, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_operator(cx) {
+            operator_form::drop(target, self.servers.clone(), window, cx);
+        }
+    }
+
+    fn selected_aggregate(&self, cx: &App) -> Option<AggregateTarget> {
+        AggregateTarget::of(self.servers.read(cx).selected_target(cx)?)
+    }
+
+    fn create_aggregate(
+        &mut self,
+        _: &CreateAggregate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self.selected_aggregate(cx) {
+            let servers = self.servers.clone();
+            aggregate_form::create(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn alter_aggregate(&mut self, _: &AlterAggregate, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_aggregate(cx) {
+            let servers = self.servers.clone();
+            aggregate_form::alter(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn drop_aggregate(&mut self, _: &DropAggregate, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_aggregate(cx) {
+            aggregate_form::drop(target, self.servers.clone(), window, cx);
         }
     }
 
@@ -2330,6 +2387,12 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::create_domain))
             .on_action(cx.listener(Self::alter_domain))
             .on_action(cx.listener(Self::drop_domain))
+            .on_action(cx.listener(Self::create_operator))
+            .on_action(cx.listener(Self::alter_operator))
+            .on_action(cx.listener(Self::drop_operator))
+            .on_action(cx.listener(Self::create_aggregate))
+            .on_action(cx.listener(Self::alter_aggregate))
+            .on_action(cx.listener(Self::drop_aggregate))
             .on_action(cx.listener(Self::alter_routine))
             .on_action(cx.listener(Self::drop_routine))
             .on_action(cx.listener(Self::create_role))

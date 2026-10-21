@@ -55,6 +55,12 @@ actions!(
         CreateDomain,
         AlterDomain,
         DropDomain,
+        CreateOperator,
+        AlterOperator,
+        DropOperator,
+        CreateAggregate,
+        AlterAggregate,
+        DropAggregate,
         NewServerGroup,
         RenameServerGroup,
         DeleteServerGroup,
@@ -200,6 +206,14 @@ fn has_domains(target: &Target) -> bool {
 
 fn has_datatypes(target: &Target) -> bool {
     target.dialect().is_some_and(|d| d.forms().has_datatypes())
+}
+
+fn has_operators(target: &Target) -> bool {
+    target.dialect().is_some_and(|d| d.forms().has_operators())
+}
+
+fn has_aggregates(target: &Target) -> bool {
+    target.dialect().is_some_and(|d| d.forms().has_aggregates())
 }
 
 /// Whether the forms make procedures and functions.
@@ -366,6 +380,8 @@ fn folder_menu(
             }
             Folder::Datatypes if has_datatypes(target) => Box::new(CreateDatatype),
             Folder::Domains if has_domains(target) => Box::new(CreateDomain),
+            Folder::Operators if has_operators(target) => Box::new(CreateOperator),
+            Folder::Aggregates if has_aggregates(target) => Box::new(CreateAggregate),
             _ => pending(folder.label(), create.clone()),
         };
         menu.menu_icon(create, AppIcon::Plus, action).separator()
@@ -385,9 +401,8 @@ fn object_menu(
     let mut menu = menu;
     // Create is on the folder.
     if !folder.is_system() {
-        // A materialized view cannot be replaced; an operator is listed by
-        // its name alone, which ALTER OPERATOR does not take.
-        let alters = !matches!(folder, Folder::MaterializedViews | Folder::Operators);
+        // A materialized view cannot be replaced, so it has no Alter.
+        let alters = folder != Folder::MaterializedViews;
         for (verb, icon) in [("Alter", AppIcon::Pencil), ("Drop", AppIcon::Trash)]
             .into_iter()
             .filter(|(verb, _)| alters || *verb != "Alter")
@@ -406,6 +421,10 @@ fn object_menu(
                 (Folder::Domains, "Drop") if has_domains(target) => Box::new(DropDomain),
                 (Folder::Datatypes, "Alter") if has_datatypes(target) => Box::new(AlterDatatype),
                 (Folder::Datatypes, "Drop") if has_datatypes(target) => Box::new(DropDatatype),
+                (Folder::Operators, "Alter") if has_operators(target) => Box::new(AlterOperator),
+                (Folder::Operators, "Drop") if has_operators(target) => Box::new(DropOperator),
+                (Folder::Aggregates, "Alter") if has_aggregates(target) => Box::new(AlterAggregate),
+                (Folder::Aggregates, "Drop") if has_aggregates(target) => Box::new(DropAggregate),
                 _ => pending(owner, label.clone()),
             };
             menu = menu.menu_icon(label, icon, action);

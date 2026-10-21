@@ -431,6 +431,10 @@ impl Forms for Postgres {
         operator::drop(def, quote)
     }
 
+    fn has_aggregates(&self) -> bool {
+        true
+    }
+
     fn aggregate_reads(&self, schema: &str, listed: &str) -> Reads {
         aggregate::reads(schema, listed)
     }

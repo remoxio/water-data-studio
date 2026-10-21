@@ -4,6 +4,7 @@
 mod account_form;
 mod ads_import;
 mod ads_import_dialog;
+mod aggregate_form;
 mod appearance;
 mod collation_dialog;
 mod completion;
@@ -22,6 +23,7 @@ mod login_dialog;
 mod menus;
 mod message;
 mod name_dialog;
+mod operator_form;
 mod options;
 mod options_dialog;
 mod permissions;

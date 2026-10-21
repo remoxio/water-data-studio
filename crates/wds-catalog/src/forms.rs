@@ -555,7 +555,7 @@ pub trait Forms: Sync {
         String::new()
     }
 
-    /// Whether the forms make operators and aggregates.
+    /// Whether the forms make operators.
     fn has_operators(&self) -> bool {
         false
     }
@@ -581,6 +581,10 @@ pub trait Forms: Sync {
     }
     fn drop_operator(&self, _def: &OperatorDef, _quote: Quote) -> String {
         String::new()
+    }
+    /// Whether the forms make aggregates.
+    fn has_aggregates(&self) -> bool {
+        false
     }
     /// What [`Self::aggregate_def`] reads; `listed` is its name with its
     /// arguments, as the tree lists it.
