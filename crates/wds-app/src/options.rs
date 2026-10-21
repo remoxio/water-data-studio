@@ -95,6 +95,16 @@ pub fn script_keys(dialect: Dialect) -> ScriptKeys {
             completion_case: "oracle.completion_case",
             completion_schema: None,
         },
+        Dialect::Sqlite => ScriptKeys {
+            page: SCRIPTS_SQLITE,
+            quote: "sqlite.quote_identifier",
+            qualify: "sqlite.qualify_with_database",
+            separator: "sqlite.statement_separator",
+            quote_table_completion: "sqlite.quote_table_completion",
+            quote_column_completion: "sqlite.quote_column_completion",
+            completion_case: "sqlite.completion_case",
+            completion_schema: None,
+        },
     }
 }
 pub const AUTO_COMPLETE: &str = "auto_completion.enabled";
@@ -111,6 +121,7 @@ pub const SCRIPTS_SQL_SERVER: usize = 4;
 pub const SCRIPTS_MYSQL: usize = 5;
 pub const SCRIPTS_MARIADB: usize = 6;
 pub const SCRIPTS_ORACLE: usize = 7;
+pub const SCRIPTS_SQLITE: usize = 8;
 pub const TAB_POSITION: &str = "documents.tab_position";
 /// "Follow system" follows the desktop's light or dark mode.
 pub const THEME: &str = "appearance.theme";
@@ -359,6 +370,42 @@ pub const PAGES: &[Page] = &[
             },
         ],
     },
+    Page {
+        path: ["Scripts", "SQLite"],
+        settings: &[
+            Setting {
+                key: "sqlite.quote_identifier",
+                label: "Quote Identifier",
+                kind: Kind::Choice(QUOTE_DOUBLE, "None"),
+            },
+            Setting {
+                key: "sqlite.qualify_with_database",
+                label: "Qualify Object w/ Database",
+                kind: Kind::Check(false),
+            },
+            Setting {
+                key: "sqlite.quote_table_completion",
+                label: "Quote Identifier for Table Completion",
+                kind: Kind::Choice(QUOTE_DOUBLE, "None"),
+            },
+            Setting {
+                key: "sqlite.quote_column_completion",
+                label: "Quote Identifier for Column Completion",
+                kind: Kind::Choice(QUOTE_DOUBLE, "None"),
+            },
+            // Statements end at their `;`, a trigger's at its END.
+            Setting {
+                key: "sqlite.statement_separator",
+                label: "Statement Separator",
+                kind: Kind::Text(""),
+            },
+            Setting {
+                key: "sqlite.completion_case",
+                label: "Case for Auto Completion",
+                kind: Kind::Choice(COMPLETION_CASE, "Default"),
+            },
+        ],
+    },
 ];
 
 /// Values set by the user; the others are the defaults.
@@ -503,6 +550,7 @@ mod tests {
             Dialect::MySql,
             Dialect::MariaDb,
             Dialect::Oracle,
+            Dialect::Sqlite,
         ] {
             let keys = script_keys(dialect);
             let page = &PAGES[keys.page];

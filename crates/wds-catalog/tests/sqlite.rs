@@ -1,0 +1,341 @@
+//! Walks the SQLite object tree of the waterdata sample, scripts every
+//! object and makes them again in a database of their own. Works on a copy
+//! of testenv/sqlite/waterdata.db, which testenv/sqlite/load-sample.sh
+//! builds:
+//!
+//!     cargo test -p wds-catalog --test sqlite -- --ignored --nocapture
+
+use std::path::PathBuf;
+
+use wds_catalog::scripts::{ScriptOptions, Scripted, Verb};
+use wds_catalog::{Child, Dialect, Expand, Folder, Node, Quote, Row};
+use wds_jdbc::{ConnectOptions, Connection, JvmOptions, StatementResult, drivers, jvm};
+
+const SQLITE: Dialect = Dialect::Sqlite;
+const MAIN: &str = "main";
+
+/// A copy of the sample, named for the test, so tests change none.
+fn sample(test: &str) -> PathBuf {
+    let source = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../testenv/sqlite/waterdata.db"
+    );
+    let copy = std::env::temp_dir().join(format!("wds-sqlite-{}-{test}.db", std::process::id()));
+    std::fs::copy(source, &copy).expect("the sample is built; see testenv/README.md");
+    copy
+}
+
+fn connect(file: &std::path::Path) -> Connection {
+    jvm::start(&JvmOptions::default()).expect("JVM starts");
+    wds_jdbc::connect(&ConnectOptions {
+        url: format!("jdbc:sqlite:{}", file.display()),
+        drivers_dir: drivers::default_drivers_dir(),
+        ..Default::default()
+    })
+    .expect("connects")
+}
+
+fn children(conn: &Connection, node: &Node) -> Vec<Child> {
+    match SQLITE.expand(node) {
+        Expand::Fixed(children) => children,
+        Expand::Query(query) => {
+            let params: Vec<&str> = query.params.iter().map(String::as_str).collect();
+            let table = conn
+                .query(query.sql, &params)
+                .unwrap_or_else(|err| panic!("{node:?}: {err}\n{}", query.sql));
+            query.children.list(node, &table.rows)
+        }
+    }
+}
+
+fn labels(children: &[Child]) -> Vec<String> {
+    children.iter().map(|c| SQLITE.label(&c.node)).collect()
+}
+
+fn walk(conn: &Connection, node: &Node, depth: usize, out: &mut Vec<String>) {
+    for child in children(conn, node) {
+        out.push(format!(
+            "{}{}",
+            "  ".repeat(depth),
+            SQLITE.label(&child.node)
+        ));
+        if child.empty {
+            assert!(
+                child.node.is_leaf() || children(conn, &child.node).is_empty(),
+                "{:?} is counted empty",
+                child.node
+            );
+        } else {
+            walk(conn, &child.node, depth + 1, out);
+        }
+    }
+}
+
+fn rows(conn: &Connection, sql: &str, params: &[&str]) -> Vec<Row> {
+    conn.query(sql, params)
+        .unwrap_or_else(|err| panic!("{sql}\n{err}"))
+        .rows
+}
+
+fn folder(f: Folder) -> Node {
+    Node::Folder {
+        db: MAIN.into(),
+        schema: MAIN.into(),
+        folder: f,
+    }
+}
+
+fn options() -> ScriptOptions {
+    ScriptOptions {
+        quote: Quote::Needed,
+        qualify: false,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: false,
+        grants: false,
+        format_select: false,
+    }
+}
+
+fn script(conn: &Connection, object: &Scripted, verb: Verb) -> Result<Vec<String>, String> {
+    let scripts = SQLITE.scripts();
+    let o = options();
+    let read: Vec<Vec<Row>> = scripts
+        .reads(object, verb, &o)
+        .iter()
+        .map(|(sql, params)| {
+            let params: Vec<&str> = params.iter().map(String::as_str).collect();
+            rows(conn, sql, &params)
+        })
+        .collect();
+    scripts.script(object, verb, &read, &o)
+}
+
+/// The objects of a folder, as Script Object names them.
+fn objects(conn: &Connection, f: Folder) -> Vec<Scripted> {
+    children(conn, &folder(f))
+        .into_iter()
+        .filter_map(|child| match child.node {
+            Node::Object {
+                schema,
+                folder,
+                name,
+                table,
+                ..
+            } => Some(Scripted {
+                folder: Some(folder),
+                schema,
+                name,
+                table,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "needs testenv/sqlite/waterdata.db, see testenv/README.md"]
+fn walks_the_tree() {
+    let file = sample("walk");
+    let conn = connect(&file);
+    let server = children(&conn, &Node::Server);
+    assert_eq!(labels(&server), ["main"]);
+    let folders = children(&conn, &server[0].node);
+    assert_eq!(labels(&folders), ["Tables", "Views", "Indexes", "Triggers"]);
+
+    let tables = labels(&children(&conn, &folder(Folder::Tables)));
+    assert_eq!(tables[0], "System Tables");
+    assert!(tables.contains(&"stations".to_owned()), "{tables:?}");
+    assert!(
+        tables.contains(&"station_search".to_owned()),
+        "a virtual table is the user's"
+    );
+    assert!(
+        !tables.iter().any(|t| t.starts_with("station_search_")),
+        "{tables:?}"
+    );
+    let system = labels(&children(&conn, &folder(Folder::SystemTables)));
+    for name in [
+        "sqlite_schema",
+        "sqlite_sequence",
+        "station_search_data",
+        "station_area_node",
+    ] {
+        assert!(system.contains(&name.to_owned()), "{name}: {system:?}");
+    }
+
+    let indexes = labels(&children(&conn, &folder(Folder::Indexes)));
+    assert!(
+        indexes.contains(&"measurements_time [measurements]".to_owned()),
+        "{indexes:?}"
+    );
+    assert!(
+        indexes.iter().any(|i| i.starts_with("sqlite_autoindex_")),
+        "{indexes:?}"
+    );
+    let triggers = labels(&children(&conn, &folder(Folder::Triggers)));
+    assert!(
+        triggers.contains(&"open_alerts_acknowledge [open_alerts]".to_owned()),
+        "{triggers:?}"
+    );
+
+    let mut out = Vec::new();
+    walk(&conn, &Node::Server, 0, &mut out);
+    let text = out.join("\n");
+    println!("{text}");
+    assert!(text.contains("      code (TEXT)"), "a column with its type");
+    assert!(
+        text.contains("      measurement_alert"),
+        "a table's trigger"
+    );
+    drop(conn);
+    let _ = std::fs::remove_file(file);
+}
+
+#[test]
+#[ignore = "needs testenv/sqlite/waterdata.db, see testenv/README.md"]
+fn scripts_every_object_and_makes_them_again() {
+    let file = sample("script");
+    let conn = connect(&file);
+    let mut made = Vec::new();
+    let mut failed = Vec::new();
+    for f in [
+        Folder::Tables,
+        Folder::SystemTables,
+        Folder::Views,
+        Folder::Indexes,
+        Folder::Triggers,
+    ] {
+        for object in objects(&conn, f) {
+            for &verb in SQLITE.scripts().scripted(Some(f)) {
+                match script(&conn, &object, verb) {
+                    Ok(statements) => {
+                        if verb == Verb::Create && f != Folder::SystemTables {
+                            made.push((f, statements));
+                        }
+                    }
+                    // SQLite's own indexes have no statement.
+                    Err(err) if verb == Verb::Create && object.name.starts_with("sqlite_") => {
+                        assert!(err.contains("no CREATE of its own"), "{err}")
+                    }
+                    Err(err) => failed.push(format!("{:?} {} {verb:?}: {err}", f, object.name)),
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+
+    let stations = Scripted {
+        folder: Some(Folder::Tables),
+        schema: MAIN.into(),
+        name: "stations".into(),
+        table: String::new(),
+    };
+    let update = script(&conn, &stations, Verb::Update).unwrap();
+    assert!(update[0].starts_with("UPDATE stations\nSET "), "{update:?}");
+    assert!(
+        update[0].ends_with("WHERE station_id = <station_id>"),
+        "{update:?}"
+    );
+    let full = script(&conn, &stations, Verb::CreateFull).unwrap();
+    assert!(full[0].starts_with("CREATE TABLE stations"), "{full:?}");
+    assert!(
+        full.iter().any(|s| s.starts_with("CREATE TRIGGER")),
+        "{full:?}"
+    );
+
+    // Made again in an empty database: tables, then what uses them.
+    let copy = std::env::temp_dir().join(format!("wds-sqlite-{}-made.db", std::process::id()));
+    let _ = std::fs::remove_file(&copy);
+    let again = connect(&copy);
+    made.sort_by_key(|(f, _)| match f {
+        Folder::Tables => 0,
+        Folder::Views => 1,
+        _ => 2,
+    });
+    for (f, statements) in &made {
+        for sql in statements {
+            again
+                .execute(sql, None)
+                .unwrap_or_else(|err| panic!("{f:?}: {sql}\n{err}"));
+        }
+    }
+    let count = |c: &Connection| {
+        rows(
+            c,
+            "select count(*) from sqlite_schema where name not like 'sqlite\\_%' escape '\\'",
+            &[],
+        )[0][0]
+            .clone()
+    };
+    assert_eq!(count(&again), count(&conn), "everything is made again");
+    drop(again);
+    drop(conn);
+    let _ = std::fs::remove_file(copy);
+    let _ = std::fs::remove_file(file);
+}
+
+#[test]
+#[ignore = "needs testenv/sqlite/waterdata.db, see testenv/README.md"]
+fn runs_batches_statement_by_statement() {
+    let file = sample("batch");
+    let conn = connect(&file);
+    let batch = "create temp table probe (x);
+insert into probe values (1), (2);
+create temp trigger probe_twice after insert on probe begin
+  insert into probe select x * 10 from probe where x = new.x and x < 5;
+end;
+insert into probe values (3);
+select count(*), max(x) from probe;";
+    let mut last = None;
+    for sql in SQLITE.statements(batch) {
+        for result in conn
+            .execute(&sql, None)
+            .unwrap_or_else(|err| panic!("{sql}\n{err}"))
+        {
+            if let StatementResult::Rows(table) = result {
+                last = Some(table.rows);
+            }
+        }
+    }
+    assert_eq!(
+        last.unwrap()[0],
+        [Some("4".to_owned()), Some("30".to_owned())]
+    );
+    drop(conn);
+    let _ = std::fs::remove_file(file);
+}
+
+#[test]
+#[ignore = "needs testenv/sqlite/waterdata.db, see testenv/README.md"]
+fn completion_and_data_compare_read_the_catalog() {
+    let file = sample("lists");
+    let conn = connect(&file);
+    let queries = SQLITE.completion();
+    assert!(rows(&conn, queries.keywords, &[]).len() > 100);
+    let objects = rows(&conn, queries.objects, &[MAIN]);
+    assert!(
+        objects
+            .iter()
+            .any(|r| r[0].as_deref() == Some("open_alerts") && r[1].as_deref() == Some("view"))
+    );
+    let columns = rows(&conn, queries.columns, &[MAIN, "stations"]);
+    assert_eq!(columns[0][0].as_deref(), Some("station_id"));
+
+    let tables = rows(&conn, SQLITE.data_tables(), &[]);
+    assert!(
+        tables
+            .iter()
+            .any(|r| r[1].as_deref() == Some("measurements"))
+    );
+    let columns = rows(&conn, SQLITE.data_columns(), &[MAIN, "stations"]);
+    assert_eq!(
+        columns[0][2].as_deref(),
+        Some("1"),
+        "the key's first column"
+    );
+    let version = rows(&conn, SQLITE.version(), &[]);
+    assert!(version[0][0].as_deref().unwrap().starts_with("SQLite 3."));
+    drop(conn);
+    let _ = std::fs::remove_file(file);
+}

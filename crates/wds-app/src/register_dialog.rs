@@ -509,6 +509,32 @@ impl RegisterDialog {
         .detach();
     }
 
+    fn browse_file(
+        &mut self,
+        input: Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Select".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update_in(cx, |_, window, cx| {
+                    input.update(cx, |input, cx| {
+                        input.set_value(path.display().to_string(), window, cx)
+                    });
+                });
+            }
+        })
+        .detach();
+    }
+
     fn render_general(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let ty = self.server_type();
@@ -577,25 +603,33 @@ impl RegisterDialog {
                                         },
                                     )),
                             ))
-                            .child(section("Authentication", cx))
-                            .child(field("Type:", Select::new(&self.auth)))
-                            .when(ty.naming.is_some(), |form| {
-                                form.child(field("Connect As:", Select::new(&self.role)))
-                            })
-                            .child(field("Login Name:", Input::new(&self.login)))
-                            .child(field("Password:", Input::new(&self.password).mask_toggle()))
-                            .child(field(
-                                "",
-                                Checkbox::new("remember-password")
-                                    .label("Remember Password")
-                                    .checked(self.remember_password)
-                                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                                        this.remember_password = *checked;
-                                        cx.notify();
-                                    })),
-                            ))
-                            .when(self.needs_domain(cx), |form| {
-                                form.child(field("Domain:", Input::new(&self.domain)))
+                            // A database file takes no login.
+                            .when(ty.auths.iter().any(|auth| auth.login), |form| {
+                                form.child(section("Authentication", cx))
+                                    .child(field("Type:", Select::new(&self.auth)))
+                                    .when(ty.naming.is_some(), |form| {
+                                        form.child(field("Connect As:", Select::new(&self.role)))
+                                    })
+                                    .child(field("Login Name:", Input::new(&self.login)))
+                                    .child(field(
+                                        "Password:",
+                                        Input::new(&self.password).mask_toggle(),
+                                    ))
+                                    .child(field(
+                                        "",
+                                        Checkbox::new("remember-password")
+                                            .label("Remember Password")
+                                            .checked(self.remember_password)
+                                            .on_change(cx.listener(
+                                                |this, checked: &bool, _, cx| {
+                                                    this.remember_password = *checked;
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    ))
+                                    .when(self.needs_domain(cx), |form| {
+                                        form.child(field("Domain:", Input::new(&self.domain)))
+                                    })
                             })
                             .child(section("Location", cx))
                             .map(|form| match (ty.location, ty.naming) {
@@ -604,7 +638,20 @@ impl RegisterDialog {
                                     .child(field("Host:", Input::new(&self.host)))
                                     .child(field(format!("Port: <{default_port}>"), Input::new(&self.port)))
                                     .child(field("Database:", Input::new(&self.database))),
-                                (Location::File, _) => form.child(field("Database File:", Input::new(&self.database))),
+                                (Location::File, _) => form.child(field(
+                                    "Database File:",
+                                    h_flex()
+                                        .gap_2()
+                                        .child(div().flex_1().child(Input::new(&self.database)))
+                                        .child(
+                                            Button::new("browse-database")
+                                                .outline()
+                                                .label("Browse")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.browse_file(this.database.clone(), window, cx)
+                                                })),
+                                        ),
+                                )),
                             }),
                     ),
             )

@@ -468,23 +468,23 @@ impl ServersPanel {
         password: &str,
     ) -> Option<Registration> {
         let reg = self.known.get(server)?.clone();
-        Some(Registration {
-            database: database.to_owned(),
+        let reg = Registration {
             login: login.to_owned(),
             password: password.to_owned(),
             ..reg
-        })
+        };
+        Some(reg.in_database(database))
     }
 
     pub fn registration_for(&mut self, server: &str, database: &str) -> Option<Registration> {
         let reg = self.known.get(server)?.clone();
         let credentials = self.credentials_for(&reg)?;
-        Some(Registration {
-            database: database.to_owned(),
+        let reg = Registration {
             login: credentials.login,
             password: credentials.password,
             ..reg
-        })
+        };
+        Some(reg.in_database(database))
     }
 
     /// The databases of `server` that accept connections, from its catalog.
@@ -503,16 +503,16 @@ impl ServersPanel {
         let done = match (reg, credentials, query) {
             (Some(reg), Some(credentials), Some(query)) => {
                 let database = query.database.unwrap_or_else(|| reg.database.clone());
-                let session = self
-                    .sessions
-                    .entry((server.to_owned(), database.clone()))
-                    .or_insert_with(Session::new);
                 let reg = Registration {
-                    database,
                     login: credentials.login,
                     password: credentials.password,
                     ..reg
-                };
+                }
+                .in_database(&database);
+                let session = self
+                    .sessions
+                    .entry((server.to_owned(), reg.database.clone()))
+                    .or_insert_with(Session::new);
                 let (sql, params, children) = (query.sql, query.params, query.children);
                 Ok(session.run(move |conn| {
                     run_query(conn, reg, sql, &params)
@@ -648,16 +648,16 @@ impl ServersPanel {
         let credentials = reg.as_ref().and_then(|reg| self.credentials_for(reg));
         let done = match (reg, credentials) {
             (Some(reg), Some(credentials)) => {
-                let session = self
-                    .sessions
-                    .entry((server.to_owned(), database.to_owned()))
-                    .or_insert_with(Session::new);
                 let reg = Registration {
-                    database: database.to_owned(),
                     login: credentials.login,
                     password: credentials.password,
                     ..reg
-                };
+                }
+                .in_database(database);
+                let session = self
+                    .sessions
+                    .entry((server.to_owned(), reg.database.clone()))
+                    .or_insert_with(Session::new);
                 Ok(session.run(move |conn| run_statement(conn, reg, &sql)))
             }
             _ => Err(format!(
@@ -841,16 +841,16 @@ impl ServersPanel {
             children,
         } = query;
         let database = database.unwrap_or_else(|| reg.database.clone());
-        let session = self
-            .sessions
-            .entry((server.clone(), database.clone()))
-            .or_insert_with(Session::new);
         let reg = Registration {
-            database,
             login: credentials.login,
             password: credentials.password,
             ..reg
-        };
+        }
+        .in_database(&database);
+        let session = self
+            .sessions
+            .entry((server.clone(), reg.database.clone()))
+            .or_insert_with(Session::new);
         let rows = session.run(move |conn| run_query(conn, reg, sql, &params));
         let request = Request {
             id,
@@ -917,6 +917,12 @@ impl ServersPanel {
     fn credentials_for(&mut self, reg: &Registration) -> Option<Credentials> {
         if let Some(credentials) = self.credentials.get(&reg.name) {
             return Some(credentials.clone());
+        }
+        if crate::servers::by_name(&reg.server_type).is_some_and(|ty| !ty.auth(&reg.auth).login) {
+            return Some(Credentials {
+                login: String::new(),
+                password: String::new(),
+            });
         }
         let password = reg
             .remember_password

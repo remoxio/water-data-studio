@@ -16,6 +16,7 @@ pub mod mysql;
 pub mod oracle;
 pub mod postgres;
 pub mod scripts;
+pub mod sqlite;
 pub mod table;
 pub mod tree;
 

@@ -57,6 +57,8 @@ pub struct Auth {
     pub properties: &'static [(&'static str, &'static str)],
     /// The login belongs to a Windows domain, which is asked for.
     pub domain: bool,
+    /// It takes a login and password; a database file needs none.
+    pub login: bool,
 }
 
 macro_rules! auth {
@@ -65,9 +67,18 @@ macro_rules! auth {
             label: $label,
             properties: &[],
             domain: false,
+            login: true,
         }]
     };
 }
+
+/// A database file's: no login.
+const NO_LOGIN: &[Auth] = &[Auth {
+    label: "No Authentication",
+    properties: &[],
+    domain: false,
+    login: false,
+}];
 
 /// Naming a database by SID, a TNS alias or descriptor beside its service,
 /// and connecting as an administrator: Oracle's.
@@ -118,6 +129,7 @@ pub fn dialect(server_type: &str) -> Option<Dialect> {
         "MySQL" => Some(Dialect::MySql),
         "MariaDB 10.x" => Some(Dialect::MariaDb),
         "Oracle" => Some(Dialect::Oracle),
+        "SQLite" => Some(Dialect::Sqlite),
         _ => None,
     }
 }
@@ -154,7 +166,7 @@ pub const SERVER_TYPES: &[ServerType] = &[
         title: "Apache Derby (Embedded)",
         url: "jdbc:derby:{database};create=true",
         location: Location::File,
-        auths: auth!("No Authentication"),
+        auths: NO_LOGIN,
         properties: &[],
         naming: None,
         formerly: &[],
@@ -190,6 +202,7 @@ pub const SERVER_TYPES: &[ServerType] = &[
                 label: "SQL Server Authentication",
                 properties: &[],
                 domain: false,
+                login: true,
             },
             Auth {
                 label: "Windows Authentication (NTLM)",
@@ -198,6 +211,7 @@ pub const SERVER_TYPES: &[ServerType] = &[
                     ("authenticationScheme", "NTLM"),
                 ],
                 domain: true,
+                login: true,
             },
         ],
     )
@@ -262,7 +276,7 @@ pub const SERVER_TYPES: &[ServerType] = &[
         title: "SQLite",
         url: "jdbc:sqlite:{database}",
         location: Location::File,
-        auths: auth!("No Authentication"),
+        auths: NO_LOGIN,
         properties: &[],
         naming: None,
         formerly: &[],
@@ -402,6 +416,18 @@ fn is_zero(n: &u64) -> bool {
 }
 
 impl Registration {
+    /// The registration connecting to `database`. A file's server keeps its
+    /// file: its databases are names within the one connection.
+    pub fn in_database(self, database: &str) -> Self {
+        match by_name(&self.server_type).map(|ty| ty.location) {
+            Some(Location::File) => self,
+            _ => Self {
+                database: database.to_owned(),
+                ..self
+            },
+        }
+    }
+
     /// The title of a query window on this server, by its Tab Title Format:
     /// `{0}` is the login name, `{1}` the server name.
     pub fn tab_title(&self, login: &str) -> String {
@@ -560,6 +586,24 @@ mod tests {
             dialect("Oracle 9i/10g/11g/12c/18c/19c/21c"),
             Some(Dialect::Oracle)
         );
+    }
+
+    #[test]
+    fn a_file_keeps_its_database() {
+        let reg = |server_type: &str, database: &str| Registration {
+            server_type: server_type.into(),
+            database: database.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            reg("SQLite", "/data/w.db").in_database("main").database,
+            "/data/w.db"
+        );
+        assert_eq!(
+            reg("PostgreSQL", "postgres").in_database("waterdata").database,
+            "waterdata"
+        );
+        assert_eq!(dialect("SQLite"), Some(Dialect::Sqlite));
     }
 
     #[test]

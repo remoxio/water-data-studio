@@ -519,7 +519,7 @@ pub fn literal(value: Option<&str>, kind: ValueKind, dialect: Dialect) -> String
         }
         ValueKind::Binary if value.chars().all(|c| c.is_ascii_hexdigit()) => match dialect {
             Dialect::SqlServer => format!("0x{value}"),
-            Dialect::MySql | Dialect::MariaDb => format!("X'{value}'"),
+            Dialect::MySql | Dialect::MariaDb | Dialect::Sqlite => format!("X'{value}'"),
             Dialect::Postgres => format!("'\\x{value}'"),
             Dialect::Oracle => format!("HEXTORAW('{value}')"),
         },

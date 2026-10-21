@@ -1,0 +1,322 @@
+//! Names and the simplest statements of SQLite. Names are matched without
+//! regard to case, and kept as written.
+
+pub use crate::Quote;
+
+pub fn quote_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// A name SQLite reads without quotes: a letter or `_` first, then letters,
+/// digits, `_` and `$`, and not a keyword.
+fn bare(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$'))
+        && RESERVED
+            .binary_search(&name.to_ascii_uppercase().as_str())
+            .is_err()
+}
+
+pub fn name(name: &str, quote: Quote) -> String {
+    match quote {
+        Quote::Needed if bare(name) => name.to_owned(),
+        _ => quote_ident(name),
+    }
+}
+
+pub fn qualified(schema: &str, name: &str, quote: Quote) -> String {
+    if schema.is_empty() {
+        self::name(name, quote)
+    } else {
+        format!("{}.{}", self::name(schema, quote), self::name(name, quote))
+    }
+}
+
+pub fn select_top(schema: Option<&str>, table: &str, rows: usize, quote: Quote) -> String {
+    let table = qualified(schema.unwrap_or_default(), table, quote);
+    format!("SELECT * FROM {table} LIMIT {rows}")
+}
+
+/// A database of a connection is another file it attaches.
+pub fn create_schema(schema: &str, quote: Quote) -> String {
+    format!("ATTACH DATABASE '<file>' AS {}", self::name(schema, quote))
+}
+
+pub fn drop_schema(schema: &str, quote: Quote) -> String {
+    format!("DETACH DATABASE {}", self::name(schema, quote))
+}
+
+/// The statements of a batch, each run on its own, as SQLite's driver runs
+/// only the first; a trigger's body keeps its `;`s.
+pub fn statements(batch: &str) -> Vec<String> {
+    let bytes = batch.as_bytes();
+    let mut statements = Vec::new();
+    let (mut start, mut at) = (0, 0);
+    // The statement's first words, and in a trigger's body how deep in
+    // BEGIN or CASE it is.
+    let mut words: Vec<String> = Vec::new();
+    let mut depth = 0usize;
+    let mut push = |from: usize, to: usize| {
+        let statement = batch[from..to].trim();
+        if !statement.is_empty() {
+            statements.push(statement.to_owned());
+        }
+    };
+    while at < bytes.len() {
+        let b = bytes[at];
+        match b {
+            b'\'' | b'"' | b'`' | b'[' => {
+                let close = if b == b'[' { b']' } else { b };
+                at += 1;
+                while at < bytes.len() {
+                    if bytes[at] == close {
+                        if close != b']' && bytes.get(at + 1) == Some(&close) {
+                            at += 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    at += 1;
+                }
+                at += 1;
+            }
+            b'-' if bytes.get(at + 1) == Some(&b'-') => {
+                at = batch[at..].find('\n').map_or(bytes.len(), |n| at + n);
+            }
+            b'/' if bytes.get(at + 1) == Some(&b'*') => {
+                at = batch[at + 2..]
+                    .find("*/")
+                    .map_or(bytes.len(), |n| at + 2 + n + 2);
+            }
+            b';' => {
+                let trigger = words.len() >= 2
+                    && words[0] == "CREATE"
+                    && words[1..].iter().take(2).any(|w| w == "TRIGGER");
+                at += 1;
+                if !trigger || depth == 0 && words.iter().any(|w| w == "END") {
+                    push(start, at - 1);
+                    start = at;
+                    words.clear();
+                    depth = 0;
+                }
+            }
+            b if b.is_ascii_alphabetic() || b == b'_' => {
+                let from = at;
+                while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+                    at += 1;
+                }
+                let word = batch[from..at].to_ascii_uppercase();
+                match word.as_str() {
+                    "BEGIN" | "CASE" => depth += 1,
+                    "END" => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                // A trigger's END is the one that closes its BEGIN.
+                if word == "END" && depth > 0 {
+                    continue;
+                }
+                if words.len() < 4 || word == "END" {
+                    words.push(word);
+                }
+            }
+            _ => at += 1,
+        }
+    }
+    push(start, batch.len());
+    statements
+}
+
+/// SQLite's keywords, sorted, which a name must be quoted to be.
+pub const RESERVED: &[&str] = &[
+    "ABORT",
+    "ACTION",
+    "ADD",
+    "AFTER",
+    "ALL",
+    "ALTER",
+    "ALWAYS",
+    "ANALYZE",
+    "AND",
+    "AS",
+    "ASC",
+    "ATTACH",
+    "AUTOINCREMENT",
+    "BEFORE",
+    "BEGIN",
+    "BETWEEN",
+    "BY",
+    "CASCADE",
+    "CASE",
+    "CAST",
+    "CHECK",
+    "COLLATE",
+    "COLUMN",
+    "COMMIT",
+    "CONFLICT",
+    "CONSTRAINT",
+    "CREATE",
+    "CROSS",
+    "CURRENT",
+    "CURRENT_DATE",
+    "CURRENT_TIME",
+    "CURRENT_TIMESTAMP",
+    "DATABASE",
+    "DEFAULT",
+    "DEFERRABLE",
+    "DEFERRED",
+    "DELETE",
+    "DESC",
+    "DETACH",
+    "DISTINCT",
+    "DO",
+    "DROP",
+    "EACH",
+    "ELSE",
+    "END",
+    "ESCAPE",
+    "EXCEPT",
+    "EXCLUDE",
+    "EXCLUSIVE",
+    "EXISTS",
+    "EXPLAIN",
+    "FAIL",
+    "FILTER",
+    "FIRST",
+    "FOLLOWING",
+    "FOR",
+    "FOREIGN",
+    "FROM",
+    "FULL",
+    "GENERATED",
+    "GLOB",
+    "GROUP",
+    "GROUPS",
+    "HAVING",
+    "IF",
+    "IGNORE",
+    "IMMEDIATE",
+    "IN",
+    "INDEX",
+    "INDEXED",
+    "INITIALLY",
+    "INNER",
+    "INSERT",
+    "INSTEAD",
+    "INTERSECT",
+    "INTO",
+    "IS",
+    "ISNULL",
+    "JOIN",
+    "KEY",
+    "LAST",
+    "LEFT",
+    "LIKE",
+    "LIMIT",
+    "MATCH",
+    "MATERIALIZED",
+    "NATURAL",
+    "NO",
+    "NOT",
+    "NOTHING",
+    "NOTNULL",
+    "NULL",
+    "NULLS",
+    "OF",
+    "OFFSET",
+    "ON",
+    "OR",
+    "ORDER",
+    "OTHERS",
+    "OUTER",
+    "OVER",
+    "PARTITION",
+    "PLAN",
+    "PRAGMA",
+    "PRECEDING",
+    "PRIMARY",
+    "QUERY",
+    "RAISE",
+    "RANGE",
+    "RECURSIVE",
+    "REFERENCES",
+    "REGEXP",
+    "REINDEX",
+    "RELEASE",
+    "RENAME",
+    "REPLACE",
+    "RESTRICT",
+    "RETURNING",
+    "RIGHT",
+    "ROLLBACK",
+    "ROW",
+    "ROWS",
+    "SAVEPOINT",
+    "SELECT",
+    "SET",
+    "TABLE",
+    "TEMP",
+    "TEMPORARY",
+    "THEN",
+    "TIES",
+    "TO",
+    "TRANSACTION",
+    "TRIGGER",
+    "UNBOUNDED",
+    "UNION",
+    "UNIQUE",
+    "UPDATE",
+    "USING",
+    "VACUUM",
+    "VALUES",
+    "VIEW",
+    "VIRTUAL",
+    "WHEN",
+    "WHERE",
+    "WINDOW",
+    "WITH",
+    "WITHOUT",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keywords_are_sorted() {
+        assert!(RESERVED.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(RESERVED.len(), 147);
+    }
+
+    #[test]
+    fn quotes_what_needs_it() {
+        assert_eq!(name("stations", Quote::Needed), "stations");
+        assert_eq!(name("order", Quote::Needed), "\"order\"");
+        assert_eq!(name("a b", Quote::Needed), "\"a b\"");
+        assert_eq!(name("stations", Quote::Always), "\"stations\"");
+    }
+
+    #[test]
+    fn splits_statements_but_trigger_bodies() {
+        let batch = "create temp table a(x); insert into a values (';');
+-- a comment; still one
+create trigger t after insert on a begin
+  update a set x = case when x = 1 then 2 else 3 end;
+  select raise(abort, 'no;');
+end;
+select * from a
+";
+        assert_eq!(
+            statements(batch),
+            [
+                "create temp table a(x)",
+                "insert into a values (';')",
+                "-- a comment; still one\ncreate trigger t after insert on a begin\n  update a set x = case when x = 1 then 2 else 3 end;\n  select raise(abort, 'no;');\nend",
+                "select * from a",
+            ]
+        );
+        assert_eq!(statements("select 1;;"), ["select 1"]);
+    }
+}
