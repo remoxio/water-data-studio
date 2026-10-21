@@ -1139,3 +1139,25 @@ fn scripts_triggers() {
         assert!(scripted >= 8, "{dialect:?}: {scripted} scripts");
     }
 }
+
+/// A view expands like a table: its columns, and what it reads under
+/// Dependencies.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn views_list_their_parts() {
+    for dialect in DIALECTS {
+        let conn = connect(dialect, "waterdata");
+        let view = Node::Object {
+            db: "waterdata".into(),
+            schema: "waterdata".into(),
+            folder: Folder::Views,
+            name: "active_stations".into(),
+            table: String::new(),
+        };
+        let parts = children(dialect, &conn, &view);
+        assert_eq!(labels(dialect, &parts), ["Columns", "Dependencies"]);
+        let dependencies = labels(dialect, &children(dialect, &conn, &parts[1].node));
+        println!("{dialect:?}: {dependencies:?}");
+        assert_eq!(dependencies, ["Referenced By", "stations"]);
+    }
+}

@@ -56,7 +56,15 @@ const DEPENDENCY_PARTS: [TablePart; 4] = [
     TablePart::Triggers,
 ];
 
-const VIEW_PARTS: [TablePart; 3] = [TablePart::Columns, TablePart::Indexes, TablePart::Triggers];
+const VIEW_PARTS: [TablePart; 4] = [
+    TablePart::Columns,
+    TablePart::Dependencies,
+    TablePart::Indexes,
+    TablePart::Triggers,
+];
+
+const DEPENDENCY_VIEW_PARTS: [TablePart; 3] =
+    [TablePart::Columns, TablePart::Indexes, TablePart::Triggers];
 
 pub struct SqlServer;
 
@@ -167,6 +175,7 @@ impl Catalog for SqlServer {
             Parts::Table => &TABLE_PARTS,
             Parts::DependencyTable => &DEPENDENCY_PARTS,
             Parts::View | Parts::MaterializedView => &VIEW_PARTS,
+            Parts::DependencyView | Parts::DependencyMaterializedView => &DEPENDENCY_VIEW_PARTS,
         }
     }
 

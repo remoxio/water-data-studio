@@ -132,9 +132,21 @@ const DEPENDENCY_PARTS: [TablePart; 5] = [
     TablePart::Triggers,
 ];
 
-const VIEW_PARTS: [TablePart; 2] = [TablePart::Columns, TablePart::Rules];
+const VIEW_PARTS: [TablePart; 3] = [
+    TablePart::Columns,
+    TablePart::Dependencies,
+    TablePart::Rules,
+];
 
-const MATERIALIZED_VIEW_PARTS: [TablePart; 2] = [TablePart::Columns, TablePart::Indexes];
+const DEPENDENCY_VIEW_PARTS: [TablePart; 2] = [TablePart::Columns, TablePart::Rules];
+
+const MATERIALIZED_VIEW_PARTS: [TablePart; 3] = [
+    TablePart::Columns,
+    TablePart::Dependencies,
+    TablePart::Indexes,
+];
+
+const DEPENDENCY_MATERIALIZED_VIEW_PARTS: [TablePart; 2] = [TablePart::Columns, TablePart::Indexes];
 
 pub struct Postgres;
 
@@ -232,7 +244,9 @@ impl Catalog for Postgres {
             Parts::Table => &TABLE_PARTS,
             Parts::DependencyTable => &DEPENDENCY_PARTS,
             Parts::View => &VIEW_PARTS,
+            Parts::DependencyView => &DEPENDENCY_VIEW_PARTS,
             Parts::MaterializedView => &MATERIALIZED_VIEW_PARTS,
+            Parts::DependencyMaterializedView => &DEPENDENCY_MATERIALIZED_VIEW_PARTS,
         }
     }
 
@@ -559,8 +573,8 @@ where x.indexrelid = pg_catalog.to_regclass(
   and k.ord <= x.indnkeyatts
 order by k.ord";
 
-/// What the table, its defaults and its constraints depend on: (kind,
-/// label, schema, name).
+/// What the table, its defaults and its constraints depend on, or what a
+/// view's query reads, through its rules: (kind, label, schema, name).
 const DEPENDS_ON: &str = concat!(
     "with t as (select ",
     table_oid!(),
@@ -571,6 +585,8 @@ const DEPENDS_ON: &str = concat!(
     "    from pg_catalog.pg_attrdef d, t where d.adrelid = t.oid\n",
     "  union all select 'pg_catalog.pg_constraint'::pg_catalog.regclass, c.oid\n",
     "    from pg_catalog.pg_constraint c, t where c.conrelid = t.oid\n",
+    "  union all select 'pg_catalog.pg_rewrite'::pg_catalog.regclass, r.oid\n",
+    "    from pg_catalog.pg_rewrite r, t where r.ev_class = t.oid\n",
     "),\n",
     "refs as (\n",
     "  select distinct d.refclassid, d.refobjid from pg_catalog.pg_depend d\n",

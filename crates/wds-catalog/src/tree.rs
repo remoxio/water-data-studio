@@ -78,7 +78,9 @@ pub enum Parts {
     /// A table listed as a dependency: no dependencies of its own.
     DependencyTable,
     View,
+    DependencyView,
     MaterializedView,
+    DependencyMaterializedView,
 }
 
 /// How to list a node's children with a query's rows.
@@ -460,10 +462,18 @@ fn relation(node: &Node) -> Option<(&String, &String, &String, Parts)> {
         Node::Object {
             db,
             schema,
-            folder: Folder::Tables,
+            folder,
             name,
             ..
-        } => Some((db, schema, name, Parts::Table)),
+        } => {
+            let parts = match folder {
+                Folder::Tables => Parts::Table,
+                Folder::Views => Parts::View,
+                Folder::MaterializedViews => Parts::MaterializedView,
+                _ => return None,
+            };
+            Some((db, schema, name, parts))
+        }
         Node::Item {
             db,
             schema,
@@ -473,8 +483,8 @@ fn relation(node: &Node) -> Option<(&String, &String, &String, Parts)> {
         } => {
             let parts = match kind {
                 Kind::Table => Parts::DependencyTable,
-                Kind::View => Parts::View,
-                Kind::MaterializedView => Parts::MaterializedView,
+                Kind::View => Parts::DependencyView,
+                Kind::MaterializedView => Parts::DependencyMaterializedView,
                 _ => return None,
             };
             Some((db, schema, table, parts))

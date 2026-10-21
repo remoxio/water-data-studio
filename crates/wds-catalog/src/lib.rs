@@ -343,9 +343,10 @@ impl Node {
     pub fn is_leaf(&self) -> bool {
         match self {
             Node::Object { folder, table, .. } => {
-                *folder != Folder::Tables
-                    && !(matches!(folder, Folder::Indexes | Folder::Constraints)
-                        && !table.is_empty())
+                !matches!(
+                    folder,
+                    Folder::Tables | Folder::Views | Folder::MaterializedViews
+                ) && !(matches!(folder, Folder::Indexes | Folder::Constraints) && !table.is_empty())
             }
             Node::Item { kind, .. } => !matches!(
                 kind,

@@ -64,7 +64,9 @@ const DEPENDENCY_PARTS: [TablePart; 4] = [
     TablePart::Triggers,
 ];
 
-const VIEW_PARTS: [TablePart; 1] = [TablePart::Columns];
+const VIEW_PARTS: [TablePart; 2] = [TablePart::Columns, TablePart::Dependencies];
+
+const DEPENDENCY_VIEW_PARTS: [TablePart; 1] = [TablePart::Columns];
 
 impl Catalog for MySql {
     fn server_nodes(&self) -> Vec<Node> {
@@ -155,6 +157,7 @@ impl Catalog for MySql {
             Parts::Table => &TABLE_PARTS,
             Parts::DependencyTable => &DEPENDENCY_PARTS,
             Parts::View | Parts::MaterializedView => &VIEW_PARTS,
+            Parts::DependencyView | Parts::DependencyMaterializedView => &DEPENDENCY_VIEW_PARTS,
         }
     }
 
@@ -170,7 +173,11 @@ impl Catalog for MySql {
     }
 
     fn depends_on(&self) -> &'static str {
-        DEPENDS_ON
+        if self.maria {
+            MARIADB_DEPENDS_ON
+        } else {
+            MYSQL_DEPENDS_ON
+        }
     }
 
     fn referenced_by(&self) -> &'static str {
@@ -425,15 +432,38 @@ from information_schema.statistics
 where table_schema = ? and table_name = ? and index_name = ?
 order by seq_in_index";
 
-/// The tables the table's foreign keys reference. (kind, label, schema, name);
-/// the label has the database only when it is another one.
-const DEPENDS_ON: &str = "\
-select distinct 'table' as kind, if(unique_constraint_schema = constraint_schema, referenced_table_name,
-    concat(unique_constraint_schema, '.', referenced_table_name)) as label,
-  unique_constraint_schema as schema_name, referenced_table_name as name
-from information_schema.referential_constraints
-where constraint_schema = ? and table_name = ?
-order by label";
+/// The tables the table's foreign keys reference, or what a view reads.
+/// (kind, label, schema, name); the label has the database only when it is
+/// another one.
+macro_rules! depends_on {
+    ($reads:literal) => {
+        concat!(
+            "with t as (select cast(? as char(64)) as s, cast(? as char(64)) as n)\n",
+            "select kind, label, schema_name, name from (\n",
+            "  select distinct 'table' as kind, if(f.unique_constraint_schema = t.s, f.referenced_table_name,\n",
+            "      concat(f.unique_constraint_schema, '.', f.referenced_table_name)) as label,\n",
+            "    f.unique_constraint_schema as schema_name, f.referenced_table_name as name\n",
+            "  from information_schema.referential_constraints f\n",
+            "  join t on f.constraint_schema = t.s and f.table_name = t.n\n",
+            "  union\n",
+            "  select if(x.table_type = 'VIEW', 'view', 'table'),\n",
+            "    if(x.table_schema = t.s, x.table_name, concat(x.table_schema, '.', x.table_name)),\n",
+            "    x.table_schema, x.table_name\n",
+            $reads,
+            ") d\n",
+            "order by label"
+        )
+    };
+}
+
+const MYSQL_DEPENDS_ON: &str = depends_on!(
+    "  from information_schema.view_table_usage u join t on u.view_schema = t.s and u.view_name = t.n\n  join information_schema.tables x on x.table_schema = u.table_schema and x.table_name = u.table_name\n"
+);
+
+/// As [`MARIADB_REFERENCED_BY`] finds the views reading a table.
+const MARIADB_DEPENDS_ON: &str = depends_on!(
+    "  from information_schema.views v join t on v.table_schema = t.s and v.table_name = t.n\n  join information_schema.tables x\n  on v.view_definition like concat('%`', replace(x.table_schema, '_', '\\\\_'), '`.`', replace(x.table_name, '_', '\\\\_'), '`%')\n  where not (x.table_schema = t.s and x.table_name = t.n)\n"
+);
 
 /// What uses the table: its indexes and triggers, other tables' foreign
 /// keys and the views that read it. (kind, label, schema, name), labelled

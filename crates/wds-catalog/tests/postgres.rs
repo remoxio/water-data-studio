@@ -2317,3 +2317,44 @@ fn scripts_operators_and_aggregates() {
     println!("{system} scripts of the system's");
     assert!(system > 900, "{system} scripts of the system's");
 }
+
+/// A view and a materialized view expand like a table: their columns, what
+/// they read under Dependencies, and their rules or indexes.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn views_list_their_parts() {
+    let conn = connect("waterdata");
+    let object = |folder: Folder, name: &str| Node::Object {
+        db: "waterdata".into(),
+        schema: "hydro".into(),
+        folder,
+        name: name.into(),
+        table: String::new(),
+    };
+    for (folder, name, parts, reads) in [
+        (
+            Folder::Views,
+            "open_alerts",
+            ["Columns", "Dependencies", "Rules"],
+            ["hydro.alerts", "hydro.stations"],
+        ),
+        (
+            Folder::MaterializedViews,
+            "daily_summary",
+            ["Columns", "Dependencies", "Indexes"],
+            ["hydro.measurements", "hydro.measurements"],
+        ),
+    ] {
+        let view = object(folder, name);
+        assert!(!view.is_leaf());
+        let listed = children(&conn, &view);
+        assert_eq!(labels(&listed), parts);
+        assert!(!listed[0].empty, "{name} has columns");
+        let dependencies = labels(&children(&conn, &listed[1].node));
+        println!("{name}: {dependencies:?}");
+        assert_eq!(dependencies[0], "Referenced By");
+        for table in reads {
+            assert!(dependencies.contains(&table.to_owned()), "{dependencies:?}");
+        }
+    }
+}

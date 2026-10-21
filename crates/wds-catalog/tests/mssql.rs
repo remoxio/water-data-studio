@@ -1750,3 +1750,29 @@ fn procedures_and_functions_through_the_forms() {
     assert!(load(Folder::Functions, "twice").is_err());
     drop_schema(&conn, SCHEMA);
 }
+
+/// A view expands like a table: its columns, what it reads under
+/// Dependencies, its indexes and triggers.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn views_list_their_parts() {
+    let conn = connect("waterdata");
+    let view = Node::Object {
+        db: "waterdata".into(),
+        schema: "hydro".into(),
+        folder: Folder::Views,
+        name: "open_alerts".into(),
+        table: String::new(),
+    };
+    let parts = children(&conn, &view);
+    assert_eq!(
+        labels(&parts),
+        ["Columns", "Dependencies", "Indexes", "Triggers"]
+    );
+    let dependencies = labels(&children(&conn, &parts[1].node));
+    println!("{dependencies:?}");
+    assert_eq!(dependencies[0], "Referenced By");
+    for table in ["hydro.alerts", "hydro.stations"] {
+        assert!(dependencies.contains(&table.to_owned()), "{dependencies:?}");
+    }
+}
