@@ -398,7 +398,7 @@ fn schema_menu(
         );
     let menu = scripting(menu, owner, None, target, window, cx);
     let menu = tools(menu, target, window, cx);
-    queries(menu)
+    refresh(queries(menu).separator())
 }
 
 fn folder_menu(
