@@ -70,7 +70,8 @@ impl Dialect {
         match self {
             Dialect::MySql => Some(&mysql::MYSQL),
             Dialect::MariaDb => Some(&mysql::MARIADB),
-            Dialect::Postgres | Dialect::SqlServer | Dialect::Oracle => None,
+            Dialect::Oracle => Some(&oracle::Oracle),
+            Dialect::Postgres | Dialect::SqlServer => None,
         }
     }
 

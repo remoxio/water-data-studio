@@ -418,6 +418,7 @@ impl Accounts for MySql {
             password: String::new(),
             roles: rows[0].iter().map(|row| text(row, 0)).collect(),
             access,
+            ..Default::default()
         }
     }
 

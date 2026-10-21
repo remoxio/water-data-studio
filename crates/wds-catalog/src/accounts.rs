@@ -22,6 +22,24 @@ pub struct AccountDef {
     pub roles: Vec<String>,
     /// Privileges on the server (key "") and on each database.
     pub access: BTreeMap<String, Privileges>,
+    /// [`Setting`] values by key: the one picked, "1" for a checked one.
+    pub settings: BTreeMap<String, String>,
+    /// System privileges granted by name, `true` with admin option.
+    pub system: BTreeMap<String, bool>,
+    /// Of the roles granted, those in effect at login.
+    pub default_roles: Vec<String>,
+    /// The quota on each tablespace, as QUOTA takes it: UNLIMITED, 10M.
+    pub quotas: BTreeMap<String, String>,
+}
+
+/// A dialect's own setting of a user or role: Oracle's profile, its
+/// tablespaces, a locked account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Setting {
+    pub key: &'static str,
+    pub label: &'static str,
+    /// Picked from this list of [`Accounts::lists`]; `None` for a check.
+    pub list: Option<usize>,
 }
 
 impl AccountDef {
@@ -53,8 +71,35 @@ pub trait Accounts: Sync {
     /// on each.
     fn object_kinds(&self) -> &'static [Folder];
     fn object_privileges(&self, kind: Folder) -> &'static [Privilege];
-    /// The roles, then the databases. No parameters.
+    /// The roles, then the databases, then the dialect's own lists that
+    /// [`Setting`]s and the others point into. No parameters.
     fn lists(&self) -> Reads;
+    /// The dialect's own settings of a user, or of a role.
+    fn settings(&self, _role: bool) -> &'static [Setting] {
+        &[]
+    }
+    /// What the second of [`Self::lists`] holds, as a form's label calls it.
+    fn database_label(&self) -> &'static str {
+        "Database:"
+    }
+    /// Whether a role can have a password.
+    fn role_passwords(&self) -> bool {
+        false
+    }
+    /// Where [`Self::lists`] has the system privileges, where they are
+    /// granted by name.
+    fn system_privileges(&self) -> Option<usize> {
+        None
+    }
+    /// Whether a user's granted roles may be left out of those in effect
+    /// at login.
+    fn default_roles(&self) -> bool {
+        false
+    }
+    /// Where [`Self::lists`] has the tablespaces a user takes quotas on.
+    fn quotas(&self) -> Option<usize> {
+        None
+    }
     /// What [`Self::account_def`] reads. Takes the account as the tree
     /// names it.
     fn reads(&self, account: &str) -> Reads;

@@ -12,7 +12,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use wds_catalog::scripts::{ScriptOptions, Scripted};
+use wds_catalog::scripts::{ScriptOptions, Scripted, Verb};
 use wds_catalog::{Dialect, Folder, Kind, Node, TablePart};
 
 use crate::account_form::{self, AccountForm, Place as AccountPlace};
@@ -2250,18 +2250,11 @@ impl Workspace {
                         Ok(rows) => rows,
                         Err(err) => return Message::error("Security", err).show(window, cx),
                     };
-                    let (roles, databases) = account_form::lists(&rows[..2]);
-                    let original = account.map(|a| accounts.account_def(&a, role, &rows[2..]));
+                    let count = accounts.lists().len();
+                    let lists = account_form::lists(&rows[..count]);
+                    let original = account.map(|a| accounts.account_def(&a, role, &rows[count..]));
                     let form = cx.new(|cx| {
-                        AccountForm::new(
-                            place.clone(),
-                            role,
-                            original,
-                            roles,
-                            databases,
-                            window,
-                            cx,
-                        )
+                        AccountForm::new(place.clone(), role, original, lists, window, cx)
                     });
                     let _ = place
                         .work_area
@@ -2334,6 +2327,10 @@ impl Workspace {
         let Some(dialect) = target.dialect() else {
             return;
         };
+        if let Node::Role { name, login } = &target.node {
+            let (name, role) = (name.clone(), !*login);
+            return self.script_account(&target, name, role, action, window, cx);
+        }
         let Some((mut db, object)) = scripted(&target.node) else {
             return;
         };
@@ -2371,6 +2368,67 @@ impl Workspace {
                     dialect,
                     db,
                     schema,
+                    &statements,
+                    new_window,
+                    window,
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+
+    /// Script Object of a user or role: what its forms would write, with
+    /// a placeholder for a user's password.
+    fn script_account(
+        &mut self,
+        target: &Target,
+        name: String,
+        role: bool,
+        action: &ScriptObject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(place) = self.account_place(target, cx) else {
+            return;
+        };
+        let accounts = place.dialect.accounts().expect("checked by account_place");
+        let (verb, new_window) = (action.verb, action.new_window);
+        if verb == Verb::Drop {
+            let statements = [accounts.drop(&name, role)];
+            return self.show_script(
+                &place.server,
+                place.dialect,
+                place.database.clone(),
+                String::new(),
+                &statements,
+                new_window,
+                window,
+                cx,
+            );
+        }
+        let quote = cx.global::<Options>().quote(place.dialect);
+        let reads = accounts.reads(&name);
+        let done = self.servers.update(cx, |servers, _| {
+            servers.query_all(&place.server, &place.database, reads)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = done.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let rows = match result {
+                    Ok(rows) => rows,
+                    Err(err) => return Message::error("Script Object", err).show(window, cx),
+                };
+                let mut def = accounts.account_def(&name, role, &rows);
+                if !role {
+                    def.password = "<password>".into();
+                }
+                let statements = accounts.create(&def, quote);
+                this.show_script(
+                    &place.server,
+                    place.dialect,
+                    place.database.clone(),
+                    String::new(),
                     &statements,
                     new_window,
                     window,

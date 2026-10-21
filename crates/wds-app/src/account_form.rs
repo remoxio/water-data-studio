@@ -10,7 +10,7 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use wds_catalog::accounts::{AccountDef, Accounts, ObjectGrant, Privileges};
+use wds_catalog::accounts::{AccountDef, Accounts, ObjectGrant, Privileges, Setting};
 use wds_catalog::table::Privilege;
 use wds_catalog::{Dialect, Folder, Node, Row};
 
@@ -28,10 +28,21 @@ use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
 /// The server level of Database Access.
 const SERVER_LEVEL: &str = "<Server>";
 
+/// A setting left to the server.
+const DEFAULT_CHOICE: &str = "<Default>";
+
 const GENERAL: usize = 0;
-const ROLES: usize = 1;
-const ACCESS: usize = 2;
-const PREVIEW_SQL: usize = 3;
+
+/// The pages of an account form; which it has, the dialect says.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    General,
+    Roles,
+    System,
+    Quotas,
+    Access,
+    Preview,
+}
 
 /// Where an account form works: its server, the database its statements
 /// run in, and the dialect's accounts.
@@ -50,13 +61,31 @@ impl Place {
     }
 }
 
-/// The roles and databases read by [`Accounts::lists`].
-pub fn lists(rows: &[Vec<Row>]) -> (Vec<String>, Vec<SharedString>) {
+/// What [`Accounts::lists`] reads.
+pub struct Lists {
+    pub roles: Vec<String>,
+    pub databases: Vec<SharedString>,
+    /// All of them, by their place: the dialect's own after the two.
+    all: Vec<Vec<SharedString>>,
+}
+
+pub fn lists(rows: &[Vec<Row>]) -> Lists {
     let text = |row: &Row| row.first().cloned().flatten().unwrap_or_default();
-    (
-        rows[0].iter().map(text).collect(),
-        rows[1].iter().map(|row| text(row).into()).collect(),
-    )
+    let all: Vec<Vec<SharedString>> = rows
+        .iter()
+        .map(|rows| rows.iter().map(|row| text(row).into()).collect())
+        .collect();
+    Lists {
+        roles: rows[0].iter().map(text).collect(),
+        databases: all.get(1).cloned().unwrap_or_default(),
+        all,
+    }
+}
+
+/// A dialect's own setting as the form edits it.
+enum SettingState {
+    Choice(Choice),
+    Check(bool),
 }
 
 pub struct AccountForm {
@@ -77,8 +106,17 @@ pub struct AccountForm {
     level: Choice,
     access: BTreeMap<String, Privileges>,
     access_grid: Entity<GridState>,
+    settings: Vec<(Setting, SettingState)>,
+    /// What can be granted by name, and what is.
+    system_names: Vec<SharedString>,
+    system: BTreeMap<String, bool>,
+    system_search: Entity<InputState>,
+    system_grid: Entity<GridState>,
+    default_roles: Vec<String>,
+    quotas: Vec<(SharedString, Entity<InputState>)>,
+    quotas_grid: Entity<GridState>,
     preview: Entity<EditorState>,
-    page: usize,
+    page: Page,
     running: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -89,15 +127,62 @@ impl AccountForm {
         place: Place,
         role: bool,
         original: Option<AccountDef>,
-        roles: Vec<String>,
-        databases: Vec<SharedString>,
+        lists: Lists,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let Lists {
+            roles,
+            databases,
+            all,
+        } = lists;
         let def = original.clone().unwrap_or_else(|| AccountDef {
             role,
             ..Default::default()
         });
+        let accounts = place.accounts();
+        let list = |ix: usize| all.get(ix).cloned().unwrap_or_default();
+        let settings = accounts
+            .settings(role)
+            .iter()
+            .map(|setting| {
+                let value = def.settings.get(setting.key).cloned().unwrap_or_default();
+                let state = match setting.list {
+                    Some(ix) => {
+                        let mut items = vec![SharedString::from(DEFAULT_CHOICE)];
+                        items.extend(list(ix));
+                        let current = if value.is_empty() {
+                            DEFAULT_CHOICE
+                        } else {
+                            &value
+                        };
+                        SettingState::Choice(choice(&items, current, window, cx))
+                    }
+                    None => SettingState::Check(value == "1"),
+                };
+                (*setting, state)
+            })
+            .collect();
+        let system_names = accounts.system_privileges().map(list).unwrap_or_default();
+        let quotas = accounts
+            .quotas()
+            .map(list)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|tablespace| {
+                let size = def
+                    .quotas
+                    .get(tablespace.as_ref())
+                    .cloned()
+                    .unwrap_or_default();
+                let input = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder("none")
+                        .default_value(size)
+                });
+                (tablespace, input)
+            })
+            .collect();
         let placeholder = if role {
             "<NEW_ROLE_NAME>"
         } else {
@@ -129,6 +214,7 @@ impl AccountForm {
         levels.extend(databases.iter().cloned());
         let level = choice(&levels, SERVER_LEVEL, window, cx);
         let role_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let system_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let preview = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx).language("sql");
             sql_highlighter::install(&mut editor, Some(place.dialect), cx);
@@ -141,6 +227,10 @@ impl AccountForm {
             }),
             cx.subscribe(&role_search, |this, _, _: &InputEvent, cx| {
                 this.roles_grid.update(cx, |grid, cx| grid.clear(cx));
+                cx.notify();
+            }),
+            cx.subscribe(&system_search, |this, _, _: &InputEvent, cx| {
+                this.system_grid.update(cx, |grid, cx| grid.clear(cx));
                 cx.notify();
             }),
         ];
@@ -159,8 +249,16 @@ impl AccountForm {
             level,
             access: def.access.clone(),
             access_grid: cx.new(GridState::new),
+            settings,
+            system_names,
+            system: def.system.clone(),
+            system_search,
+            system_grid: cx.new(GridState::new),
+            default_roles: def.default_roles.clone(),
+            quotas,
+            quotas_grid: cx.new(GridState::new),
             preview,
-            page: GENERAL,
+            page: Page::General,
             running: false,
             original,
             _subscriptions: subscriptions,
@@ -173,6 +271,27 @@ impl AccountForm {
 
     fn hosts(&self) -> bool {
         self.place.accounts().hosts(self.role)
+    }
+
+    /// Whether it takes a password: a user does, a role where it can.
+    fn has_password(&self) -> bool {
+        !self.role || self.place.accounts().role_passwords()
+    }
+
+    fn pages(&self) -> Vec<Page> {
+        let accounts = self.place.accounts();
+        let mut pages = vec![Page::General, Page::Roles];
+        if accounts.system_privileges().is_some() {
+            pages.push(Page::System);
+        }
+        if !self.role && accounts.quotas().is_some() {
+            pages.push(Page::Quotas);
+        }
+        if !accounts.server_privileges().is_empty() || !accounts.database_privileges().is_empty() {
+            pages.push(Page::Access);
+        }
+        pages.push(Page::Preview);
+        pages
     }
 
     /// The account as the form shows it, or what is missing.
@@ -194,13 +313,45 @@ impl AccountForm {
                 String::new()
             },
             role: self.role,
-            password: if self.role { String::new() } else { password },
+            password: if self.has_password() {
+                password
+            } else {
+                String::new()
+            },
             roles: self.roles.clone(),
             access: self
                 .access
                 .iter()
                 .filter(|(_, privileges)| !privileges.is_empty())
                 .map(|(level, privileges)| (level.clone(), privileges.clone()))
+                .collect(),
+            settings: self
+                .settings
+                .iter()
+                .filter_map(|(setting, state)| {
+                    let value = match state {
+                        SettingState::Choice(choice) => picked(choice, cx),
+                        SettingState::Check(true) => "1".to_owned(),
+                        SettingState::Check(false) => String::new(),
+                    };
+                    (!value.is_empty() && value != DEFAULT_CHOICE)
+                        .then(|| (setting.key.to_owned(), value))
+                })
+                .collect(),
+            system: self.system.clone(),
+            default_roles: self
+                .default_roles
+                .iter()
+                .filter(|r| self.roles.contains(r))
+                .cloned()
+                .collect(),
+            quotas: self
+                .quotas
+                .iter()
+                .filter_map(|(tablespace, size)| {
+                    let size = size.read(cx).value().trim().to_uppercase();
+                    (!size.is_empty()).then(|| (tablespace.to_string(), size))
+                })
                 .collect(),
         })
     }
@@ -219,9 +370,9 @@ impl AccountForm {
         }
     }
 
-    fn show_page(&mut self, page: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
-        if page == PREVIEW_SQL {
+        if page == Page::Preview {
             // The preview hides the password.
             let statements = self.current(cx).map(|mut def| {
                 if !def.password.is_empty() {
@@ -318,10 +469,34 @@ impl AccountForm {
             .when(self.hosts(), |form| {
                 form.child(field("Host:", Input::new(&self.host).disabled(alter)))
             })
-            .when(!self.role, |form| {
+            .when(self.has_password(), |form| {
                 form.child(field("Password:", Input::new(&self.password)))
                     .child(field("Confirm Password:", Input::new(&self.confirm)))
             })
+            .children(self.settings.iter().map(|(setting, state)| match state {
+                SettingState::Choice(choice) => {
+                    field(setting.label, Select::new(choice)).into_any_element()
+                }
+                SettingState::Check(checked) => {
+                    let key = setting.key;
+                    h_flex()
+                        .pt_1()
+                        .child(
+                            Checkbox::new(SharedString::from(format!("setting-{key}")))
+                                .label(setting.label)
+                                .checked(*checked)
+                                .on_change(cx.listener(move |this, checked: &bool, _, cx| {
+                                    for (s, state) in &mut this.settings {
+                                        if s.key == key {
+                                            *state = SettingState::Check(*checked);
+                                        }
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .into_any_element()
+                }
+            }))
             .when(alter, |form| {
                 form.child(
                     h_flex().pt_2().child(
@@ -346,11 +521,12 @@ impl AccountForm {
             .filter(|role| search.is_empty() || role.to_lowercase().contains(&search))
             .cloned()
             .collect();
+        let defaults = !self.role && self.place.accounts().default_roles();
         let rows = listed.iter().map(|role| {
             let granted = self.roles.contains(role);
             let name = role.clone();
             let entity = cx.entity().downgrade();
-            vec![
+            let mut row = vec![
                 Cell::new(Icon::new(AppIcon::Users).small(), ""),
                 Cell::check(
                     SharedString::from(format!("role-{role}")),
@@ -359,15 +535,37 @@ impl AccountForm {
                     move |checked, _, cx| {
                         let _ = entity.update(cx, |this, cx| {
                             this.roles.retain(|r| *r != name);
+                            this.default_roles.retain(|r| *r != name);
                             if *checked {
+                                // A role granted is in effect at login.
                                 this.roles.push(name.clone());
+                                this.default_roles.push(name.clone());
                             }
                             cx.notify();
                         });
                     },
                 ),
-                Cell::text(role.clone()),
-            ]
+            ];
+            if defaults {
+                let name = role.clone();
+                let entity = cx.entity().downgrade();
+                row.push(Cell::check(
+                    SharedString::from(format!("default-{role}")),
+                    granted && self.default_roles.contains(role),
+                    !granted,
+                    move |checked, _, cx| {
+                        let _ = entity.update(cx, |this, cx| {
+                            this.default_roles.retain(|r| *r != name);
+                            if *checked {
+                                this.default_roles.push(name.clone());
+                            }
+                            cx.notify();
+                        });
+                    },
+                ));
+            }
+            row.push(Cell::text(role.clone()));
+            row
         });
         v_flex()
             .size_full()
@@ -391,7 +589,110 @@ impl AccountForm {
                 EditGrid::new("account-roles", &self.roles_grid)
                     .column("", 28.)
                     .column("Granted", 70.)
+                    .when(defaults, |grid| grid.column("Default", 70.))
                     .column("Role", 260.)
+                    .rows(rows)
+                    .flex_1(),
+            )
+            .into_any_element()
+    }
+
+    fn render_system(&self, cx: &mut Context<Self>) -> AnyElement {
+        let search = self.system_search.read(cx).value().to_lowercase();
+        let rows = self
+            .system_names
+            .iter()
+            .filter(|name| search.is_empty() || name.to_lowercase().contains(&search))
+            .map(|privilege| {
+                let granted = self.system.get(privilege.as_ref()).copied();
+                let check = |admin: bool| {
+                    let name = privilege.to_string();
+                    let entity = cx.entity().downgrade();
+                    move |checked: &bool, _: &mut Window, cx: &mut App| {
+                        let _ = entity.update(cx, |this, cx| {
+                            match (admin, *checked) {
+                                (false, true) => {
+                                    this.system.insert(name.clone(), false);
+                                }
+                                (false, false) => {
+                                    this.system.remove(&name);
+                                }
+                                (true, admin) => {
+                                    this.system.insert(name.clone(), admin);
+                                }
+                            }
+                            cx.notify();
+                        });
+                    }
+                };
+                vec![
+                    Cell::new(Icon::new(AppIcon::KeyRound).small(), ""),
+                    Cell::check(
+                        SharedString::from(format!("system-{privilege}")),
+                        granted.is_some(),
+                        false,
+                        check(false),
+                    ),
+                    Cell::check(
+                        SharedString::from(format!("system-admin-{privilege}")),
+                        granted == Some(true),
+                        granted.is_none(),
+                        check(true),
+                    ),
+                    Cell::text(privilege.clone()),
+                ]
+            });
+        v_flex()
+            .size_full()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .text_sm()
+                    .child(format!(
+                        "The system privileges the {} is granted:",
+                        self.kind().to_lowercase()
+                    ))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .w(px(220.))
+                            .child(Input::new(&self.system_search).small()),
+                    ),
+            )
+            .child(
+                EditGrid::new("account-system", &self.system_grid)
+                    .column("", 28.)
+                    .column("Granted", 70.)
+                    .column("Admin", 70.)
+                    .column("System Privilege", 320.)
+                    .rows(rows)
+                    .flex_1(),
+            )
+            .into_any_element()
+    }
+
+    fn render_quotas(&self, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.quotas.iter().map(|(tablespace, size)| {
+            vec![
+                Cell::new(Icon::new(AppIcon::Database).small(), ""),
+                Cell::text(tablespace.clone()),
+                Cell::input(size, false, cx),
+            ]
+        });
+        v_flex()
+            .size_full()
+            .gap_2()
+            .child(
+                div().text_sm().child(
+                    "How much each tablespace can hold of its objects: UNLIMITED, 100M, 2G.",
+                ),
+            )
+            .child(
+                EditGrid::new("account-quotas", &self.quotas_grid)
+                    .column("", 28.)
+                    .column("Tablespace", 240.)
+                    .column("Quota", 160.)
                     .rows(rows)
                     .flex_1(),
             )
@@ -524,11 +825,15 @@ impl Document for AccountForm {
 impl Render for AccountForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = match self.page {
-            ROLES => self.render_roles(cx),
-            ACCESS => self.render_access(cx),
-            PREVIEW_SQL => preview(&self.preview),
-            _ => self.render_general(cx),
+            Page::Roles => self.render_roles(cx),
+            Page::System => self.render_system(cx),
+            Page::Quotas => self.render_quotas(cx),
+            Page::Access => self.render_access(cx),
+            Page::Preview => preview(&self.preview),
+            Page::General => self.render_general(cx),
         };
+        let pages = self.pages();
+        let selected = pages.iter().position(|p| *p == self.page).unwrap_or(0);
         let run = if self.original.is_some() {
             "Alter"
         } else {
@@ -550,25 +855,22 @@ impl Render for AccountForm {
                     .child(
                         TabBar::new("account-pages")
                             .underline()
-                            .selected_index(self.page)
-                            .child(Tab::new().prefix(Icon::new(icon).small()).label("General"))
-                            .child(
-                                Tab::new()
-                                    .prefix(Icon::new(AppIcon::Users).small())
-                                    .label("Roles"),
-                            )
-                            .child(
-                                Tab::new()
-                                    .prefix(Icon::new(AppIcon::Database).small())
-                                    .label("Database Access"),
-                            )
-                            .child(
-                                Tab::new()
-                                    .prefix(Icon::new(AppIcon::FileCode).small())
-                                    .label("Preview SQL"),
-                            )
-                            .on_click(cx.listener(|this, ix: &usize, window, cx| {
-                                this.show_page(*ix, window, cx)
+                            .selected_index(selected)
+                            .children(pages.iter().map(|page| {
+                                let (tab_icon, label) = match page {
+                                    Page::General => (icon, "General"),
+                                    Page::Roles => (AppIcon::Users, "Roles"),
+                                    Page::System => (AppIcon::KeyRound, "System Privileges"),
+                                    Page::Quotas => (AppIcon::Database, "Quotas"),
+                                    Page::Access => (AppIcon::Database, "Database Access"),
+                                    Page::Preview => (AppIcon::FileCode, "Preview SQL"),
+                                };
+                                Tab::new().prefix(Icon::new(tab_icon).small()).label(label)
+                            }))
+                            .on_click(cx.listener(move |this, ix: &usize, window, cx| {
+                                if let Some(page) = this.pages().get(*ix).copied() {
+                                    this.show_page(page, window, cx)
+                                }
                             })),
                     )
                     .child(div().flex_1().min_h_0().child(page)),
@@ -940,7 +1242,10 @@ impl ObjectPermissionsForm {
             .size_full()
             .gap_2()
             .child(field(who, div().text_sm().child(self.account.clone())))
-            .child(field("Database:", Select::new(&self.database)))
+            .child(field(
+                self.place.accounts().database_label(),
+                Select::new(&self.database),
+            ))
             .child(field("Objects:", Select::new(&self.kind)))
             .child(
                 Checkbox::new("granted-only")

@@ -743,3 +743,128 @@ fn lists_partitions_and_scripts_server_objects() {
         ["BEGIN\n    DBMS_SCHEDULER.DROP_JOB('HYDRO.NIGHTLY_JOB');\nEND;"]
     );
 }
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn creates_alters_and_drops_users_and_roles() {
+    use wds_catalog::accounts::{AccountDef, ObjectGrant};
+    use wds_catalog::table::Privilege;
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect();
+    let accounts = ORACLE.accounts().expect("Oracle has accounts");
+    for (name, role) in [("WDS_ACCOUNT_2026", false), ("WDS_ROLE_2026", true)] {
+        let kind = if role { "role" } else { "user" };
+        let _ = conn.execute(&format!("drop {kind} {name}"), None);
+    }
+    let lists = read_all(&conn, &accounts.lists());
+    assert!(
+        lists[2]
+            .iter()
+            .any(|r| r[0].as_deref() == Some("CREATE SESSION"))
+    );
+    assert!(
+        lists[4]
+            .iter()
+            .any(|r| r[0].as_deref() == Some("HYDRO_DATA"))
+    );
+
+    let role = AccountDef {
+        name: "WDS_ROLE_2026".into(),
+        role: true,
+        system: [("CREATE VIEW".to_owned(), false)].into(),
+        ..Default::default()
+    };
+    run(&conn, &accounts.create(&role, Quote::Needed));
+    let user = AccountDef {
+        name: "WDS_ACCOUNT_2026".into(),
+        password: "Wds_Test_2026".into(),
+        settings: [("default_tablespace".to_owned(), "HYDRO_DATA".to_owned())].into(),
+        roles: vec!["WDS_ROLE_2026".into(), "CONNECT".into()],
+        default_roles: vec!["CONNECT".into()],
+        system: [("CREATE SESSION".to_owned(), false)].into(),
+        quotas: [("HYDRO_DATA".to_owned(), "10M".to_owned())].into(),
+        ..Default::default()
+    };
+    run(&conn, &accounts.create(&user, Quote::Needed));
+
+    let read = |name: &str, role: bool| {
+        accounts.account_def(name, role, &read_all(&conn, &accounts.reads(name)))
+    };
+    let made = read("WDS_ACCOUNT_2026", false);
+    assert_eq!(made.settings["default_tablespace"], "HYDRO_DATA");
+    let mut roles = made.roles.clone();
+    roles.sort();
+    assert_eq!(roles, ["CONNECT", "WDS_ROLE_2026"]);
+    assert_eq!(
+        made.default_roles,
+        ["CONNECT"],
+        "the role left out is not in effect"
+    );
+    assert_eq!(made.system, [("CREATE SESSION".to_owned(), false)].into());
+    assert_eq!(
+        made.quotas,
+        [("HYDRO_DATA".to_owned(), "10M".to_owned())].into()
+    );
+    assert_eq!(read("WDS_ROLE_2026", true).system, role.system);
+
+    let mut changed = made.clone();
+    changed.settings.insert("locked".into(), "1".into());
+    changed
+        .quotas
+        .insert("HYDRO_DATA".into(), "UNLIMITED".into());
+    changed.system.insert("CREATE SESSION".into(), true);
+    changed.default_roles = changed.roles.clone();
+    run(&conn, &accounts.alter(&made, &changed, Quote::Needed));
+    let altered = read("WDS_ACCOUNT_2026", false);
+    assert_eq!(
+        altered.settings.get("locked").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(altered.quotas["HYDRO_DATA"], "UNLIMITED");
+    assert_eq!(altered.system["CREATE SESSION"], true);
+    assert_eq!(altered.default_roles.len(), 2);
+    assert!(accounts.alter(&altered, &altered, Quote::Needed).is_empty());
+
+    let grants = |rows: Vec<Vec<wds_catalog::Row>>| accounts.object_grants(&rows);
+    let before = grants(read_all(
+        &conn,
+        &accounts.object_reads("WDS_ACCOUNT_2026", HYDRO, Folder::Tables),
+    ));
+    assert!(before.iter().any(|g| g.object == "STATIONS"));
+    assert!(
+        before.iter().all(|g| !g.object.starts_with("AQ$")),
+        "internal tables are left out"
+    );
+    let after: Vec<ObjectGrant> = before
+        .iter()
+        .map(|g| ObjectGrant {
+            object: g.object.clone(),
+            privileges: if g.object == "STATIONS" {
+                [(Privilege::Select, true)].into()
+            } else {
+                g.privileges.clone()
+            },
+        })
+        .collect();
+    run(
+        &conn,
+        &accounts.alter_objects(
+            "WDS_ACCOUNT_2026",
+            HYDRO,
+            Folder::Tables,
+            &before,
+            &after,
+            Quote::Needed,
+        ),
+    );
+    let granted = grants(read_all(
+        &conn,
+        &accounts.object_reads("WDS_ACCOUNT_2026", HYDRO, Folder::Tables),
+    ));
+    let stations = granted.iter().find(|g| g.object == "STATIONS").unwrap();
+    assert_eq!(stations.privileges, [(Privilege::Select, true)].into());
+
+    for (name, role) in [("WDS_ACCOUNT_2026", false), ("WDS_ROLE_2026", true)] {
+        run(&conn, &[accounts.drop(name, role)]);
+    }
+}

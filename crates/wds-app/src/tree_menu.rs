@@ -192,7 +192,7 @@ pub fn build(
         Node::TablePart { part, .. } => part_menu(*part, target, menu),
         Node::Member { .. } => refresh(queries(menu).separator()),
         Node::Roles { db: None, logins } if has_accounts(target) => roles_menu(*logins, menu),
-        Node::Role { login, .. } if has_accounts(target) => account_menu(*login, menu),
+        Node::Role { login, .. } if has_accounts(target) => account_menu(*login, menu, window, cx),
         Node::Process { .. } => {
             let menu = scripting(menu, "Process", Some(Folder::Processes), target, window, cx);
             default_menu(menu, target, window, cx)
@@ -321,9 +321,14 @@ fn roles_menu(logins: bool, menu: PopupMenu) -> PopupMenu {
     refresh(queries(menu.menu_icon(label, AppIcon::Plus, action)).separator())
 }
 
-fn account_menu(login: bool, menu: PopupMenu) -> PopupMenu {
+fn account_menu(
+    login: bool,
+    menu: PopupMenu,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
     let kind = if login { "User" } else { "Role" };
-    let menu = menu
+    let mut menu = menu
         .menu_icon(
             format!("Alter {kind}"),
             AppIcon::Pencil,
@@ -333,7 +338,17 @@ fn account_menu(login: bool, menu: PopupMenu) -> PopupMenu {
             format!("Drop {kind}"),
             AppIcon::Trash,
             Box::new(DropAccount),
-        );
+        )
+        .separator();
+    // What the account forms write.
+    const VERBS: &[Verb] = &[Verb::Create, Verb::Drop];
+    for (ix, to) in SCRIPT_TO.into_iter().enumerate() {
+        let path: SharedString = format!("{kind} › {to}").into();
+        let new_window = [Some(false), Some(true), None][ix];
+        menu = menu.submenu(to, window, cx, move |menu, _, _| {
+            verb_items(menu, &path, &[VERBS], VERBS, new_window)
+        });
+    }
     refresh(queries(menu).separator())
 }
 
