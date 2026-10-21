@@ -19,6 +19,10 @@ use crate::registry::ServerRegistry;
 const TITLE: &str = "Import from Aqua Data Studio";
 const WIDTH: f32 = 1080.;
 const BODY_HEIGHT: f32 = 520.;
+/// What a known password shows as, ten dots whatever its length: no one
+/// types these characters.
+const HIDDEN: &str =
+    "\u{e000}\u{e000}\u{e000}\u{e000}\u{e000}\u{e000}\u{e000}\u{e000}\u{e000}\u{e000}";
 
 pub fn open(registry: Entity<ServerRegistry>, window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
@@ -40,7 +44,21 @@ struct Row {
     connection: AdsConnection,
     status: Status,
     checked: bool,
+    /// The password read from ADS or filled in for all.
+    known: Option<String>,
+    /// Shows [`HIDDEN`] for `known`, or what is typed over it.
     password: Entity<InputState>,
+}
+
+impl Row {
+    fn password(&self, cx: &App) -> String {
+        let typed = self.password.read(cx).value();
+        if typed.as_ref() == HIDDEN {
+            self.known.clone().unwrap_or_default()
+        } else {
+            typed.to_string()
+        }
+    }
 }
 
 struct ImportDialog {
@@ -98,17 +116,19 @@ impl ImportDialog {
         };
         for connection in connections {
             let status = ads_import::status(&connection, self.registry.read(cx));
-            let saved = connection.password.clone().unwrap_or_default();
+            let known = connection.password.clone();
+            let shown = if known.is_some() { HIDDEN } else { "" };
             let password = cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
                     .placeholder("Ask on connect")
-                    .default_value(saved)
+                    .default_value(shown)
             });
             self.rows.push(Row {
                 checked: matches!(status, Status::New),
                 connection,
                 status,
+                known,
                 password,
             });
         }
@@ -139,10 +159,11 @@ impl ImportDialog {
     /// The password typed below goes to every checked row.
     fn fill_passwords(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let password = self.same_password.read(cx).value().to_string();
-        for row in self.rows.iter().filter(|r| r.checked) {
-            row.password.update(cx, |input, cx| {
-                input.set_value(password.clone(), window, cx)
-            });
+        let shown = if password.is_empty() { "" } else { HIDDEN };
+        for row in self.rows.iter_mut().filter(|r| r.checked) {
+            row.known = Some(password.clone()).filter(|p| !p.is_empty());
+            row.password
+                .update(cx, |input, cx| input.set_value(shown, window, cx));
         }
     }
 
@@ -154,7 +175,7 @@ impl ImportDialog {
             .iter()
             .filter(|r| r.checked && r.status.importable())
         {
-            let password = row.password.read(cx).value().to_string();
+            let password = row.password(cx);
             let remember = self.remember;
             let saved = self.registry.update(cx, |registry, cx| {
                 let (previous, reg) =
@@ -223,10 +244,10 @@ impl Render for ImportDialog {
                     // Never in the clear.
                     if importable {
                         Cell::input(&row.password, false, cx)
-                    } else if row.password.read(cx).value().is_empty() {
+                    } else if row.password(cx).is_empty() {
                         Cell::text("")
                     } else {
-                        Cell::text("••••••••")
+                        Cell::text("••••••••••")
                     },
                 ]
             })
