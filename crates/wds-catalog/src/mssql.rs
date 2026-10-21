@@ -14,6 +14,7 @@ mod forms;
 mod routine;
 pub mod script;
 mod scripting;
+mod sequence;
 pub mod table;
 mod trigger;
 

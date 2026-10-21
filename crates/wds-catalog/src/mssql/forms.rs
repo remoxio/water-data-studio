@@ -1,10 +1,10 @@
 //! The object forms for SQL Server.
 
 use super::table::{self, TABLE_PRIVILEGES};
-use super::{SqlServer, alter, database, ddl, routine, script, trigger};
+use super::{SqlServer, alter, database, ddl, routine, script, sequence, trigger};
 use crate::forms::{
-    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, RoutineDef, SyntaxCheck,
-    TableFeatures, TriggerDef, TypeLists, TypeModifiers, ViewDef,
+    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, RoutineDef, SequenceDef,
+    SequenceFeatures, SyntaxCheck, TableFeatures, TriggerDef, TypeLists, TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
@@ -377,6 +377,39 @@ impl Forms for SqlServer {
         format!("DROP TABLE {}", ddl::qualified(schema, name, quote))
     }
 
+    fn has_sequences(&self) -> bool {
+        true
+    }
+
+    fn sequence_features(&self) -> SequenceFeatures {
+        sequence::FEATURES
+    }
+
+    fn sequence_reads(&self, schema: &str, name: &str) -> Reads {
+        sequence::reads(schema, name)
+    }
+
+    fn sequence_def(&self, schema: &str, name: &str, rows: &[Vec<Row>]) -> Option<SequenceDef> {
+        sequence::def(schema, name, rows)
+    }
+
+    fn create_sequence(&self, def: &SequenceDef, quote: Quote) -> Vec<String> {
+        sequence::create(def, quote)
+    }
+
+    fn alter_sequence(
+        &self,
+        old: &SequenceDef,
+        new: &SequenceDef,
+        quote: Quote,
+    ) -> Result<Vec<String>, String> {
+        sequence::alter(old, new, quote)
+    }
+
+    fn drop_sequence(&self, schema: &str, name: &str, quote: Quote) -> String {
+        sequence::drop(schema, name, quote)
+    }
+
     fn extended_property_changes(
         &self,
         kind: &str,
@@ -468,8 +501,11 @@ impl Forms for SqlServer {
         routine::drop(folder, schema, name, quote)
     }
 
-    fn privileges(&self, _: Folder) -> &'static [Privilege] {
-        &TABLE_PRIVILEGES
+    fn privileges(&self, folder: Folder) -> &'static [Privilege] {
+        match folder {
+            Folder::Sequences => &sequence::PRIVILEGES,
+            _ => &TABLE_PRIVILEGES,
+        }
     }
 
     fn column_privileges(&self) -> &'static [Privilege] {

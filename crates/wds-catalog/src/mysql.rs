@@ -14,6 +14,7 @@ pub mod ddl;
 mod forms;
 pub mod script;
 mod scripting;
+mod sequence;
 pub(crate) use scripting::process_id;
 pub mod table;
 mod trigger;

@@ -2358,3 +2358,108 @@ fn views_list_their_parts() {
         }
     }
 }
+
+/// Sequences through the forms: the sample's read back with the column it
+/// goes with; one created, renamed, restarted, given a comment and USAGE,
+/// and dropped.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn sequences_through_the_forms() {
+    use wds_catalog::forms::SequenceDef;
+    use wds_catalog::table::{Grant, Privilege};
+    const SCHEMA: &str = "wds_sequence_test";
+    let conn = connect("waterdata");
+    let forms = DIALECT.forms();
+    let quote = Quote::Needed;
+    let load = |schema: &str, name: &str| {
+        let rows: Vec<Vec<wds_catalog::Row>> = forms
+            .sequence_reads(schema, name)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        forms.sequence_def(schema, name, &rows)
+    };
+    let sample = load("hydro", "alert_number_seq").expect("sample sequence");
+    println!("{sample:?}");
+    assert_eq!(sample.data_type, "bigint");
+    assert_eq!(sample.start, "1000");
+    assert_eq!(sample.owned_by, "alerts.alert_no");
+
+    run(
+        &conn,
+        &[
+            format!("DROP SCHEMA IF EXISTS {SCHEMA} CASCADE"),
+            format!("CREATE SCHEMA {SCHEMA}"),
+            format!("CREATE TABLE {SCHEMA}.gauges (gauge_no integer)"),
+        ],
+    );
+    let def = SequenceDef {
+        schema: SCHEMA.into(),
+        name: "gauge_seq".into(),
+        data_type: "integer".into(),
+        start: "10".into(),
+        increment: "10".into(),
+        maximum: "100000".into(),
+        cache: "5".into(),
+        owned_by: format!("{SCHEMA}.gauges.gauge_no"),
+        comment: "Gauge numbers".into(),
+        ..Default::default()
+    };
+    run(&conn, &forms.create_sequence(&def, quote));
+    let created = load(SCHEMA, "gauge_seq").expect("created");
+    println!("{created:?}");
+    assert_eq!(
+        (created.data_type.as_str(), created.start.as_str()),
+        ("integer", "10")
+    );
+    assert_eq!(created.maximum, "100000");
+    assert_eq!(created.owned_by, "gauges.gauge_no");
+    assert_eq!(created.comment, "Gauge numbers");
+
+    let changed = SequenceDef {
+        name: "gauge_no_seq".into(),
+        data_type: "bigint".into(),
+        increment: "1".into(),
+        maximum: String::new(),
+        owned_by: String::new(),
+        restart: "500".into(),
+        cycle: true,
+        comment: String::new(),
+        grants: vec![Grant {
+            grantee: "analyst".into(),
+            privileges: BTreeMap::from([(Privilege::Usage, false)]),
+        }],
+        ..created.clone()
+    };
+    let statements = forms.alter_sequence(&created, &changed, quote).unwrap();
+    println!("{statements:?}");
+    run(&conn, &statements);
+    assert_eq!(load(SCHEMA, "gauge_seq"), None);
+    let altered = load(SCHEMA, "gauge_no_seq").expect("renamed");
+    println!("{altered:?}");
+    assert_eq!(altered.data_type, "bigint");
+    assert_eq!(altered.maximum, "9223372036854775807");
+    assert!(altered.cycle);
+    assert_eq!(altered.owned_by, "");
+    assert_eq!(altered.comment, "");
+    assert!(altered.grants.iter().any(|g| g.grantee == "analyst"));
+    let next = rows(
+        &conn,
+        "select nextval(?)::text",
+        &[&format!("{SCHEMA}.gauge_no_seq")],
+    );
+    assert_eq!(next[0][0].as_deref(), Some("500"));
+    assert!(
+        forms
+            .alter_sequence(&altered, &altered, quote)
+            .unwrap()
+            .is_empty()
+    );
+
+    run(&conn, &[forms.drop_sequence(SCHEMA, "gauge_no_seq", quote)]);
+    assert_eq!(load(SCHEMA, "gauge_no_seq"), None);
+    run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
+}

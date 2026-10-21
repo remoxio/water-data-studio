@@ -40,6 +40,43 @@ pub struct RoutineDef {
     pub extended_properties: Vec<(String, String)>,
 }
 
+/// A sequence as its form edits it. The numbers are kept as written; an
+/// empty one is the server's default.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SequenceDef {
+    pub schema: String,
+    pub name: String,
+    pub data_type: String,
+    pub start: String,
+    pub increment: String,
+    pub minimum: String,
+    pub maximum: String,
+    /// "0" caches none.
+    pub cache: String,
+    pub cycle: bool,
+    /// The column it goes with (PostgreSQL): "alerts.alert_no".
+    pub owned_by: String,
+    /// The value it gave last, as read; never written.
+    pub current: String,
+    /// Alter: where it goes on from; empty to go on as it is.
+    pub restart: String,
+    pub comment: String,
+    pub grants: Vec<crate::table::Grant>,
+    pub extended_properties: Vec<(String, String)>,
+}
+
+/// What a server's sequences have.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SequenceFeatures {
+    pub data_types: &'static [&'static str],
+    /// Alter changes the data type.
+    pub retypes: bool,
+    /// Alter changes the start value; else Restart With alone moves it.
+    pub alters_start: bool,
+    /// It can go with a column (OWNED BY).
+    pub owned_by: bool,
+}
+
 /// A domain (PostgreSQL) as its form edits it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DomainDef {
@@ -533,6 +570,35 @@ pub trait Forms: Sync {
         Vec::new()
     }
     fn drop_routine(&self, _folder: Folder, _schema: &str, _name: &str, _quote: Quote) -> String {
+        String::new()
+    }
+    /// Whether the forms make sequences.
+    fn has_sequences(&self) -> bool {
+        false
+    }
+    fn sequence_features(&self) -> SequenceFeatures {
+        SequenceFeatures::default()
+    }
+    /// What [`Self::sequence_def`] reads.
+    fn sequence_reads(&self, _schema: &str, _name: &str) -> Reads {
+        Vec::new()
+    }
+    fn sequence_def(&self, _schema: &str, _name: &str, _rows: &[Vec<Row>]) -> Option<SequenceDef> {
+        None
+    }
+    fn create_sequence(&self, _def: &SequenceDef, _quote: Quote) -> Vec<String> {
+        Vec::new()
+    }
+    /// `Err` says what the server cannot change.
+    fn alter_sequence(
+        &self,
+        _old: &SequenceDef,
+        _new: &SequenceDef,
+        _quote: Quote,
+    ) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    fn drop_sequence(&self, _schema: &str, _name: &str, _quote: Quote) -> String {
         String::new()
     }
     /// Whether the forms make domains.

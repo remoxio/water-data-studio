@@ -1161,3 +1161,102 @@ fn views_list_their_parts() {
         assert_eq!(dependencies, ["Referenced By", "stations"]);
     }
 }
+
+/// MariaDB's sequences through the forms: the sample's read back with its
+/// cache; one created, retyped, restarted, renamed, commented, granted and
+/// dropped. MySQL has none.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn sequences_through_the_forms() {
+    use wds_catalog::forms::SequenceDef;
+    use wds_catalog::table::{Grant, Privilege};
+    const DB: &str = "wds_sequence_test";
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(!Dialect::MySql.forms().has_sequences());
+    let dialect = Dialect::MariaDb;
+    let forms = dialect.forms();
+    let quote = Quote::Needed;
+    let conn = connect(dialect, "waterdata");
+    let load = |db: &str, name: &str| {
+        let rows = read_all(&conn, &forms.sequence_reads(db, name));
+        forms.sequence_def(db, name, &rows)
+    };
+    // Reading a missing one fails: its cache is read from it.
+    let exists = |name: &str| {
+        let sql = "select 1 from information_schema.sequences where sequence_schema = ? and sequence_name = ?";
+        !rows(&conn, sql, &[DB, name]).is_empty()
+    };
+    let sample = load("waterdata", "alert_number_seq").expect("sample sequence");
+    println!("{sample:?}");
+    assert_eq!(
+        (sample.start.as_str(), sample.cache.as_str()),
+        ("1000", "20")
+    );
+
+    run(
+        &conn,
+        &[
+            format!("drop database if exists {DB}"),
+            forms.create_schema(DB, quote),
+        ],
+    );
+    let def = SequenceDef {
+        schema: DB.into(),
+        name: "gauge_seq".into(),
+        data_type: "bigint".into(),
+        start: "10".into(),
+        increment: "10".into(),
+        maximum: "100000".into(),
+        cache: "5".into(),
+        comment: "Gauge numbers".into(),
+        ..Default::default()
+    };
+    run(&conn, &forms.create_sequence(&def, quote));
+    let created = load(DB, "gauge_seq").expect("created");
+    println!("{created:?}");
+    assert_eq!(created.cache, "5");
+    assert_eq!(created.maximum, "100000");
+    assert_eq!(created.comment, "Gauge numbers");
+
+    let changed = SequenceDef {
+        name: "gauge_no_seq".into(),
+        data_type: "int".into(),
+        increment: "1".into(),
+        cache: "50".into(),
+        restart: "500".into(),
+        cycle: true,
+        comment: "Renamed".into(),
+        grants: vec![Grant {
+            grantee: "hydro_readers".into(),
+            privileges: [(Privilege::Select, false)].into(),
+        }],
+        ..created.clone()
+    };
+    let statements = forms.alter_sequence(&created, &changed, quote).unwrap();
+    println!("{statements:?}");
+    run(&conn, &statements);
+    assert!(!exists("gauge_seq"));
+    let altered = load(DB, "gauge_no_seq").expect("renamed");
+    println!("{altered:?}");
+    assert_eq!(altered.data_type, "int");
+    assert_eq!(altered.cache, "50");
+    assert!(altered.cycle);
+    assert_eq!(altered.comment, "Renamed");
+    assert!(altered.grants.iter().any(|g| g.grantee == "hydro_readers"));
+    let next = rows(
+        &conn,
+        &format!("select cast(nextval({DB}.gauge_no_seq) as char)"),
+        &[],
+    );
+    assert_eq!(next[0][0].as_deref(), Some("500"));
+    assert!(
+        forms
+            .alter_sequence(&altered, &altered, quote)
+            .unwrap()
+            .is_empty()
+    );
+
+    run(&conn, &[forms.drop_sequence(DB, "gauge_no_seq", quote)]);
+    assert!(!exists("gauge_no_seq"));
+    run(&conn, &[forms.drop_schema(DB, quote)]);
+}

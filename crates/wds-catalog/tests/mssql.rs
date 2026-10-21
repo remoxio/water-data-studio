@@ -1776,3 +1776,112 @@ fn views_list_their_parts() {
         assert!(dependencies.contains(&table.to_owned()), "{dependencies:?}");
     }
 }
+
+/// Sequences through the forms: the sample's read back; one created with no
+/// cache and a description, restarted, given a cache, renamed, granted, and
+/// dropped. Its type and start cannot change.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn sequences_through_the_forms() {
+    use std::collections::BTreeMap;
+    use wds_catalog::Quote;
+    use wds_catalog::forms::SequenceDef;
+    use wds_catalog::table::{Grant, Privilege};
+    const SCHEMA: &str = "wds_sequence_test";
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect("waterdata");
+    let forms = DIALECT.forms();
+    let quote = Quote::Needed;
+    let load = |schema: &str, name: &str| {
+        let rows: Vec<Vec<wds_catalog::Row>> = forms
+            .sequence_reads(schema, name)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        forms.sequence_def(schema, name, &rows)
+    };
+    let sample = load("hydro", "alert_number_seq").expect("sample sequence");
+    println!("{sample:?}");
+    assert_eq!(
+        (sample.data_type.as_str(), sample.start.as_str()),
+        ("int", "1000")
+    );
+
+    run(
+        &conn,
+        &[
+            format!("drop sequence if exists {SCHEMA}.gauge_seq"),
+            format!("drop sequence if exists {SCHEMA}.gauge_no_seq"),
+        ],
+    );
+    drop_schema(&conn, SCHEMA);
+    run(&conn, &[forms.create_schema(SCHEMA, quote)]);
+    let def = SequenceDef {
+        schema: SCHEMA.into(),
+        name: "gauge_seq".into(),
+        data_type: "bigint".into(),
+        start: "10".into(),
+        increment: "10".into(),
+        minimum: "10".into(),
+        maximum: "100000".into(),
+        cache: "0".into(),
+        extended_properties: vec![("MS_Description".into(), "Gauge numbers".into())],
+        ..Default::default()
+    };
+    run(&conn, &forms.create_sequence(&def, quote));
+    let created = load(SCHEMA, "gauge_seq").expect("created");
+    println!("{created:?}");
+    assert_eq!(created.cache, "0");
+    assert_eq!(created.maximum, "100000");
+    assert_eq!(created.extended_properties, def.extended_properties);
+
+    let changed = SequenceDef {
+        name: "gauge_no_seq".into(),
+        increment: "1".into(),
+        maximum: String::new(),
+        cache: "50".into(),
+        restart: "500".into(),
+        cycle: true,
+        extended_properties: Vec::new(),
+        grants: vec![Grant {
+            grantee: "analyst".into(),
+            privileges: BTreeMap::from([(Privilege::Update, false)]),
+        }],
+        ..created.clone()
+    };
+    let statements = forms.alter_sequence(&created, &changed, quote).unwrap();
+    println!("{statements:?}");
+    run(&conn, &statements);
+    assert_eq!(load(SCHEMA, "gauge_seq"), None);
+    let altered = load(SCHEMA, "gauge_no_seq").expect("renamed");
+    println!("{altered:?}");
+    assert_eq!(altered.cache, "50");
+    assert_eq!(altered.maximum, "9223372036854775807");
+    assert!(altered.cycle);
+    assert!(altered.extended_properties.is_empty());
+    assert!(altered.grants.iter().any(|g| g.grantee == "analyst"));
+    let next = rows(
+        &conn,
+        &format!("select cast(next value for {SCHEMA}.gauge_no_seq as nvarchar(20))"),
+        &[],
+    );
+    assert_eq!(next[0][0].as_deref(), Some("500"));
+    assert!(
+        forms
+            .alter_sequence(&altered, &altered, quote)
+            .unwrap()
+            .is_empty()
+    );
+    let retyped = SequenceDef {
+        data_type: "int".into(),
+        ..altered.clone()
+    };
+    assert!(forms.alter_sequence(&altered, &retyped, quote).is_err());
+
+    run(&conn, &[forms.drop_sequence(SCHEMA, "gauge_no_seq", quote)]);
+    assert_eq!(load(SCHEMA, "gauge_no_seq"), None);
+    drop_schema(&conn, SCHEMA);
+}

@@ -17,7 +17,7 @@ left join sys.sql_modules m on m.object_id = o.object_id
 where o.object_id = object_id(quotename(?) + '.' + quotename(?))";
 
 /// (name, value) of its extended properties. Takes the schema and name.
-const PROPERTIES: &str = "\
+pub(super) const PROPERTIES: &str = "\
 select ep.name, coalesce(cast(ep.value as nvarchar(4000)), '')
 from sys.extended_properties ep
 where ep.class = 1 and ep.minor_id = 0

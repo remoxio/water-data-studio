@@ -91,6 +91,7 @@ mod operator;
 mod routine;
 pub mod script;
 mod scripting;
+mod sequence;
 pub mod table;
 mod trigger;
 pub mod view;

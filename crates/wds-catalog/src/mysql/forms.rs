@@ -2,10 +2,10 @@
 
 use super::script::{self, ViewSource};
 use super::table::{self, COLUMN_PRIVILEGES, VIEW_PRIVILEGES};
-use super::{MySql, alter, database, ddl, trigger};
+use super::{MySql, alter, database, ddl, sequence, trigger};
 use crate::forms::{
-    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, TableFeatures, TriggerDef,
-    TypeLists, TypeModifiers, ViewDef,
+    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, SequenceDef,
+    SequenceFeatures, TableFeatures, TriggerDef, TypeLists, TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
@@ -404,6 +404,39 @@ impl Forms for MySql {
         format!("DROP TABLE {}", ddl::qualified(schema, name, quote))
     }
 
+    fn has_sequences(&self) -> bool {
+        self.maria
+    }
+
+    fn sequence_features(&self) -> SequenceFeatures {
+        sequence::FEATURES
+    }
+
+    fn sequence_reads(&self, schema: &str, name: &str) -> Reads {
+        sequence::reads(schema, name)
+    }
+
+    fn sequence_def(&self, schema: &str, name: &str, rows: &[Vec<Row>]) -> Option<SequenceDef> {
+        sequence::def(schema, name, rows)
+    }
+
+    fn create_sequence(&self, def: &SequenceDef, quote: Quote) -> Vec<String> {
+        sequence::create(def, quote)
+    }
+
+    fn alter_sequence(
+        &self,
+        old: &SequenceDef,
+        new: &SequenceDef,
+        quote: Quote,
+    ) -> Result<Vec<String>, String> {
+        Ok(sequence::alter(old, new, quote))
+    }
+
+    fn drop_sequence(&self, schema: &str, name: &str, quote: Quote) -> String {
+        sequence::drop(schema, name, quote)
+    }
+
     fn new_trigger_body(&self, _: Kind, _: &str, table: &str, quote: Quote) -> String {
         trigger::new_body(table, quote)
     }
@@ -446,6 +479,7 @@ impl Forms for MySql {
         match folder {
             Folder::Views => &VIEW_PRIVILEGES,
             Folder::Procedures | Folder::Functions | Folder::Packages => &ROUTINE_PRIVILEGES,
+            Folder::Sequences => &sequence::PRIVILEGES,
             _ if self.maria => &table::MARIADB_TABLE_PRIVILEGES,
             _ => &table::TABLE_PRIVILEGES,
         }

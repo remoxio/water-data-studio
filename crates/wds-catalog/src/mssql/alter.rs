@@ -33,7 +33,7 @@ pub fn create_table(def: &TableDef, quote: Quote) -> Vec<String> {
 }
 
 /// `sp_rename` of an object (`kind` "OBJECT"), column or index.
-fn rename(object: &str, new_name: &str, kind: Option<&str>) -> String {
+pub(super) fn rename(object: &str, new_name: &str, kind: Option<&str>) -> String {
     let mut sql = format!("EXEC sp_rename {}, {}", literal(object), literal(new_name));
     if let Some(kind) = kind {
         sql.push_str(&format!(", N'{kind}'"));
@@ -42,7 +42,7 @@ fn rename(object: &str, new_name: &str, kind: Option<&str>) -> String {
 }
 
 /// Two-part name for `sp_rename`, always bracketed.
-fn path(parts: &[&str]) -> String {
+pub(super) fn path(parts: &[&str]) -> String {
     parts
         .iter()
         .map(|part| ddl::quote_ident(part))
