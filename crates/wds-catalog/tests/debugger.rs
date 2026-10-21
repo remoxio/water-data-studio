@@ -83,6 +83,28 @@ begin
   raise notice 'i=%, name=%', i, v_name;
 end $$";
 
+/// The Oracle sample, the same again; a nested block is no stop.
+const ORACLE_SAMPLE: &str =
+    "create or replace procedure hydro.wds_debug_sample(p_code in varchar2, p_count out number) is
+  i number := 0;
+  v_name varchar2(60);
+begin
+  select max(name) into v_name from hydro.stations where code = p_code;
+  p_count := sql%rowcount;
+  while i < 3 loop
+    i := i + 1;
+  end loop;
+  begin
+    if v_name is null then
+      raise_application_error(-20001, 'no such station');
+    end if;
+    update hydro.stations set name = name where code = p_code;
+  exception when others then
+    v_name := sqlerrm;
+  end;
+  dbms_output.put_line('i=' || i || ', name=' || v_name);
+end;";
+
 fn connect(dialect: Dialect) -> Connection {
     jvm::start(&JvmOptions::default()).expect("JVM starts");
     let host = env::var("WDS_TESTENV_HOST").unwrap_or_else(|_| "192.168.122.60".into());
@@ -93,6 +115,10 @@ fn connect(dialect: Dialect) -> Connection {
         Dialect::Postgres => (
             format!("jdbc:postgresql://{host}:5432/waterdata"),
             "postgres",
+        ),
+        Dialect::Oracle => (
+            format!("jdbc:oracle:thin:@//{host}:1521/freepdb1"),
+            "system",
         ),
         _ => (
             format!(
@@ -165,11 +191,24 @@ fn debug(
                 results: Vec::new(),
                 error: None,
             };
+            let printing = dialect.server_output();
+            if let Some(printing) = printing {
+                conn.execute(printing.enable, None).unwrap();
+            }
             for sql in dialect.debugger().unwrap().call(&program, &values, false) {
                 match conn.execute(&sql, None) {
                     Ok(results) => run.results.extend(results),
                     Err(err) => run.error = Some(err.to_string()),
                 }
+            }
+            if let Some(printing) = printing {
+                let printed = rows(&conn, printing.read, &[]);
+                let printed = printed[0][0].clone().unwrap_or_default();
+                run.results.extend(
+                    printed
+                        .lines()
+                        .map(|line| StatementResult::Message(line.into())),
+                );
             }
             for sql in &program.cleanup {
                 conn.execute(sql, None).unwrap();
@@ -591,4 +630,112 @@ fn postgres_debugs_a_trigger_by_firing_it() {
     );
     let after = rows(&conn, "select count(*) from hydro.measurements", &[]);
     assert_eq!(before, after, "the stopped insert left nothing");
+}
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn oracle_steps_continues_and_stops() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dialect = Dialect::Oracle;
+    let conn = connect(dialect);
+    conn.execute(ORACLE_SAMPLE, None).unwrap();
+    let values = vec![Some("'ZZ999'".to_owned()), None];
+    let program = program(dialect, &conn, "HYDRO", "WDS_DEBUG_SAMPLE", "o1").unwrap();
+    assert!(
+        program
+            .source
+            .starts_with("CREATE OR REPLACE procedure wds_debug_sample(p_code in varchar2"),
+        "{}",
+        program.source
+    );
+    let (states, run) = debug(dialect, &program, values.clone(), vec![], |_| Resume::Step);
+    assert_eq!(
+        lines(&states),
+        [5, 6, 7, 8, 8, 8, 11, 12, 16, 18],
+        "{:?}",
+        run.error
+    );
+    let last = states.last().unwrap();
+    assert_eq!(variable(last, "I"), Some("3"));
+    assert_eq!(variable(last, "V_NAME"), Some("ORA-20001: no such station"));
+    assert_eq!(
+        variable(last, "P_COUNT"),
+        Some("1"),
+        "SQL%ROWCOUNT reads the select's"
+    );
+    assert!(run.error.is_none(), "{:?}", run.error);
+    let tables: Vec<_> = run
+        .results
+        .iter()
+        .filter_map(|r| match r {
+            StatementResult::Rows(table) => Some(table),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tables[0].rows[0][0].as_deref(),
+        Some("1"),
+        "the OUT parameter"
+    );
+    assert!(
+        run.results.iter().any(|r| matches!(r,
+            StatementResult::Message(line) if line == "i=3, name=ORA-20001: no such station")),
+        "DBMS_OUTPUT: {:?}",
+        run.results
+    );
+
+    let program = self::program(dialect, &conn, "HYDRO", "WDS_DEBUG_SAMPLE", "o2").unwrap();
+    let (states, _) = debug(dialect, &program, values.clone(), vec![8, 18], |_| {
+        Resume::Continue
+    });
+    assert_eq!(lines(&states), [5, 8, 8, 8, 18]);
+
+    let program = self::program(dialect, &conn, "HYDRO", "WDS_DEBUG_SAMPLE", "o3").unwrap();
+    let (states, run) = debug(dialect, &program, values, vec![], |state| {
+        if state.line == 12 {
+            Resume::Stop
+        } else {
+            Resume::Step
+        }
+    });
+    assert_eq!(
+        lines(&states),
+        [5, 6, 7, 8, 8, 8, 11, 12],
+        "the handler does not catch it"
+    );
+    assert!(
+        run.error
+            .expect("stopped")
+            .contains("Stopped in the debugger.")
+    );
+
+    conn.execute(
+        "create or replace function hydro.wds_debug_twice(p_n number) return number is
+begin
+  return p_n * 2;
+end;",
+        None,
+    )
+    .unwrap();
+    let program = self::program(dialect, &conn, "HYDRO", "WDS_DEBUG_TWICE", "o4").unwrap();
+    let (states, run) = debug(dialect, &program, vec![Some("21".into())], vec![], |_| {
+        Resume::Step
+    });
+    assert_eq!(lines(&states), [3], "{:?}", run.error);
+    let result = run.results.iter().rev().find_map(|r| match r {
+        StatementResult::Rows(table) => Some(table),
+        _ => None,
+    });
+    assert_eq!(result.unwrap().rows[0][0].as_deref(), Some("42"));
+
+    let left = rows(
+        &conn,
+        "select owner || '.' || object_name from all_objects where owner in ('HYDRO', 'SYSTEM') and (object_name like 'WDS\\_DEBUG\\_O%' escape '\\' or object_name like 'WDS\\__\\_O%' escape '\\')",
+        &[],
+    );
+    assert!(left.is_empty(), "left behind: {left:?}");
+    conn.execute("drop procedure hydro.wds_debug_sample", None)
+        .unwrap();
+    conn.execute("drop function hydro.wds_debug_twice", None)
+        .unwrap();
 }

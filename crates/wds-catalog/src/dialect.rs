@@ -61,7 +61,7 @@ impl Dialect {
             Dialect::SqlServer => Some(&mssql::SqlServer),
             Dialect::MySql => Some(&mysql::MYSQL),
             Dialect::MariaDb => Some(&mysql::MARIADB),
-            _ => None,
+            Dialect::Oracle => Some(&oracle::Oracle),
         }
     }
 

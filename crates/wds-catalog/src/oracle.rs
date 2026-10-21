@@ -13,6 +13,7 @@ use crate::{Folder, Node, TablePart};
 mod accounts;
 pub mod completion;
 pub mod ddl;
+mod debug;
 mod forms;
 mod scripting;
 

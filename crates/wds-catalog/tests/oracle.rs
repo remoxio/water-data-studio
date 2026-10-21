@@ -821,7 +821,7 @@ fn creates_alters_and_drops_users_and_roles() {
         Some("1")
     );
     assert_eq!(altered.quotas["HYDRO_DATA"], "UNLIMITED");
-    assert_eq!(altered.system["CREATE SESSION"], true);
+    assert!(altered.system["CREATE SESSION"]);
     assert_eq!(altered.default_roles.len(), 2);
     assert!(accounts.alter(&altered, &altered, Quote::Needed).is_empty());
 

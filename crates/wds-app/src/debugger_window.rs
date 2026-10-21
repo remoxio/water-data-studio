@@ -341,6 +341,7 @@ impl DebuggerWindow {
         // An attached run's state is the controlling session's to read.
         let state = (!attached).then(|| debugger.state(&self.program));
         let identify = debugger.identify();
+        let printing = self.dialect.server_output();
         let reg = self.reg.clone();
         let run = Session::new();
         // The state is there once the setup has run; it brings who runs.
@@ -363,6 +364,9 @@ impl DebuggerWindow {
                     }
                     return failed(err.to_string());
                 }
+            }
+            if let Some(printing) = printing {
+                let _ = conn.execute(printing.enable, None);
             }
             let who = identify
                 .and_then(|sql| conn.query(sql, &[]).ok())
@@ -390,6 +394,15 @@ impl DebuggerWindow {
                 }
             }
             drop(tell);
+            let printed = printing
+                .and_then(|printing| conn.query(printing.read, &[]).ok())
+                .and_then(|table| table.rows.into_iter().next()?.into_iter().next()?)
+                .unwrap_or_default();
+            outcome.results.extend(
+                printed
+                    .lines()
+                    .map(|line| StatementResult::Message(line.to_owned())),
+            );
             if let Some(state) = &state {
                 outcome.last = conn.query(state, &[]).ok().map(|table| table.rows);
             }
