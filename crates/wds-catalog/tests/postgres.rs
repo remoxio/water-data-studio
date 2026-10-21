@@ -1457,3 +1457,100 @@ fn scripts_triggers_and_rules() {
     conn.rollback().unwrap();
     assert!(scripted >= 9, "{scripted} scripts");
 }
+
+/// Procedures and functions through the forms: created from the new
+/// source, read back by name and arguments, replaced, renamed, commented,
+/// granted and dropped; and a system function read as Alter shows it.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn procedures_and_functions_through_the_forms() {
+    use wds_catalog::forms::RoutineDef;
+    use wds_catalog::table::{Grant, Privilege};
+    const SCHEMA: &str = "wds_routine_test";
+    let conn = connect("waterdata");
+    let forms = DIALECT.forms();
+    let quote = Quote::Needed;
+    run(
+        &conn,
+        &[
+            format!("DROP SCHEMA IF EXISTS {SCHEMA} CASCADE"),
+            format!("CREATE SCHEMA {SCHEMA}"),
+        ],
+    );
+    let load = |folder: Folder, schema: &str, listed: &str| -> Result<RoutineDef, String> {
+        let rows: Vec<Vec<wds_catalog::Row>> = forms
+            .routine_reads(schema, listed)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        forms.routine_def(folder, schema, listed, &rows, quote)
+    };
+    for folder in [Folder::Functions, Folder::Procedures] {
+        let source = forms.new_routine_source(folder).unwrap();
+        run(
+            &conn,
+            &forms.create_routine(folder, SCHEMA, "touch", source, quote),
+        );
+        let node = Node::Folder {
+            db: "waterdata".into(),
+            schema: SCHEMA.into(),
+            folder,
+        };
+        let listed = labels(&children(&conn, &node));
+        assert_eq!(listed.len(), 1);
+        // A procedure's arguments say IN.
+        let touch = load(folder, SCHEMA, &listed[0]).expect("created");
+        println!("{}", touch.source);
+        assert_eq!(touch.procedure, folder == Folder::Procedures);
+        assert_eq!(listed[0], format!("touch({})", touch.arguments));
+        let renamed = format!("touched({})", touch.arguments);
+        let changed = RoutineDef {
+            name: "touched".into(),
+            source: touch.source.replace("BEGIN", "BEGIN\n    PERFORM 1;"),
+            comment: "Touches".into(),
+            grants: vec![Grant {
+                grantee: "analyst".into(),
+                privileges: BTreeMap::from([(Privilege::Execute, false)]),
+            }],
+            ..touch.clone()
+        };
+        run(&conn, &forms.alter_routine(&touch, &changed, quote));
+        assert!(load(folder, SCHEMA, &listed[0]).is_err());
+        let touched = load(folder, SCHEMA, &renamed).expect("renamed");
+        assert!(touched.source.contains("PERFORM 1;"), "{}", touched.source);
+        assert_eq!(touched.comment, "Touches");
+        // The first grant writes out PUBLIC's default EXECUTE.
+        let granted: Vec<&Grant> = touched
+            .grants
+            .iter()
+            .filter(|g| g.grantee != "PUBLIC")
+            .collect();
+        assert_eq!(granted, changed.grants.iter().collect::<Vec<_>>());
+        assert!(forms.alter_routine(&touched, &touched, quote).is_empty());
+        run(
+            &conn,
+            &[forms.drop_routine(folder, SCHEMA, &renamed, quote)],
+        );
+        assert!(children(&conn, &node).is_empty());
+    }
+    run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
+
+    let system = Node::Folder {
+        db: "waterdata".into(),
+        schema: "pg_catalog".into(),
+        folder: Folder::SystemFunctions,
+    };
+    let first = children(&conn, &system).remove(0);
+    let Node::Object { schema, name, .. } = &first.node else {
+        panic!("{first:?}");
+    };
+    let def = load(Folder::Functions, schema, name).expect("system function");
+    assert!(
+        def.source.starts_with("CREATE OR REPLACE FUNCTION"),
+        "{}",
+        def.source
+    );
+}

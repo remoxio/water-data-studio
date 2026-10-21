@@ -27,8 +27,13 @@ pub struct ViewDef {
 pub struct RoutineDef {
     pub schema: String,
     pub name: String,
+    pub procedure: bool,
+    /// Its arguments as PostgreSQL tells overloaded functions apart:
+    /// "p_code text"; empty for SQL Server.
+    pub arguments: String,
     /// The whole statement that alters it.
     pub source: String,
+    pub comment: String,
     pub grants: Vec<crate::table::Grant>,
     /// What can be granted on it: a table-valued function's differ.
     pub privileges: &'static [Privilege],
@@ -434,6 +439,10 @@ pub trait Forms: Sync {
     }
     fn drop_routine(&self, _folder: Folder, _schema: &str, _name: &str, _quote: Quote) -> String {
         String::new()
+    }
+    /// Whether Alter works on the system's functions too.
+    fn alters_system_functions(&self) -> bool {
+        false
     }
     /// What the server calls a procedure or function, for its extended
     /// properties.

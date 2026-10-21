@@ -31,6 +31,8 @@ pub struct RoutineTarget {
     pub db: String,
     /// Procedures or Functions.
     pub folder: Folder,
+    /// Where the tree lists it: System Functions too.
+    listed_in: Folder,
     pub schema: String,
     pub name: Option<String>,
 }
@@ -38,7 +40,8 @@ pub struct RoutineTarget {
 impl RoutineTarget {
     pub fn of(target: Target) -> Option<Self> {
         let dialect = target.dialect()?;
-        let (db, schema, folder, name) = match target.node {
+        let system = dialect.forms().alters_system_functions();
+        let (db, schema, listed_in, name) = match target.node {
             Node::Object {
                 db,
                 schema,
@@ -46,6 +49,13 @@ impl RoutineTarget {
                 name,
                 ..
             } => (db, schema, folder, Some(name)),
+            Node::Object {
+                db,
+                schema,
+                folder: Folder::SystemFunctions,
+                name,
+                ..
+            } if system => (db, schema, Folder::SystemFunctions, Some(name)),
             Node::Folder {
                 db,
                 schema,
@@ -53,11 +63,16 @@ impl RoutineTarget {
             } => (db, schema, folder, None),
             _ => return None,
         };
+        let folder = match listed_in {
+            Folder::Procedures => Folder::Procedures,
+            _ => Folder::Functions,
+        };
         Some(Self {
             server: target.server,
             dialect,
             db,
             folder,
+            listed_in,
             schema,
             name,
         })
@@ -80,7 +95,7 @@ fn reload(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let (db, folder) = (target.db.clone(), target.folder);
+    let (db, folder) = (target.db.clone(), target.listed_in);
     let _ = servers.update(cx, |servers, cx| {
         servers.reload_matching(&target.server, |node| lists(node, &db, folder), window, cx)
     });
@@ -222,6 +237,7 @@ pub fn drop(
 enum Page {
     General,
     ExtendedProperties,
+    Comments,
     Permissions,
     PreviewSql,
 }
@@ -231,6 +247,7 @@ impl Page {
         match self {
             Page::General => "General",
             Page::ExtendedProperties => "Extended Properties",
+            Page::Comments => "Comments",
             Page::Permissions => "Permissions",
             Page::PreviewSql => "Preview SQL",
         }
@@ -240,6 +257,7 @@ impl Page {
         match self {
             Page::General => AppIcon::FileCode,
             Page::ExtendedProperties => AppIcon::ListTree,
+            Page::Comments => AppIcon::ScrollText,
             Page::Permissions => AppIcon::Shield,
             Page::PreviewSql => AppIcon::FileCode,
         }
@@ -260,6 +278,8 @@ pub struct RoutineForm {
     /// (name, value) of the extended properties, where the server has them.
     properties: Vec<(Entity<InputState>, Entity<InputState>)>,
     properties_grid: Entity<GridState>,
+    /// Alter's comment, where the server has no extended properties.
+    comment: Entity<EditorState>,
     /// Alter's Permissions page.
     permissions: Option<Entity<GrantsEditor>>,
     preview: Entity<EditorState>,
@@ -298,6 +318,10 @@ impl RoutineForm {
             .flat_map(|def| &def.extended_properties)
             .map(|(name, value)| property_row(name, value, window, cx))
             .collect();
+        let comment = original
+            .as_ref()
+            .map(|def| def.comment.clone())
+            .unwrap_or_default();
         let permissions = original.as_ref().map(|def| {
             let (privileges, grants) = (def.privileges, def.grants.clone());
             cx.new(|cx| GrantsEditor::new(roles, privileges, grants, false, window, cx))
@@ -311,6 +335,7 @@ impl RoutineForm {
             source: sql_editor(&source, dialect, window, cx),
             properties,
             properties_grid: cx.new(GridState::new),
+            comment: cx.new(|cx| EditorState::new(window, cx).default_value(comment)),
             permissions,
             preview: sql_editor("", dialect, window, cx),
             servers,
@@ -333,6 +358,8 @@ impl RoutineForm {
             .extended_properties
         {
             pages.push(Page::ExtendedProperties);
+        } else if self.original.is_some() {
+            pages.push(Page::Comments);
         }
         if self.permissions.is_some() {
             pages.push(Page::Permissions);
@@ -381,6 +408,7 @@ impl RoutineForm {
             let current = RoutineDef {
                 name,
                 source,
+                comment: self.comment.read(cx).value().trim().to_owned(),
                 grants,
                 extended_properties: properties,
                 ..original.clone()
@@ -620,6 +648,16 @@ impl Render for RoutineForm {
         let page = match self.page {
             Page::General => self.render_general(cx),
             Page::ExtendedProperties => self.render_properties(cx),
+            Page::Comments => v_flex()
+                .size_full()
+                .gap_1()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("{} Comments", self.target.noun())),
+                )
+                .child(Editor::new(&self.comment).flex_1())
+                .into_any_element(),
             Page::Permissions => match &self.permissions {
                 Some(permissions) => permissions.clone().into_any_element(),
                 None => div().into_any_element(),

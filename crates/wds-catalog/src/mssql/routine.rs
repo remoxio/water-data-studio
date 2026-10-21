@@ -104,6 +104,7 @@ pub fn def(
     Ok(RoutineDef {
         schema: schema.to_owned(),
         name: name.to_owned(),
+        procedure: folder == Folder::Procedures,
         source: statement(
             &definition,
             "ALTER",
@@ -116,6 +117,7 @@ pub fn def(
             .iter()
             .map(|row| (text(row, 0), text(row, 1)))
             .collect(),
+        ..Default::default()
     })
 }
 

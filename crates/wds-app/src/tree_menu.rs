@@ -387,6 +387,15 @@ fn object_menu(
         }
         menu = menu.separator();
     }
+    if folder == Folder::SystemFunctions
+        && target
+            .dialect()
+            .is_some_and(|d| d.forms().alters_system_functions())
+    {
+        menu = menu
+            .menu_icon("Alter Function", AppIcon::Pencil, Box::new(AlterRoutine))
+            .separator();
+    }
     if folder == Folder::Tables {
         menu = menu.menu_icon(
             "Edit Table Data (Top 1000)",

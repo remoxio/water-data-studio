@@ -1,9 +1,9 @@
 //! The object forms for PostgreSQL.
 
-use super::{DATABASE_NAMES, Postgres, database, ddl, index, table, trigger, view};
+use super::{DATABASE_NAMES, Postgres, database, ddl, index, routine, table, trigger, view};
 use crate::forms::{
-    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, SyntaxCheck, TableFeatures,
-    TriggerDef, TypeLists, TypeModifiers, ViewDef,
+    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, RoutineDef, SyntaxCheck,
+    TableFeatures, TriggerDef, TypeLists, TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
@@ -330,6 +330,48 @@ impl Forms for Postgres {
         quote: Quote,
     ) -> String {
         trigger::drop(kind, schema, table, name, quote)
+    }
+
+    fn new_routine_source(&self, folder: Folder) -> Option<&'static str> {
+        Some(routine::new_source(folder))
+    }
+
+    fn routine_reads(&self, schema: &str, name: &str) -> Reads {
+        routine::reads(schema, name)
+    }
+
+    fn routine_def(
+        &self,
+        folder: Folder,
+        schema: &str,
+        name: &str,
+        rows: &[Vec<Row>],
+        _: Quote,
+    ) -> Result<RoutineDef, String> {
+        routine::def(folder, schema, name, rows)
+    }
+
+    fn create_routine(
+        &self,
+        folder: Folder,
+        schema: &str,
+        name: &str,
+        source: &str,
+        quote: Quote,
+    ) -> Vec<String> {
+        vec![routine::create(folder, schema, name, source, quote)]
+    }
+
+    fn alter_routine(&self, old: &RoutineDef, new: &RoutineDef, quote: Quote) -> Vec<String> {
+        routine::alter(old, new, quote)
+    }
+
+    fn drop_routine(&self, folder: Folder, schema: &str, name: &str, quote: Quote) -> String {
+        routine::drop(folder, schema, name, quote)
+    }
+
+    fn alters_system_functions(&self) -> bool {
+        true
     }
 
     fn privileges(&self, folder: Folder) -> &'static [Privilege] {
