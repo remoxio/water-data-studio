@@ -104,8 +104,10 @@ on every system (override with `WDS_CONFIG_DIR`; the `~/.config` folder of
 earlier versions is moved there once). Each registered server is a file in
 its `connections/`, and a server group (New Server Group in the tree) is a
 folder there;
-"Remember Password" keeps the password in the system keychain, never in those
-files. File › Import from Aqua Data Studio... brings over the servers
+with "Remember Password" the server's file keeps the password too, encrypted
+with the folder's own key (`passwords.key`), so copying the whole folder to
+another machine takes everything along; earlier versions' keychain entries
+move into the files once. File › Import from Aqua Data Studio... brings over the servers
 registered in ADS (`~/.datastudio/connections`) with their groups; it opens
 once by itself when that folder is there, and can be run again.
 

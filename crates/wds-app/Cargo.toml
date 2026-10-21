@@ -11,6 +11,8 @@ path = "src/main.rs"
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# Encrypts the passwords the connection files keep.
+aes-gcm = "0.10"
 # Reads the passwords Aqua Data Studio saved, for its import.
 des = "0.8"
 dirs = "6"

@@ -1,14 +1,16 @@
 //! Registered servers, one `.conn` file each (JSON) under `connections/` in
 //! the settings folder; a server group is a folder there, and may hold groups
-//! of its own. Passwords never go into those files: with "Remember
-//! Password" they are kept in the operating system's credential store
-//! (Secret Service, Keychain, Windows Credential Manager).
+//! of its own. With "Remember Password" the file keeps the password too,
+//! encrypted with the folder's own key (see [`crate::secret`]): copying the
+//! settings folder to another machine takes everything along.
 
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 
+use crate::secret;
 use crate::servers::Registration;
 
+/// Where earlier versions kept remembered passwords.
 const KEYRING_SERVICE: &str = "Water Data Studio";
 /// WDS's own connection files, JSON inside.
 const EXTENSION: &str = "conn";
@@ -50,6 +52,7 @@ impl ServerRegistry {
         if registry.dir.exists() {
             registry.read_folder("")?;
         }
+        registry.take_keychain_passwords();
         registry.sort();
         Ok(registry)
     }
@@ -83,15 +86,44 @@ impl ServerRegistry {
                     path
                 };
                 let text = fs::read_to_string(&path)?;
-                let reg: Registration = serde_json::from_str(&text)
-                    .map_err(|e| io::Error::other(format!("{}: {e}", path.display())))?;
+                let invalid =
+                    |e: serde_json::Error| io::Error::other(format!("{}: {e}", path.display()));
+                let json: serde_json::Value = serde_json::from_str(&text).map_err(invalid)?;
+                let password = json
+                    .get("password")
+                    .and_then(|sealed| sealed.as_str())
+                    .and_then(|sealed| secret::open(&settings_of(&self.dir), sealed))
+                    .unwrap_or_default();
+                let reg: Registration = serde_json::from_value(json).map_err(invalid)?;
                 self.servers.push(Registration {
                     group: group.to_owned(),
+                    password,
                     ..reg
                 });
             }
         }
         Ok(())
+    }
+
+    /// Earlier versions kept remembered passwords in the system keychain:
+    /// moved into the files, once.
+    fn take_keychain_passwords(&mut self) {
+        for ix in 0..self.servers.len() {
+            let reg = &self.servers[ix];
+            if !reg.remember_password || !reg.password.is_empty() {
+                continue;
+            }
+            let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &reg.name) else {
+                continue;
+            };
+            let Ok(password) = entry.get_password() else {
+                continue;
+            };
+            self.servers[ix].password = password;
+            if self.write(&self.servers[ix]).is_ok() {
+                let _ = entry.delete_credential();
+            }
+        }
     }
 
     fn sort(&mut self) {
@@ -112,9 +144,8 @@ impl ServerRegistry {
     }
 
     /// Adds `reg` to its group, or replaces the registration called
-    /// `previous_name`, and writes its file. The password goes to the
-    /// credential store only when `reg.remember_password` is set; otherwise
-    /// any stored one is removed.
+    /// `previous_name`, and writes its file, with the password when
+    /// `reg.remember_password` is set.
     pub fn save(&mut self, previous_name: Option<&str>, reg: Registration) -> Result<(), String> {
         let name = reg.name.trim();
         if name.is_empty() {
@@ -126,19 +157,6 @@ impl ServerRegistry {
             .any(|s| s.name == name && Some(s.name.as_str()) != previous_name)
         {
             return Err(format!("A server named \"{name}\" is already registered."));
-        }
-
-        // Only remembering a password needs the credential store, so saving
-        // without one still works where no store is available.
-        if reg.remember_password {
-            keyring::Entry::new(KEYRING_SERVICE, name)
-                .and_then(|entry| entry.set_password(&reg.password))
-                .map_err(|e| format!("Could not store the password in the system keychain: {e}"))?;
-        } else {
-            forget_password(name);
-        }
-        if let Some(previous) = previous_name.filter(|p| *p != name) {
-            forget_password(previous);
         }
 
         let reg = Registration {
@@ -161,13 +179,12 @@ impl ServerRegistry {
         Ok(())
     }
 
-    /// Unregisters `name`, forgetting its password, and deletes its file.
+    /// Unregisters `name`, deleting its file and the password in it.
     pub fn remove(&mut self, name: &str) -> Result<(), String> {
         if let Some(reg) = self.find(name).cloned() {
             self.delete_file(&reg)?;
         }
         self.servers.retain(|s| s.name != name);
-        forget_password(name);
         Ok(())
     }
 
@@ -258,12 +275,7 @@ impl ServerRegistry {
 
     /// The remembered password of `reg`, if any.
     pub fn password(reg: &Registration) -> Option<String> {
-        if !reg.remember_password {
-            return None;
-        }
-        keyring::Entry::new(KEYRING_SERVICE, &reg.name)
-            .and_then(|entry| entry.get_password())
-            .ok()
+        Some(reg.password.clone()).filter(|p| reg.remember_password && !p.is_empty())
     }
 
     fn write(&self, reg: &Registration) -> Result<(), String> {
@@ -289,8 +301,20 @@ fn write_server(dir: &Path, reg: &Registration) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let json = serde_json::to_string_pretty(reg).map_err(io::Error::other)?;
+    let mut json = serde_json::to_value(reg).map_err(io::Error::other)?;
+    if reg.remember_password && !reg.password.is_empty() {
+        let sealed = secret::seal(&settings_of(dir), &reg.password)?;
+        json["password"] = serde_json::Value::String(sealed);
+    }
+    let json = serde_json::to_string_pretty(&json).map_err(io::Error::other)?;
     fs::write(path, json)
+}
+
+/// The settings folder `connections/` is in, which holds the key.
+fn settings_of(connections: &Path) -> PathBuf {
+    connections
+        .parent()
+        .map_or_else(|| connections.to_owned(), Path::to_owned)
 }
 
 /// The server's name as a file name: characters no file system takes are
@@ -336,13 +360,6 @@ fn group_name(name: &str) -> Result<String, String> {
         ));
     }
     Ok(name.to_owned())
-}
-
-fn forget_password(name: &str) {
-    // A missing entry or an unavailable store leaves nothing to forget.
-    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, name) {
-        let _ = entry.delete_credential();
-    }
 }
 
 /// The settings folder: `WDS_CONFIG_DIR`, else `.waterdatastudio` in the
