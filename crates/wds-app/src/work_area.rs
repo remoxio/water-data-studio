@@ -29,6 +29,8 @@ pub fn button_bar(cx: &App) -> Div {
         .border_color(cx.theme().border)
 }
 
+pub type AfterClose = Box<dyn FnOnce(&mut Window, &mut App)>;
+
 pub enum DocumentEvent {
     /// Asks first when there are unsaved changes.
     Close,
@@ -49,6 +51,7 @@ pub trait Document: Render + Focusable + EventEmitter<DocumentEvent> {
 
 trait DocumentHandle {
     fn id(&self) -> EntityId;
+    fn subscribe(&self, window: &mut Window, cx: &mut Context<WorkArea>) -> [Subscription; 2];
     fn view(&self) -> AnyView;
     fn title(&self, cx: &App) -> SharedString;
     fn has_changes(&self, cx: &App) -> bool;
@@ -59,6 +62,21 @@ trait DocumentHandle {
 impl<T: Document> DocumentHandle for Entity<T> {
     fn id(&self) -> EntityId {
         self.entity_id()
+    }
+
+    fn subscribe(&self, window: &mut Window, cx: &mut Context<WorkArea>) -> [Subscription; 2] {
+        let id = self.entity_id();
+        [
+            cx.subscribe_in(
+                self,
+                window,
+                move |this, _, event, window, cx| match event {
+                    DocumentEvent::Close => this.ask_close(id, window, cx),
+                    DocumentEvent::Done => this.close(id, window, cx),
+                },
+            ),
+            cx.observe(self, |_, _, cx| cx.notify()),
+        ]
     }
 
     fn view(&self) -> AnyView {
@@ -102,11 +120,17 @@ pub struct WorkArea {
     _split: Subscription,
 }
 
-/// A tab being dragged to another place.
+/// A tab dropped in from another area made this one the active area.
+pub struct Activated;
+
+impl EventEmitter<Activated> for WorkArea {}
+
+/// A tab being dragged to another place, in its area or another.
 #[derive(Clone)]
 struct DraggedTab {
     id: EntityId,
     title: SharedString,
+    area: WeakEntity<WorkArea>,
 }
 
 impl Render for DraggedTab {
@@ -229,27 +253,49 @@ impl WorkArea {
         cx.notify();
     }
 
+    /// A tab dropped before the tab at `to`: one from another area comes
+    /// over.
+    fn drop_tab(
+        &mut self,
+        drag: &DraggedTab,
+        to: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if drag.area.entity_id() == cx.entity_id() {
+            return self.move_tab(drag.id, to, cx);
+        }
+        let tab = drag
+            .area
+            .upgrade()
+            .and_then(|from| from.update(cx, |from, cx| from.take(drag.id, window, cx)));
+        if let Some(tab) = tab {
+            self.insert(tab, to, window, cx);
+            cx.emit(Activated);
+        }
+    }
+
     pub fn open<T: Document>(
         &mut self,
         document: Entity<T>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let id = document.entity_id();
-        let subscriptions = [
-            cx.subscribe_in(
-                &document,
-                window,
-                move |this, _, event, window, cx| match event {
-                    DocumentEvent::Close => this.ask_close(id, window, cx),
-                    DocumentEvent::Done => this.close(id, window, cx),
-                },
-            ),
-            cx.observe(&document, |_, _, cx| cx.notify()),
-        ];
-        self.subscriptions.insert(id, subscriptions);
-        self.tabs.push(Box::new(document));
-        self.activate(self.tabs.len() - 1, window, cx);
+        self.insert(Box::new(document), self.tabs.len(), window, cx);
+    }
+
+    fn insert(
+        &mut self,
+        tab: Box<dyn DocumentHandle>,
+        at: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.subscriptions
+            .insert(tab.id(), tab.subscribe(window, cx));
+        let at = at.min(self.tabs.len());
+        self.tabs.insert(at, tab);
+        self.activate(at, window, cx);
     }
 
     pub fn current<T: 'static>(&self) -> Option<Entity<T>> {
@@ -297,15 +343,59 @@ impl WorkArea {
             });
     }
 
+    /// Closes every tab, asking about each one with changes. `done` runs
+    /// once all are closed; a tab kept stops it there.
+    pub fn close_all(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: AfterClose,
+    ) {
+        while let Some(tab) = self.tabs.first() {
+            let id = tab.id();
+            if !tab.has_changes(cx) {
+                self.close(id, window, cx);
+                continue;
+            }
+            let (title, text) = (tab.title(cx), tab.discard_text(cx));
+            self.activate(0, window, cx);
+            let this = cx.entity().downgrade();
+            return Message::warning(title, text)
+                .buttons(&["Discard", "Cancel"], 1)
+                .ask(window, cx, move |answer, window, cx| {
+                    if answer == Some(0) {
+                        let _ = this.update(cx, |this, cx| {
+                            this.close(id, window, cx);
+                            this.close_all(window, cx, done);
+                        });
+                    }
+                });
+        }
+        done(window, cx);
+    }
+
     fn close(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ix) = self.tabs.iter().position(|tab| tab.id() == id) else {
-            return;
-        };
-        self.tabs.remove(ix);
+        self.take(id, window, cx);
+    }
+
+    /// Takes the tab out, for another area or to close it.
+    fn take(
+        &mut self,
+        id: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Box<dyn DocumentHandle>> {
+        let ix = self.tabs.iter().position(|tab| tab.id() == id)?;
+        let tab = self.tabs.remove(ix);
         self.subscriptions.remove(&id);
+        self.titles.borrow_mut().remove(&id);
+        if self.hovered_tab == Some(id) {
+            self.hovered_tab = None;
+        }
         if self.tabs.is_empty() {
             self.active = 0;
-            return cx.notify();
+            cx.notify();
+            return Some(tab);
         }
         let next = if ix < self.active {
             self.active - 1
@@ -313,6 +403,14 @@ impl WorkArea {
             self.active.min(self.tabs.len() - 1)
         };
         self.activate(next, window, cx);
+        Some(tab)
+    }
+
+    /// Focuses the active tab.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        if let Some(tab) = self.tabs.get(self.active) {
+            tab.focus(window, cx);
+        }
     }
 }
 
@@ -321,14 +419,21 @@ impl Render for WorkArea {
         let content = self.tabs.get(self.active).map(|tab| tab.view());
         let content = content.map(|content| div().size_full().min_h_0().min_w_0().child(content));
         let position = Self::position(cx);
+        let count = self.tabs.len();
+        // Dropped on the document or an empty area, a tab goes last.
         let root = div()
+            .id("work-area")
             .size_full()
             .min_w_0()
             // A document wider than the area scrolls inside it.
             .overflow_hidden()
-            .bg(cx.theme().background);
+            .bg(cx.theme().background)
+            .on_drop(cx.listener(move |this, drag: &DraggedTab, window, cx| {
+                this.drop_tab(drag, count, window, cx)
+            }));
         if self.tabs.is_empty() {
-            return root;
+            return root
+                .drag_over::<DraggedTab>(|style, _, _, cx| style.bg(cx.theme().drop_target));
         }
         let area = cx.entity().downgrade();
         match position {
@@ -407,14 +512,15 @@ impl WorkArea {
                         DraggedTab {
                             id,
                             title: title.clone(),
+                            area: cx.entity().downgrade(),
                         },
                         |drag, _, _, cx| cx.new(|_| drag.clone()),
                     )
                     .drag_over::<DraggedTab>(|style, _, _, cx| {
                         style.border_l_2().border_color(cx.theme().drag_border)
                     })
-                    .on_drop(cx.listener(move |this, drag: &DraggedTab, _, cx| {
-                        this.move_tab(drag.id, ix, cx)
+                    .on_drop(cx.listener(move |this, drag: &DraggedTab, window, cx| {
+                        this.drop_tab(drag, ix, window, cx)
                     }))
                     .child(div().text_sm().child(title))
                     .suffix(close_button(cx.entity().downgrade(), ix, id))
@@ -433,8 +539,8 @@ impl WorkArea {
                     .flex_1()
                     .min_w_16()
                     .drag_over::<DraggedTab>(|style, _, _, cx| style.bg(cx.theme().drop_target))
-                    .on_drop(cx.listener(move |this, drag: &DraggedTab, _, cx| {
-                        this.move_tab(drag.id, count, cx)
+                    .on_drop(cx.listener(move |this, drag: &DraggedTab, window, cx| {
+                        this.drop_tab(drag, count, window, cx)
                     })),
             )
             .on_click(cx.listener(|this, ix: &usize, window, cx| this.activate(*ix, window, cx)))
@@ -449,96 +555,96 @@ impl WorkArea {
     /// The tabs one under another, beside the document.
     fn tab_list(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let count = self.tabs.len();
-        let rows =
-            self.tabs.iter().enumerate().map(|(ix, tab)| {
-                let id = tab.id();
-                let title = tab.title(cx);
-                let area = cx.entity().downgrade();
-                let titles = self.titles.clone();
-                let row_titles = self.titles.clone();
-                let measured = title.clone();
-                ListItem::new(("document", ix))
-                    .rounded(cx.theme().radius)
-                    .selected(ix == self.active)
-                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                        if *hovered {
-                            this.hovered_tab = Some(id);
-                        } else if this.hovered_tab == Some(id) {
-                            this.hovered_tab = None;
-                        }
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
-                    .on_mouse_up(
-                        MouseButton::Middle,
-                        cx.listener(move |this, _, window, cx| this.ask_close(id, window, cx)),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, _, _, _| this.menu_tab = Some(id)),
-                    )
-                    .on_drag(
-                        DraggedTab {
-                            id,
-                            title: title.clone(),
-                        },
-                        |drag, _, _, cx| cx.new(|_| drag.clone()),
-                    )
-                    .drag_over::<DraggedTab>(|style, _, _, cx| {
-                        style.border_t_2().border_color(cx.theme().drag_border)
-                    })
-                    .on_drop(cx.listener(move |this, drag: &DraggedTab, _, cx| {
-                        this.move_tab(drag.id, ix, cx)
-                    }))
-                    // A zero-width title that grows: a long one ends in an
-                    // ellipsis, and the close buttons line up.
-                    .child(
-                        h_flex()
-                            .relative()
-                            .w_full()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .w_0()
-                                    .flex_1()
-                                    .text_sm()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .child(title)
-                                    .child(
-                                        canvas(
-                                            move |bounds, window, _| {
-                                                let width = text_width(&measured, window);
-                                                let mut titles = titles.borrow_mut();
-                                                let title = titles.entry(id).or_default();
-                                                title.title = bounds;
-                                                title.cut = width > bounds.size.width;
-                                            },
-                                            |_, _, _, _| {},
-                                        )
-                                        .absolute()
-                                        .top_0()
-                                        .left_0()
-                                        .size_full(),
-                                    ),
+        let rows = self.tabs.iter().enumerate().map(|(ix, tab)| {
+            let id = tab.id();
+            let title = tab.title(cx);
+            let area = cx.entity().downgrade();
+            let titles = self.titles.clone();
+            let row_titles = self.titles.clone();
+            let measured = title.clone();
+            ListItem::new(("document", ix))
+                .rounded(cx.theme().radius)
+                .selected(ix == self.active)
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        this.hovered_tab = Some(id);
+                    } else if this.hovered_tab == Some(id) {
+                        this.hovered_tab = None;
+                    }
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
+                .on_mouse_up(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, window, cx| this.ask_close(id, window, cx)),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, _, _| this.menu_tab = Some(id)),
+                )
+                .on_drag(
+                    DraggedTab {
+                        id,
+                        title: title.clone(),
+                        area: cx.entity().downgrade(),
+                    },
+                    |drag, _, _, cx| cx.new(|_| drag.clone()),
+                )
+                .drag_over::<DraggedTab>(|style, _, _, cx| {
+                    style.border_t_2().border_color(cx.theme().drag_border)
+                })
+                .on_drop(cx.listener(move |this, drag: &DraggedTab, window, cx| {
+                    this.drop_tab(drag, ix, window, cx)
+                }))
+                // A zero-width title that grows: a long one ends in an
+                // ellipsis, and the close buttons line up.
+                .child(
+                    h_flex()
+                        .relative()
+                        .w_full()
+                        .gap_1()
+                        .child(
+                            div()
+                                .w_0()
+                                .flex_1()
+                                .text_sm()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(title)
+                                .child(
+                                    canvas(
+                                        move |bounds, window, _| {
+                                            let width = text_width(&measured, window);
+                                            let mut titles = titles.borrow_mut();
+                                            let title = titles.entry(id).or_default();
+                                            title.title = bounds;
+                                            title.cut = width > bounds.size.width;
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .size_full(),
+                                ),
+                        )
+                        .child(close_button(area, ix, id).flex_none())
+                        .child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    row_titles.borrow_mut().entry(id).or_default().row_end =
+                                        bounds.right();
+                                },
+                                |_, _, _, _| {},
                             )
-                            .child(close_button(area, ix, id).flex_none())
-                            .child(
-                                canvas(
-                                    move |bounds, _, _| {
-                                        row_titles.borrow_mut().entry(id).or_default().row_end =
-                                            bounds.right();
-                                    },
-                                    |_, _, _, _| {},
-                                )
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full(),
-                            ),
-                    )
-            });
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                        ),
+                )
+        });
         // A title cut short shows whole over its tab, text on text; the
         // window's edge pushes it left.
         let whole = self.hovered_tab.and_then(|id| {
@@ -594,8 +700,8 @@ impl WorkArea {
                     .flex_1()
                     .min_h_8()
                     .drag_over::<DraggedTab>(|style, _, _, cx| style.bg(cx.theme().drop_target))
-                    .on_drop(cx.listener(move |this, drag: &DraggedTab, _, cx| {
-                        this.move_tab(drag.id, count, cx)
+                    .on_drop(cx.listener(move |this, drag: &DraggedTab, window, cx| {
+                        this.drop_tab(drag, count, window, cx)
                     })),
             )
     }

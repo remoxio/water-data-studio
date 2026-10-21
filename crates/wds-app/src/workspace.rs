@@ -1,12 +1,13 @@
 //! The main window: menu bar, the Servers / Files / Projects side panels and
-//! the work area.
+//! the work areas side by side.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{
-    ActiveTheme, Icon, Sizable, WindowExt, h_flex, h_resizable, resizable_panel, v_flex,
+    ActiveTheme, Icon, ResizableState, Sizable, WindowExt, h_flex, h_resizable, resizable_panel,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -51,7 +52,7 @@ use crate::tree_menu::{
 };
 use crate::trigger_form::{self, TriggerTarget};
 use crate::view_form::{self, ViewForm};
-use crate::work_area::{Document, WorkArea};
+use crate::work_area::{self, Document, WorkArea};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SidePanel {
@@ -71,7 +72,11 @@ pub struct Workspace {
     menu_bar: Entity<AppMenuBar>,
     registry: Entity<ServerRegistry>,
     servers: Entity<ServersPanel>,
-    work_area: Entity<WorkArea>,
+    /// Side by side; new documents open in the active one.
+    areas: Vec<Area>,
+    active_area: EntityId,
+    /// Splits the areas evenly anew when one comes or goes.
+    area_split: Entity<ResizableState>,
     side: Option<SidePanel>,
     /// The panel "Restore/Hide All Panels" brings back.
     last_side: SidePanel,
@@ -81,6 +86,11 @@ pub struct Workspace {
     _appearance: Subscription,
     /// Menus with checked items follow the options.
     _options: Subscription,
+}
+
+struct Area {
+    view: Entity<WorkArea>,
+    _activated: Subscription,
 }
 
 pub fn open(registry: Entity<ServerRegistry>, load_error: Option<String>, cx: &mut App) {
@@ -115,12 +125,14 @@ impl Workspace {
             appearance::apply(window, cx);
             this.menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx))
         });
-        let work_area = cx.new(WorkArea::new);
+        let area = Self::new_area(cx);
         Self {
             focus,
             menu_bar,
             servers: cx.new(|cx| ServersPanel::new(registry.clone(), window, cx)),
-            work_area,
+            active_area: area.view.entity_id(),
+            areas: vec![area],
+            area_split: cx.new(|_| ResizableState::default()),
             registry,
             side: Some(SidePanel::Servers),
             last_side: SidePanel::Servers,
@@ -128,6 +140,130 @@ impl Workspace {
             _appearance: appearance,
             _options: options,
         }
+    }
+
+    fn new_area(cx: &mut Context<Self>) -> Area {
+        let view = cx.new(WorkArea::new);
+        let _activated = cx.subscribe(&view, |this, area, _: &work_area::Activated, cx| {
+            this.activate_area(area.entity_id(), cx)
+        });
+        Area { view, _activated }
+    }
+
+    /// The area new documents open in.
+    fn work_area(&self) -> Entity<WorkArea> {
+        self.areas
+            .iter()
+            .find(|area| area.view.entity_id() == self.active_area)
+            .unwrap_or(&self.areas[0])
+            .view
+            .clone()
+    }
+
+    fn activate_area(&mut self, id: EntityId, cx: &mut Context<Self>) {
+        if self.active_area != id {
+            self.active_area = id;
+            cx.notify();
+        }
+    }
+
+    /// A new, empty area right of the one at `ix`, active.
+    fn add_area(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let area = Self::new_area(cx);
+        self.active_area = area.view.entity_id();
+        self.areas.insert(ix + 1, area);
+        self.area_split = cx.new(|_| ResizableState::default());
+        cx.notify();
+    }
+
+    /// Closes the area's documents, asking about changes, then the area.
+    fn close_area(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(area) = self.areas.iter().find(|area| area.view.entity_id() == id) else {
+            return;
+        };
+        let this = cx.entity().downgrade();
+        // Nothing to ask about, it runs while the workspace is still busy.
+        let done = Box::new(move |window: &mut Window, cx: &mut App| {
+            window.defer(cx, move |window, cx| {
+                let _ = this.update(cx, |this, cx| this.remove_area(id, window, cx));
+            });
+        });
+        area.view
+            .update(cx, |area, cx| area.close_all(window, cx, done));
+    }
+
+    fn remove_area(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self
+            .areas
+            .iter()
+            .position(|area| area.view.entity_id() == id)
+        else {
+            return;
+        };
+        if ix == 0 {
+            return;
+        }
+        self.areas.remove(ix);
+        if self.active_area == id {
+            self.active_area = self.areas[ix - 1].view.entity_id();
+        }
+        self.area_split = cx.new(|_| ResizableState::default());
+        self.work_area()
+            .update(cx, |area, cx| area.focus(window, cx));
+        cx.notify();
+    }
+
+    /// The area under its header: the active one's in the active tab's
+    /// colours.
+    fn render_area(&self, ix: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = self.areas[ix].view.clone();
+        let id = view.entity_id();
+        let theme = cx.theme();
+        let (background, foreground) = if id == self.active_area {
+            (theme.tab_active, theme.tab_active_foreground)
+        } else {
+            (theme.muted, theme.muted_foreground)
+        };
+        v_flex()
+            .id(("work-area", id.as_u64()))
+            .size_full()
+            .min_w_0()
+            .overflow_hidden()
+            .capture_any_mouse_down(cx.listener(move |this, _, _, cx| this.activate_area(id, cx)))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .h(px(40.))
+                    .pl_3()
+                    .pr_1()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .bg(background)
+                    .text_color(foreground)
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(div().flex_1().child(format!("Work Area {}", ix + 1)))
+                    .child(
+                        Button::new(("add-area", ix))
+                            .ghost()
+                            .icon(AppIcon::Plus)
+                            .tooltip("New Work Area")
+                            .on_click(cx.listener(move |this, _, _, cx| this.add_area(ix, cx))),
+                    )
+                    .when(ix > 0, |header| {
+                        header.child(
+                            Button::new(("close-area", ix))
+                                .ghost()
+                                .icon(AppIcon::X)
+                                .tooltip("Close Work Area")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.close_area(id, window, cx)
+                                })),
+                        )
+                    }),
+            )
+            .child(div().flex_1().min_h_0().min_w_0().child(view))
     }
 
     /// Clicking the open panel's tab hides it, as in Aqua Data Studio.
@@ -445,7 +581,7 @@ impl Workspace {
             servers.query_all(&reg.name, &reg.database, queries)
         });
         let servers = self.servers.downgrade();
-        let work_area = self.work_area.downgrade();
+        let work_area = self.work_area().downgrade();
         window
             .spawn(cx, async move |cx| {
                 let result = done.await;
@@ -506,7 +642,7 @@ impl Workspace {
             let own = (!own.is_empty()).then(|| servers.query_all(&server, &db, own));
             (shared, own)
         });
-        let work_area = self.work_area.downgrade();
+        let work_area = self.work_area().downgrade();
         window
             .spawn(cx, async move |cx| {
                 let shared = shared.await;
@@ -608,7 +744,7 @@ impl Workspace {
             .servers
             .update(cx, |servers, _| servers.query_all(&server, &db, queries));
         let servers = self.servers.downgrade();
-        let work_area = self.work_area.downgrade();
+        let work_area = self.work_area().downgrade();
         window
             .spawn(cx, async move |cx| {
                 let result = done.await;
@@ -705,7 +841,7 @@ impl Workspace {
             .update(cx, |servers, _| servers.query_all(&server, &db, queries));
         let quote = cx.global::<Options>().quote(dialect);
         let servers = self.servers.downgrade();
-        let work_area = self.work_area.downgrade();
+        let work_area = self.work_area().downgrade();
         window
             .spawn(cx, async move |cx| {
                 let result = done.await;
@@ -809,7 +945,7 @@ impl Workspace {
         let form = cx.new(|cx| {
             schema_forms::CreateForm::new(servers, dialect, target.server, db, window, cx)
         });
-        self.work_area
+        self.work_area()
             .update(cx, |area, cx| area.open(form, window, cx));
     }
 
@@ -962,7 +1098,7 @@ impl Workspace {
                         query.run_as(login.password, session);
                         query
                     });
-                    this.work_area
+                    this.work_area()
                         .update(cx, |area, cx| area.open(query, window, cx));
                 }
                 Err(err) => this.authenticate(place, login.login, Some(err), window, cx),
@@ -1075,7 +1211,7 @@ impl Workspace {
             .servers
             .update(cx, |servers, _| servers.query_all(&server, &db, queries));
         let servers = self.servers.downgrade();
-        let work_area = self.work_area.downgrade();
+        let work_area = self.work_area().downgrade();
         window
             .spawn(cx, async move |cx| {
                 let result = done.await;
@@ -1148,14 +1284,14 @@ impl Workspace {
     fn create_trigger(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(target) = self.trigger_target(kind, cx) {
             let servers = self.servers.clone();
-            trigger_form::create(target, servers, &self.work_area, window, cx);
+            trigger_form::create(target, servers, &self.work_area(), window, cx);
         }
     }
 
     fn alter_trigger(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(target) = self.trigger_target(kind, cx) {
             let servers = self.servers.clone();
-            trigger_form::alter(target, servers, &self.work_area, window, cx);
+            trigger_form::alter(target, servers, &self.work_area(), window, cx);
         }
     }
 
@@ -1269,7 +1405,7 @@ impl Workspace {
             .servers
             .update(cx, |servers, _| servers.query_all(&server, &db, queries));
         let servers = self.servers.downgrade();
-        let work_area = self.work_area.downgrade();
+        let work_area = self.work_area().downgrade();
         window
             .spawn(cx, async move |cx| {
                 let result = done.await;
@@ -1457,7 +1593,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.work_area
+        self.work_area()
             .update(cx, |area, cx| area.open(document, window, cx));
     }
 
@@ -1519,7 +1655,7 @@ impl Workspace {
                 servers, server, title, login, database, schema, text, window, cx,
             )
         });
-        self.work_area
+        self.work_area()
             .update(cx, |area, cx| area.open(query, window, cx));
     }
 
@@ -1547,7 +1683,7 @@ impl Workspace {
             return;
         };
         let form = cx.new(|cx| schema_forms::PropertiesForm::new(&db, &schema, window, cx));
-        self.work_area
+        self.work_area()
             .update(cx, |area, cx| area.open(form, window, cx));
     }
 
@@ -1559,7 +1695,7 @@ impl Workspace {
         let reg = self.registry.read(cx).find(&target.server)?;
         Some(AccountPlace {
             servers: self.servers.downgrade(),
-            work_area: self.work_area.downgrade(),
+            work_area: self.work_area().downgrade(),
             dialect,
             server: target.server.clone(),
             database: reg.database.clone(),
@@ -1761,7 +1897,7 @@ impl Workspace {
     ) {
         let script = wds_catalog::script(statements, &cx.global::<Options>().separator(dialect));
         let current = (!new_window)
-            .then(|| self.work_area.read(cx).current::<QueryWindow>())
+            .then(|| self.work_area().read(cx).current::<QueryWindow>())
             .flatten();
         if let Some(query) = current {
             return query.update(cx, |query, cx| query.insert_script(&script, window, cx));
@@ -1918,15 +2054,15 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::restore_panel_layout))
             .on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| {
-                this.work_area
+                this.work_area()
                     .update(cx, |area, cx| area.cycle(1, window, cx))
             }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                this.work_area
+                this.work_area()
                     .update(cx, |area, cx| area.ask_close_active(window, cx))
             }))
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
-                this.work_area
+                this.work_area()
                     .update(cx, |area, cx| area.cycle(-1, window, cx))
             }))
             .on_action(
@@ -1967,10 +2103,16 @@ impl Render for Workspace {
                             // A wide document scrolls inside the area, not
                             // past the window.
                             .child(
-                                resizable_panel()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .child(self.work_area.clone()),
+                                resizable_panel().min_w_0().overflow_hidden().child(
+                                    h_resizable("work-areas")
+                                        .with_state(&self.area_split)
+                                        .children((0..self.areas.len()).map(|ix| {
+                                            resizable_panel()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .child(self.render_area(ix, cx))
+                                        })),
+                                ),
                             ),
                     ),
             )
