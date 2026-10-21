@@ -35,11 +35,12 @@ const FOLDERS: [Folder; 15] = [
     Folder::DatabaseLinks,
 ];
 
-const TABLE_PARTS: [TablePart; 5] = [
+const TABLE_PARTS: [TablePart; 6] = [
     TablePart::Columns,
     TablePart::Constraints,
     TablePart::Dependencies,
     TablePart::Indexes,
+    TablePart::Partitions,
     TablePart::Triggers,
 ];
 
@@ -121,6 +122,28 @@ impl Catalog for Oracle {
         SESSIONS
     }
 
+    fn storage_nodes(&self) -> Vec<Node> {
+        let mut nodes = vec![Node::Tablespaces];
+        nodes.extend([Folder::Datafiles, Folder::Directories, Folder::RedoLogs].map(server_folder));
+        nodes
+    }
+
+    fn management_nodes(&self) -> Vec<Node> {
+        vec![server_folder(Folder::Jobs), Node::CurrentActivity]
+    }
+
+    fn activity_nodes(&self) -> Vec<Node> {
+        vec![Node::ProcessInfo, server_folder(Folder::Locks)]
+    }
+
+    fn security_nodes(&self) -> Vec<Node> {
+        let mut nodes: Vec<Node> = [false, true]
+            .map(|logins| Node::Roles { db: None, logins })
+            .into();
+        nodes.push(server_folder(Folder::Profiles));
+        nodes
+    }
+
     fn folders(&self) -> &'static [Folder] {
         &FOLDERS
     }
@@ -134,6 +157,12 @@ impl Catalog for Oracle {
             Folder::Views => (VIEWS, true),
             Folder::SystemViews => (SYSTEM_VIEWS, true),
             Folder::DatabaseLinks => (DATABASE_LINKS, true),
+            Folder::Datafiles => (DATAFILES, false),
+            Folder::Directories => (DIRECTORIES, false),
+            Folder::RedoLogs => (REDO_LOGS, false),
+            Folder::Profiles => (PROFILES, false),
+            Folder::Jobs => (JOBS, false),
+            Folder::Locks => (LOCKS, false),
             Folder::MaterializedViews => (MATERIALIZED_VIEWS, true),
             Folder::Indexes => (INDEXES, true),
             Folder::Constraints => (CONSTRAINTS, true),
@@ -169,6 +198,7 @@ impl Catalog for Oracle {
             TablePart::Indexes => Some(TABLE_INDEXES),
             TablePart::Triggers => Some(TABLE_TRIGGERS),
             TablePart::Rules => Some(NONE),
+            TablePart::Partitions => Some(TABLE_PARTITIONS),
         }
     }
 
@@ -208,6 +238,45 @@ impl Catalog for Oracle {
         " from dual"
     }
 }
+
+/// A folder of the server's: it runs in the registered database.
+fn server_folder(folder: Folder) -> Node {
+    Node::Folder {
+        db: String::new(),
+        schema: String::new(),
+        folder,
+    }
+}
+
+/// The database's data and temporary files.
+const DATAFILES: &str = "\
+select null, file_name from dba_data_files
+union all
+select null, file_name from dba_temp_files
+order by 2";
+
+const DIRECTORIES: &str = "select null, directory_name from all_directories order by 2";
+
+/// One per group: its number, size and state.
+const REDO_LOGS: &str = "\
+select null, 'Group ' || group# || ' (' || round(bytes / 1048576) || ' MB, ' || status || ')'
+from v$log
+order by group#";
+
+const PROFILES: &str = "select distinct null, profile from dba_profiles order by 2";
+
+/// The scheduler's jobs, with their owner.
+const JOBS: &str = "select owner, job_name from all_scheduler_jobs order by 1, 2";
+
+/// The objects sessions lock: "sid - user: object (mode)".
+const LOCKS: &str = "\
+select null, s.sid || ' - ' || nvl(s.username, s.program) || ': ' || o.owner || '.' || o.object_name
+  || ' (' || decode(l.locked_mode, 1, 'Null', 2, 'Row Share', 3, 'Row Exclusive', 4, 'Share',
+    5, 'Share Row Exclusive', 6, 'Exclusive', 'None') || ')'
+from v$locked_object l
+join all_objects o on o.object_id = l.object_id
+join v$session s on s.sid = l.session_id
+order by s.sid, o.owner, o.object_name";
 
 /// Nothing; for folders Oracle does not have.
 const NONE: &str = "select '', '' from dual where 1 = 0";
@@ -490,6 +559,14 @@ select p.procedure_name, p.overload,
 from all_procedures p
 where p.owner = ? and p.object_name = ? and p.procedure_name is not null
 order by p.procedure_name, p.overload";
+
+/// A table's partitions in order, with how many subpartitions each has.
+const TABLE_PARTITIONS: &str = "\
+select partition_name, partition_name ||
+  case when subpartition_count > 0 then ' (' || subpartition_count || ' subpartitions)' end
+from all_tab_partitions
+where table_owner = ? and table_name = ?
+order by partition_position";
 
 /// Takes the schema, table and constraint name.
 const CONSTRAINT_COLUMNS: &str = "\

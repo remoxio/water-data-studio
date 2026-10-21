@@ -231,6 +231,12 @@ impl Catalog for Postgres {
             | Folder::Schemas
             | Folder::SystemSchemas
             | Folder::DatabaseLinks
+            | Folder::Datafiles
+            | Folder::Directories
+            | Folder::RedoLogs
+            | Folder::Profiles
+            | Folder::Jobs
+            | Folder::Locks
             | Folder::Assemblies
             | Folder::XmlSchemaCollections
             | Folder::AsymmetricKeys
@@ -261,6 +267,7 @@ impl Catalog for Postgres {
             TablePart::Indexes => Some(TABLE_INDEXES),
             TablePart::Rules => Some(TABLE_RULES),
             TablePart::Triggers => Some(TABLE_TRIGGERS),
+            TablePart::Partitions => Some(NONE),
         }
     }
 

@@ -25,7 +25,8 @@ impl Scripts for Oracle {
             Some(Folder::Packages | Folder::Datatypes | Folder::Operators) => {
                 &[REPLACED, PRIVILEGES]
             }
-            Some(Folder::Triggers | Folder::Synonyms) => &[REPLACED],
+            Some(Folder::Triggers | Folder::Synonyms | Folder::Directories) => &[REPLACED],
+            Some(Folder::Profiles | Folder::Jobs) => &[&[Create, Drop]],
             Some(Folder::Sequences) => &[&[Create, Alter, Drop], PRIVILEGES],
             Some(
                 Folder::Indexes
@@ -76,7 +77,8 @@ impl Scripts for Oracle {
             Some(Folder::Packages | Folder::Datatypes | Folder::Operators) => {
                 &[Create, CreateOrReplace, Drop, Grant, Revoke]
             }
-            Some(Folder::Triggers | Folder::Synonyms) => REPLACED,
+            Some(Folder::Triggers | Folder::Synonyms | Folder::Directories) => REPLACED,
+            Some(Folder::Profiles | Folder::Jobs) => &[Create, Drop],
             Some(Folder::Sequences) => &[Create, Alter, Drop, Grant, Revoke],
             Some(Folder::Processes) => &[Drop],
             _ => &[],
@@ -129,7 +131,14 @@ impl Scripts for Oracle {
                 own(table),
                 ddl::name(name, o.quote)
             ),
-            Folder::Tablespaces => format!("DROP TABLESPACE {}", ddl::name(name, o.quote)),
+            Folder::Tablespaces | Folder::Directories | Folder::Profiles => {
+                format!("DROP {kind} {}", ddl::name(name, o.quote))
+            }
+            Folder::Jobs => format!(
+                "BEGIN\n{}DBMS_SCHEDULER.DROP_JOB({});\nEND;",
+                " ".repeat(o.indent),
+                literal(&own(name))
+            ),
             // Only its owner drops a link, by its name with its domain.
             Folder::DatabaseLinks => format!("DROP {kind} {name}"),
             _ => {
@@ -184,6 +193,24 @@ impl Scripts for Oracle {
             }
             _ => {}
         }
+        if *folder == Folder::Directories {
+            let path = first(rows_of(Read::Directory)).ok_or_else(gone)?;
+            let replace = if verb == CreateOrReplace {
+                "OR REPLACE "
+            } else {
+                ""
+            };
+            let mut statements = Vec::new();
+            if o.drop_first && verb != CreateOrReplace {
+                statements.push(dropped());
+            }
+            statements.push(format!(
+                "CREATE {replace}DIRECTORY {} AS {}",
+                ddl::name(name, o.quote),
+                literal(&path)
+            ));
+            return Ok(statements);
+        }
         // CREATE, CREATE OR REPLACE and CREATE (Full).
         let created = first(rows_of(Read::Ddl))
             .map(|ddl| password_left_out(&ddl))
@@ -235,6 +262,8 @@ enum Read {
     Arguments,
     /// Whether a function returns rows.
     Routine,
+    /// A directory's path.
+    Directory,
 }
 
 fn plan(folder: Option<Folder>, verb: Verb, o: &ScriptOptions) -> Vec<Read> {
@@ -253,6 +282,8 @@ fn plan(folder: Option<Folder>, verb: Verb, o: &ScriptOptions) -> Vec<Read> {
         Alter => vec![Read::Sequence],
         Grant | Revoke => vec![Read::Grants],
         Execute | ExecuteBind => vec![Read::Arguments, Read::Routine],
+        // DBMS_METADATA leaves out Oracle's own directories.
+        _ if folder == Folder::Directories => vec![Read::Directory],
         _ => {
             let mut reads = vec![Read::Ddl];
             if matches!(folder, Folder::Packages | Folder::Datatypes) {
@@ -272,6 +303,9 @@ fn plan(folder: Option<Folder>, verb: Verb, o: &ScriptOptions) -> Vec<Read> {
                     | Folder::DatabaseLinks
                     | Folder::SystemTables
                     | Folder::SystemViews
+                    | Folder::Directories
+                    | Folder::Profiles
+                    | Folder::Jobs
             );
             if granted && (verb == CreateFull || o.grants) {
                 reads.push(Read::Grants);
@@ -302,6 +336,8 @@ impl Read {
                 let (kind, schema) = match folder {
                     None => ("USER", String::new()),
                     Some(Folder::Tablespaces) => ("TABLESPACE", String::new()),
+                    Some(Folder::Directories) => ("DIRECTORY", String::new()),
+                    Some(Folder::Profiles) => ("PROFILE", String::new()),
                     Some(folder) => (metadata_kind(*folder), schema.clone()),
                 };
                 (DDL, vec![kind.into(), schema, name.clone(), emit, full])
@@ -324,6 +360,7 @@ impl Read {
             Read::Sequence => (SEQUENCE, pair),
             Read::Arguments => (ARGUMENTS, pair),
             Read::Routine => (ROUTINE, pair),
+            Read::Directory => (DIRECTORY, vec![name.clone()]),
         }
     }
 }
@@ -444,6 +481,9 @@ where owner = ? and object_name = ? and package_name is null and data_level = 0
 and data_type is not null
 order by position";
 
+/// One row: the directory's path. Takes its name.
+const DIRECTORY: &str = "select directory_path from all_directories where directory_name = ?";
+
 /// One row: whether the function is pipelined.
 const ROUTINE: &str = "\
 select pipelined from all_procedures
@@ -476,6 +516,7 @@ fn metadata_kind(folder: Folder) -> &'static str {
         Folder::Datatypes => "TYPE_SPEC",
         Folder::Domains => "SQL_DOMAIN",
         Folder::Operators => "OPERATOR",
+        Folder::Jobs => "PROCOBJ",
         _ => "TABLE",
     }
 }
@@ -498,6 +539,9 @@ fn drop_kind(folder: Folder, schema: &str) -> &'static str {
         Folder::Operators => "OPERATOR",
         Folder::DatabaseLinks if schema == "PUBLIC" => "PUBLIC DATABASE LINK",
         Folder::DatabaseLinks => "DATABASE LINK",
+        Folder::Tablespaces => "TABLESPACE",
+        Folder::Directories => "DIRECTORY",
+        Folder::Profiles => "PROFILE",
         _ => "TABLE",
     }
 }

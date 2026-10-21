@@ -168,7 +168,34 @@ fn walks_the_server() {
     walk(&conn, &security[0].node, 0, &mut out);
     let roles = out.join("\n");
     assert!(roles.contains("DBA\n  Role Members\n"), "{roles}");
-    assert_eq!(labels(&security), ["Roles", "Users"]);
+    assert_eq!(labels(&security), ["Roles", "Users", "Profiles"]);
+    let profiles = labels(&children(&conn, &security[2].node));
+    assert!(profiles.contains(&"DEFAULT".to_owned()), "{profiles:?}");
+    let storage = children(&conn, &Node::Storage);
+    assert_eq!(
+        labels(&storage),
+        ["Tablespaces", "Datafiles", "Directories", "Redo Log Groups"]
+    );
+    for folder in &storage[1..] {
+        let listed = labels(&children(&conn, &folder.node));
+        println!("{}: {listed:?}", ORACLE.label(&folder.node));
+        assert!(!listed.is_empty(), "{:?}", folder.node);
+    }
+    let management = children(&conn, &Node::Management);
+    assert_eq!(labels(&management), ["Jobs", "Current Activity"]);
+    let jobs = labels(&children(&conn, &management[0].node));
+    assert!(jobs.contains(&"HYDRO.NIGHTLY_JOB".to_owned()), "{jobs:?}");
+    let activity = children(&conn, &Node::CurrentActivity);
+    assert_eq!(labels(&activity), ["Process Info", "Locks"]);
+    // A lock of this session's, to be listed.
+    conn.begin().unwrap();
+    run(&conn, &["LOCK TABLE HYDRO.RIVERS IN SHARE MODE".into()]);
+    let locks = labels(&children(&conn, &activity[1].node));
+    conn.rollback().unwrap();
+    assert!(
+        locks.iter().any(|l| l.ends_with("HYDRO.RIVERS (Share)")),
+        "{locks:?}"
+    );
     let users = labels(&children(&conn, &security[1].node));
     assert!(users.contains(&HYDRO.to_owned()));
 }
@@ -660,5 +687,59 @@ fn routines_list_their_parameters() {
             "P_WARNING (NUMBER)",
             "P_ALARM (NUMBER)"
         ]
+    );
+}
+
+/// Partitioned tables list their partitions; the server's directories,
+/// profiles and jobs script.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn lists_partitions_and_scripts_server_objects() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect();
+    let partitions = Node::TablePart {
+        db: DB.into(),
+        schema: HYDRO.into(),
+        table: "MEASUREMENTS".into(),
+        part: wds_catalog::TablePart::Partitions,
+    };
+    let listed = labels(&children(&conn, &partitions));
+    println!("{listed:?}");
+    assert!(!listed.is_empty());
+    let o = options(true);
+    let server = |folder, schema: &str, name: &str| Scripted {
+        folder: Some(folder),
+        schema: schema.into(),
+        name: name.into(),
+        table: String::new(),
+    };
+    let directory = server(Folder::Directories, "", "DATA_PUMP_DIR");
+    let created = script(&conn, &directory, Verb::Create, &o);
+    assert!(
+        created[0].starts_with("CREATE DIRECTORY DATA_PUMP_DIR AS '"),
+        "{created:?}"
+    );
+    assert_eq!(
+        script(&conn, &directory, Verb::Drop, &o),
+        ["DROP DIRECTORY DATA_PUMP_DIR"]
+    );
+    let profile = script(
+        &conn,
+        &server(Folder::Profiles, "", "DEFAULT"),
+        Verb::Create,
+        &o,
+    );
+    assert!(profile[0].contains("PROFILE"), "{profile:?}");
+    let job = server(Folder::Jobs, HYDRO, "NIGHTLY_JOB");
+    let created = script(&conn, &job, Verb::Create, &o);
+    println!("{}", created[0]);
+    assert!(
+        created[0]
+            .to_uppercase()
+            .contains("DBMS_SCHEDULER.CREATE_JOB")
+    );
+    assert_eq!(
+        script(&conn, &job, Verb::Drop, &o),
+        ["BEGIN\n    DBMS_SCHEDULER.DROP_JOB('HYDRO.NIGHTLY_JOB');\nEND;"]
     );
 }

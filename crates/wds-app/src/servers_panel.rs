@@ -1394,6 +1394,7 @@ pub(crate) fn item_icon(kind: CatalogKind) -> AppIcon {
         CatalogKind::Procedure => AppIcon::SquareTerminal,
         CatalogKind::Synonym => AppIcon::ArrowRightLeft,
         CatalogKind::Parameter => AppIcon::Variable,
+        CatalogKind::Partition => AppIcon::Rows3,
         CatalogKind::Other => AppIcon::Dot,
     }
 }
@@ -1424,6 +1425,12 @@ fn object_icon(folder: Folder) -> AppIcon {
         Folder::Users | Folder::Roles => AppIcon::Shield,
         Folder::Schemas | Folder::SystemSchemas => AppIcon::Schema,
         Folder::DatabaseLinks => AppIcon::LayersLinked,
+        Folder::Datafiles => AppIcon::FileCog,
+        Folder::Directories => AppIcon::Files,
+        Folder::RedoLogs => AppIcon::Rotate2,
+        Folder::Profiles => AppIcon::UserCog,
+        Folder::Jobs => AppIcon::CalendarTime,
+        Folder::Locks => AppIcon::Lock,
         Folder::Assemblies => AppIcon::Binary,
         Folder::XmlSchemaCollections => AppIcon::FileTypeXml,
         Folder::AsymmetricKeys => AppIcon::LockShare,

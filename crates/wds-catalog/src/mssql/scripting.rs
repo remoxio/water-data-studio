@@ -52,7 +52,13 @@ impl Scripts for SqlServer {
                 | Folder::SymmetricKeys
                 | Folder::AuditSpecifications
                 | Folder::SystemSchemas
-                | Folder::DatabaseLinks,
+                | Folder::DatabaseLinks
+                | Folder::Datafiles
+                | Folder::Directories
+                | Folder::RedoLogs
+                | Folder::Profiles
+                | Folder::Jobs
+                | Folder::Locks,
             ) => &[],
             Some(Folder::Schemas) => &[&[Create, Drop]],
             Some(Folder::Processes) => &[&[Drop]],

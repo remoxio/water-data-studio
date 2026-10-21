@@ -186,7 +186,7 @@ impl Catalog for SqlServer {
             TablePart::Constraints => Some(TABLE_CONSTRAINTS),
             TablePart::Dependencies => None,
             TablePart::Indexes => Some(TABLE_INDEXES),
-            TablePart::Rules => Some(NONE),
+            TablePart::Rules | TablePart::Partitions => Some(NONE),
             TablePart::Triggers => Some(TABLE_TRIGGERS),
         }
     }

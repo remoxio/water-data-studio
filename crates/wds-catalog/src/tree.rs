@@ -64,6 +64,21 @@ pub trait Catalog: Sync {
     }
     /// (id, label) of the server's sessions.
     fn processes(&self) -> &'static str;
+    /// What Storage, Management, its Current Activity and Security hold.
+    fn storage_nodes(&self) -> Vec<Node> {
+        vec![Node::Tablespaces]
+    }
+    fn management_nodes(&self) -> Vec<Node> {
+        vec![Node::CurrentActivity]
+    }
+    fn activity_nodes(&self) -> Vec<Node> {
+        vec![Node::ProcessInfo]
+    }
+    fn security_nodes(&self) -> Vec<Node> {
+        [false, true]
+            .map(|logins| Node::Roles { db: None, logins })
+            .into()
+    }
     /// The folders under a schema, in order.
     fn folders(&self) -> &'static [Folder];
     /// The query listing a folder, and whether it takes the schema.
@@ -215,7 +230,9 @@ pub fn expand(dialect: Dialect, node: &Node) -> Expand {
             } else {
                 vec![]
             };
-            query(Some(db), sql, params, |dialect, parent, rows| {
+            // The server's folders run in the registered database.
+            let database = (!db.is_empty()).then_some(db);
+            query(database, sql, params, |dialect, parent, rows| {
                 let Node::Folder { db, schema, folder } = parent else {
                     unreachable!("objects are listed under a folder");
                 };
@@ -302,14 +319,14 @@ pub fn expand(dialect: Dialect, node: &Node) -> Expand {
                     .collect()
             })
         }
-        Node::Storage => fixed(vec![Node::Tablespaces]),
+        Node::Storage => fixed(catalog.storage_nodes()),
         Node::Tablespaces => query(None, catalog.tablespaces(), vec![], |_, _, rows| {
             rows.iter()
                 .map(|row| Child::new(Node::Tablespace { name: text(row, 0) }))
                 .collect()
         }),
-        Node::Management => fixed(vec![Node::CurrentActivity]),
-        Node::CurrentActivity => fixed(vec![Node::ProcessInfo]),
+        Node::Management => fixed(catalog.management_nodes()),
+        Node::CurrentActivity => fixed(catalog.activity_nodes()),
         Node::ProcessInfo => query(None, catalog.processes(), vec![], |_, _, rows| {
             rows.iter()
                 .map(|row| {
@@ -320,11 +337,7 @@ pub fn expand(dialect: Dialect, node: &Node) -> Expand {
                 })
                 .collect()
         }),
-        Node::Security => fixed(
-            [false, true]
-                .map(|logins| Node::Roles { db: None, logins })
-                .into(),
-        ),
+        Node::Security => fixed(catalog.security_nodes()),
         Node::TablePart {
             db,
             schema,
@@ -363,6 +376,7 @@ pub fn expand(dialect: Dialect, node: &Node) -> Expand {
                         TablePart::Constraints => Kind::Constraint,
                         TablePart::Indexes => Kind::Index,
                         TablePart::Rules => Kind::Rule,
+                        TablePart::Partitions => Kind::Partition,
                         TablePart::Triggers | TablePart::Dependencies => Kind::Trigger,
                     };
                     rows.iter()
@@ -756,6 +770,12 @@ pub fn label(dialect: Dialect, node: &Node) -> String {
     match node {
         Node::Roles { db, logins } => catalog.roles_label(db.is_some(), *logins).to_owned(),
         Node::Folder { folder, .. } => catalog.folder_label(*folder).to_owned(),
+        Node::Object {
+            schema,
+            folder,
+            name,
+            ..
+        } if folder.is_server_level() && !schema.is_empty() => format!("{schema}.{name}"),
         Node::Object { name, table, .. }
             if !dialect.has_schemas() || !catalog.qualifies_labels() =>
         {

@@ -170,6 +170,7 @@ pub enum TablePart {
     Indexes,
     Rules,
     Triggers,
+    Partitions,
 }
 
 impl TablePart {
@@ -181,6 +182,7 @@ impl TablePart {
             TablePart::Indexes => "Indexes",
             TablePart::Rules => "Rules",
             TablePart::Triggers => "Triggers",
+            TablePart::Partitions => "Partitions",
         }
     }
 }
@@ -204,6 +206,7 @@ pub enum Kind {
     Synonym,
     /// Of a procedure or function; `table` holds the routine.
     Parameter,
+    Partition,
     Other,
 }
 
@@ -226,6 +229,7 @@ impl Kind {
             Kind::Procedure => "Procedure",
             Kind::Synonym => "Synonym",
             Kind::Parameter => "Parameter",
+            Kind::Partition => "Partition",
             Kind::Other => "Other",
         }
     }
@@ -445,6 +449,14 @@ pub enum Folder {
     /// server's tablespaces and sessions.
     Tablespaces,
     Processes,
+    /// More of the server's, under Storage, Management and Security
+    /// (Oracle's).
+    Datafiles,
+    Directories,
+    RedoLogs,
+    Profiles,
+    Jobs,
+    Locks,
     /// A database's users and roles, and its schemas, where they sit among
     /// the folders (SQL Server).
     Users,
@@ -496,6 +508,12 @@ impl Folder {
             Folder::Roles => "Roles",
             Folder::Schemas => "Schemas",
             Folder::SystemSchemas => "System Schemas",
+            Folder::Datafiles => "Datafiles",
+            Folder::Directories => "Directories",
+            Folder::RedoLogs => "Redo Log Groups",
+            Folder::Profiles => "Profiles",
+            Folder::Jobs => "Jobs",
+            Folder::Locks => "Locks",
             Folder::DatabaseLinks => "Database Links",
             Folder::Assemblies => "Assemblies",
             Folder::XmlSchemaCollections => "XML Schema Collections",
@@ -542,6 +560,12 @@ impl Folder {
             Folder::Roles => "Role",
             Folder::Schemas => "Schema",
             Folder::SystemSchemas => "System Schema",
+            Folder::Datafiles => "Datafile",
+            Folder::Directories => "Directory",
+            Folder::RedoLogs => "Redo Log Group",
+            Folder::Profiles => "Profile",
+            Folder::Jobs => "Job",
+            Folder::Locks => "Lock",
             Folder::DatabaseLinks => "Database Link",
             Folder::Assemblies => "Assembly",
             Folder::XmlSchemaCollections => "XML Schema Collection",
@@ -571,7 +595,27 @@ impl Folder {
     /// Folders listed only to be looked at: the system's objects, and
     /// languages, which come with the server or an extension.
     pub fn is_read_only(self) -> bool {
-        self.is_system() || self == Folder::Languages
+        self.is_system()
+            || matches!(
+                self,
+                Folder::Languages | Folder::Datafiles | Folder::RedoLogs | Folder::Locks
+            )
+    }
+
+    /// Folders of the server's, not a database's: their objects are listed
+    /// with their schema, if they have one.
+    pub fn is_server_level(self) -> bool {
+        matches!(
+            self,
+            Folder::Tablespaces
+                | Folder::Processes
+                | Folder::Datafiles
+                | Folder::Directories
+                | Folder::RedoLogs
+                | Folder::Profiles
+                | Folder::Jobs
+                | Folder::Locks
+        )
     }
 
     /// Folders whose object names show their schema.
