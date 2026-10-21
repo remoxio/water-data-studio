@@ -105,7 +105,9 @@ earlier versions is moved there once). Each registered server is a file in
 its `connections/`, and a server group (New Server Group in the tree) is a
 folder there;
 "Remember Password" keeps the password in the system keychain, never in those
-files.
+files. File › Import from Aqua Data Studio... brings over the servers
+registered in ADS (`~/.datastudio/connections`) with their groups; it opens
+once by itself when that folder is there, and can be run again.
 
 In the server tree, right-click selects a node and opens its menu (a schema,
 a folder of objects, an object). F5 refreshes the selected node while the tree
