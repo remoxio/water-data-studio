@@ -153,6 +153,7 @@ fn program(
     let routine = Routine {
         schema: schema.into(),
         name: name.into(),
+        function: false,
         package: None,
     };
     program_of(dialect, conn, &routine, id)
@@ -541,6 +542,7 @@ fn postgres_steps_continues_and_stops() {
     let routine = Routine {
         schema: "hydro".into(),
         name: name.into(),
+        function: false,
         package: None,
     };
     let read: Vec<Vec<Row>> = debugger
@@ -808,6 +810,7 @@ fn oracle_instruments_every_routine() {
         let routine = Routine {
             schema: "HYDRO".into(),
             name: text(1),
+            function: false,
             package: Some((text(0), text(2))),
         };
         let label = format!("{}.{}", text(0), text(1));
@@ -883,6 +886,7 @@ fn oracle_debugs_a_package_member() {
     let member = |name: &str| Routine {
         schema: "HYDRO".into(),
         name: name.into(),
+        function: name == "TWICE",
         package: Some(("WDS_DEBUG_PKG".into(), String::new())),
     };
     let program = program_of(dialect, &conn, &member("BUMP"), "k1").unwrap();
@@ -953,6 +957,10 @@ fn copies_every_procedure() {
             "select schema_name(schema_id), name from sys.procedures where is_ms_shipped = 0 and name not like 'wds%' order by 1, 2",
         ),
         (
+            Dialect::SqlServer,
+            "select schema_name(schema_id), name from sys.objects where type in ('FN', 'IF', 'TF') and is_ms_shipped = 0 order by 1, 2",
+        ),
+        (
             Dialect::MySql,
             "select routine_schema, routine_name from information_schema.routines where routine_type = 'PROCEDURE' and routine_schema = 'waterdata' and routine_name not like 'wds%' order by 2",
         ),
@@ -989,10 +997,108 @@ fn copies_every_procedure() {
     }
     assert!(failed.is_empty(), "{failed:#?}");
 
+    // A function's copy gives its result back.
+    let dialect = Dialect::SqlServer;
+    let conn = connect(dialect);
+    let program = program(dialect, &conn, "hydro", "cm_to_m", "f1").unwrap();
+    let (states, run) = debug(dialect, &program, vec![Some("150".into())], vec![], |_| {
+        Resume::Step
+    });
+    assert_eq!(states.len(), 1, "{:?}", run.error);
+    let first_rows = |run: &Run| {
+        run.results
+            .iter()
+            .find_map(|r| match r {
+                StatementResult::Rows(table) => Some(table.rows.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(first_rows(&run)[0][0].as_deref(), Some("1.500"));
+    for (name, values) in [
+        ("flood_periods", vec![Some("'DU001'".to_owned())]),
+        (
+            "station_stats",
+            vec![
+                Some("'DU001'".to_owned()),
+                Some("'2026-08-01'".to_owned()),
+                Some("'2026-09-01'".to_owned()),
+            ],
+        ),
+    ] {
+        let program = self::program(dialect, &conn, "hydro", name, "f2").unwrap();
+        let (states, run) = debug(dialect, &program, values, vec![], |_| Resume::Continue);
+        assert!(
+            !states.is_empty() && run.error.is_none(),
+            "{name}: {:?}",
+            run.error
+        );
+        assert!(
+            run.results
+                .iter()
+                .any(|r| matches!(r, StatementResult::Rows(t) if !t.columns.is_empty())),
+            "{name}: its rows"
+        );
+    }
+
+    // MySQL's and MariaDB's functions too.
+    for dialect in [Dialect::MySql, Dialect::MariaDb] {
+        let conn = connect(dialect);
+        let functions = rows(
+            &conn,
+            "select routine_name from information_schema.routines where routine_type = 'FUNCTION' and routine_schema = 'waterdata' order by 1",
+            &[],
+        );
+        assert!(!functions.is_empty(), "{dialect:?}");
+        for (ix, function) in functions.iter().enumerate() {
+            let name = function[0].clone().unwrap();
+            let routine = Routine {
+                schema: "waterdata".into(),
+                name: name.clone(),
+                function: true,
+                package: None,
+            };
+            let program = match program_of(dialect, &conn, &routine, &format!("g{ix}")) {
+                Ok(program) => program,
+                Err(err) if err.contains("aggregate") => continue,
+                Err(err) => {
+                    failed.push(format!("{dialect:?} {name}: {err}"));
+                    continue;
+                }
+            };
+            for sql in &program.setup {
+                if let Err(err) = conn.execute(sql, None) {
+                    failed.push(format!("{dialect:?} {name}: {err}"));
+                    break;
+                }
+            }
+            for sql in &program.cleanup {
+                let _ = conn.execute(sql, None);
+            }
+        }
+        let routine = Routine {
+            schema: "waterdata".into(),
+            name: "cm_to_m".into(),
+            function: true,
+            package: None,
+        };
+        let program = program_of(dialect, &conn, &routine, "g9").unwrap();
+        let (states, run) = debug(dialect, &program, vec![Some("150".into())], vec![], |_| {
+            Resume::Step
+        });
+        assert_eq!(states.len(), 1, "{dialect:?} {:?}", run.error);
+        assert_eq!(
+            first_rows(&run)[0][0].as_deref(),
+            Some("1.500"),
+            "{dialect:?}"
+        );
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+
     // A body of one statement still gives its rows.
     let dialect = Dialect::MySql;
     let conn = connect(dialect);
-    let program = program(dialect, &conn, "waterdata", "station_stats", "s1").unwrap();
+    let program = self::program(dialect, &conn, "waterdata", "station_stats", "s1").unwrap();
     let values = vec![
         Some("'DU001'".to_owned()),
         Some("'2026-08-01'".to_owned()),

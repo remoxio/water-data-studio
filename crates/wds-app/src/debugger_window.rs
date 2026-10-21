@@ -80,12 +80,14 @@ impl DebugTarget {
                 name,
                 ..
             } if debugger.debugs(folder) => {
+                let function = folder == Folder::Functions;
                 let routine = Routine {
                     schema,
                     name,
+                    function,
                     package: None,
                 };
-                (db, folder == Folder::Functions, routine)
+                (db, function, routine)
             }
             Node::Member {
                 db,
@@ -98,6 +100,7 @@ impl DebugTarget {
                 let routine = Routine {
                     schema,
                     name,
+                    function,
                     package: Some((package, overload)),
                 };
                 (db, function, routine)

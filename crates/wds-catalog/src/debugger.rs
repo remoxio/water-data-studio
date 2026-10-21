@@ -12,6 +12,8 @@ use crate::{Folder, Row};
 pub struct Routine {
     pub schema: String,
     pub name: String,
+    /// A function, not a procedure: MySQL lets them share a name.
+    pub function: bool,
     /// Of a package member: the package, and the overload, empty for none.
     pub package: Option<(String, String)>,
 }

@@ -5,27 +5,32 @@
 //! connection reads that table without locks and writes another the hook
 //! reads the same way, so neither waits on the other, in a transaction too.
 //! The copy is a procedure of the same schema, so names resolve as in the
-//! original.
+//! original. A function's copy is a procedure too, since a function may not
+//! run the hook: its result comes back in an OUTPUT parameter, or as rows.
 
 use super::SqlServer;
 use super::ddl::quote_ident;
-use crate::Row;
 use crate::debugger::{Debugger, Parameter, Program, Resume, Routine, State, json_object};
 use crate::scripts::Reads;
 use crate::tree::text;
+use crate::{Folder, Row};
 
 const STOPPED: &str = "Stopped in the debugger.";
 
-/// One row: the definition. Takes the schema and the procedure.
+/// One row: the definition. Takes the schema and the procedure or function.
 const DEFINITION: &str = "\
 select m.definition from sys.sql_modules m
 join sys.objects o on o.object_id = m.object_id
-where o.schema_id = schema_id(?) and o.name = ? and o.type = 'P'";
+where o.schema_id = schema_id(?) and o.name = ? and o.type in ('P', 'FN', 'IF', 'TF')";
 
 /// The table types, as `schema.name`: variables of theirs have no value to show.
 const TABLE_TYPES: &str = "select schema_name(schema_id) + '.' + name, name from sys.table_types";
 
 impl Debugger for SqlServer {
+    fn debugs(&self, folder: Folder) -> bool {
+        matches!(folder, Folder::Procedures | Folder::Functions)
+    }
+
     fn reads(&self, routine: &Routine) -> Reads {
         let (schema, name) = (&routine.schema, &routine.name);
         vec![
@@ -65,6 +70,7 @@ impl Debugger for SqlServer {
         Ok(Program {
             source: definition,
             parameters: instrumented.parameters,
+            returns: instrumented.returns,
             stops: instrumented.stops,
             setup: vec![
                 format!(
@@ -105,7 +111,6 @@ end"
             id: id.to_owned(),
             object: String::new(),
             api: String::new(),
-            returns: None,
             fires: None,
         })
     }
@@ -134,15 +139,29 @@ end"
                 passed.push(format!("{} = {value}", parameter.name));
             }
         }
+        match program.returns.as_deref() {
+            // Its rows are the copy's.
+            Some(TABLE) => shown.clear(),
+            Some(scalar) => {
+                declared.push(format!("declare @wds_result {scalar};"));
+                passed.push(format!("{RESULT} = @wds_result output"));
+                shown = vec!["@wds_result as [Return Value]".into()];
+            }
+            None => {}
+        }
+        let select = if shown.is_empty() {
+            String::new()
+        } else {
+            format!(";\nselect {}", shown.join(", "))
+        };
         let call = format!(
-            "declare @wds_return int;\n{}exec @wds_return = {} {};\nselect {}",
+            "declare @wds_return int;\n{}exec @wds_return = {} {}{select}",
             declared
                 .iter()
                 .map(|d| format!("{d}\n"))
                 .collect::<String>(),
             program.copy,
             passed.join(", "),
-            shown.join(", ")
         );
         if rollback {
             vec![
@@ -203,6 +222,12 @@ end"
         STOPPED
     }
 }
+
+/// What a table-valued function's copy returns: its rows.
+const TABLE: &str = "TABLE";
+
+/// The OUTPUT parameter of a scalar function's copy.
+const RESULT: &str = "@__wds_result";
 
 /// ",3,8,": the hook looks for ",line,".
 fn breakpoint_list(lines: &[usize]) -> String {
@@ -440,6 +465,15 @@ impl<'a> Parser<'a> {
         self.token(self.at)
     }
 
+    /// The definition's bytes `from..to`, as its tokens hold them.
+    fn text(&self, from: usize, to: usize) -> String {
+        self.tokens
+            .iter()
+            .filter(|t| t.at >= from && t.at < to)
+            .map(|t| t.text)
+            .collect()
+    }
+
     fn list(&mut self) -> Vec<Node> {
         let mut nodes = Vec::new();
         while let Some(token) = self.peek() {
@@ -658,6 +692,8 @@ struct Instrumented {
     copy: String,
     parameters: Vec<Parameter>,
     stops: Vec<usize>,
+    /// A function's result: its type, or [`TABLE`].
+    returns: Option<String>,
 }
 
 /// The debug copy of `definition`, named `copy`, with its hooks.
@@ -674,7 +710,14 @@ fn instrument(
     let mut parser = Parser { tokens, sig, at: 0 };
     let header = header(&mut parser)?;
     let body_start = parser.at;
-    let nodes = parser.list();
+    let inline = matches!(
+        header.function,
+        Some(Function {
+            result: Returns::Inline,
+            ..
+        })
+    );
+    let nodes = if inline { Vec::new() } else { parser.list() };
     let parser = parser;
 
     let mut variables: Vec<Variable> = header
@@ -710,11 +753,59 @@ fn instrument(
         header.name.1,
         format!("CREATE PROCEDURE {copy}"),
     ));
-    edits.push((
-        byte(body_start),
-        byte(body_start),
-        "DECLARE @__wds_rc int = 0, @__wds_err int = 0, @__wds_vars nvarchar(max);\n".into(),
-    ));
+    let mut declare =
+        "DECLARE @__wds_rc int = 0, @__wds_err int = 0, @__wds_vars nvarchar(max);\n".to_owned();
+    let mut returns = None;
+    if let Some(function) = &header.function {
+        // RETURNS … AS: the procedure's AS, keeping the lines.
+        let (from, to) = function.returns;
+        let lines = definition[from..to].matches('\n').count();
+        edits.push((from, to, format!("AS{}", "\n".repeat(lines.max(1)))));
+        match &function.result {
+            Returns::Scalar(data_type) => {
+                let comma = if header.parameters.is_empty() {
+                    ""
+                } else {
+                    ", "
+                };
+                edits.push((
+                    function.parameters_end,
+                    function.parameters_end,
+                    format!("{comma}{RESULT} {data_type} OUTPUT"),
+                ));
+                returns = Some(data_type.clone());
+            }
+            Returns::Table(variable, definition) => {
+                declare.push_str(&format!("DECLARE {variable} TABLE {definition};\n"));
+                returns = Some(TABLE.to_owned());
+            }
+            Returns::Inline => returns = Some(TABLE.to_owned()),
+        }
+        if inline {
+            declare = format!("BEGIN\n{declare}");
+        }
+        // RETURN gives the result back, then leaves.
+        let result = &function.result;
+        for (start, end) in returns_of(&parser, &nodes) {
+            let word = parser.token(start).expect("a RETURN");
+            let leave = if parser.token(end - 1).is_some_and(|t| t.symbol(";")) {
+                " RETURN;"
+            } else {
+                "; RETURN;"
+            };
+            let (with, after) = match result {
+                Returns::Scalar(_) => (format!("SET {RESULT} ="), leave),
+                Returns::Table(variable, _) => (format!("SELECT * FROM {variable}; RETURN"), ""),
+                Returns::Inline => continue,
+            };
+            edits.push((word.at, word.at + word.text.len(), with));
+            if !after.is_empty() {
+                let at = byte_end(end);
+                edits.push((at, at, after.into()));
+            }
+        }
+    }
+    edits.push((byte(body_start), byte(body_start), declare));
     let mut stops = Vec::new();
     let hook = |sig_ix: usize, stops: &mut Vec<usize>| -> String {
         let line = parser.token(sig_ix).map_or(0, |t| t.line);
@@ -743,6 +834,16 @@ fn instrument(
             hook_procedure(id)
         )
     };
+    if inline {
+        // RETURN query: the query, after its hook.
+        let word = parser
+            .token(body_start)
+            .ok_or("The function returns nothing.")?;
+        let text = hook(body_start, &mut stops);
+        edits.push((word.at, word.at + word.text.len(), text));
+        let end = definition.trim_end().trim_end_matches(';').len();
+        edits.push((end, definition.len(), "\nEND".into()));
+    }
     walk(
         &parser, &nodes, &mut edits, &mut stops, &hook, &byte, &byte_end, false,
     );
@@ -774,7 +875,36 @@ fn instrument(
         copy: copy_text,
         parameters: header.parameters,
         stops,
+        returns,
     })
+}
+
+/// The RETURN statements of `nodes`, as (start, end).
+fn returns_of(parser: &Parser, nodes: &[Node]) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    for node in nodes {
+        match node {
+            Node::Statement { start, end } => {
+                if parser.token(*start).is_some_and(|t| t.is("RETURN")) {
+                    found.push((*start, *end));
+                }
+            }
+            Node::Block { body, .. } => found.extend(returns_of(parser, body)),
+            Node::If {
+                then, otherwise, ..
+            } => {
+                found.extend(returns_of(parser, std::slice::from_ref(then.as_ref())));
+                if let Some(otherwise) = otherwise {
+                    found.extend(returns_of(parser, std::slice::from_ref(otherwise.as_ref())));
+                }
+            }
+            Node::While { body, .. } => {
+                found.extend(returns_of(parser, std::slice::from_ref(body.as_ref())))
+            }
+            Node::Label => {}
+        }
+    }
+    found
 }
 
 /// Adds the hooks of `nodes`: before each statement, IF and WHILE; a
@@ -995,20 +1125,42 @@ struct Header {
     /// The bytes of CREATE … name, which the copy's name replaces.
     name: (usize, usize),
     parameters: Vec<Parameter>,
+    function: Option<Function>,
 }
 
-/// CREATE [OR ALTER] PROC[EDURE] name [parameters] [WITH …] AS: leaves the
-/// parser after the AS.
+/// What a function's header says besides a procedure's.
+struct Function {
+    /// The bytes from RETURNS to the body.
+    returns: (usize, usize),
+    /// The byte of the `)` after its parameters.
+    parameters_end: usize,
+    result: Returns,
+}
+
+enum Returns {
+    /// A value of the type.
+    Scalar(String),
+    /// The rows of a table variable: its name, and its columns as written.
+    Table(String, String),
+    /// The rows of the query it returns.
+    Inline,
+}
+
+/// CREATE [OR ALTER] PROC[EDURE] name [parameters] [WITH …] AS, or a
+/// function's CREATE FUNCTION name (parameters) RETURNS … [AS]: leaves the
+/// parser at the body.
 fn header(parser: &mut Parser) -> Result<Header, String> {
-    let bad = || "This is not a procedure's definition.".to_owned();
+    let bad = || "This is not a procedure's or function's definition.".to_owned();
     let create = *parser.peek().filter(|t| t.is("CREATE")).ok_or_else(bad)?;
     parser.at += 1;
     if parser.peek().is_some_and(|t| t.is("OR")) {
         parser.at += 2;
     }
-    if !parser
-        .peek()
-        .is_some_and(|t| t.is("PROC") || t.is("PROCEDURE"))
+    let function = parser.peek().is_some_and(|t| t.is("FUNCTION"));
+    if !function
+        && !parser
+            .peek()
+            .is_some_and(|t| t.is("PROC") || t.is("PROCEDURE"))
     {
         return Err(bad());
     }
@@ -1026,6 +1178,9 @@ fn header(parser: &mut Parser) -> Result<Header, String> {
             break;
         }
         parser.at += 1;
+    }
+    if function {
+        return function_header(parser, (create.at, name_end));
     }
     let mut parameters = Vec::new();
     let mut depth = 0usize;
@@ -1070,6 +1225,109 @@ fn header(parser: &mut Parser) -> Result<Header, String> {
     Ok(Header {
         name: (create.at, name_end),
         parameters,
+        function: None,
+    })
+}
+
+/// A function's header from its parameters on.
+fn function_header(parser: &mut Parser, name: (usize, usize)) -> Result<Header, String> {
+    let bad = || "This is not a function's definition.".to_owned();
+    if !parser.peek().is_some_and(|t| t.symbol("(")) {
+        return Err(bad());
+    }
+    parser.at += 1;
+    let mut parameters = Vec::new();
+    let parameters_end = loop {
+        let t = *parser.peek().ok_or_else(bad)?;
+        if t.symbol(")") {
+            parser.at += 1;
+            break t.at;
+        }
+        if t.kind == Kind::Variable {
+            parameters.push(parameter(parser));
+            continue;
+        }
+        parser.at += 1;
+    };
+    let returns = *parser.peek().filter(|t| t.is("RETURNS")).ok_or_else(bad)?;
+    parser.at += 1;
+    let next = *parser.peek().ok_or_else(bad)?;
+    let result = if next.kind == Kind::Variable {
+        // RETURNS @t TABLE (columns)
+        parser.at += 1;
+        if !parser.peek().is_some_and(|t| t.is("TABLE")) {
+            return Err(bad());
+        }
+        parser.at += 1;
+        let open = *parser.peek().filter(|t| t.symbol("(")).ok_or_else(bad)?;
+        let mut depth = 0usize;
+        let close = loop {
+            let t = *parser.peek().ok_or_else(bad)?;
+            parser.at += 1;
+            if t.symbol("(") {
+                depth += 1;
+            } else if t.symbol(")") {
+                depth -= 1;
+                if depth == 0 {
+                    break t;
+                }
+            }
+        };
+        Returns::Table(next.text.to_owned(), parser.text(open.at, close.at + 1))
+    } else if next.is("TABLE") {
+        parser.at += 1;
+        Returns::Inline
+    } else {
+        let mut words = Vec::new();
+        let mut depth = 0usize;
+        while let Some(t) = parser.peek().copied() {
+            if depth == 0 && (t.is("WITH") || t.is("AS") || t.is("BEGIN") || t.is("RETURN")) {
+                break;
+            }
+            if t.symbol("(") {
+                depth += 1;
+            } else if t.symbol(")") {
+                depth = depth.saturating_sub(1);
+            }
+            words.push(t.text);
+            parser.at += 1;
+        }
+        Returns::Scalar(
+            words
+                .join(" ")
+                .replace(" ( ", "(")
+                .replace(" )", ")")
+                .replace(" , ", ","),
+        )
+    };
+    // Its options, up to the body (EXECUTE AS has an AS of its own).
+    if parser.peek().is_some_and(|t| t.is("WITH")) {
+        while let Some(t) = parser.peek() {
+            if t.is("BEGIN") || t.is("RETURN") {
+                break;
+            }
+            if t.is("AS")
+                && !parser
+                    .token(parser.at - 1)
+                    .is_some_and(|p| p.is("EXECUTE") || p.is("EXEC"))
+            {
+                break;
+            }
+            parser.at += 1;
+        }
+    }
+    if parser.peek().is_some_and(|t| t.is("AS")) {
+        parser.at += 1;
+    }
+    let body = parser.peek().ok_or_else(bad)?;
+    Ok(Header {
+        name,
+        parameters,
+        function: Some(Function {
+            returns: (returns.at, body.at),
+            parameters_end,
+            result,
+        }),
     })
 }
 
@@ -1193,5 +1451,91 @@ select case when 1 = 1 then 2 else 3 end
 exec p2 @a = 1 with recompile";
         let copy = instrument(body, "p_copy", "y", &[]).unwrap();
         assert_eq!(copy.stops, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    }
+
+    #[test]
+    fn copies_a_scalar_function_as_a_procedure() {
+        let body = "-- the level's colour
+create function hydro.level_status (@station_id int, @level decimal(7, 1))
+returns varchar(6) with schemabinding, returns null on null input
+as
+begin
+    if @level is null
+        return null
+    return (select case when @level > 1 then 'red' else 'green' end);
+end;";
+        let copy = instrument(body, "[hydro].[wds_debug_f]", "f", &[]).unwrap();
+        assert_eq!(copy.returns.as_deref(), Some("varchar(6)"));
+        assert_eq!(copy.stops, [6, 7, 8]);
+        let text = &copy.copy;
+        assert!(text.starts_with("-- the level's colour\nCREATE PROCEDURE [hydro].[wds_debug_f] (@station_id int, @level decimal(7, 1), @__wds_result varchar(6) OUTPUT)\nAS\n\nDECLARE @__wds_rc"), "{text}");
+        assert!(text.contains("SET @__wds_result = null; RETURN;"), "{text}");
+        assert!(text.contains("SET @__wds_result = (select case when @level > 1 then 'red' else 'green' end); RETURN;"), "{text}");
+        let call = SqlServer.call(
+            &Program {
+                source: String::new(),
+                parameters: copy.parameters,
+                stops: Vec::new(),
+                setup: Vec::new(),
+                cleanup: Vec::new(),
+                copy: "[hydro].[wds_debug_f]".into(),
+                id: "f".into(),
+                object: String::new(),
+                api: String::new(),
+                returns: copy.returns,
+                fires: None,
+            },
+            &[Some("1".into()), Some("2.5".into())],
+            false,
+        );
+        assert_eq!(
+            call,
+            [
+                "declare @wds_return int;\ndeclare @wds_result varchar(6);\nexec @wds_return = [hydro].[wds_debug_f] @station_id = 1, @level = 2.5, @__wds_result = @wds_result output;\nselect @wds_result as [Return Value]"
+            ]
+        );
+    }
+
+    #[test]
+    fn copies_table_functions_as_procedures() {
+        let body = "create function f (@code char(5)) returns @periods table (
+    started_at datetime2(0) not null,
+    hours int
+) as
+begin
+    insert into @periods (started_at, hours) values (sysdatetime(), 1);
+    return;
+end";
+        let copy = instrument(body, "[dbo].[wds_debug_t]", "t", &[]).unwrap();
+        assert_eq!(copy.returns.as_deref(), Some(TABLE));
+        assert_eq!(copy.stops, [6, 7]);
+        let text = &copy.copy;
+        assert!(
+            text.contains(
+                "DECLARE @periods TABLE (\n    started_at datetime2(0) not null,\n    hours int\n);"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("SELECT * FROM @periods; RETURN;"), "{text}");
+        assert!(
+            text.starts_with(
+                "CREATE PROCEDURE [dbo].[wds_debug_t] (@code char(5)) AS\n\n\n\nDECLARE"
+            ),
+            "{text}"
+        );
+
+        let inline =
+            "create function g (@status varchar(12)) returns table with schemabinding as return
+    select 1 as visible where @status <> 'retired';";
+        let copy = instrument(inline, "[dbo].[wds_debug_i]", "i", &[]).unwrap();
+        assert_eq!(copy.stops, [1]);
+        let text = &copy.copy;
+        assert!(
+            text.starts_with(
+                "CREATE PROCEDURE [dbo].[wds_debug_i] (@status varchar(12)) AS\nBEGIN\nDECLARE"
+            ),
+            "{text}"
+        );
+        assert!(text.ends_with("EXEC ##wds_hook_i 1, @__wds_vars;\n\n    select 1 as visible where @status <> 'retired'\nEND"), "{text}");
     }
 }

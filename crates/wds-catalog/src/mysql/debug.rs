@@ -5,34 +5,54 @@
 //! not transactional, so the controlling connection sees the state at once
 //! and the hook sees its orders, in a transaction too. The copy, the hook and
 //! the tables are of the procedure's database, and are dropped after.
+//!
+//! A function may not call the hook, so its copy is a procedure: RETURN sets
+//! an OUT parameter and leaves the body's block.
 
 use super::MySql;
 use super::ddl::quote_ident;
-use crate::Row;
 use crate::debugger::{Debugger, Parameter, Program, Resume, Routine, State, json_object};
 use crate::scripts::Reads;
 use crate::tree::text;
+use crate::{Folder, Row};
 
 const STOPPED: &str = "Stopped in the debugger.";
 
-/// One row: the body, its sql_mode and security. Takes the database and the
-/// procedure.
+/// One row: the body, its sql_mode, security, and a function's result type.
+/// Takes the database, the routine, and PROCEDURE or FUNCTION.
 const DEFINITION: &str = "\
-select routine_definition, sql_mode, security_type from information_schema.routines
-where routine_schema = ? and routine_name = ? and routine_type = 'PROCEDURE'";
+select routine_definition, sql_mode, security_type, dtd_identifier from information_schema.routines
+where routine_schema = ? and routine_name = ? and routine_type = ?";
 
-/// (mode, name, type), in order. Takes the database and the procedure.
+/// (mode, name, type), in order; a function's have no mode. Takes the
+/// database, the routine, and PROCEDURE or FUNCTION.
 const PARAMETERS: &str = "\
 select parameter_mode, parameter_name, dtd_identifier from information_schema.parameters
-where specific_schema = ? and specific_name = ? and routine_type = 'PROCEDURE'
+where specific_schema = ? and specific_name = ? and routine_type = ?
 and ordinal_position > 0
 order by ordinal_position";
 
+/// The OUT parameter of a function's copy, and the label of its body.
+const RESULT: &str = "wds__result";
+const BODY: &str = "wds__body";
+
 impl Debugger for MySql {
+    fn debugs(&self, folder: Folder) -> bool {
+        matches!(folder, Folder::Procedures | Folder::Functions)
+    }
+
     fn reads(&self, routine: &Routine) -> Reads {
-        let (schema, name) = (&routine.schema, &routine.name);
-        let pair = vec![schema.to_owned(), name.to_owned()];
-        vec![(DEFINITION, pair.clone()), (PARAMETERS, pair)]
+        let kind = if routine.function {
+            "FUNCTION"
+        } else {
+            "PROCEDURE"
+        };
+        let read = vec![
+            routine.schema.clone(),
+            routine.name.clone(),
+            kind.to_owned(),
+        ];
+        vec![(DEFINITION, read.clone()), (PARAMETERS, read)]
     }
 
     fn program(&self, routine: &Routine, rows: &[Vec<Row>], id: &str) -> Result<Program, String> {
@@ -48,6 +68,13 @@ impl Debugger for MySql {
             ));
         }
         let (sql_mode, security) = (text(row, 1), text(row, 2));
+        let returns = routine.function.then(|| text(row, 3));
+        // A function's parameters have no mode: IN.
+        let mode = |row: &Row| {
+            Some(text(row, 0))
+                .filter(|m| !m.is_empty())
+                .unwrap_or("IN".into())
+        };
         let parameters: Vec<Parameter> = rows
             .get(1)
             .map(|rows| {
@@ -55,7 +82,7 @@ impl Debugger for MySql {
                     .map(|row| Parameter {
                         name: text(row, 1),
                         data_type: text(row, 2),
-                        output: text(row, 0) != "IN",
+                        output: mode(row) != "IN",
                         has_default: false,
                         table: false,
                     })
@@ -65,17 +92,36 @@ impl Debugger for MySql {
         let list: Vec<String> = parameters
             .iter()
             .zip(rows.get(1).into_iter().flatten())
-            .map(|(p, row)| format!("{} {} {}", text(row, 0), quote_ident(&p.name), p.data_type))
+            .map(|(p, row)| format!("{} {} {}", mode(row), quote_ident(&p.name), p.data_type))
             .collect();
-        let header = |name: &str| format!("CREATE PROCEDURE {}({})\n", name, list.join(", "));
-        let source = format!("{}{body}", header(&quote_ident(name)));
+        let shown_list: Vec<String> = parameters
+            .iter()
+            .map(|p| format!("{} {}", quote_ident(&p.name), p.data_type))
+            .collect();
+        let mut copy_list = list.clone();
+        if let Some(returns) = &returns {
+            copy_list.push(format!("OUT {} {returns}", quote_ident(RESULT)));
+        }
+        let header = |name: &str| format!("CREATE PROCEDURE {}({})\n", name, copy_list.join(", "));
+        let source = match &returns {
+            Some(returns) => format!(
+                "CREATE FUNCTION {}({}) RETURNS {returns}\n{body}",
+                quote_ident(name),
+                shown_list.join(", ")
+            ),
+            None => format!(
+                "CREATE PROCEDURE {}({})\n{body}",
+                quote_ident(name),
+                list.join(", ")
+            ),
+        };
         let db = quote_ident(schema);
         let copy = format!("{db}.{}", quote_ident(&format!("wds_debug_{id}")));
         let hook = format!("{db}.{}", quote_ident(&format!("wds_hook_{id}")));
         let state = format!("{db}.{}", quote_ident(&format!("wds_state_{id}")));
         let control = format!("{db}.{}", quote_ident(&format!("wds_control_{id}")));
         // The body starts on line 2, after the header.
-        let instrumented = instrument(&body, 1, &hook, &parameters)?;
+        let instrumented = instrument(&body, 1, &hook, &parameters, returns.is_some())?;
         Ok(Program {
             source,
             parameters,
@@ -136,7 +182,7 @@ end"
             id: id.to_owned(),
             object: String::new(),
             api: String::new(),
-            returns: None,
+            returns,
             fires: None,
         })
     }
@@ -162,6 +208,11 @@ end"
             } else {
                 arguments.push(value.to_owned());
             }
+        }
+        if program.returns.is_some() {
+            statements.push("set @wds_result = NULL".into());
+            arguments.push("@wds_result".into());
+            shown = vec!["@wds_result as `Return Value`".into()];
         }
         statements.push(format!("call {}({})", program.copy, arguments.join(", ")));
         if !shown.is_empty() {
@@ -367,8 +418,12 @@ struct Variable {
 enum Node {
     /// From token `start` to its `;`.
     Statement { start: usize },
-    /// DECLAREs: variables (none for cursors, conditions and handlers).
-    Declare { variables: Vec<Variable> },
+    /// DECLAREs: variables (none for cursors, conditions and handlers), or
+    /// a handler's statement.
+    Declare {
+        variables: Vec<Variable>,
+        handler: Option<Box<Node>>,
+    },
     /// BEGIN … END, its DECLAREs first.
     Block { body: Vec<Node> },
     /// IF, CASE, WHILE, REPEAT or LOOP: their lists, and for WHILE and
@@ -597,6 +652,23 @@ impl<'a> Parser<'a> {
         (from..to).any(|ix| self.token(ix).is_some_and(|t| t.is("ROW_COUNT")))
     }
 
+    /// Past the `;` of the statement at `start`, or the body's end.
+    fn statement_end(&self, start: usize) -> usize {
+        let mut depth = 0usize;
+        let mut ix = start;
+        while let Some(token) = self.token(ix) {
+            ix += 1;
+            if token.symbol("(") {
+                depth += 1;
+            } else if token.symbol(")") {
+                depth = depth.saturating_sub(1);
+            } else if token.symbol(";") && depth == 0 {
+                break;
+            }
+        }
+        ix
+    }
+
     /// To and past its `;`.
     fn statement(&mut self) {
         let mut depth = 0usize;
@@ -646,9 +718,10 @@ impl<'a> Parser<'a> {
                     break;
                 }
             }
-            self.node()?;
+            let handler = self.node()?;
             return Ok(Node::Declare {
                 variables: Vec::new(),
+                handler: Some(Box::new(handler)),
             });
         }
         let mut names = Vec::new();
@@ -667,6 +740,7 @@ impl<'a> Parser<'a> {
         if kind.is_some_and(|t| t.is("CURSOR") || t.is("CONDITION")) {
             return Ok(Node::Declare {
                 variables: Vec::new(),
+                handler: None,
             });
         }
         let mut type_words = Vec::new();
@@ -679,6 +753,7 @@ impl<'a> Parser<'a> {
         }
         let data_type = type_words.join(" ");
         Ok(Node::Declare {
+            handler: None,
             variables: names
                 .into_iter()
                 .map(|name| Variable {
@@ -701,20 +776,41 @@ struct Instrumented {
     stops: Vec<usize>,
 }
 
-/// The body with its hooks; its lines count from `first_line` + 1.
+/// The body with its hooks; its lines count from `first_line` + 1. A
+/// function's RETURN sets [`RESULT`] and leaves.
 fn instrument(
     body: &str,
     first_line: usize,
     hook: &str,
     parameters: &[Parameter],
+    function: bool,
 ) -> Result<Instrumented, String> {
     let tokens = tokens(body);
     let sig: Vec<usize> = (0..tokens.len())
         .filter(|&ix| !matches!(tokens[ix].kind, Kind::Space | Kind::Comment))
         .collect();
     let mut parser = Parser { tokens, sig, at: 0 };
+    let aggregate = (0..parser.sig.len()).any(|ix| {
+        ["FETCH", "GROUP", "NEXT", "ROW"]
+            .iter()
+            .enumerate()
+            .all(|(n, w)| parser.token(ix + n).is_some_and(|t| t.is(w)))
+    });
+    if aggregate {
+        return Err(
+            "An aggregate function runs once for each row of a group: it cannot be debugged on its own."
+                .into(),
+        );
+    }
     let node = parser.node()?;
     let parser = parser;
+    // The label RETURN leaves: the body block's own, else one given it.
+    let label = match (&node, parser.token(1)) {
+        (Node::Block { .. }, Some(colon)) if colon.symbol(":") => {
+            parser.token(0).map(|t| t.text.to_owned())
+        }
+        _ => None,
+    };
     let byte = |ix: usize| {
         parser
             .sig
@@ -738,13 +834,54 @@ fn instrument(
         stops: &mut stops,
         byte: &byte,
     };
+    let leave = label.clone().unwrap_or_else(|| BODY.to_owned());
+    if function {
+        let result = quote_ident(RESULT);
+        // A handler may not leave the body: its end does, or the next RETURN.
+        for (start, handler) in returns_of(&parser, std::slice::from_ref(&node), false) {
+            let word = parser.token(start).expect("a RETURN");
+            walker.edits.push((
+                word.at,
+                word.at + word.text.len(),
+                format!("BEGIN SET {result} ="),
+            ));
+            let end = parser.statement_end(start);
+            let at = parser
+                .token(end - 1)
+                .filter(|t| t.symbol(";"))
+                .map_or((walker.byte)(end).min(body.trim_end().len()), |t| t.at + 1);
+            let semicolon = if parser.token(end - 1).is_some_and(|t| t.symbol(";")) {
+                ""
+            } else {
+                ";"
+            };
+            let leaving = if handler {
+                String::new()
+            } else {
+                format!(" LEAVE {leave};")
+            };
+            walker
+                .edits
+                .push((at, at, format!("{semicolon}{leaving} END;")));
+        }
+    }
     match &node {
-        Node::Block { .. } => walker.nodes(std::slice::from_ref(&node), &in_scope),
+        Node::Block { .. } => {
+            if function && label.is_none() {
+                walker.edits.push((0, 0, format!("{BODY}: ")));
+            }
+            walker.nodes(std::slice::from_ref(&node), &in_scope)
+        }
         // A body of one statement gets a block for its hook.
         _ => {
-            walker.edits.push((0, 0, "BEGIN\n".into()));
+            let open = if function {
+                format!("{BODY}: BEGIN\n")
+            } else {
+                "BEGIN\n".into()
+            };
+            walker.edits.push((0, 0, open));
             walker.nodes(std::slice::from_ref(&node), &in_scope);
-            let end = if body.trim_end().ends_with(';') {
+            let end = if body.trim_end().ends_with(';') || function {
                 "\nEND"
             } else {
                 ";\nEND"
@@ -783,6 +920,33 @@ fn instrument(
     Ok(Instrumented { body: out, stops })
 }
 
+/// The RETURN statements of `nodes`, by their first token, and whether a
+/// handler runs it.
+fn returns_of(parser: &Parser, nodes: &[Node], handler: bool) -> Vec<(usize, bool)> {
+    let mut found = Vec::new();
+    for node in nodes {
+        match node {
+            Node::Statement { start } => {
+                if parser.token(*start).is_some_and(|t| t.is("RETURN")) {
+                    found.push((*start, handler));
+                }
+            }
+            Node::Block { body } => found.extend(returns_of(parser, body, handler)),
+            Node::Compound { lists, .. } => {
+                for list in lists {
+                    found.extend(returns_of(parser, list, handler));
+                }
+            }
+            Node::Declare {
+                handler: Some(statement),
+                ..
+            } => found.extend(returns_of(parser, std::slice::from_ref(statement), true)),
+            Node::Declare { .. } => {}
+        }
+    }
+    found
+}
+
 struct Walker<'p, 'a> {
     parser: &'p Parser<'a>,
     hook: &'p str,
@@ -800,7 +964,7 @@ impl Walker<'_, '_> {
                 Node::Block { body, .. } => {
                     let mut scope = in_scope.to_vec();
                     for node in body {
-                        if let Node::Declare { variables } = node {
+                        if let Node::Declare { variables, .. } = node {
                             scope.extend(variables.iter().cloned());
                         }
                     }
@@ -919,7 +1083,7 @@ END";
                 table: false,
             },
         ];
-        let copy = instrument(BODY, 1, "`db`.`wds_hook_x`", &parameters).unwrap();
+        let copy = instrument(BODY, 1, "`db`.`wds_hook_x`", &parameters, false).unwrap();
         println!("{}", copy.body);
         // DECLAREs get none: they must come first.
         assert_eq!(copy.stops, [7, 8, 9, 10, 12, 14, 16, 17, 19, 20, 22]);
@@ -933,9 +1097,61 @@ END";
 
     #[test]
     fn a_single_statement_gets_a_block() {
-        let copy = instrument("SELECT 1", 1, "h", &[]).unwrap();
+        let copy = instrument("SELECT 1", 1, "h", &[], false).unwrap();
         assert!(copy.body.starts_with("BEGIN\nSET @__wds_rc"));
         assert!(copy.body.ends_with("SELECT 1;\nEND"), "{}", copy.body);
         assert_eq!(copy.stops, [2]);
+    }
+
+    #[test]
+    fn copies_a_function_as_a_procedure() {
+        let body = "BEGIN
+  DECLARE v DECIMAL(9,3);
+  IF p_cm IS NULL THEN
+    RETURN NULL;
+  END IF;
+  SET v = p_cm / 100;
+  RETURN v;
+END";
+        let copy = instrument(body, 1, "h", &[], true).unwrap();
+        assert_eq!(copy.stops, [4, 5, 7, 8]);
+        let text = &copy.body;
+        assert!(text.starts_with("wds__body: BEGIN"), "{text}");
+        assert!(
+            text.contains("BEGIN SET `wds__result` = NULL; LEAVE wds__body; END;"),
+            "{text}"
+        );
+        assert!(
+            text.contains("BEGIN SET `wds__result` = v; LEAVE wds__body; END;\nEND"),
+            "{text}"
+        );
+
+        let copy = instrument("RETURN p_cm / 100", 1, "h", &[], true).unwrap();
+        assert_eq!(copy.stops, [2]);
+        assert!(
+            copy.body.starts_with("wds__body: BEGIN\nSET @__wds_rc"),
+            "{}",
+            copy.body
+        );
+        assert!(
+            copy.body
+                .ends_with("BEGIN SET `wds__result` = p_cm / 100; LEAVE wds__body; END;\nEND"),
+            "{}",
+            copy.body
+        );
+
+        let handled = "BEGIN\n  DECLARE EXIT HANDLER FOR SQLEXCEPTION RETURN -1;\n  RETURN 1;\nEND";
+        let copy = instrument(handled, 1, "h", &[], true).unwrap();
+        assert!(
+            copy.body
+                .contains("FOR SQLEXCEPTION BEGIN SET `wds__result` = -1; END;"),
+            "{}",
+            copy.body
+        );
+
+        let labelled = "main: BEGIN\n  RETURN 1;\nEND main";
+        let copy = instrument(labelled, 1, "h", &[], true).unwrap();
+        assert!(copy.body.starts_with("main: BEGIN"), "{}", copy.body);
+        assert!(copy.body.contains("LEAVE main; END;"), "{}", copy.body);
     }
 }
