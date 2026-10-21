@@ -93,6 +93,31 @@ Informix `informix`).
   SASI indexes, Hive's ACID transactions, and the MongoDB SQL schema of
   `waterdata` (`docker compose run --rm mongo-schema` after changes).
 
+### waterdata2, for comparing
+
+PostgreSQL, SQL Server, MySQL and MariaDB also get `waterdata2`: a copy of
+`waterdata` (PostgreSQL's template, SQL Server's backup and restore, the
+MySQL and MariaDB dumps) that `<server>/waterdata2.sql` then changes, for
+testing database compare and the scripts that synchronize. Loading the
+sample re-creates it. The script's header lists every difference; on every
+server they are:
+
+- **Only in waterdata:** table `maintenance_windows`, column
+  `measurements.water_temp_c`, the check on `rivers.length_km`, index
+  `stations_name`, procedure `acknowledge_alerts`, the station audit
+  trigger(s).
+- **Only in waterdata2:** table `sensors`, columns `stations.elevation_m` and
+  `alerts.note`, index `alerts_raised_at`.
+- **Different:** the length of `rivers.name` and `stations.name`, the
+  precision and scale of `rivers.length_km` and `measurements.flow_m3s`,
+  `stations.installed_on` nullable, the default of `stations.status`, the
+  alerts' foreign key no longer cascading, view `open_alerts` with the river,
+  function `cm_to_m` rounding, the comment on `measurements`.
+- **Data:** river Sajó and station SA001 added, ZA001 removed, DU001 renamed,
+  TI001's levels raised, the last day of readings missing, one day of DU002
+  5 cm higher, the Tisza alerts acknowledged, DR001's alerts gone,
+  `station_audit` empty.
+
 ## Not testable in the VM
 
 - **MongoDB Community**: MongoDB's official JDBC driver works only with
