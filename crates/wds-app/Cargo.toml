@@ -11,6 +11,8 @@ path = "src/main.rs"
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# Reads the passwords Aqua Data Studio saved, for its import.
+des = "0.8"
 dirs = "6"
 futures = { version = "0.3", default-features = false, features = ["std"] }
 gpui-kit = { version = "0.7.3", features = ["tree-sitter-sql"] }

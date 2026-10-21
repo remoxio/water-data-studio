@@ -98,10 +98,12 @@ impl ImportDialog {
         };
         for connection in connections {
             let status = ads_import::status(&connection, self.registry.read(cx));
+            let saved = connection.password.clone().unwrap_or_default();
             let password = cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
                     .placeholder("Ask on connect")
+                    .default_value(saved)
             });
             self.rows.push(Row {
                 checked: matches!(status, Status::New),
@@ -218,7 +220,14 @@ impl Render for ImportDialog {
                     Cell::text(host),
                     Cell::text(c.login.clone()),
                     Cell::text(row.status.label()),
-                    Cell::input(&row.password, !importable, cx),
+                    // Never in the clear.
+                    if importable {
+                        Cell::input(&row.password, false, cx)
+                    } else if row.password.read(cx).value().is_empty() {
+                        Cell::text("")
+                    } else {
+                        Cell::text("••••••••")
+                    },
                 ]
             })
             .collect();

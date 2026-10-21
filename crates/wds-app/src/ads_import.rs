@@ -1,11 +1,16 @@
 //! Aqua Data Studio's registered servers, read for import: one `.conn` file
 //! (Java properties) per server under `~/.datastudio/connections`, a server
-//! group being a folder there. WDS reads only these settings files.
+//! group being a folder there. WDS reads only these settings files, and the
+//! key ADS saved the passwords with on this machine.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use std::{fs, io};
+
+use des::Des;
+use des::cipher::generic_array::GenericArray;
+use des::cipher::{BlockDecrypt, KeyInit};
 
 use crate::registry::ServerRegistry;
 use crate::servers::Registration;
@@ -31,6 +36,8 @@ pub struct AdsConnection {
     pub scripts_folder: String,
     /// When the file last changed, in seconds.
     pub modified: u64,
+    /// The password ADS saved, when it saved one and it could be read.
+    pub password: Option<String>,
 }
 
 /// What importing a connection would do.
@@ -70,6 +77,18 @@ pub fn default_folder() -> Option<PathBuf> {
 pub fn read_folder(folder: &Path) -> io::Result<Vec<AdsConnection>> {
     let mut connections = Vec::new();
     read_into(folder, "", &mut connections)?;
+    // The key is in ADS's folder, beside the connections.
+    if let Some(key) = folder
+        .parent()
+        .and_then(|ads| fs::read(ads.join("pfile.properties")).ok())
+    {
+        for connection in &mut connections {
+            connection.password = connection
+                .password
+                .take()
+                .and_then(|saved| password(&saved, &key));
+        }
+    }
     connections.sort_by_key(|c| (c.group.to_lowercase(), c.name.to_lowercase()));
     Ok(connections)
 }
@@ -118,6 +137,9 @@ fn connection(
     };
     let environment = get("connection.servertype");
     let tab_color = get("property.tab.color");
+    // Still as saved: read with the key afterwards.
+    let saved = get("connection.password");
+    let password = (get("connection.savepassword") == "true" && !saved.is_empty()).then_some(saved);
     AdsConnection {
         path: if group.is_empty() {
             format!("{name}.conn")
@@ -148,7 +170,43 @@ fn connection(
         },
         scripts_folder: get("connection.scriptmount"),
         modified,
+        password,
     }
+}
+
+/// A password as ADS saves it: zero-padded to whole 8-byte blocks, each
+/// encrypted with DES under the key's three parts in turn, as hex. `None`
+/// when it does not read as one.
+fn password(saved: &str, key: &[u8]) -> Option<String> {
+    let [k1, k2, k3] = [0, 8, 16].map(|at| {
+        key.get(at..at + 8)
+            .and_then(|k| Des::new_from_slice(k).ok())
+    });
+    let (k1, k2, k3) = (k1?, k2?, k3?);
+    let mut bytes = hex(saved)?;
+    if bytes.is_empty() || bytes.len() % 8 != 0 {
+        return None;
+    }
+    for block in bytes.chunks_exact_mut(8) {
+        let block = GenericArray::from_mut_slice(block);
+        k3.decrypt_block(block);
+        k2.decrypt_block(block);
+        k1.decrypt_block(block);
+    }
+    while bytes.last() == Some(&0) {
+        bytes.pop();
+    }
+    String::from_utf8(bytes).ok()
+}
+
+fn hex(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(text.get(at..at + 2)?, 16).ok())
+        .collect()
 }
 
 /// ADS's type names, as its files have them, of the types WDS takes.
@@ -302,6 +360,41 @@ mod tests {
         assert_eq!(p["property.tab.format"], "{0}@{1}");
         assert_eq!(p["key with:colon"], "a\u{e9} continued");
         assert_eq!(p["property.tab.color"], "null");
+    }
+
+    /// What ADS does, for the test: pad, then encrypt with each part.
+    fn save(password: &str, key: &[u8; 24]) -> String {
+        use des::cipher::BlockEncrypt;
+        let mut bytes = password.as_bytes().to_vec();
+        if !bytes.is_empty() {
+            bytes.resize(bytes.len() + 8 - bytes.len() % 8, 0);
+        }
+        for block in bytes.chunks_exact_mut(8) {
+            let block = GenericArray::from_mut_slice(block);
+            for part in key.chunks(8) {
+                Des::new_from_slice(part).unwrap().encrypt_block(block);
+            }
+        }
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn reads_saved_passwords() {
+        let key: [u8; 24] = std::array::from_fn(|i| (i as u8).wrapping_mul(37).wrapping_add(11));
+        for plain in ["Wds_Test_2026", "exactly8", "árvíztűrő tükörfúrógép"] {
+            let saved = save(plain, &key);
+            assert_eq!(saved.len() % 16, 0);
+            assert_eq!(password(&saved, &key).as_deref(), Some(plain));
+            assert_eq!(
+                password(&saved.to_uppercase(), &key).as_deref(),
+                Some(plain)
+            );
+        }
+        // Eight bytes get a whole block of padding.
+        assert_eq!(save("exactly8", &key).len(), 32);
+        assert_eq!(password("", &key), None);
+        assert_eq!(password("abc", &key), None);
+        assert_eq!(password("00", &key[..8]), None);
     }
 
     #[test]

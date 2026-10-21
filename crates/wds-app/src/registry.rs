@@ -1,5 +1,5 @@
-//! Registered servers, one JSON file each under `connections/` in the
-//! settings folder; a server group is a folder there, and may hold groups
+//! Registered servers, one `.conn` file each (JSON) under `connections/` in
+//! the settings folder; a server group is a folder there, and may hold groups
 //! of its own. Passwords never go into those files: with "Remember
 //! Password" they are kept in the operating system's credential store
 //! (Secret Service, Keychain, Windows Credential Manager).
@@ -10,7 +10,10 @@ use std::{env, fs, io};
 use crate::servers::Registration;
 
 const KEYRING_SERVICE: &str = "Water Data Studio";
-const EXTENSION: &str = "json";
+/// WDS's own connection files, JSON inside.
+const EXTENSION: &str = "conn";
+/// What they were called before.
+const OLD_EXTENSION: &str = "json";
 
 pub struct ServerRegistry {
     /// The `connections` folder.
@@ -68,7 +71,17 @@ impl ServerRegistry {
                 let child = join(group, &name);
                 self.groups.push(child.clone());
                 self.read_folder(&child)?;
-            } else if path.extension().is_some_and(|e| e == EXTENSION) {
+            } else if path
+                .extension()
+                .is_some_and(|e| e == EXTENSION || e == OLD_EXTENSION)
+            {
+                let path = if path.extension().is_some_and(|e| e == OLD_EXTENSION) {
+                    let renamed = path.with_extension(EXTENSION);
+                    fs::rename(&path, &renamed)?;
+                    renamed
+                } else {
+                    path
+                };
                 let text = fs::read_to_string(&path)?;
                 let reg: Registration = serde_json::from_str(&text)
                     .map_err(|e| io::Error::other(format!("{}: {e}", path.display())))?;
@@ -418,8 +431,8 @@ mod tests {
         let registry = ServerRegistry::load_from(&config).unwrap();
         assert_eq!(registry.servers().len(), 2);
         assert!(config.join("servers.json.bak").exists());
-        assert!(config.join("connections/VM PostgreSQL.json").exists());
-        assert!(config.join("connections/a%2Fb.json").exists());
+        assert!(config.join("connections/VM PostgreSQL.conn").exists());
+        assert!(config.join("connections/a%2Fb.conn").exists());
         fs::remove_dir_all(&config).unwrap();
     }
 
@@ -436,14 +449,14 @@ mod tests {
         registry.write(&reg).unwrap();
         assert!(
             config
-                .join("connections/MySQL and MariaDB/Old/VM MySQL.json")
+                .join("connections/MySQL and MariaDB/Old/VM MySQL.conn")
                 .exists()
         );
         assert!(registry.delete_group("MySQL and MariaDB").is_err());
         registry.rename_group("MySQL and MariaDB", "MySQL").unwrap();
         assert_eq!(registry.find("VM MySQL").unwrap().group, "MySQL/Old");
         registry.move_server("VM MySQL", "").unwrap();
-        assert!(config.join("connections/VM MySQL.json").exists());
+        assert!(config.join("connections/VM MySQL.conn").exists());
         registry.delete_group("MySQL").unwrap();
 
         let loaded = ServerRegistry::load_from(&config).unwrap();
