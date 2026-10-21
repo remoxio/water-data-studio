@@ -20,6 +20,8 @@ pub struct ViewDef {
     /// (name, value) of its extended properties but its description, which
     /// is `comment` (SQL Server).
     pub extended_properties: Vec<(String, String)>,
+    /// What makes again what replacing it drops: SQLite's triggers on it.
+    pub dependents: Vec<String>,
 }
 
 /// A stored procedure or function as Alter edits it.
@@ -391,9 +393,9 @@ pub struct NewDatabase {
 }
 
 pub trait Forms: Sync {
-    /// Whether the table, index, view, trigger and database forms open;
-    /// drops are made either way.
-    fn has_forms(&self) -> bool {
+    /// Whether the forms of `kind` open: Tables, Views, Indexes, Triggers,
+    /// or Schemas, which are databases' too. Drops are made either way.
+    fn has_form(&self, _kind: Folder) -> bool {
         true
     }
 
@@ -504,6 +506,11 @@ pub trait Forms: Sync {
     /// `None` where statements cannot be run without making them.
     fn syntax_check(&self) -> Option<SyntaxCheck> {
         None
+    }
+
+    /// Whether objects have comments, which a Comments page edits.
+    fn has_comments(&self) -> bool {
+        true
     }
 
     /// Whether tables have rules.

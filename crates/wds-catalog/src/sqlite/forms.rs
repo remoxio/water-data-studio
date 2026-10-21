@@ -1,15 +1,17 @@
-//! The object forms for SQLite. Its drops are made here; the table, index,
-//! view and trigger forms are still to come, so [`Forms::has_forms`] keeps
-//! them from opening. SQLite has no privileges.
+//! The object forms for SQLite. Its views and triggers cannot be altered:
+//! Alter makes them again, a view with its triggers, which dropping it
+//! drops. The table and index forms are still to come, so
+//! [`Forms::has_form`] keeps them from opening. SQLite has no privileges.
 
 use super::{Sqlite, ddl};
 use crate::forms::{
-    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, TableFeatures, TriggerDef,
-    TypeModifiers, ViewDef,
+    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, SyntaxCheck,
+    TABLE_PLACEHOLDER, TableFeatures, TriggerDef, TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
 use crate::table::{ColumnGrant, ConstraintKind, Privilege, TableDef};
+use crate::tree::text;
 use crate::{Folder, Kind, Quote, Row};
 
 /// The columns of a table: (name, type). Takes the database and table.
@@ -24,8 +26,55 @@ order by 1";
 
 const NO_GRANTS: &str = "select '', '', '' where 1 = 0";
 
+const DATABASES: &str = "\
+select name from pragma_database_list where name <> 'temp' order by seq";
+
+const NONE: &str = "select '', '' where 1 = 0";
+
+/// The types SQLite gives a column's values, then other names it reads as
+/// those.
+const DATA_TYPES: &str = "\
+select column1 from (values ('INTEGER'), ('REAL'), ('TEXT'), ('BLOB'), ('NUMERIC'), ('ANY'),
+  ('BOOLEAN'), ('DATE'), ('DATETIME'), ('DECIMAL'), ('VARCHAR'))";
+
+/// One row: NOT NULL constraints have no names.
+const SERVER: &str = "select '0'";
+
+/// One row: the statement that made the view or trigger. Takes the
+/// database and its name.
+const DEFINITION: &str = "\
+select sql from sqlite_schema where ?1 = 'main' and type in ('view', 'trigger') and name = ?2";
+
+/// The statements of a view's triggers. Takes the database and the view.
+const VIEW_TRIGGERS: &str = "\
+select sql from sqlite_schema where ?1 = 'main' and type = 'trigger' and tbl_name = ?2
+order by name";
+
+/// `statement` with what it makes, or a trigger's table (`span`), named
+/// `name` instead.
+fn renamed(statement: &str, span: Option<(usize, usize)>, name: &str, quote: Quote) -> String {
+    match span {
+        Some((start, end)) => format!(
+            "{}{}{}",
+            &statement[..start],
+            ddl::name(name, quote),
+            &statement[end..]
+        ),
+        None => statement.to_owned(),
+    }
+}
+
 impl Forms for Sqlite {
-    fn has_forms(&self) -> bool {
+    fn has_form(&self, kind: Folder) -> bool {
+        matches!(kind, Folder::Views | Folder::Triggers)
+    }
+
+    /// SQLite's DDL is transactional.
+    fn syntax_check(&self) -> Option<SyntaxCheck> {
+        Some(SyntaxCheck::RolledBack)
+    }
+
+    fn has_comments(&self) -> bool {
         false
     }
 
@@ -108,8 +157,15 @@ impl Forms for Sqlite {
         }
     }
 
+    /// No tablespaces or roles.
     fn table_lists(&self, _schema: &str) -> Reads {
-        Vec::new()
+        vec![
+            (DATABASES, vec![]),
+            (NONE, vec![]),
+            (NONE, vec![]),
+            (DATA_TYPES, vec![]),
+            (SERVER, vec![]),
+        ]
     }
 
     fn table_reads(&self, _schema: &str, _name: &str) -> Reads {
@@ -198,37 +254,66 @@ impl Forms for Sqlite {
     }
 
     fn new_view_source(&self) -> &'static str {
-        "SELECT 1"
+        "AS\nSELECT "
     }
 
-    fn view_reads(&self, _schema: &str, _name: &str) -> Reads {
-        Vec::new()
+    fn view_reads(&self, schema: &str, name: &str) -> Reads {
+        let named = vec![schema.to_owned(), name.to_owned()];
+        vec![(DEFINITION, named.clone()), (VIEW_TRIGGERS, named)]
     }
 
     fn view_def(
         &self,
-        _schema: &str,
-        _name: &str,
-        _rows: &[Vec<Row>],
+        schema: &str,
+        name: &str,
+        rows: &[Vec<Row>],
         _quote: Quote,
     ) -> Option<ViewDef> {
-        None
+        let source = text(rows.first()?.first()?, 0);
+        Some(ViewDef {
+            schema: schema.to_owned(),
+            name: name.to_owned(),
+            source,
+            dependents: rows
+                .get(1)
+                .into_iter()
+                .flatten()
+                .map(|row| text(row, 0))
+                .collect(),
+            ..ViewDef::default()
+        })
     }
 
     fn create_view(
         &self,
         _schema: &str,
-        _name: &str,
-        _source: &str,
+        name: &str,
+        source: &str,
         _comment: &str,
         _materialized: bool,
-        _quote: Quote,
+        quote: Quote,
     ) -> Vec<String> {
-        Vec::new()
+        vec![format!("CREATE VIEW {}\n{source}", ddl::name(name, quote))]
     }
 
-    fn alter_view(&self, _old: &ViewDef, _new: &ViewDef, _quote: Quote) -> Vec<String> {
-        Vec::new()
+    /// Made again, named as the form says, and its triggers with it.
+    fn alter_view(&self, old: &ViewDef, new: &ViewDef, quote: Quote) -> Vec<String> {
+        if old.name == new.name && old.source.trim() == new.source.trim() {
+            return Vec::new();
+        }
+        let source = new.source.trim();
+        let mut statements = vec![
+            self.drop_view(&old.schema, &old.name, false, quote),
+            renamed(source, ddl::created_name(source), &new.name, quote),
+        ];
+        statements.extend(old.dependents.iter().map(|trigger| {
+            if old.name == new.name {
+                trigger.clone()
+            } else {
+                renamed(trigger, ddl::trigger_table(trigger), &new.name, quote)
+            }
+        }));
+        statements
     }
 
     fn drop_view(&self, schema: &str, name: &str, _materialized: bool, quote: Quote) -> String {
@@ -239,38 +324,61 @@ impl Forms for Sqlite {
         format!("DROP TABLE {}", ddl::qualified(schema, name, quote))
     }
 
-    fn new_trigger_body(&self, _kind: Kind, _schema: &str, _table: &str, _quote: Quote) -> String {
-        String::new()
+    fn new_trigger_body(&self, _kind: Kind, _schema: &str, table: &str, quote: Quote) -> String {
+        let table = if table.is_empty() {
+            TABLE_PLACEHOLDER.to_owned()
+        } else {
+            ddl::name(table, quote)
+        };
+        format!("AFTER INSERT ON {table}\nFOR EACH ROW\nBEGIN\n  SELECT 1;\nEND")
     }
 
-    fn trigger_reads(&self, _kind: Kind, _schema: &str, _table: &str, _name: &str) -> Reads {
-        Vec::new()
+    fn trigger_reads(&self, _kind: Kind, schema: &str, _table: &str, name: &str) -> Reads {
+        vec![(DEFINITION, vec![schema.to_owned(), name.to_owned()])]
     }
 
+    /// What follows its name in the statement that made it.
     fn trigger_def(
         &self,
         _kind: Kind,
-        _schema: &str,
-        _table: &str,
-        _name: &str,
-        _rows: &[Vec<Row>],
+        schema: &str,
+        table: &str,
+        name: &str,
+        rows: &[Vec<Row>],
         _quote: Quote,
     ) -> Option<TriggerDef> {
-        None
+        let statement = text(rows.first()?.first()?, 0);
+        let (_, end) = ddl::created_name(&statement)?;
+        Some(TriggerDef {
+            schema: schema.to_owned(),
+            table: table.to_owned(),
+            name: name.to_owned(),
+            body: statement[end..].trim().to_owned(),
+        })
     }
 
-    fn create_trigger(&self, _kind: Kind, _def: &TriggerDef, _quote: Quote) -> String {
-        String::new()
+    fn create_trigger(&self, _kind: Kind, def: &TriggerDef, quote: Quote) -> String {
+        format!(
+            "CREATE TRIGGER {} {}",
+            ddl::name(&def.name, quote),
+            def.body.trim()
+        )
     }
 
     fn alter_trigger(
         &self,
-        _kind: Kind,
-        _old: &TriggerDef,
-        _new: &TriggerDef,
-        _quote: Quote,
+        kind: Kind,
+        old: &TriggerDef,
+        new: &TriggerDef,
+        quote: Quote,
     ) -> Vec<String> {
-        Vec::new()
+        if old.name == new.name && old.body.trim() == new.body.trim() {
+            return Vec::new();
+        }
+        vec![
+            self.drop_trigger(kind, &old.schema, &old.table, &old.name, quote),
+            self.create_trigger(kind, new, quote),
+        ]
     }
 
     fn drop_trigger(

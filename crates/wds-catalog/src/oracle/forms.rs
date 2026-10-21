@@ -1,6 +1,6 @@
 //! The object forms for Oracle. Its drops are made here; the table, index,
 //! view, trigger and database forms are still to come, so
-//! [`Forms::has_forms`] keeps them from opening.
+//! [`Forms::has_form`] keeps them from opening.
 
 use super::{Oracle, ddl};
 use crate::forms::{
@@ -54,7 +54,7 @@ order by column_id";
 const TABLES: &str = "select table_name from all_tables where owner = ? order by 1";
 
 impl Forms for Oracle {
-    fn has_forms(&self) -> bool {
+    fn has_form(&self, _kind: Folder) -> bool {
         false
     }
 

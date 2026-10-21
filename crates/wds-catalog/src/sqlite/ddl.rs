@@ -129,6 +129,106 @@ pub fn statements(batch: &str) -> Vec<String> {
     statements
 }
 
+/// The next token of `sql` from `at`, past spaces and comments: a word, a
+/// quoted name or string, or one symbol, as (start, end) in bytes.
+fn token(sql: &str, mut at: usize) -> Option<(usize, usize)> {
+    let bytes = sql.as_bytes();
+    loop {
+        while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        if sql[at..].starts_with("--") {
+            at = sql[at..].find('\n').map_or(bytes.len(), |n| at + n);
+        } else if sql[at..].starts_with("/*") {
+            at = sql[at + 2..]
+                .find("*/")
+                .map_or(bytes.len(), |n| at + 2 + n + 2);
+        } else {
+            break;
+        }
+    }
+    let &b = bytes.get(at)?;
+    let end = match b {
+        b'"' | b'`' | b'[' | b'\'' => {
+            let close = if b == b'[' { b']' } else { b };
+            let mut end = at + 1;
+            while end < bytes.len() {
+                if bytes[end] == close {
+                    if close != b']' && bytes.get(end + 1) == Some(&close) {
+                        end += 2;
+                        continue;
+                    }
+                    break;
+                }
+                end += 1;
+            }
+            (end + 1).min(bytes.len())
+        }
+        b if b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80 => {
+            let mut end = at;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric()
+                    || matches!(bytes[end], b'_' | b'$')
+                    || bytes[end] >= 0x80)
+            {
+                end += 1;
+            }
+            end
+        }
+        _ => at + sql[at..].chars().next().map_or(1, char::len_utf8),
+    };
+    Some((at, end))
+}
+
+/// The tokens of `sql` from `at` on, as their spans.
+fn tokens_from(sql: &str, at: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+    std::iter::successors(token(sql, at), move |&(_, end)| token(sql, end))
+}
+
+/// A name and the database before it, from the token at `start`: its span.
+fn name_at(sql: &str, start: (usize, usize)) -> (usize, usize) {
+    let mut span = start;
+    let mut rest = tokens_from(sql, start.1);
+    if let (Some(dot), Some(name)) = (rest.next(), rest.next())
+        && &sql[dot.0..dot.1] == "."
+    {
+        span.1 = name.1;
+    }
+    span
+}
+
+/// Where a CREATE statement names what it makes, with the database before
+/// it if any: (start, end) in bytes.
+pub fn created_name(statement: &str) -> Option<(usize, usize)> {
+    let skipped = [
+        "CREATE",
+        "TEMP",
+        "TEMPORARY",
+        "UNIQUE",
+        "VIRTUAL",
+        "TABLE",
+        "VIEW",
+        "INDEX",
+        "TRIGGER",
+        "IF",
+        "NOT",
+        "EXISTS",
+    ];
+    let first = tokens_from(statement, 0).find(|&(start, end)| {
+        !skipped
+            .iter()
+            .any(|w| statement[start..end].eq_ignore_ascii_case(w))
+    })?;
+    Some(name_at(statement, first))
+}
+
+/// Where a CREATE TRIGGER statement names its table, after its ON.
+pub fn trigger_table(statement: &str) -> Option<(usize, usize)> {
+    let mut tokens = tokens_from(statement, 0);
+    tokens.find(|&(start, end)| statement[start..end].eq_ignore_ascii_case("ON"))?;
+    Some(name_at(statement, tokens.next()?))
+}
+
 /// SQLite's keywords, sorted, which a name must be quoted to be.
 pub const RESERVED: &[&str] = &[
     "ABORT",
@@ -296,6 +396,22 @@ mod tests {
         assert_eq!(name("order", Quote::Needed), "\"order\"");
         assert_eq!(name("a b", Quote::Needed), "\"a b\"");
         assert_eq!(name("stations", Quote::Always), "\"stations\"");
+    }
+
+    #[test]
+    fn finds_what_a_statement_makes() {
+        let view = "CREATE VIEW IF NOT EXISTS main.\"open alerts\" AS select 1";
+        let (start, end) = created_name(view).unwrap();
+        assert_eq!(&view[start..end], "main.\"open alerts\"");
+        let trigger =
+            "CREATE TRIGGER t /* on what */ INSTEAD OF UPDATE OF a ON v BEGIN select 1; END";
+        let (start, end) = created_name(trigger).unwrap();
+        assert_eq!(&trigger[start..end], "t");
+        let (start, end) = trigger_table(trigger).unwrap();
+        assert_eq!(&trigger[start..end], "v");
+        let index = "CREATE UNIQUE INDEX stations_name ON stations (lower(name))";
+        let (start, end) = created_name(index).unwrap();
+        assert_eq!(&index[start..end], "stations_name");
     }
 
     #[test]

@@ -337,6 +337,7 @@ impl Forms for SqlServer {
                 .iter()
                 .map(|row| (text(row, 0), text(row, 1)))
                 .collect(),
+            dependents: Vec::new(),
         })
     }
 

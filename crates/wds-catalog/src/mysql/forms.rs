@@ -374,6 +374,7 @@ impl Forms for MySql {
                 grant_list(&rows[1], &VIEW_PRIVILEGES)
             },
             extended_properties: Vec::new(),
+            dependents: Vec::new(),
         })
     }
 

@@ -339,3 +339,106 @@ fn completion_and_data_compare_read_the_catalog() {
     drop(conn);
     let _ = std::fs::remove_file(file);
 }
+
+#[test]
+#[ignore = "needs testenv/sqlite/waterdata.db, see testenv/README.md"]
+fn alters_views_and_triggers() {
+    let file = sample("forms");
+    let conn = connect(&file);
+    let forms = SQLITE.forms();
+    let read = |reads: Vec<(&'static str, Vec<String>)>| -> Vec<Vec<Row>> {
+        reads
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect()
+    };
+    let run = |statements: &[String]| {
+        for sql in statements {
+            conn.execute(sql, None)
+                .unwrap_or_else(|err| panic!("{sql}\n{err}"));
+        }
+    };
+
+    // A view renamed and changed keeps its INSTEAD OF trigger.
+    let old = forms
+        .view_def(
+            MAIN,
+            "open_alerts",
+            &read(forms.view_reads(MAIN, "open_alerts")),
+            Quote::Needed,
+        )
+        .unwrap();
+    assert!(
+        old.source.starts_with("CREATE VIEW open_alerts"),
+        "{}",
+        old.source
+    );
+    assert_eq!(old.dependents.len(), 1, "{:?}", old.dependents);
+    let new = wds_catalog::forms::ViewDef {
+        name: "alerts_open_now".into(),
+        source: format!("{} -- changed", old.source),
+        ..old.clone()
+    };
+    let statements = forms.alter_view(&old, &new, Quote::Needed);
+    assert!(
+        statements[1].starts_with("CREATE VIEW alerts_open_now"),
+        "{statements:?}"
+    );
+    run(&statements);
+    let trigger = rows(
+        &conn,
+        "select tbl_name from sqlite_schema where name = 'open_alerts_acknowledge'",
+        &[],
+    );
+    assert_eq!(trigger[0][0].as_deref(), Some("alerts_open_now"));
+
+    // A trigger's body is what follows its name.
+    let reads = forms.trigger_reads(
+        wds_catalog::Kind::Trigger,
+        MAIN,
+        "stations",
+        "keep_retired_stations",
+    );
+    let old = forms
+        .trigger_def(
+            wds_catalog::Kind::Trigger,
+            MAIN,
+            "stations",
+            "keep_retired_stations",
+            &read(reads),
+            Quote::Needed,
+        )
+        .unwrap();
+    assert!(
+        old.body
+            .to_lowercase()
+            .starts_with("before delete on stations"),
+        "{}",
+        old.body
+    );
+    let new = wds_catalog::forms::TriggerDef {
+        name: "keep_retired".into(),
+        ..old.clone()
+    };
+    run(&forms.alter_trigger(wds_catalog::Kind::Trigger, &old, &new, Quote::Needed));
+    let names = rows(
+        &conn,
+        "select name from sqlite_schema where tbl_name = 'stations' and type = 'trigger' order by 1",
+        &[],
+    );
+    assert!(
+        names
+            .iter()
+            .any(|r| r[0].as_deref() == Some("keep_retired"))
+    );
+    assert!(
+        !names
+            .iter()
+            .any(|r| r[0].as_deref() == Some("keep_retired_stations"))
+    );
+    drop(conn);
+    let _ = std::fs::remove_file(file);
+}

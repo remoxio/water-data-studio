@@ -163,10 +163,12 @@ impl ViewForm {
             ),
             comment: cx
                 .new(|cx| EditorState::new(window, cx).default_value(original.comment.clone())),
-            permissions: Some(cx.new(|cx| {
+            permissions: {
                 let privileges = dialect.forms().privileges(Folder::Views);
-                GrantsEditor::new(roles, privileges, grants, read_only, window, cx)
-            })),
+                (!privileges.is_empty()).then(|| {
+                    cx.new(|cx| GrantsEditor::new(roles, privileges, grants, read_only, window, cx))
+                })
+            },
             properties,
             properties_grid: cx.new(GridState::new),
             read_only,
@@ -204,7 +206,9 @@ impl ViewForm {
         if self.dialect.forms().table_features().extended_properties {
             pages.push(Page::ExtendedProperties);
         }
-        pages.push(Page::Comments);
+        if self.dialect.forms().has_comments() {
+            pages.push(Page::Comments);
+        }
         if self.permissions.is_some() {
             pages.push(Page::Permissions);
         }

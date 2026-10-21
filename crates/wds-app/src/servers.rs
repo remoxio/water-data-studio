@@ -600,7 +600,9 @@ mod tests {
             "/data/w.db"
         );
         assert_eq!(
-            reg("PostgreSQL", "postgres").in_database("waterdata").database,
+            reg("PostgreSQL", "postgres")
+                .in_database("waterdata")
+                .database,
             "waterdata"
         );
         assert_eq!(dialect("SQLite"), Some(Dialect::Sqlite));

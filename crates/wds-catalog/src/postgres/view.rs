@@ -32,6 +32,7 @@ pub fn view_def(
         comment: text(row, 2),
         grants: grant_list(grants),
         extended_properties: Vec::new(),
+        dependents: Vec::new(),
     })
 }
 
