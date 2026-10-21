@@ -4,7 +4,7 @@ use gpui_kit::component::Icon;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{Action, Context, SharedString, Styled, Window, actions, rems};
-use wds_catalog::{Folder, Kind, Node, TablePart};
+use wds_catalog::{Folder, Kind, Node, Quote, TablePart};
 
 use crate::icons::AppIcon;
 use crate::menus::{
@@ -48,7 +48,8 @@ actions!(
         DropRule,
         CreateRoutine,
         AlterRoutine,
-        DropRoutine
+        DropRoutine,
+        CreateDatatype
     ]
 );
 
@@ -182,6 +183,20 @@ pub fn build(
 
 fn has_accounts(target: &Target) -> bool {
     target.dialect().is_some_and(|d| d.accounts().is_some())
+}
+
+fn new_datatype(target: &Target) -> bool {
+    target
+        .dialect()
+        .is_some_and(|d| d.forms().new_datatype("", Quote::Needed).is_some())
+}
+
+fn scripts_type(target: &Target, verb: Verb) -> bool {
+    target.dialect().is_some_and(|d| {
+        d.scripts()
+            .scripted(Some(Folder::Datatypes))
+            .contains(&verb)
+    })
 }
 
 /// Whether the forms make procedures and functions.
@@ -346,6 +361,7 @@ fn folder_menu(
             Folder::Procedures | Folder::Functions if has_routines(target) => {
                 Box::new(CreateRoutine)
             }
+            Folder::Datatypes if new_datatype(target) => Box::new(CreateDatatype),
             _ => pending(folder.label(), create.clone()),
         };
         menu.menu_icon(create, AppIcon::Plus, action).separator()
@@ -381,6 +397,19 @@ fn object_menu(
                 (_, "Drop") if views => Box::new(DropView),
                 (_, "Alter") if routines => Box::new(AlterRoutine),
                 (_, "Drop") if routines => Box::new(DropRoutine),
+                // A type's script opens in a new window, to change and run.
+                (Folder::Datatypes, "Alter") if scripts_type(target, Verb::Create) => {
+                    Box::new(ScriptObject {
+                        verb: Verb::Create,
+                        new_window: true,
+                    })
+                }
+                (Folder::Datatypes, "Drop") if scripts_type(target, Verb::Drop) => {
+                    Box::new(ScriptObject {
+                        verb: Verb::Drop,
+                        new_window: true,
+                    })
+                }
                 _ => pending(owner, label.clone()),
             };
             menu = menu.menu_icon(label, icon, action);

@@ -1,6 +1,8 @@
 //! The object forms for PostgreSQL.
 
-use super::{DATABASE_NAMES, Postgres, database, ddl, index, routine, table, trigger, view};
+use super::{
+    DATABASE_NAMES, Postgres, database, datatype, ddl, index, routine, table, trigger, view,
+};
 use crate::forms::{
     DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, RoutineDef, SyntaxCheck,
     TableFeatures, TriggerDef, TypeLists, TypeModifiers, ViewDef,
@@ -372,6 +374,10 @@ impl Forms for Postgres {
 
     fn alters_system_functions(&self) -> bool {
         true
+    }
+
+    fn new_datatype(&self, schema: &str, quote: Quote) -> Option<String> {
+        Some(datatype::template(schema, quote))
     }
 
     fn privileges(&self, folder: Folder) -> &'static [Privilege] {

@@ -191,6 +191,7 @@ pub enum Privilege {
     CreateRole,
     DropRole,
     ShowCreateRoutine,
+    Usage,
 }
 
 impl Privilege {
@@ -262,6 +263,7 @@ impl Privilege {
             Privilege::CreateRole => "CREATE ROLE",
             Privilege::DropRole => "DROP ROLE",
             Privilege::ShowCreateRoutine => "SHOW CREATE ROUTINE",
+            Privilege::Usage => "USAGE",
         }
     }
 
@@ -272,7 +274,7 @@ impl Privilege {
             .find(|p| p.keyword().eq_ignore_ascii_case(keyword))
     }
 
-    const EVERY: [Privilege; 37] = [
+    const EVERY: [Privilege; 38] = [
         Privilege::Select,
         Privilege::Insert,
         Privilege::Update,
@@ -310,6 +312,7 @@ impl Privilege {
         Privilege::CreateRole,
         Privilege::DropRole,
         Privilege::ShowCreateRoutine,
+        Privilege::Usage,
     ];
 
     pub fn label(self) -> &'static str {
@@ -351,6 +354,7 @@ impl Privilege {
             Privilege::CreateRole => "Create Role",
             Privilege::DropRole => "Drop Role",
             Privilege::ShowCreateRoutine => "Show Create Routine",
+            Privilege::Usage => "Usage",
         }
     }
 }

@@ -1554,3 +1554,74 @@ fn procedures_and_functions_through_the_forms() {
         def.source
     );
 }
+
+/// Script Object of the sample's types: each CREATE makes a copy under
+/// another name, in a transaction rolled back.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn scripts_datatypes() {
+    use wds_catalog::scripts::{ScriptOptions, Scripted, Verb};
+    let conn = connect("waterdata");
+    let scripts = DIALECT.scripts();
+    let o = ScriptOptions {
+        quote: Quote::Needed,
+        qualify: true,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: true,
+        grants: false,
+        format_select: false,
+    };
+    let node = Node::Folder {
+        db: "waterdata".into(),
+        schema: "hydro".into(),
+        folder: Folder::Datatypes,
+    };
+    let mut created = 0;
+    conn.begin().unwrap();
+    for child in children(&conn, &node) {
+        let Node::Object { schema, name, .. } = &child.node else {
+            continue;
+        };
+        let object = Scripted {
+            folder: Some(Folder::Datatypes),
+            schema: schema.clone(),
+            name: name.clone(),
+            table: String::new(),
+        };
+        let script = |verb| {
+            let rows: Vec<Vec<wds_catalog::Row>> = scripts
+                .reads(&object, verb, &o)
+                .iter()
+                .map(|(sql, params)| {
+                    let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                    rows(&conn, sql, &params)
+                })
+                .collect();
+            scripts.script(&object, verb, &rows, &o)
+        };
+        assert_eq!(
+            script(Verb::Drop).unwrap(),
+            [format!("DROP TYPE IF EXISTS hydro.{name}")]
+        );
+        let statements = match script(Verb::Create) {
+            Ok(statements) => statements,
+            Err(err) if name.contains("multirange") => {
+                println!("{err}");
+                continue;
+            }
+            Err(err) => panic!("{name}: {err}"),
+        };
+        let copy = format!("hydro.{name}_copy");
+        let statements: Vec<String> = statements
+            .iter()
+            .map(|s| s.replace(&format!("hydro.{name} "), &format!("{copy} ")))
+            .collect();
+        println!("{}", statements.join(";\n"));
+        assert!(statements[0].starts_with(&format!("CREATE TYPE {copy} ")));
+        run(&conn, &statements);
+        created += 1;
+    }
+    conn.rollback().unwrap();
+    assert!(created >= 4, "{created} types");
+}

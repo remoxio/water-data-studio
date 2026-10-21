@@ -1,6 +1,6 @@
 //! Script Object for PostgreSQL.
 
-use super::{Postgres, ddl, index, script, table, trigger};
+use super::{Postgres, datatype, ddl, index, script, table, trigger};
 use crate::Row;
 use crate::scripts::{ColumnPrivilege, Reads, ScriptOptions, Scripted, Scripts, Verb};
 use crate::{Folder, Kind};
@@ -71,6 +71,7 @@ impl Scripts for Postgres {
             Some(Folder::MaterializedViews) => &[SelectAll, Select, Create, Drop, Grant, Revoke],
             Some(Folder::Indexes) => &[Create, CreateFull, Drop],
             Some(Folder::Triggers | Folder::Rules) => &[Create, Alter, Drop],
+            Some(Folder::Datatypes) => &[Create, Drop],
             _ => &[],
         }
     }
@@ -105,6 +106,8 @@ impl Scripts for Postgres {
             Some(folder @ (Folder::Triggers | Folder::Rules)) => {
                 trigger::reads(trigger_kind(*folder), schema, table, name)
             }
+            Some(Folder::Datatypes) if verb == Create => datatype::reads(schema, name),
+            Some(Folder::Datatypes) => vec![],
             Some(folder) => {
                 let params = vec![schema.clone(), name.clone()];
                 relation_reads(*folder, verb, o)
@@ -180,6 +183,10 @@ impl Scripts for Postgres {
             Some(folder @ (Folder::Triggers | Folder::Rules)) => {
                 trigger_script(trigger_kind(*folder), object, verb, rows, o)?
             }
+            Some(Folder::Datatypes) => match verb {
+                Drop => vec![datatype::drop(schema, name, o)],
+                _ => datatype::create(schema, name, rows, o)?,
+            },
             Some(folder) => relation_script(*folder, verb, schema, name, rows, o),
         })
     }

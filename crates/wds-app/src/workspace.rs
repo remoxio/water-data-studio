@@ -46,11 +46,11 @@ use crate::session::{self, Session};
 use crate::table_form::{Lists, TableForm};
 use crate::tree_menu::{
     AlterAccount, AlterIndex, AlterRoutine, AlterRule, AlterTable, AlterTrigger, AlterView,
-    CreateDatabase, CreateIndex, CreateRole, CreateRoutine, CreateRule, CreateSchema, CreateTable,
-    CreateTrigger, CreateUser, CreateView, DatabaseProperties, DropAccount, DropConstraint,
-    DropDatabase, DropIndex, DropRoutine, DropRule, DropSchema, DropTrigger, DropView,
-    IndexProperties, SchemaProperties, ScriptObject, ScriptingOptions, SelectTopRows,
-    TableProperties, Target, ViewProperties,
+    CreateDatabase, CreateDatatype, CreateIndex, CreateRole, CreateRoutine, CreateRule,
+    CreateSchema, CreateTable, CreateTrigger, CreateUser, CreateView, DatabaseProperties,
+    DropAccount, DropConstraint, DropDatabase, DropIndex, DropRoutine, DropRule, DropSchema,
+    DropTrigger, DropView, IndexProperties, SchemaProperties, ScriptObject, ScriptingOptions,
+    SelectTopRows, TableProperties, Target, ViewProperties,
 };
 use crate::trigger_form::{self, TriggerTarget};
 use crate::view_form::{self, ViewForm};
@@ -948,6 +948,26 @@ impl Workspace {
                 })
                 .detach();
         });
+    }
+
+    /// A new window with the dialect's start of a type.
+    fn create_datatype(&mut self, _: &CreateDatatype, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+            return;
+        };
+        let (Some(db), Some(schema), Some(dialect)) = (
+            target.node.database(),
+            target.node.schema(),
+            target.dialect(),
+        ) else {
+            return;
+        };
+        let quote = cx.global::<Options>().quote(dialect);
+        let Some(text) = dialect.forms().new_datatype(schema, quote) else {
+            return;
+        };
+        let (db, schema) = (db.to_owned(), schema.to_owned());
+        self.open_query(&target.server, db, Some(schema), &text, window, cx);
     }
 
     fn selected_routine(&self, cx: &App) -> Option<RoutineTarget> {
@@ -2082,6 +2102,7 @@ impl Render for Workspace {
                 this.drop_trigger(Kind::Rule, window, cx)
             }))
             .on_action(cx.listener(Self::create_routine))
+            .on_action(cx.listener(Self::create_datatype))
             .on_action(cx.listener(Self::alter_routine))
             .on_action(cx.listener(Self::drop_routine))
             .on_action(cx.listener(Self::create_role))

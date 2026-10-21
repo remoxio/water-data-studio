@@ -18,6 +18,7 @@ pub(crate) use crate::tree::text;
 
 pub mod completion;
 mod database;
+mod datatype;
 pub mod ddl;
 mod forms;
 pub mod index;

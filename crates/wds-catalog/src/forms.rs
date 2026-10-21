@@ -440,6 +440,12 @@ pub trait Forms: Sync {
     fn drop_routine(&self, _folder: Folder, _schema: &str, _name: &str, _quote: Quote) -> String {
         String::new()
     }
+    /// What Create Datatype opens a query window with; `None` where types
+    /// are not made that way.
+    fn new_datatype(&self, _schema: &str, _quote: Quote) -> Option<String> {
+        None
+    }
+
     /// Whether Alter works on the system's functions too.
     fn alters_system_functions(&self) -> bool {
         false
