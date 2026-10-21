@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{ActiveTheme, Icon, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, FocusableExt, Icon, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -161,7 +161,8 @@ impl Render for MessageBox {
                 .child(text)
                 .into_any_element()
         } else {
-            text.flex_1().min_w_0().pt_1p5().into_any_element()
+            // One line sits level with the middle of the icon.
+            text.flex_1().min_w_0().pt(px(14.)).into_any_element()
         };
         v_flex()
             .w_full()
@@ -170,12 +171,13 @@ impl Render for MessageBox {
                 h_flex()
                     .items_start()
                     .gap_3()
-                    .child(Icon::new(icon).size_8().flex_none().text_color(color))
+                    .child(Icon::new(icon).size_12().flex_none().text_color(color))
                     .child(text),
             )
             .child(h_flex().justify_center().gap_2().children(
                 message.buttons.iter().enumerate().map(|(ix, &label)| {
                     Button::new(("message-button", ix))
+                        .focus_ring(false)
                         .label(label)
                         .min_w(px(80.))
                         .when(ix == message.default, |button| button.primary())
