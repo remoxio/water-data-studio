@@ -195,7 +195,7 @@ pub fn build(
         Node::Role { login, .. } if has_accounts(target) => account_menu(*login, menu),
         Node::Process { .. } => {
             let menu = scripting(menu, "Process", Some(Folder::Processes), target, window, cx);
-            server_menu(menu.separator())
+            default_menu(menu, target, window, cx)
         }
         Node::Tablespace { .. } => {
             let menu = scripting(
@@ -206,9 +206,9 @@ pub fn build(
                 window,
                 cx,
             );
-            server_menu(menu.separator())
+            default_menu(menu, target, window, cx)
         }
-        _ => server_menu(menu),
+        _ => default_menu(menu, target, window, cx),
     }
 }
 
@@ -678,16 +678,15 @@ pub fn group_menu(root: bool, menu: PopupMenu) -> PopupMenu {
 }
 
 /// The other nodes: the server's folders, roles, ….
-fn server_menu(menu: PopupMenu) -> PopupMenu {
-    refresh(
-        menu.menu_icon("Register Server", AppIcon::Plus, Box::new(RegisterServer))
-            .menu_icon(
-                "Server Properties",
-                AppIcon::ServerCog,
-                Box::new(ServerProperties),
-            )
-            .separator(),
-    )
+/// What every node offers, after its own items if it has any.
+fn default_menu(
+    menu: PopupMenu,
+    target: &Target,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let menu = tools(menu, target, window, cx);
+    refresh(queries(menu).separator())
 }
 
 /// The Script Object submenus of `folder`'s objects (`None`: a schema),
