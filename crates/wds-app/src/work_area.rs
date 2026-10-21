@@ -468,7 +468,7 @@ impl Render for WorkArea {
                     self.split_side = Some(position);
                     cx.on_next_frame(window, |this, _, cx| this.keep_list_width(cx));
                 }
-                let list = resizable_panel().size(px(220.)).flex_none().child(
+                let list = resizable_panel().size(px(150.)).flex_none().child(
                     div()
                         .size_full()
                         .capture_any_mouse_down(cx.listener(Self::forget_menu_tab))

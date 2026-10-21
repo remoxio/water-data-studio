@@ -2093,8 +2093,8 @@ impl Render for Workspace {
                         h_resizable("workspace")
                             .child(
                                 resizable_panel()
-                                    .size(px(150.))
-                                    .size_range(px(120.)..Pixels::MAX)
+                                    .size(px(300.))
+                                    .size_range(px(180.)..Pixels::MAX)
                                     .visible(side.is_some())
                                     .when_some(side, |panel, side| {
                                         panel.child(self.render_side_panel(side, cx))
