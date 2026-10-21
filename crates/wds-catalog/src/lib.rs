@@ -208,6 +208,8 @@ pub enum Kind {
     /// Of a procedure or function; `table` holds the routine.
     Parameter,
     Partition,
+    /// A line of a log; `table` holds the log.
+    Entry,
     Other,
 }
 
@@ -231,6 +233,7 @@ impl Kind {
             Kind::Synonym => "Synonym",
             Kind::Parameter => "Parameter",
             Kind::Partition => "Partition",
+            Kind::Entry => "Entry",
             Kind::Other => "Other",
         }
     }
@@ -471,6 +474,20 @@ pub enum Folder {
     Certificates,
     SymmetricKeys,
     AuditSpecifications,
+    /// The server's, under itself, Management and Security (SQL Server's).
+    Snapshots,
+    BackupDevices,
+    ServerTriggers,
+    AgentLogs,
+    ServerLogs,
+    /// SQL Server Agent: its alerts, jobs and operators.
+    Agent,
+    AgentAlerts,
+    AgentOperators,
+    LinkedServers,
+    RemoteServers,
+    ServerAudits,
+    ServerAuditSpecifications,
 }
 
 impl Folder {
@@ -522,6 +539,18 @@ impl Folder {
             Folder::Certificates => "Certificates",
             Folder::SymmetricKeys => "Symmetric Keys",
             Folder::AuditSpecifications => "Database Audit Specifications",
+            Folder::Snapshots => "Snapshots",
+            Folder::BackupDevices => "Backup Devices",
+            Folder::ServerTriggers => "Server Triggers",
+            Folder::AgentLogs => "SQL Server Agent Logs",
+            Folder::ServerLogs => "SQL Server Logs",
+            Folder::Agent => "SQL Server Agent",
+            Folder::AgentAlerts => "Alerts",
+            Folder::AgentOperators => "Operators",
+            Folder::LinkedServers => "Linked Servers",
+            Folder::RemoteServers => "Remote Servers",
+            Folder::ServerAudits => "Server Audits",
+            Folder::ServerAuditSpecifications => "Server Audit Specifications",
         }
     }
 
@@ -574,6 +603,17 @@ impl Folder {
             Folder::Certificates => "Certificate",
             Folder::SymmetricKeys => "Symmetric Key",
             Folder::AuditSpecifications => "Database Audit Specification",
+            Folder::Snapshots => "Snapshot",
+            Folder::BackupDevices => "Backup Device",
+            Folder::ServerTriggers => "Trigger",
+            Folder::AgentLogs | Folder::ServerLogs => "Log",
+            Folder::Agent => "Agent",
+            Folder::AgentAlerts => "Alert",
+            Folder::AgentOperators => "Operator",
+            Folder::LinkedServers => "Linked Server",
+            Folder::RemoteServers => "Remote Server",
+            Folder::ServerAudits => "Server Audit",
+            Folder::ServerAuditSpecifications => "Server Audit Specification",
         }
     }
 
@@ -599,7 +639,23 @@ impl Folder {
         self.is_system()
             || matches!(
                 self,
-                Folder::Languages | Folder::Datafiles | Folder::RedoLogs | Folder::Locks
+                Folder::Languages
+                    | Folder::Datafiles
+                    | Folder::RedoLogs
+                    | Folder::Locks
+                    | Folder::Jobs
+                    | Folder::Snapshots
+                    | Folder::BackupDevices
+                    | Folder::ServerTriggers
+                    | Folder::AgentLogs
+                    | Folder::ServerLogs
+                    | Folder::Agent
+                    | Folder::AgentAlerts
+                    | Folder::AgentOperators
+                    | Folder::LinkedServers
+                    | Folder::RemoteServers
+                    | Folder::ServerAudits
+                    | Folder::ServerAuditSpecifications
             )
     }
 
@@ -616,6 +672,18 @@ impl Folder {
                 | Folder::Profiles
                 | Folder::Jobs
                 | Folder::Locks
+                | Folder::Snapshots
+                | Folder::BackupDevices
+                | Folder::ServerTriggers
+                | Folder::AgentLogs
+                | Folder::ServerLogs
+                | Folder::Agent
+                | Folder::AgentAlerts
+                | Folder::AgentOperators
+                | Folder::LinkedServers
+                | Folder::RemoteServers
+                | Folder::ServerAudits
+                | Folder::ServerAuditSpecifications
         )
     }
 

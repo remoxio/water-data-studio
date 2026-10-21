@@ -81,6 +81,13 @@ actions!(
     ]
 );
 
+/// One of the dialect's commands on the selected object, by its place.
+#[derive(Action, Clone, PartialEq)]
+#[action(namespace = wds, no_json)]
+pub struct RunCommand {
+    pub index: usize,
+}
+
 #[derive(Action, Clone, PartialEq)]
 #[action(namespace = wds, no_json)]
 pub struct ScriptObject {
@@ -519,6 +526,24 @@ fn object_menu(
         menu = menu
             .menu_icon(label, AppIcon::Bolt, Box::new(DebugProcedure))
             .separator();
+    }
+    let commands = target
+        .dialect()
+        .map(|d| d.scripts().commands(folder))
+        .unwrap_or_default();
+    if !commands.is_empty() {
+        for (index, command) in commands.iter().enumerate() {
+            let (label, icon) = match command.label {
+                "Drop" => (format!("Drop {owner}"), AppIcon::Trash),
+                "Enable" => ("Enable".into(), AppIcon::CircleCheck),
+                "Disable" => ("Disable".into(), AppIcon::CircleMinus),
+                "Start Job" => ("Start Job".into(), AppIcon::Play),
+                "Stop Job" => ("Stop Job".into(), AppIcon::PlayerStop),
+                other => (other.to_owned(), AppIcon::ScrollText),
+            };
+            menu = menu.menu_icon(label, icon, Box::new(RunCommand { index }));
+        }
+        menu = menu.separator();
     }
     if folder == Folder::Tables {
         menu = menu.menu_icon(

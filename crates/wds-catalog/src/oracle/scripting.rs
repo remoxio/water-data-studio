@@ -2,7 +2,7 @@
 //! names quoted as the options say; the other scripts are WDS's own.
 
 use super::{DATA_COLUMNS, Oracle, ddl};
-use crate::scripts::{Reads, ScriptOptions, Scripted, Scripts, Verb};
+use crate::scripts::{Command, Reads, ScriptOptions, Scripted, Scripts, Verb};
 use crate::tree::text;
 use crate::{Folder, Quote, Row};
 
@@ -14,6 +14,30 @@ const RUN: &[Verb] = &[Execute, ExecuteBind];
 const REPLACED: &[Verb] = &[Create, CreateOrReplace, Drop];
 
 impl Scripts for Oracle {
+    fn commands(&self, folder: Folder) -> &'static [Command] {
+        const DROP: &[Command] = &[Command::confirmed("Drop")];
+        match folder {
+            Folder::DatabaseLinks | Folder::Directories | Folder::Profiles | Folder::Jobs => DROP,
+            _ => &[],
+        }
+    }
+
+    /// The DROP Script Object writes; it reads nothing.
+    fn command(&self, object: &Scripted, _: &Command, quote: crate::Quote) -> String {
+        let o = ScriptOptions {
+            quote,
+            qualify: true,
+            indent: 2,
+            drop_first: false,
+            conditional_drop: false,
+            grants: false,
+            format_select: false,
+        };
+        self.script(object, Verb::Drop, &[], &o)
+            .map(|statements| statements.join("\n"))
+            .unwrap_or_default()
+    }
+
     fn menu(&self, folder: Option<Folder>) -> &'static [&'static [Verb]] {
         match folder {
             None => &[&[Create, Drop]],

@@ -77,6 +77,43 @@ pub struct Scripted {
 /// Queries with their parameters.
 pub type Reads = Vec<(&'static str, Vec<String>)>;
 
+/// What an object's menu runs on it beyond scripting it: Start Job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Command {
+    pub label: &'static str,
+    /// Its rows are shown in a query window; else it is run and the folder
+    /// read again.
+    pub shows: bool,
+    /// Asked first, as a DROP is.
+    pub confirm: bool,
+}
+
+impl Command {
+    pub const fn run(label: &'static str) -> Self {
+        Self {
+            label,
+            shows: false,
+            confirm: false,
+        }
+    }
+
+    pub const fn show(label: &'static str) -> Self {
+        Self {
+            label,
+            shows: true,
+            confirm: false,
+        }
+    }
+
+    pub const fn confirmed(label: &'static str) -> Self {
+        Self {
+            label,
+            shows: false,
+            confirm: true,
+        }
+    }
+}
+
 pub trait Scripts: Sync {
     /// The verbs of the Script Object menus, in groups.
     fn menu(&self, folder: Option<Folder>) -> &'static [&'static [Verb]];
@@ -94,6 +131,14 @@ pub trait Scripts: Sync {
         rows: &[Vec<Row>],
         o: &ScriptOptions,
     ) -> Result<Vec<String>, String>;
+    /// What the menu of an object of `folder` runs on it.
+    fn commands(&self, _folder: Folder) -> &'static [Command] {
+        &[]
+    }
+    /// The statement that `command` of [`Self::commands`] runs on `object`.
+    fn command(&self, _object: &Scripted, _command: &Command, _quote: crate::Quote) -> String {
+        String::new()
+    }
 }
 
 /// One grantee's privilege on one column.

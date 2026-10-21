@@ -236,6 +236,18 @@ impl Catalog for Postgres {
             | Folder::Profiles
             | Folder::Jobs
             | Folder::Locks
+            | Folder::Snapshots
+            | Folder::BackupDevices
+            | Folder::ServerTriggers
+            | Folder::AgentLogs
+            | Folder::ServerLogs
+            | Folder::Agent
+            | Folder::AgentAlerts
+            | Folder::AgentOperators
+            | Folder::LinkedServers
+            | Folder::RemoteServers
+            | Folder::ServerAudits
+            | Folder::ServerAuditSpecifications
             | Folder::Assemblies
             | Folder::XmlSchemaCollections
             | Folder::AsymmetricKeys

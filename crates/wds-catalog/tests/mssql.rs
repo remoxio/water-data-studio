@@ -74,7 +74,7 @@ fn walks_the_server() {
     let conn = connect("master");
     assert_eq!(
         labels(&children(&conn, &Node::Server)),
-        ["Databases", "Management", "Security"]
+        ["Databases", "Snapshots", "Management", "Security"]
     );
     let databases = labels(&children(&conn, &Node::Databases));
     println!("databases: {databases:?}");
@@ -1997,4 +1997,243 @@ fn scripts_sequences_and_system_views() {
             .is_some(),
         "a system view's properties"
     );
+}
+
+/// The server's own objects, as in ADS: listed, scripted, made again from
+/// their scripts, and what their menus run.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn server_objects_list_script_and_run() {
+    use wds_catalog::Quote;
+    use wds_catalog::scripts::{ScriptOptions, Scripted, Verb};
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect("master");
+    let server = |folder| Node::Folder {
+        db: String::new(),
+        schema: String::new(),
+        folder,
+    };
+    assert_eq!(
+        labels(&children(&conn, &Node::Server)),
+        ["Databases", "Snapshots", "Management", "Security"]
+    );
+    assert_eq!(
+        labels(&children(&conn, &Node::Management)),
+        [
+            "Backup Devices",
+            "Server Triggers",
+            "SQL Server Agent Logs",
+            "SQL Server Logs",
+            "Current Activity",
+            "SQL Server Agent"
+        ]
+    );
+    assert_eq!(
+        labels(&children(&conn, &Node::Security)),
+        [
+            "Linked Servers",
+            "Logins",
+            "Remote Servers",
+            "Server Audits",
+            "Server Roles"
+        ]
+    );
+    assert_eq!(
+        labels(&children(&conn, &server(Folder::Agent))),
+        ["Alerts", "Jobs", "Operators"]
+    );
+    let logs = children(&conn, &server(Folder::ServerLogs));
+    assert!(
+        labels(&logs)[0].starts_with("Archive #0 - "),
+        "{:?}",
+        labels(&logs)
+    );
+    let entries = children(&conn, &logs[0].node);
+    assert!(entries.len() > 10, "the log has its lines");
+    assert!(labels(&entries).iter().all(|l| !l.contains('\n')));
+    let audits = labels(&children(&conn, &server(Folder::ServerAudits)));
+    assert_eq!(audits, ["Server Audit Specifications", "waterdata_audit"]);
+
+    // Some to script that the sample has none of.
+    let _ = conn.execute(
+        "exec master.dbo.sp_dropdevice @logicalname = N'wds_device'",
+        None,
+    );
+    let _ = conn.execute("exec msdb.dbo.sp_delete_alert @name = N'wds_alert'", None);
+    let _ = conn.execute(
+        "exec msdb.dbo.sp_delete_operator @name = N'wds_operator'",
+        None,
+    );
+    run(
+        &conn,
+        &[
+            "exec master.dbo.sp_addumpdevice @devtype = N'disk', @logicalname = N'wds_device', @physicalname = N'/var/opt/mssql/data/wds_device.bak'".into(),
+            "exec msdb.dbo.sp_add_operator @name = N'wds_operator', @enabled = 1, @email_address = N'ops@example.com'".into(),
+            "exec msdb.dbo.sp_add_alert @name = N'wds_alert', @severity = 17, @enabled = 0".into(),
+        ],
+    );
+
+    let scripts = DIALECT.scripts();
+    let o = ScriptOptions {
+        quote: Quote::Needed,
+        qualify: true,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: false,
+        grants: false,
+        format_select: false,
+    };
+    let script = |folder, name: &str, verb| {
+        let object = Scripted {
+            folder: Some(folder),
+            schema: String::new(),
+            name: name.into(),
+            table: String::new(),
+        };
+        let read: Vec<Vec<wds_catalog::Row>> = scripts
+            .reads(&object, verb, &o)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        scripts
+            .script(&object, verb, &read, &o)
+            .unwrap_or_else(|err| panic!("{folder:?} {name}: {err}"))
+    };
+    // Each made again from its script, which then reads the same.
+    for (folder, name) in [
+        (Folder::ServerTriggers, "waterdata_login_changes"),
+        (Folder::LinkedServers, "WATERDATA_LOOPBACK"),
+        (Folder::Jobs, "waterdata - refresh daily summary"),
+        (Folder::BackupDevices, "wds_device"),
+        (Folder::AgentOperators, "wds_operator"),
+        (Folder::AgentAlerts, "wds_alert"),
+    ] {
+        let created = script(folder, name, Verb::Create);
+        println!("{}", created.join("\n"));
+        run(&conn, &script(folder, name, Verb::Drop));
+        run(&conn, &created);
+        assert_eq!(
+            script(folder, name, Verb::Create),
+            created,
+            "{folder:?} {name}"
+        );
+    }
+    // An audit goes with its specification.
+    let spec = script(
+        Folder::ServerAuditSpecifications,
+        "waterdata_failed_logins",
+        Verb::Create,
+    );
+    let audit = script(Folder::ServerAudits, "waterdata_audit", Verb::Create);
+    println!("{}\n{}", audit.join("\n"), spec.join("\n"));
+    run(
+        &conn,
+        &script(
+            Folder::ServerAuditSpecifications,
+            "waterdata_failed_logins",
+            Verb::Drop,
+        ),
+    );
+    run(
+        &conn,
+        &script(Folder::ServerAudits, "waterdata_audit", Verb::Drop),
+    );
+    run(&conn, &audit);
+    run(&conn, &spec);
+    assert_eq!(
+        script(Folder::ServerAudits, "waterdata_audit", Verb::Create),
+        audit
+    );
+    assert_eq!(
+        script(
+            Folder::ServerAuditSpecifications,
+            "waterdata_failed_logins",
+            Verb::Create
+        ),
+        spec
+    );
+    let local = script(
+        Folder::RemoteServers,
+        &rows(&conn, "select @@servername", &[])[0][0]
+            .clone()
+            .unwrap(),
+        Verb::Create,
+    );
+    assert!(local[0].contains("@local = 'local'"), "{local:?}");
+
+    // What the menus run.
+    let command = |folder, name: &str, label: &str| {
+        let object = Scripted {
+            folder: Some(folder),
+            schema: String::new(),
+            name: name.into(),
+            table: String::new(),
+        };
+        let command = scripts
+            .commands(folder)
+            .iter()
+            .find(|c| c.label == label)
+            .unwrap_or_else(|| panic!("{folder:?} has {label}"));
+        scripts.command(&object, command, Quote::Needed)
+    };
+    run(
+        &conn,
+        &[command(
+            Folder::ServerTriggers,
+            "waterdata_login_changes",
+            "Disable",
+        )],
+    );
+    let disabled = rows(
+        &conn,
+        "select is_disabled from sys.server_triggers where name = 'waterdata_login_changes'",
+        &[],
+    );
+    assert_eq!(disabled[0][0].as_deref(), Some("1"));
+    run(
+        &conn,
+        &[command(
+            Folder::ServerTriggers,
+            "waterdata_login_changes",
+            "Enable",
+        )],
+    );
+    run(
+        &conn,
+        &[command(
+            Folder::Jobs,
+            "waterdata - refresh daily summary",
+            "Disable",
+        )],
+    );
+    let job = rows(
+        &conn,
+        "select enabled from msdb.dbo.sysjobs where name = 'waterdata - refresh daily summary'",
+        &[],
+    );
+    assert_eq!(job[0][0].as_deref(), Some("0"));
+    run(
+        &conn,
+        &[command(
+            Folder::Jobs,
+            "waterdata - refresh daily summary",
+            "Enable",
+        )],
+    );
+    let history = command(
+        Folder::Jobs,
+        "waterdata - refresh daily summary",
+        "View Job History",
+    );
+    rows(&conn, &history, &[]);
+    for (folder, name) in [
+        (Folder::BackupDevices, "wds_device"),
+        (Folder::AgentAlerts, "wds_alert"),
+        (Folder::AgentOperators, "wds_operator"),
+    ] {
+        run(&conn, &[command(folder, name, "Drop")]);
+    }
 }

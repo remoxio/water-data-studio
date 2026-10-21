@@ -1,9 +1,9 @@
 //! Script Object for SQL Server.
 
-use super::{SqlServer, ddl, routine, script, sequence, table, trigger};
+use super::{SqlServer, ddl, routine, script, sequence, server, table, trigger};
 use crate::Folder;
 use crate::Row;
-use crate::scripts::{ColumnPrivilege, Reads, ScriptOptions, Scripted, Scripts, Verb};
+use crate::scripts::{ColumnPrivilege, Command, Reads, ScriptOptions, Scripted, Scripts, Verb};
 use crate::tree::text;
 
 use Verb::*;
@@ -57,12 +57,35 @@ impl Scripts for SqlServer {
                 | Folder::Directories
                 | Folder::RedoLogs
                 | Folder::Profiles
-                | Folder::Jobs
-                | Folder::Locks,
+                | Folder::Locks
+                | Folder::AgentLogs
+                | Folder::ServerLogs
+                | Folder::Agent,
             ) => &[],
             Some(Folder::Schemas) => &[&[Create, Drop]],
+            Some(
+                Folder::Snapshots
+                | Folder::BackupDevices
+                | Folder::ServerTriggers
+                | Folder::AgentAlerts
+                | Folder::AgentOperators
+                | Folder::LinkedServers
+                | Folder::RemoteServers
+                | Folder::ServerAudits
+                | Folder::ServerAuditSpecifications
+                | Folder::Jobs,
+            ) => &[&[Create, Drop]],
             Some(Folder::Processes) => &[&[Drop]],
         }
+    }
+
+    fn commands(&self, folder: Folder) -> &'static [Command] {
+        server::commands(folder)
+    }
+
+    fn command(&self, object: &Scripted, command: &Command, quote: crate::Quote) -> String {
+        let folder = object.folder.unwrap_or(Folder::Jobs);
+        server::command(folder, &object.name, &object.table, command, quote)
     }
 
     fn scripted(&self, folder: Option<Folder>) -> &'static [Verb] {
@@ -84,7 +107,7 @@ impl Scripts for SqlServer {
             Some(Folder::Triggers) => DDL,
             Some(Folder::DatabaseTriggers) => &[Create, Drop],
             Some(Folder::Processes) => &[Drop],
-            _ => &[],
+            Some(folder) => server::scripted(folder),
         }
     }
 
@@ -97,6 +120,9 @@ impl Scripts for SqlServer {
         } = object;
         match folder {
             None | Some(Folder::Processes) => vec![],
+            Some(folder) if !server::scripted(*folder).is_empty() && folder.is_server_level() => {
+                server::reads(*folder, name, verb)
+            }
             Some(Folder::DatabaseTriggers) => {
                 vec![(trigger::DATABASE_DEFINITION, vec![name.clone()])]
             }
@@ -178,6 +204,9 @@ impl Scripts for SqlServer {
             }
             Some(Folder::Processes) => {
                 vec![format!("KILL {}", crate::mysql::process_id(name)?)]
+            }
+            Some(folder) if !server::scripted(*folder).is_empty() && folder.is_server_level() => {
+                server::script(*folder, name, verb, rows, o.quote)?
             }
             Some(Folder::DatabaseTriggers) => trigger::database_script(name, verb, &rows[0], o)?,
             Some(Folder::Triggers) => trigger::table_script(object, verb, &rows[0], o)?,

@@ -417,6 +417,11 @@ impl QueryWindow {
         }
     }
 
+    /// Runs the whole script, as Execute does.
+    pub(crate) fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.execute(&Execute, window, cx);
+    }
+
     /// Runs the selection, or the whole script, batch by batch.
     fn execute(&mut self, _: &Execute, window: &mut Window, cx: &mut Context<Self>) {
         if self.running {

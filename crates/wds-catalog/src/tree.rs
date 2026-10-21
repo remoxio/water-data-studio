@@ -26,6 +26,15 @@ pub trait Catalog: Sync {
     fn system_folder(&self, _folder: Folder) -> Option<Folder> {
         None
     }
+    /// The folders a folder holds instead of objects: SQL Server Agent's.
+    fn subfolders(&self, _folder: Folder) -> &'static [Folder] {
+        &[]
+    }
+    /// The lines an object of `folder` lists, a log's: (name, label). Takes
+    /// what the object holds as its table.
+    fn object_entries(&self, _folder: Folder) -> Option<&'static str> {
+        None
+    }
     /// The users (`logins`) or roles of a database, or of the server.
     fn roles(&self, in_database: bool, logins: bool) -> &'static str;
     fn tablespaces(&self) -> &'static str;
@@ -222,6 +231,17 @@ pub fn expand(dialect: Dialect, node: &Node) -> Expand {
             }
         },
         Node::Schema { db, schema } => folders(dialect, db, schema),
+        Node::Folder { db, schema, folder } if !catalog.subfolders(*folder).is_empty() => fixed(
+            catalog
+                .subfolders(*folder)
+                .iter()
+                .map(|folder| Node::Folder {
+                    db: db.clone(),
+                    schema: schema.clone(),
+                    folder: *folder,
+                })
+                .collect(),
+        ),
         Node::Folder { db, schema, folder } => {
             let (sql, takes_schema) = catalog.folder_query(*folder);
             let params = if takes_schema {
@@ -487,6 +507,33 @@ pub fn expand(dialect: Dialect, node: &Node) -> Expand {
             )
         }
         Node::Object {
+            db, folder, table, ..
+        } if catalog.object_entries(*folder).is_some() => {
+            let sql = catalog.object_entries(*folder).expect("checked above");
+            let database = (!db.is_empty()).then_some(db);
+            query(database, sql, vec![table.clone()], |_, parent, rows| {
+                let Node::Object { db, table, .. } = parent else {
+                    unreachable!("entries are listed under an object");
+                };
+                rows.iter()
+                    .map(|row| {
+                        Child::new(Node::Item {
+                            db: db.clone(),
+                            schema: String::new(),
+                            table: table.clone(),
+                            kind: Kind::Entry,
+                            name: text(row, 0),
+                            // A row of the tree holds one line.
+                            label: text(row, 1)
+                                .split_whitespace()
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                        })
+                    })
+                    .collect()
+            })
+        }
+        Node::Object {
             db,
             schema,
             folder: Folder::Packages,
@@ -564,7 +611,7 @@ fn expands(catalog: &dyn Catalog, folder: Folder) -> bool {
     match folder {
         Folder::Procedures | Folder::Functions => catalog.routine_parameters().is_some(),
         Folder::Packages => catalog.package_members().is_some(),
-        _ => false,
+        folder => catalog.object_entries(folder).is_some(),
     }
 }
 

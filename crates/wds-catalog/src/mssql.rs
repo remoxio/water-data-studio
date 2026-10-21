@@ -16,6 +16,7 @@ mod routine;
 pub mod script;
 mod scripting;
 mod sequence;
+mod server;
 pub mod table;
 mod trigger;
 
@@ -70,9 +71,65 @@ const DEPENDENCY_VIEW_PARTS: [TablePart; 3] =
 
 pub struct SqlServer;
 
+/// A folder of the server's, read in the registered database.
+fn server_folder(folder: Folder) -> Node {
+    Node::Folder {
+        db: String::new(),
+        schema: String::new(),
+        folder,
+    }
+}
+
 impl Catalog for SqlServer {
     fn server_nodes(&self) -> Vec<Node> {
-        vec![Node::Databases, Node::Management, Node::Security]
+        vec![
+            Node::Databases,
+            server_folder(Folder::Snapshots),
+            Node::Management,
+            Node::Security,
+        ]
+    }
+
+    fn management_nodes(&self) -> Vec<Node> {
+        vec![
+            server_folder(Folder::BackupDevices),
+            server_folder(Folder::ServerTriggers),
+            server_folder(Folder::AgentLogs),
+            server_folder(Folder::ServerLogs),
+            Node::CurrentActivity,
+            server_folder(Folder::Agent),
+        ]
+    }
+
+    fn security_nodes(&self) -> Vec<Node> {
+        vec![
+            server_folder(Folder::LinkedServers),
+            Node::Roles {
+                db: None,
+                logins: true,
+            },
+            server_folder(Folder::RemoteServers),
+            server_folder(Folder::ServerAudits),
+            Node::Roles {
+                db: None,
+                logins: false,
+            },
+        ]
+    }
+
+    fn subfolders(&self, folder: Folder) -> &'static [Folder] {
+        match folder {
+            Folder::Agent => &[Folder::AgentAlerts, Folder::Jobs, Folder::AgentOperators],
+            _ => &[],
+        }
+    }
+
+    fn object_entries(&self, folder: Folder) -> Option<&'static str> {
+        match folder {
+            Folder::ServerLogs => Some(SERVER_LOG),
+            Folder::AgentLogs => Some(AGENT_LOG),
+            _ => None,
+        }
     }
 
     fn databases(&self) -> &'static str {
@@ -105,15 +162,17 @@ impl Catalog for SqlServer {
             Folder::Triggers => Some(Folder::DatabaseTriggers),
             Folder::Procedures => Some(Folder::SystemProcedures),
             Folder::Functions => Some(Folder::SystemFunctions),
+            Folder::ServerAudits => Some(Folder::ServerAuditSpecifications),
             _ => None,
         }
     }
 
     fn roles_label(&self, in_database: bool, logins: bool) -> &'static str {
         match (in_database, logins) {
-            (_, true) => "Users",
+            (true, true) => "Users",
             (true, false) => "Roles",
-            (false, false) => "Groups",
+            (false, true) => "Logins",
+            (false, false) => "Server Roles",
         }
     }
 
@@ -167,6 +226,18 @@ impl Catalog for SqlServer {
             Folder::Certificates => CERTIFICATES,
             Folder::SymmetricKeys => SYMMETRIC_KEYS,
             Folder::AuditSpecifications => AUDIT_SPECIFICATIONS,
+            Folder::Snapshots => SNAPSHOTS,
+            Folder::BackupDevices => BACKUP_DEVICES,
+            Folder::ServerTriggers => SERVER_TRIGGERS,
+            Folder::ServerLogs => SERVER_LOGS,
+            Folder::AgentLogs => AGENT_LOGS,
+            Folder::AgentAlerts => AGENT_ALERTS,
+            Folder::Jobs => JOBS,
+            Folder::AgentOperators => AGENT_OPERATORS,
+            Folder::LinkedServers => LINKED_SERVERS,
+            Folder::RemoteServers => REMOTE_SERVERS,
+            Folder::ServerAudits => SERVER_AUDITS,
+            Folder::ServerAuditSpecifications => SERVER_AUDIT_SPECIFICATIONS,
             _ => NONE,
         };
         (sql, false)
@@ -235,6 +306,60 @@ order by c.column_id";
 
 /// Nothing; for folders SQL Server does not have.
 const NONE: &str = "select '' as s, '' as n where 1 = 0";
+
+// The server's objects, read in the registered database: ('', name).
+
+const SNAPSHOTS: &str =
+    "select '' as s, name from sys.databases where source_database_id is not null order by 2";
+const BACKUP_DEVICES: &str = "select '' as s, name from sys.backup_devices order by 2";
+const SERVER_TRIGGERS: &str = "select '' as s, name from sys.server_triggers order by 2";
+const AGENT_ALERTS: &str = "select '' as s, name from msdb.dbo.sysalerts order by 2";
+const JOBS: &str = "select '' as s, name from msdb.dbo.sysjobs order by 2";
+const AGENT_OPERATORS: &str = "select '' as s, name from msdb.dbo.sysoperators order by 2";
+const LINKED_SERVERS: &str = "select '' as s, name from sys.servers where is_linked = 1 order by 2";
+const REMOTE_SERVERS: &str = "select '' as s, name from sys.servers where is_linked = 0 order by 2";
+const SERVER_AUDITS: &str = "select '' as s, name from sys.server_audits order by 2";
+const SERVER_AUDIT_SPECIFICATIONS: &str =
+    "select '' as s, name from sys.server_audit_specifications order by 2";
+
+/// The error log's files, the current one first: ('', "Archive #0 - date
+/// (size)", archive number).
+macro_rules! error_logs {
+    ($kind:literal) => {
+        concat!(
+            "set nocount on;\n",
+            "declare @logs table (archive int, logged varchar(40), size bigint);\n",
+            "insert into @logs exec sys.xp_enumerrorlogs ",
+            $kind,
+            ";\n",
+            "select '' as s, 'Archive #' + cast(archive as varchar(10)) + ' - ' + logged\n",
+            "  + ' (' + cast(size as varchar(20)) + ' Byte(s))' as n, cast(archive as varchar(10)) as t\n",
+            "from @logs order by archive"
+        )
+    };
+}
+
+const SERVER_LOGS: &str = error_logs!("1");
+const AGENT_LOGS: &str = error_logs!("2");
+
+/// The lines of an error log file: (line number, "time - process - text").
+/// Takes the archive number.
+const SERVER_LOG: &str = "\
+set nocount on;
+declare @archive int = ?;
+declare @lines table (n int identity, logged datetime, process nvarchar(100), line nvarchar(max));
+insert into @lines (logged, process, line) exec sys.xp_readerrorlog @archive, 1;
+select cast(n as varchar(10)), convert(varchar(23), logged, 121) + ' - ' + process + ' - ' + line
+from @lines order by n";
+
+/// The Agent's: (line number, "time - level - text").
+const AGENT_LOG: &str = "\
+set nocount on;
+declare @archive int = ?;
+declare @lines table (n int identity, logged datetime, level int, line nvarchar(max));
+insert into @lines (logged, level, line) exec sys.xp_readerrorlog @archive, 2;
+select cast(n as varchar(10)), convert(varchar(23), logged, 121) + ' - ' + cast(level as varchar(10)) + ' - ' + line
+from @lines order by n";
 
 /// Offline databases and those the login cannot use are not browsed.
 const DATABASES: &str = "\
@@ -608,6 +733,6 @@ mod tests {
             panic!("server children are fixed");
         };
         let labels: Vec<_> = children.iter().map(|c| c.node.label()).collect();
-        assert_eq!(labels, ["Databases", "Management", "Security"]);
+        assert_eq!(labels, ["Databases", "Snapshots", "Management", "Security"]);
     }
 }

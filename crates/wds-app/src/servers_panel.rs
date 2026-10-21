@@ -1468,6 +1468,7 @@ pub(crate) fn item_icon(kind: CatalogKind) -> AppIcon {
         CatalogKind::Synonym => AppIcon::ArrowRightLeft,
         CatalogKind::Parameter => AppIcon::Variable,
         CatalogKind::Partition => AppIcon::Rows3,
+        CatalogKind::Entry => AppIcon::ScrollText,
         CatalogKind::Other => AppIcon::Dot,
     }
 }
@@ -1510,6 +1511,16 @@ fn object_icon(folder: Folder) -> AppIcon {
         Folder::Certificates => AppIcon::Certificate,
         Folder::SymmetricKeys => AppIcon::Lock,
         Folder::AuditSpecifications => AppIcon::ReportSearch,
+        Folder::Snapshots => AppIcon::Layers,
+        Folder::BackupDevices => AppIcon::HardDrive,
+        Folder::ServerTriggers => AppIcon::Zap,
+        Folder::AgentLogs | Folder::ServerLogs => AppIcon::ScrollText,
+        Folder::Agent => AppIcon::ServerCog,
+        Folder::AgentAlerts => AppIcon::TriangleAlert,
+        Folder::AgentOperators => AppIcon::User,
+        Folder::LinkedServers => AppIcon::LayersLinked,
+        Folder::RemoteServers => AppIcon::Server,
+        Folder::ServerAudits | Folder::ServerAuditSpecifications => AppIcon::ReportSearch,
     }
 }
 

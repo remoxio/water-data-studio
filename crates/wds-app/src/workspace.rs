@@ -64,8 +64,8 @@ use crate::tree_menu::{
     DropDatatype, DropDomain, DropIndex, DropOperator, DropRoutine, DropRule, DropSchema,
     DropSequence, DropTable, DropTrigger, DropView, IndexProperties, MoveToServerGroup,
     NewServerGroup, OperatorProperties, RenameServerGroup, RoutineProperties, RuleProperties,
-    SchemaProperties, ScriptObject, ScriptingOptions, SelectTopRows, SequenceProperties,
-    TableProperties, Target, TriggerProperties, ViewProperties,
+    RunCommand, SchemaProperties, ScriptObject, ScriptingOptions, SelectTopRows,
+    SequenceProperties, TableProperties, Target, TriggerProperties, ViewProperties,
 };
 use crate::trigger_form::{self, TriggerTarget};
 use crate::view_form::{self, ViewForm};
@@ -2143,10 +2143,8 @@ impl Workspace {
         text: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let Some((title, login)) = self.query_title(server, cx) else {
-            return;
-        };
+    ) -> Option<Entity<QueryWindow>> {
+        let (title, login) = self.query_title(server, cx)?;
         let servers = self.servers.downgrade();
         let server = server.to_owned();
         let query = cx.new(|cx| {
@@ -2155,7 +2153,8 @@ impl Workspace {
             )
         });
         self.work_area()
-            .update(cx, |area, cx| area.open(query, window, cx));
+            .update(cx, |area, cx| area.open(query.clone(), window, cx));
+        Some(query)
     }
 
     fn scripting_options(
@@ -2378,6 +2377,93 @@ impl Workspace {
         .detach();
     }
 
+    /// A command of the dialect's on the selected object: runs it, asking
+    /// first when it is a DROP, and reads its folder again; or shows its
+    /// rows in a query window.
+    fn run_command(&mut self, action: &RunCommand, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+            return;
+        };
+        let Some(dialect) = target.dialect() else {
+            return;
+        };
+        let Some((mut db, object)) = scripted(&target.node) else {
+            return;
+        };
+        let Some(folder) = object.folder else {
+            return;
+        };
+        let Some(command) = dialect
+            .scripts()
+            .commands(folder)
+            .get(action.index)
+            .copied()
+        else {
+            return;
+        };
+        // Read again where the tree lists it: the server's in its own folder.
+        let listed = Node::Folder {
+            db: db.clone(),
+            schema: if folder.is_server_level() {
+                String::new()
+            } else {
+                object.schema.clone()
+            },
+            folder,
+        };
+        if db.is_empty() {
+            let Some(reg) = self.registry.read(cx).find(&target.server) else {
+                return;
+            };
+            db = reg.database.clone();
+        }
+        let quote = cx.global::<Options>().quote(dialect);
+        let sql = dialect.scripts().command(&object, &command, quote);
+        let server = target.server.clone();
+        if command.shows {
+            let script = wds_catalog::script(&[sql], &cx.global::<Options>().separator(dialect));
+            if let Some(query) = self.open_query(&server, db, None, &script, window, cx) {
+                query.update(cx, |query, cx| query.run(window, cx));
+            }
+            return;
+        }
+        let servers = self.servers.clone();
+        let run = move |window: &mut Window, cx: &mut App| {
+            let done = servers.update(cx, |servers, _| servers.execute(&server, &db, sql));
+            let servers = servers.clone();
+            window
+                .spawn(cx, async move |cx| {
+                    let result = done.await;
+                    let _ = cx.update(|window, cx| match result {
+                        Ok(()) => servers.update(cx, |servers, cx| {
+                            servers.reload(&server, &listed, window, cx)
+                        }),
+                        Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
+                    });
+                })
+                .detach();
+        };
+        if command.confirm {
+            let noun = folder.singular();
+            let question = format!(
+                "Are you sure you want to DROP the {} {}?",
+                noun.to_lowercase(),
+                object.name
+            );
+            Message::question(format!("Drop {noun}"), question).ask(
+                window,
+                cx,
+                move |answer, window, cx| {
+                    if answer == Some(0) {
+                        run(window, cx);
+                    }
+                },
+            );
+        } else {
+            run(window, cx);
+        }
+    }
+
     /// Script Object of a user or role: what its forms would write, with
     /// a placeholder for a user's password.
     fn script_account(
@@ -2586,6 +2672,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::drop_schema))
             .on_action(cx.listener(Self::schema_properties))
             .on_action(cx.listener(Self::script_object))
+            .on_action(cx.listener(Self::run_command))
             .on_action(cx.listener(|_, _: &ShowOptions, window, cx| {
                 options_dialog::open(options::GENERAL_APPEARANCE, window, cx)
             }))
