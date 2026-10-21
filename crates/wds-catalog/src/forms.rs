@@ -22,6 +22,19 @@ pub struct ViewDef {
     pub extended_properties: Vec<(String, String)>,
 }
 
+/// A stored procedure or function as Alter edits it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RoutineDef {
+    pub schema: String,
+    pub name: String,
+    /// The whole statement that alters it.
+    pub source: String,
+    pub grants: Vec<crate::table::Grant>,
+    /// What can be granted on it: a table-valued function's differ.
+    pub privileges: &'static [Privilege],
+    pub extended_properties: Vec<(String, String)>,
+}
+
 /// A table's trigger, or its rule (PostgreSQL), as its form edits it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TriggerDef {
@@ -382,6 +395,54 @@ pub trait Forms: Sync {
         name: &str,
         quote: Quote,
     ) -> String;
+
+    /// What a new procedure or function (`folder`) says after its name;
+    /// `None` where the forms do not make them.
+    fn new_routine_source(&self, _folder: Folder) -> Option<&'static str> {
+        None
+    }
+    /// What [`Self::routine_def`] reads.
+    fn routine_reads(&self, _schema: &str, _name: &str) -> Reads {
+        Vec::new()
+    }
+    /// `Err` says why it cannot be altered.
+    fn routine_def(
+        &self,
+        folder: Folder,
+        schema: &str,
+        name: &str,
+        _rows: &[Vec<Row>],
+        _quote: Quote,
+    ) -> Result<RoutineDef, String> {
+        Err(format!(
+            "{} {schema}.{name} cannot be altered.",
+            folder.singular()
+        ))
+    }
+    fn create_routine(
+        &self,
+        _folder: Folder,
+        _schema: &str,
+        _name: &str,
+        _source: &str,
+        _quote: Quote,
+    ) -> Vec<String> {
+        Vec::new()
+    }
+    fn alter_routine(&self, _old: &RoutineDef, _new: &RoutineDef, _quote: Quote) -> Vec<String> {
+        Vec::new()
+    }
+    fn drop_routine(&self, _folder: Folder, _schema: &str, _name: &str, _quote: Quote) -> String {
+        String::new()
+    }
+    /// What the server calls a procedure or function, for its extended
+    /// properties.
+    fn routine_kind(&self, folder: Folder) -> &'static str {
+        match folder {
+            Folder::Functions => "FUNCTION",
+            _ => "PROCEDURE",
+        }
+    }
 
     /// What can be granted on an object of `folder`.
     fn privileges(&self, folder: Folder) -> &'static [Privilege];

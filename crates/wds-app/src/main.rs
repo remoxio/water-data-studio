@@ -27,6 +27,7 @@ mod query_window;
 mod register_dialog;
 mod registry;
 mod result_grid;
+mod routine_form;
 mod schema_forms;
 mod server_info;
 mod servers;

@@ -45,7 +45,10 @@ actions!(
         DropTrigger,
         CreateRule,
         AlterRule,
-        DropRule
+        DropRule,
+        CreateRoutine,
+        AlterRoutine,
+        DropRoutine
     ]
 );
 
@@ -179,6 +182,13 @@ pub fn build(
 
 fn has_accounts(target: &Target) -> bool {
     target.dialect().is_some_and(|d| d.accounts().is_some())
+}
+
+/// Whether the forms make procedures and functions.
+fn has_routines(target: &Target) -> bool {
+    target
+        .dialect()
+        .is_some_and(|d| d.forms().new_routine_source(Folder::Procedures).is_some())
 }
 
 /// PostgreSQL's table rules; SQL Server's Rules are another thing.
@@ -333,6 +343,9 @@ fn folder_menu(
             Folder::Schemas => Box::new(CreateSchema),
             Folder::Triggers => Box::new(CreateTrigger),
             Folder::Rules if has_rules(target) => Box::new(CreateRule),
+            Folder::Procedures | Folder::Functions if has_routines(target) => {
+                Box::new(CreateRoutine)
+            }
             _ => pending(folder.label(), create.clone()),
         };
         menu.menu_icon(create, AppIcon::Plus, action).separator()
@@ -360,10 +373,14 @@ fn object_menu(
         {
             let label = format!("{verb} {owner}");
             let views = matches!(folder, Folder::Views | Folder::MaterializedViews);
+            let routines =
+                matches!(folder, Folder::Procedures | Folder::Functions) && has_routines(target);
             let action: Box<dyn Action> = match (folder, verb) {
                 (Folder::Tables, "Alter") => Box::new(AlterTable),
                 (_, "Alter") if views => Box::new(AlterView),
                 (_, "Drop") if views => Box::new(DropView),
+                (_, "Alter") if routines => Box::new(AlterRoutine),
+                (_, "Drop") if routines => Box::new(DropRoutine),
                 _ => pending(owner, label.clone()),
             };
             menu = menu.menu_icon(label, icon, action);

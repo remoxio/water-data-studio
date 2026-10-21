@@ -1589,3 +1589,156 @@ fn scripts_triggers() {
     conn.rollback().unwrap();
     assert!(scripted >= 15, "{scripted} scripts");
 }
+
+/// Procedures and functions through the forms: created from the new source
+/// with extended properties, read back, altered, renamed, granted and
+/// dropped.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn procedures_and_functions_through_the_forms() {
+    use std::collections::BTreeMap;
+    use wds_catalog::Quote;
+    use wds_catalog::forms::RoutineDef;
+    use wds_catalog::table::{Grant, Privilege};
+    const SCHEMA: &str = "wds_routine_test";
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect("waterdata");
+    let forms = DIALECT.forms();
+    let quote = Quote::Needed;
+    // A run that failed may have left them.
+    for (kind, name) in [
+        ("PROCEDURE", "touch"),
+        ("PROCEDURE", "touched"),
+        ("FUNCTION", "twice"),
+        ("FUNCTION", "numbers"),
+    ] {
+        let _ = conn.execute(&format!("DROP {kind} IF EXISTS {SCHEMA}.{name}"), None);
+    }
+    drop_schema(&conn, SCHEMA);
+    run(&conn, &[format!("CREATE SCHEMA {SCHEMA}")]);
+    let load = |folder: Folder, name: &str| -> Result<RoutineDef, String> {
+        let rows: Vec<Vec<wds_catalog::Row>> = forms
+            .routine_reads(SCHEMA, name)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        forms.routine_def(folder, SCHEMA, name, &rows, quote)
+    };
+    let property = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+
+    let source = forms.new_routine_source(Folder::Procedures).unwrap();
+    let mut created = forms.create_routine(Folder::Procedures, SCHEMA, "touch", source, quote);
+    let first = vec![
+        property("MS_Description", "Touches"),
+        property("Unit", "cm"),
+    ];
+    created.extend(forms.extended_property_changes("PROCEDURE", SCHEMA, "touch", &[], &first));
+    run(&conn, &created);
+    let touch = load(Folder::Procedures, "touch").expect("created");
+    println!("{}", touch.source);
+    assert!(
+        touch
+            .source
+            .starts_with(&format!("ALTER PROCEDURE {SCHEMA}.touch")),
+        "{}",
+        touch.source
+    );
+    assert_eq!(touch.privileges[0], Privilege::Execute);
+    assert_eq!(touch.extended_properties, first);
+
+    let second = vec![
+        property("MS_Description", "Touched"),
+        property("Source", "gauge"),
+    ];
+    let grants = vec![Grant {
+        grantee: "analyst".into(),
+        privileges: BTreeMap::from([(Privilege::Execute, false)]),
+    }];
+    let changed = RoutineDef {
+        name: "touched".into(),
+        source: touch
+            .source
+            .replace("SET NOCOUNT ON;", "SELECT @value AS value;"),
+        grants: grants.clone(),
+        extended_properties: second.clone(),
+        ..touch.clone()
+    };
+    let mut altered = forms.alter_routine(&touch, &changed, quote);
+    altered.extend(forms.extended_property_changes(
+        "PROCEDURE",
+        SCHEMA,
+        "touched",
+        &touch.extended_properties,
+        &second,
+    ));
+    run(&conn, &altered);
+    assert!(load(Folder::Procedures, "touch").is_err());
+    let touched = load(Folder::Procedures, "touched").expect("renamed");
+    assert!(
+        touched
+            .source
+            .starts_with(&format!("ALTER PROCEDURE {SCHEMA}.touched"))
+    );
+    assert!(
+        touched.source.contains("SELECT @value AS value;"),
+        "{}",
+        touched.source
+    );
+    assert_eq!(touched.grants, grants);
+    let mut properties = touched.extended_properties.clone();
+    properties.sort();
+    assert_eq!(
+        properties,
+        [
+            property("MS_Description", "Touched"),
+            property("Source", "gauge")
+        ]
+    );
+    assert!(forms.alter_routine(&touched, &touched, quote).is_empty());
+
+    let source = forms.new_routine_source(Folder::Functions).unwrap();
+    run(
+        &conn,
+        &forms.create_routine(Folder::Functions, SCHEMA, "twice", source, quote),
+    );
+    let twice = load(Folder::Functions, "twice").expect("scalar");
+    assert!(
+        twice
+            .source
+            .starts_with(&format!("ALTER FUNCTION {SCHEMA}.twice (@value int)"))
+    );
+    assert_eq!(twice.privileges[0], Privilege::Execute);
+    let table = "(@n int)\nRETURNS TABLE\nAS\nRETURN SELECT @n AS n";
+    run(
+        &conn,
+        &forms.create_routine(Folder::Functions, SCHEMA, "numbers", table, quote),
+    );
+    let numbers = load(Folder::Functions, "numbers").expect("table-valued");
+    assert_eq!(numbers.privileges[0], Privilege::Select);
+    let granted = RoutineDef {
+        grants: vec![Grant {
+            grantee: "analyst".into(),
+            privileges: BTreeMap::from([(Privilege::Select, true)]),
+        }],
+        ..numbers.clone()
+    };
+    run(&conn, &forms.alter_routine(&numbers, &granted, quote));
+    assert_eq!(
+        load(Folder::Functions, "numbers").unwrap().grants,
+        granted.grants
+    );
+
+    run(
+        &conn,
+        &[
+            forms.drop_routine(Folder::Procedures, SCHEMA, "touched", quote),
+            forms.drop_routine(Folder::Functions, SCHEMA, "twice", quote),
+            forms.drop_routine(Folder::Functions, SCHEMA, "numbers", quote),
+        ],
+    );
+    assert!(load(Folder::Functions, "twice").is_err());
+    drop_schema(&conn, SCHEMA);
+}

@@ -1,10 +1,10 @@
 //! The object forms for SQL Server.
 
 use super::table::{self, TABLE_PRIVILEGES};
-use super::{SqlServer, alter, database, ddl, script, trigger};
+use super::{SqlServer, alter, database, ddl, routine, script, trigger};
 use crate::forms::{
-    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, SyntaxCheck, TableFeatures,
-    TriggerDef, TypeLists, TypeModifiers, ViewDef,
+    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, RoutineDef, SyntaxCheck,
+    TableFeatures, TriggerDef, TypeLists, TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
@@ -424,6 +424,44 @@ impl Forms for SqlServer {
 
     fn drop_trigger(&self, _: Kind, schema: &str, _: &str, name: &str, quote: Quote) -> String {
         trigger::drop(schema, name, quote)
+    }
+
+    fn new_routine_source(&self, folder: Folder) -> Option<&'static str> {
+        Some(routine::new_source(folder))
+    }
+
+    fn routine_reads(&self, schema: &str, name: &str) -> Reads {
+        routine::reads(schema, name)
+    }
+
+    fn routine_def(
+        &self,
+        folder: Folder,
+        schema: &str,
+        name: &str,
+        rows: &[Vec<Row>],
+        quote: Quote,
+    ) -> Result<RoutineDef, String> {
+        routine::def(folder, schema, name, rows, quote)
+    }
+
+    fn create_routine(
+        &self,
+        folder: Folder,
+        schema: &str,
+        name: &str,
+        source: &str,
+        quote: Quote,
+    ) -> Vec<String> {
+        vec![routine::create(folder, schema, name, source, quote)]
+    }
+
+    fn alter_routine(&self, old: &RoutineDef, new: &RoutineDef, quote: Quote) -> Vec<String> {
+        alter::alter_routine(old, new, quote)
+    }
+
+    fn drop_routine(&self, folder: Folder, schema: &str, name: &str, quote: Quote) -> String {
+        routine::drop(folder, schema, name, quote)
     }
 
     fn privileges(&self, _: Folder) -> &'static [Privilege] {

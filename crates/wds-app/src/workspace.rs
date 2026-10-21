@@ -36,6 +36,7 @@ use crate::options_dialog;
 use crate::query_window::QueryWindow;
 use crate::register_dialog::{self, Opening};
 use crate::registry::ServerRegistry;
+use crate::routine_form::{self, RoutineTarget};
 use crate::schema_forms;
 use crate::server_info;
 use crate::servers::Registration;
@@ -44,11 +45,12 @@ use crate::servers_panel::error_text;
 use crate::session::{self, Session};
 use crate::table_form::{Lists, TableForm};
 use crate::tree_menu::{
-    AlterAccount, AlterIndex, AlterRule, AlterTable, AlterTrigger, AlterView, CreateDatabase,
-    CreateIndex, CreateRole, CreateRule, CreateSchema, CreateTable, CreateTrigger, CreateUser,
-    CreateView, DatabaseProperties, DropAccount, DropConstraint, DropDatabase, DropIndex, DropRule,
-    DropSchema, DropTrigger, DropView, IndexProperties, SchemaProperties, ScriptObject,
-    ScriptingOptions, SelectTopRows, TableProperties, Target, ViewProperties,
+    AlterAccount, AlterIndex, AlterRoutine, AlterRule, AlterTable, AlterTrigger, AlterView,
+    CreateDatabase, CreateIndex, CreateRole, CreateRoutine, CreateRule, CreateSchema, CreateTable,
+    CreateTrigger, CreateUser, CreateView, DatabaseProperties, DropAccount, DropConstraint,
+    DropDatabase, DropIndex, DropRoutine, DropRule, DropSchema, DropTrigger, DropView,
+    IndexProperties, SchemaProperties, ScriptObject, ScriptingOptions, SelectTopRows,
+    TableProperties, Target, ViewProperties,
 };
 use crate::trigger_form::{self, TriggerTarget};
 use crate::view_form::{self, ViewForm};
@@ -946,6 +948,30 @@ impl Workspace {
                 })
                 .detach();
         });
+    }
+
+    fn selected_routine(&self, cx: &App) -> Option<RoutineTarget> {
+        RoutineTarget::of(self.servers.read(cx).selected_target(cx)?)
+    }
+
+    fn create_routine(&mut self, _: &CreateRoutine, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_routine(cx) {
+            let servers = self.servers.clone();
+            routine_form::create(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn alter_routine(&mut self, _: &AlterRoutine, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_routine(cx) {
+            let servers = self.servers.clone();
+            routine_form::alter(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn drop_routine(&mut self, _: &DropRoutine, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_routine(cx) {
+            routine_form::drop(target, self.servers.downgrade(), window, cx);
+        }
     }
 
     fn create_schema(&mut self, _: &CreateSchema, window: &mut Window, cx: &mut Context<Self>) {
@@ -2055,6 +2081,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &DropRule, window, cx| {
                 this.drop_trigger(Kind::Rule, window, cx)
             }))
+            .on_action(cx.listener(Self::create_routine))
+            .on_action(cx.listener(Self::alter_routine))
+            .on_action(cx.listener(Self::drop_routine))
             .on_action(cx.listener(Self::create_role))
             .on_action(cx.listener(Self::create_user))
             .on_action(cx.listener(Self::alter_account))

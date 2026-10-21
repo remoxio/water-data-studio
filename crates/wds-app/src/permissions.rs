@@ -27,6 +27,11 @@ use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
 
 pub const PRIVILEGE_WIDTH: f32 = 90.;
 
+/// Wide enough for the privilege's name on one line.
+pub fn privilege_width(privilege: Privilege) -> f32 {
+    (privilege.label().len() as f32 * 7.5 + 24.).max(PRIVILEGE_WIDTH)
+}
+
 /// Not granted, granted, granted with grant option, then not granted again.
 pub fn cycle(privileges: &mut BTreeMap<Privilege, bool>, privilege: Privilege) {
     match privileges.get(&privilege).copied() {
@@ -301,7 +306,7 @@ impl Render for GrantsEditor {
             .column("", 28.)
             .column(if self.users { "User" } else { "Group" }, 180.);
         for privilege in self.privileges {
-            grid = grid.column(privilege.label(), PRIVILEGE_WIDTH);
+            grid = grid.column(privilege.label(), privilege_width(*privilege));
         }
         let mut grid = grid.rows(rows);
         if let Some(on_columns) = self.on_columns.clone() {
@@ -525,7 +530,7 @@ impl ColumnPermissionsForm {
             .column("Column", 200.);
         let privileges = self.target.dialect.forms().column_privileges();
         for privilege in privileges {
-            grid = grid.column(privilege.label(), PRIVILEGE_WIDTH);
+            grid = grid.column(privilege.label(), privilege_width(*privilege));
         }
         let rows = self.grants.iter().enumerate().map(|(ix, grant)| {
             let before = self

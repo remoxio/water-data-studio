@@ -11,6 +11,7 @@ pub mod completion;
 mod database;
 pub mod ddl;
 mod forms;
+mod routine;
 pub mod script;
 mod scripting;
 pub mod table;

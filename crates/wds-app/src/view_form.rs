@@ -418,6 +418,7 @@ impl ViewForm {
                 }),
             )
             .remove_question(question)
+            .size_full()
             .into_any_element()
     }
 
@@ -504,7 +505,7 @@ fn shown_source(source: &str, read_only: bool) -> String {
     }
 }
 
-fn property_row(
+pub(crate) fn property_row(
     name: &str,
     value: &str,
     window: &mut Window,
@@ -517,7 +518,7 @@ fn property_row(
     (input(name, window, cx), input(value, window, cx))
 }
 
-fn sql_editor(
+pub(crate) fn sql_editor(
     text: &str,
     dialect: Dialect,
     window: &mut Window,

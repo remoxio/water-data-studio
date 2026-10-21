@@ -18,7 +18,7 @@ use crate::grid::{Cell, EditGrid, GridState, tool_button};
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
 use crate::options::Options;
-use crate::permissions::{self, PRIVILEGE_WIDTH, cycle, legend, privilege_cell};
+use crate::permissions::{self, PRIVILEGE_WIDTH, cycle, legend, privilege_cell, privilege_width};
 use crate::register_dialog::field;
 use crate::servers_panel::ServersPanel;
 use crate::sql_highlighter;
@@ -915,7 +915,7 @@ impl ObjectPermissionsForm {
             .column("", 28.)
             .column(kind.singular(), 220.);
         for privilege in privileges {
-            grid = grid.column(privilege.label(), PRIVILEGE_WIDTH);
+            grid = grid.column(privilege.label(), privilege_width(*privilege));
         }
         let selected = self
             .grid

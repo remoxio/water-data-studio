@@ -9,7 +9,7 @@ use super::script::{
 };
 use super::table::Index;
 use crate::Quote;
-use crate::forms::ViewDef;
+use crate::forms::{RoutineDef, ViewDef};
 use crate::index::IndexDef;
 use crate::scripts::ScriptOptions;
 use crate::table::{ColumnDef, ColumnGrant, ConstraintDef, Grant, Privilege, TableDef};
@@ -525,6 +525,22 @@ pub fn drop_index(schema: &str, table: &str, name: &str, quote: Quote) -> String
 }
 
 /// The view's CREATE as written; Alter runs it as ALTER VIEW.
+/// ALTER as edited, then a rename and the grants.
+pub fn alter_routine(old: &RoutineDef, new: &RoutineDef, quote: Quote) -> Vec<String> {
+    let mut statements = Vec::new();
+    if new.source.trim() != old.source.trim() {
+        statements.push(script::replace_create(new.source.trim(), "ALTER"));
+    }
+    let mut name = old.name.clone();
+    if new.name != old.name {
+        statements.push(rename(&path(&[&old.schema, &old.name]), &new.name, None));
+        name = new.name.clone();
+    }
+    let routine = ddl::qualified(&old.schema, &name, quote);
+    statements.extend(alter_grants(&routine, &old.grants, &new.grants, quote));
+    statements
+}
+
 pub fn alter_view(old: &ViewDef, new: &ViewDef, quote: Quote) -> Vec<String> {
     let mut statements = Vec::new();
     if new.source.trim() != old.source.trim() {
