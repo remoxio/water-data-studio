@@ -1705,3 +1705,127 @@ fn domains_through_the_forms() {
     assert_eq!(load(SCHEMA, "level"), None);
     run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
 }
+
+/// Types through the forms: an enum and a composite type created, read
+/// back, altered, renamed, commented, granted and dropped; a value cannot
+/// be taken out of an enum.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn datatypes_through_the_forms() {
+    use wds_catalog::forms::{TypeDef, TypeKind, TypePart};
+    use wds_catalog::table::{Grant, Privilege};
+    const SCHEMA: &str = "wds_type_test";
+    let conn = connect("waterdata");
+    let forms = DIALECT.forms();
+    let quote = Quote::Needed;
+    run(
+        &conn,
+        &[
+            format!("DROP SCHEMA IF EXISTS {SCHEMA} CASCADE"),
+            format!("CREATE SCHEMA {SCHEMA}"),
+        ],
+    );
+    let load = |name: &str| {
+        let rows: Vec<Vec<wds_catalog::Row>> = forms
+            .datatype_reads(SCHEMA, name)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        forms.datatype_def(SCHEMA, name, &rows)
+    };
+    let part = |name: &str, data_type: &str| TypePart {
+        name: name.into(),
+        data_type: data_type.into(),
+        ..Default::default()
+    };
+    let level = TypeDef {
+        schema: SCHEMA.into(),
+        name: "level".into(),
+        kind: TypeKind::Enum,
+        parts: vec![part("green", ""), part("red", "")],
+        comment: "Alert levels".into(),
+        ..Default::default()
+    };
+    run(&conn, &forms.create_datatype(&level, quote));
+    let created = load("level").expect("enum");
+    assert_eq!(created.kind, TypeKind::Enum);
+    assert_eq!(created.comment, "Alert levels");
+    let mut changed = created.clone();
+    changed.parts.insert(1, part("yellow", ""));
+    changed.parts[2].name = "crimson".into();
+    changed.name = "alert".into();
+    changed.grants = vec![Grant {
+        grantee: "analyst".into(),
+        privileges: BTreeMap::from([(Privilege::Usage, false)]),
+    }];
+    run(
+        &conn,
+        &forms.alter_datatype(&created, &changed, quote).unwrap(),
+    );
+    assert_eq!(load("level"), None);
+    let altered = load("alert").expect("renamed");
+    let values: Vec<&str> = altered.parts.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(values, ["green", "yellow", "crimson"]);
+    assert!(altered.grants.iter().any(|g| g.grantee == "analyst"));
+    let mut fewer = altered.clone();
+    fewer.parts.pop();
+    assert!(forms.alter_datatype(&altered, &fewer, quote).is_err());
+
+    let point = TypeDef {
+        schema: SCHEMA.into(),
+        name: "point".into(),
+        kind: TypeKind::Composite,
+        parts: vec![
+            part("lat", "double precision"),
+            part("lon", "double precision"),
+        ],
+        ..Default::default()
+    };
+    run(&conn, &forms.create_datatype(&point, quote));
+    let created = load("point").expect("composite");
+    let mut changed = created.clone();
+    changed.parts.remove(0);
+    changed.parts[0].name = "longitude".into();
+    changed.parts[0].data_type = "numeric(9,6)".into();
+    changed.parts.push(part("alt", "real"));
+    run(
+        &conn,
+        &forms.alter_datatype(&created, &changed, quote).unwrap(),
+    );
+    let altered = load("point").expect("altered");
+    let attributes: Vec<(&str, &str)> = altered
+        .parts
+        .iter()
+        .map(|p| (p.name.as_str(), p.data_type.as_str()))
+        .collect();
+    assert_eq!(attributes, [("longitude", "numeric(9,6)"), ("alt", "real")]);
+    assert!(
+        forms
+            .alter_datatype(&altered, &altered, quote)
+            .unwrap()
+            .is_empty()
+    );
+
+    let range = TypeDef {
+        schema: SCHEMA.into(),
+        name: "depth_range".into(),
+        kind: TypeKind::Range,
+        subtype: "numeric".into(),
+        ..Default::default()
+    };
+    run(&conn, &forms.create_datatype(&range, quote));
+    assert_eq!(load("depth_range").expect("range").subtype, "numeric");
+    run(
+        &conn,
+        &[
+            forms.drop_datatype(SCHEMA, "depth_range", quote),
+            forms.drop_datatype(SCHEMA, "point", quote),
+            forms.drop_datatype(SCHEMA, "alert", quote),
+        ],
+    );
+    assert_eq!(load("alert"), None);
+    run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
+}

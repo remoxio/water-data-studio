@@ -56,6 +56,43 @@ pub struct DomainDef {
     pub grants: Vec<crate::table::Grant>,
 }
 
+/// What a user-made type is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TypeKind {
+    #[default]
+    Enum,
+    Composite,
+    Range,
+    /// Made in C, or with a range: only renamed, commented and granted.
+    Other,
+}
+
+/// A value of an enum, or an attribute of a composite type; `original` is
+/// its name as read, `None` for a new one.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TypePart {
+    pub original: Option<String>,
+    pub name: String,
+    /// An attribute's type.
+    pub data_type: String,
+    /// An attribute's collation; empty for its type's own.
+    pub collation: String,
+}
+
+/// A type (PostgreSQL) as its form edits it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TypeDef {
+    pub schema: String,
+    pub name: String,
+    pub kind: TypeKind,
+    /// An enum's values, in order, or a composite type's attributes.
+    pub parts: Vec<TypePart>,
+    /// A range's subtype.
+    pub subtype: String,
+    pub comment: String,
+    pub grants: Vec<crate::table::Grant>,
+}
+
 /// A table's trigger, or its rule (PostgreSQL), as its form edits it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TriggerDef {
@@ -477,10 +514,31 @@ pub trait Forms: Sync {
         String::new()
     }
 
-    /// What Create Datatype opens a query window with; `None` where types
-    /// are not made that way.
-    fn new_datatype(&self, _schema: &str, _quote: Quote) -> Option<String> {
+    /// Whether the forms make types.
+    fn has_datatypes(&self) -> bool {
+        false
+    }
+    /// What [`Self::datatype_def`] reads.
+    fn datatype_reads(&self, _schema: &str, _name: &str) -> Reads {
+        Vec::new()
+    }
+    fn datatype_def(&self, _schema: &str, _name: &str, _rows: &[Vec<Row>]) -> Option<TypeDef> {
         None
+    }
+    fn create_datatype(&self, _def: &TypeDef, _quote: Quote) -> Vec<String> {
+        Vec::new()
+    }
+    /// `Err` says what the server cannot change.
+    fn alter_datatype(
+        &self,
+        _old: &TypeDef,
+        _new: &TypeDef,
+        _quote: Quote,
+    ) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    fn drop_datatype(&self, _schema: &str, _name: &str, _quote: Quote) -> String {
+        String::new()
     }
 
     /// Whether Alter works on the system's functions too.

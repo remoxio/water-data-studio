@@ -22,6 +22,7 @@ use crate::appearance;
 use crate::data_compare;
 use crate::database_form::DatabaseForm;
 use crate::database_properties;
+use crate::datatype_form::{self, DatatypeTarget};
 use crate::desktop_entry;
 use crate::domain_form::{self, DomainTarget};
 use crate::icons::AppIcon;
@@ -51,13 +52,13 @@ use crate::servers_panel::error_text;
 use crate::session::{self, Session};
 use crate::table_form::{Lists, TableForm};
 use crate::tree_menu::{
-    AlterAccount, AlterDomain, AlterIndex, AlterRoutine, AlterRule, AlterTable, AlterTrigger,
-    AlterView, CreateDatabase, CreateDatatype, CreateDomain, CreateIndex, CreateRole,
+    AlterAccount, AlterDatatype, AlterDomain, AlterIndex, AlterRoutine, AlterRule, AlterTable,
+    AlterTrigger, AlterView, CreateDatabase, CreateDatatype, CreateDomain, CreateIndex, CreateRole,
     CreateRoutine, CreateRule, CreateSchema, CreateTable, CreateTrigger, CreateUser, CreateView,
-    DatabaseProperties, DeleteServerGroup, DropAccount, DropConstraint, DropDatabase, DropDomain,
-    DropIndex, DropRoutine, DropRule, DropSchema, DropTrigger, DropView, IndexProperties,
-    MoveToServerGroup, NewServerGroup, RenameServerGroup, SchemaProperties, ScriptObject,
-    ScriptingOptions, SelectTopRows, TableProperties, Target, ViewProperties,
+    DatabaseProperties, DeleteServerGroup, DropAccount, DropConstraint, DropDatabase, DropDatatype,
+    DropDomain, DropIndex, DropRoutine, DropRule, DropSchema, DropTrigger, DropView,
+    IndexProperties, MoveToServerGroup, NewServerGroup, RenameServerGroup, SchemaProperties,
+    ScriptObject, ScriptingOptions, SelectTopRows, TableProperties, Target, ViewProperties,
 };
 use crate::trigger_form::{self, TriggerTarget};
 use crate::view_form::{self, ViewForm};
@@ -1132,24 +1133,28 @@ impl Workspace {
         });
     }
 
-    /// A new window with the dialect's start of a type.
+    fn selected_datatype(&self, cx: &App) -> Option<DatatypeTarget> {
+        DatatypeTarget::of(self.servers.read(cx).selected_target(cx)?)
+    }
+
     fn create_datatype(&mut self, _: &CreateDatatype, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.servers.read(cx).selected_target(cx) else {
-            return;
-        };
-        let (Some(db), Some(schema), Some(dialect)) = (
-            target.node.database(),
-            target.node.schema(),
-            target.dialect(),
-        ) else {
-            return;
-        };
-        let quote = cx.global::<Options>().quote(dialect);
-        let Some(text) = dialect.forms().new_datatype(schema, quote) else {
-            return;
-        };
-        let (db, schema) = (db.to_owned(), schema.to_owned());
-        self.open_query(&target.server, db, Some(schema), &text, window, cx);
+        if let Some(target) = self.selected_datatype(cx) {
+            let servers = self.servers.clone();
+            datatype_form::create(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn alter_datatype(&mut self, _: &AlterDatatype, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_datatype(cx) {
+            let servers = self.servers.clone();
+            datatype_form::alter(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn drop_datatype(&mut self, _: &DropDatatype, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_datatype(cx) {
+            datatype_form::drop(target, self.servers.downgrade(), window, cx);
+        }
     }
 
     fn selected_domain(&self, cx: &App) -> Option<DomainTarget> {
@@ -2313,6 +2318,8 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(Self::create_routine))
             .on_action(cx.listener(Self::create_datatype))
+            .on_action(cx.listener(Self::alter_datatype))
+            .on_action(cx.listener(Self::drop_datatype))
             .on_action(cx.listener(|this, _: &ImportFromAds, window, cx| {
                 ads_import_dialog::open(this.registry.clone(), window, cx)
             }))

@@ -1,11 +1,14 @@
-//! CREATE and DROP of PostgreSQL's own types: enum, composite, range and
-//! base types. A multirange type comes with its range type.
+//! PostgreSQL's own types: enum, composite, range and base types, scripted
+//! and as their form makes and alters them. A multirange type comes with
+//! its range type.
 
-use super::table::{literal, qualified};
+use super::table::{alter_grants, literal, qualified};
 use super::text;
 use crate::Row;
+use crate::forms::{TypeDef, TypeKind, TypePart};
 use crate::postgres::ddl::{self, Quote};
 use crate::scripts::{Reads, ScriptOptions};
+use crate::table::{Privilege, grant_list};
 
 macro_rules! type_oid {
     () => {
@@ -209,17 +212,302 @@ pub fn drop(schema: &str, name: &str, o: &ScriptOptions) -> String {
     format!("DROP TYPE {exists}{}", qualified(schema, name, o.quote))
 }
 
-/// What Create Datatype opens with.
-pub fn template(schema: &str, quote: Quote) -> String {
-    format!(
-        "CREATE TYPE {}.new_type AS ENUM (\n    'first',\n    'second'\n)",
-        ddl::name(schema, quote)
-    )
+/// (grantee, privilege, grantable) but the owner's. Takes the schema and
+/// name.
+const GRANTS: &str = concat!(
+    "select case when x.grantee = 0 then 'PUBLIC' else pg_catalog.pg_get_userbyid(x.grantee) end,\n",
+    "  x.privilege_type, case when x.is_grantable then '1' else '0' end\n",
+    "from pg_catalog.pg_type t\n",
+    "cross join lateral pg_catalog.aclexplode(t.typacl) x\n",
+    "where t.oid = ",
+    type_oid!(),
+    " and x.grantee <> t.typowner\n",
+    "order by 1, 2"
+);
+
+pub const PRIVILEGES: [Privilege; 1] = [Privilege::Usage];
+
+/// What [`def`] reads: [`reads`] and the grants.
+pub fn form_reads(schema: &str, name: &str) -> Reads {
+    let mut reads = reads(schema, name);
+    reads.push((GRANTS, vec![schema.to_owned(), name.to_owned()]));
+    reads
+}
+
+pub fn def(schema: &str, name: &str, rows: &[Vec<Row>]) -> Option<TypeDef> {
+    let row = rows[0].first()?;
+    let kind = match text(row, 0).as_str() {
+        "e" => TypeKind::Enum,
+        "c" => TypeKind::Composite,
+        "r" => TypeKind::Range,
+        _ => TypeKind::Other,
+    };
+    let part = |name: String, data_type: String, collation: String| TypePart {
+        original: Some(name.clone()),
+        name,
+        data_type,
+        collation,
+    };
+    let parts = match kind {
+        TypeKind::Enum => rows[1]
+            .iter()
+            .map(|r| part(text(r, 0), String::new(), String::new()))
+            .collect(),
+        TypeKind::Composite => rows[2]
+            .iter()
+            .map(|r| part(text(r, 0), text(r, 1), text(r, 2)))
+            .collect(),
+        _ => Vec::new(),
+    };
+    Some(TypeDef {
+        schema: schema.to_owned(),
+        name: name.to_owned(),
+        kind,
+        parts,
+        subtype: rows[3].first().map(|r| text(r, 0)).unwrap_or_default(),
+        comment: text(row, 2),
+        grants: grant_list(&rows[4], &PRIVILEGES),
+    })
+}
+
+fn attribute(part: &TypePart, quote: Quote) -> String {
+    let mut attribute = format!("{} {}", ddl::name(&part.name, quote), part.data_type.trim());
+    if !part.collation.is_empty() {
+        attribute.push_str(&format!(" COLLATE {}", part.collation));
+    }
+    attribute
+}
+
+fn comment_on(target: &str, comment: &str) -> String {
+    let comment = if comment.is_empty() {
+        "NULL".to_owned()
+    } else {
+        literal(comment)
+    };
+    format!("COMMENT ON TYPE {target} IS {comment}")
+}
+
+pub fn create_def(def: &TypeDef, quote: Quote) -> Vec<String> {
+    let target = qualified(&def.schema, &def.name, quote);
+    let lines = |items: Vec<String>| format!("\n    {}\n", items.join(",\n    "));
+    let create = match def.kind {
+        TypeKind::Enum => {
+            let values = def.parts.iter().map(|p| literal(&p.name)).collect();
+            format!("CREATE TYPE {target} AS ENUM ({})", lines(values))
+        }
+        TypeKind::Composite => {
+            let attributes = def.parts.iter().map(|p| attribute(p, quote)).collect();
+            format!("CREATE TYPE {target} AS ({})", lines(attributes))
+        }
+        TypeKind::Range | TypeKind::Other => format!(
+            "CREATE TYPE {target} AS RANGE (\n    SUBTYPE = {}\n)",
+            def.subtype.trim()
+        ),
+    };
+    let mut statements = vec![create];
+    if !def.comment.is_empty() {
+        statements.push(comment_on(&target, &def.comment));
+    }
+    statements
+}
+
+/// An enum's values are only added and renamed: PostgreSQL drops none.
+/// A composite type's attributes are added, dropped, renamed and given
+/// another type. A range keeps its subtype.
+pub fn alter_def(old: &TypeDef, new: &TypeDef, quote: Quote) -> Result<Vec<String>, String> {
+    let mut target = qualified(&old.schema, &old.name, quote);
+    let mut statements = Vec::new();
+    let kept = |part: &TypePart| {
+        part.original
+            .as_ref()
+            .is_some_and(|o| new.parts.iter().any(|p| p.original.as_ref() == Some(o)))
+    };
+    match old.kind {
+        TypeKind::Enum => {
+            if let Some(gone) = old.parts.iter().find(|p| !kept(p)) {
+                return Err(format!(
+                    "PostgreSQL cannot remove the value '{}' from an enum type.",
+                    gone.name
+                ));
+            }
+            for (ix, part) in new.parts.iter().enumerate() {
+                match &part.original {
+                    Some(original) if *original != part.name => statements.push(format!(
+                        "ALTER TYPE {target} RENAME VALUE {} TO {}",
+                        literal(original),
+                        literal(&part.name)
+                    )),
+                    Some(_) => {}
+                    // After the value before it, which is there by now; the
+                    // first goes before the next.
+                    None => statements.push(match ix.checked_sub(1) {
+                        Some(before) => format!(
+                            "ALTER TYPE {target} ADD VALUE {} AFTER {}",
+                            literal(&part.name),
+                            literal(&new.parts[before].name)
+                        ),
+                        None => match new.parts.get(1) {
+                            Some(next) => format!(
+                                "ALTER TYPE {target} ADD VALUE {} BEFORE {}",
+                                literal(&part.name),
+                                literal(&next.name)
+                            ),
+                            None => {
+                                format!("ALTER TYPE {target} ADD VALUE {}", literal(&part.name))
+                            }
+                        },
+                    }),
+                }
+            }
+        }
+        TypeKind::Composite => {
+            for part in old.parts.iter().filter(|p| !kept(p)) {
+                statements.push(format!(
+                    "ALTER TYPE {target} DROP ATTRIBUTE {}",
+                    ddl::name(&part.name, quote)
+                ));
+            }
+            for part in &new.parts {
+                let Some(before) = part
+                    .original
+                    .as_ref()
+                    .and_then(|o| old.parts.iter().find(|p| p.original.as_ref() == Some(o)))
+                else {
+                    statements.push(format!(
+                        "ALTER TYPE {target} ADD ATTRIBUTE {}",
+                        attribute(part, quote)
+                    ));
+                    continue;
+                };
+                if before.name != part.name {
+                    statements.push(format!(
+                        "ALTER TYPE {target} RENAME ATTRIBUTE {} TO {}",
+                        ddl::name(&before.name, quote),
+                        ddl::name(&part.name, quote)
+                    ));
+                }
+                if (before.data_type.trim(), &before.collation)
+                    != (part.data_type.trim(), &part.collation)
+                {
+                    let mut change = format!(
+                        "ALTER TYPE {target} ALTER ATTRIBUTE {} TYPE {}",
+                        ddl::name(&part.name, quote),
+                        part.data_type.trim()
+                    );
+                    if !part.collation.is_empty() {
+                        change.push_str(&format!(" COLLATE {}", part.collation));
+                    }
+                    statements.push(change);
+                }
+            }
+        }
+        TypeKind::Range | TypeKind::Other => {}
+    }
+    if new.name != old.name {
+        statements.push(format!(
+            "ALTER TYPE {target} RENAME TO {}",
+            ddl::name(&new.name, quote)
+        ));
+        target = qualified(&old.schema, &new.name, quote);
+    }
+    if new.comment != old.comment {
+        statements.push(comment_on(&target, &new.comment));
+    }
+    statements.extend(alter_grants(
+        &format!("TYPE {target}"),
+        &old.grants,
+        &new.grants,
+        quote,
+    ));
+    Ok(statements)
+}
+
+pub fn drop_def(schema: &str, name: &str, quote: Quote) -> String {
+    format!("DROP TYPE {}", qualified(schema, name, quote))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn level() -> TypeDef {
+        let value = |name: &str| TypePart {
+            original: Some(name.into()),
+            name: name.into(),
+            ..Default::default()
+        };
+        TypeDef {
+            schema: "hydro".into(),
+            name: "alert_level".into(),
+            kind: TypeKind::Enum,
+            parts: vec![value("green"), value("yellow"), value("red")],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn enums_take_and_rename_values() {
+        let old = level();
+        let mut new = old.clone();
+        new.parts[2].name = "crimson".into();
+        let added = |name: &str| TypePart {
+            name: name.into(),
+            ..Default::default()
+        };
+        new.parts.insert(0, added("blue"));
+        new.parts.insert(3, added("orange"));
+        assert_eq!(
+            alter_def(&old, &new, Quote::Needed).unwrap(),
+            [
+                "ALTER TYPE hydro.alert_level ADD VALUE 'blue' BEFORE 'green'",
+                "ALTER TYPE hydro.alert_level ADD VALUE 'orange' AFTER 'yellow'",
+                "ALTER TYPE hydro.alert_level RENAME VALUE 'red' TO 'crimson'",
+            ]
+        );
+        let mut fewer = old.clone();
+        fewer.parts.remove(1);
+        assert!(alter_def(&old, &fewer, Quote::Needed).is_err());
+    }
+
+    #[test]
+    fn composites_change_attributes() {
+        let attribute = |name: &str, data_type: &str| TypePart {
+            original: Some(name.into()),
+            name: name.into(),
+            data_type: data_type.into(),
+            collation: String::new(),
+        };
+        let old = TypeDef {
+            schema: "hydro".into(),
+            name: "geo_point".into(),
+            kind: TypeKind::Composite,
+            parts: vec![
+                attribute("lat", "double precision"),
+                attribute("lon", "double precision"),
+            ],
+            ..Default::default()
+        };
+        let mut new = old.clone();
+        new.parts.remove(0);
+        new.parts[0].name = "longitude".into();
+        new.parts[0].data_type = "numeric".into();
+        new.parts.push(TypePart {
+            name: "alt".into(),
+            data_type: "real".into(),
+            ..Default::default()
+        });
+        new.name = "point".into();
+        assert_eq!(
+            alter_def(&old, &new, Quote::Needed).unwrap(),
+            [
+                "ALTER TYPE hydro.geo_point DROP ATTRIBUTE lat",
+                "ALTER TYPE hydro.geo_point RENAME ATTRIBUTE lon TO longitude",
+                "ALTER TYPE hydro.geo_point ALTER ATTRIBUTE longitude TYPE numeric",
+                "ALTER TYPE hydro.geo_point ADD ATTRIBUTE alt real",
+                "ALTER TYPE hydro.geo_point RENAME TO point",
+            ]
+        );
+    }
 
     #[test]
     fn names_multiranges_as_postgres_does() {

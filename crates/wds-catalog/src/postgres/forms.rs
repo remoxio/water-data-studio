@@ -5,7 +5,7 @@ use super::{
 };
 use crate::forms::{
     DatabaseFeatures, DatabaseReads, DomainDef, Forms, IndexFeatures, NewDatabase, RoutineDef,
-    SyntaxCheck, TableFeatures, TriggerDef, TypeLists, TypeModifiers, ViewDef,
+    SyntaxCheck, TableFeatures, TriggerDef, TypeDef, TypeLists, TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
@@ -400,14 +400,40 @@ impl Forms for Postgres {
         domain::drop(schema, name, quote)
     }
 
-    fn new_datatype(&self, schema: &str, quote: Quote) -> Option<String> {
-        Some(datatype::template(schema, quote))
+    fn has_datatypes(&self) -> bool {
+        true
+    }
+
+    fn datatype_reads(&self, schema: &str, name: &str) -> Reads {
+        datatype::form_reads(schema, name)
+    }
+
+    fn datatype_def(&self, schema: &str, name: &str, rows: &[Vec<Row>]) -> Option<TypeDef> {
+        datatype::def(schema, name, rows)
+    }
+
+    fn create_datatype(&self, def: &TypeDef, quote: Quote) -> Vec<String> {
+        datatype::create_def(def, quote)
+    }
+
+    fn alter_datatype(
+        &self,
+        old: &TypeDef,
+        new: &TypeDef,
+        quote: Quote,
+    ) -> Result<Vec<String>, String> {
+        datatype::alter_def(old, new, quote)
+    }
+
+    fn drop_datatype(&self, schema: &str, name: &str, quote: Quote) -> String {
+        datatype::drop_def(schema, name, quote)
     }
 
     fn privileges(&self, folder: Folder) -> &'static [Privilege] {
         match folder {
             Folder::Tables => &Privilege::ALL,
             Folder::Domains => &domain::PRIVILEGES,
+            Folder::Datatypes => &datatype::PRIVILEGES,
             _ => &Privilege::VIEW,
         }
     }

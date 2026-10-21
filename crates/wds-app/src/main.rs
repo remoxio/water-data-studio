@@ -12,6 +12,7 @@ mod data_compare_columns;
 mod data_compare_view;
 mod database_form;
 mod database_properties;
+mod datatype_form;
 mod desktop_entry;
 mod domain_form;
 mod grid;
