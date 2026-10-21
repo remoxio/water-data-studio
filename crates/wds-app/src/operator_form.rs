@@ -157,17 +157,48 @@ pub fn alter(
     window: &mut Window,
     cx: &mut App,
 ) {
+    open(target, servers, work_area, false, window, cx);
+}
+
+/// The operator as Alter shows it, read only.
+pub fn properties(
+    target: OperatorTarget,
+    servers: Entity<ServersPanel>,
+    work_area: &Entity<WorkArea>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open(target, servers, work_area, true, window, cx);
+}
+
+fn open(
+    target: OperatorTarget,
+    servers: Entity<ServersPanel>,
+    work_area: &Entity<WorkArea>,
+    read_only: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let weak = servers.downgrade();
     let work_area = work_area.downgrade();
+    let title = if read_only {
+        "Operator Properties"
+    } else {
+        "Alter Operator"
+    };
     read(
         target,
         &servers,
-        "Alter Operator",
+        title,
         window,
         cx,
         move |target, def, window, cx| {
             let schemas = vec![target.schema.clone().into()];
-            let form = cx.new(|cx| OperatorForm::new(target, Some(def), schemas, weak, window, cx));
+            let form = cx.new(|cx| {
+                let mut form = OperatorForm::new(target, Some(def), schemas, weak, window, cx);
+                form.read_only = read_only;
+                form
+            });
             let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
         },
     );
@@ -265,6 +296,8 @@ pub struct OperatorForm {
     merges: bool,
     comment: Entity<EditorState>,
     preview: Entity<EditorState>,
+    /// Properties: shown, not altered.
+    read_only: bool,
     page: Page,
     running: bool,
 }
@@ -321,8 +354,17 @@ impl OperatorForm {
             servers,
             target,
             original,
+            read_only: false,
             page: Page::General,
             running: false,
+        }
+    }
+
+    fn pages(&self) -> &'static [Page] {
+        if self.read_only {
+            &Page::ALL[..2]
+        } else {
+            &Page::ALL
         }
     }
 
@@ -436,7 +478,8 @@ impl OperatorForm {
         // as it is.
         let old = self.original.as_ref();
         let altering = old.is_some();
-        let fixed = |set: fn(&OperatorDef) -> bool| old.is_some_and(set);
+        let read_only = self.read_only;
+        let fixed = |set: fn(&OperatorDef) -> bool| read_only || old.is_some_and(set);
         v_flex()
             .size_full()
             .gap_2()
@@ -471,8 +514,11 @@ impl OperatorForm {
                 "Negator:",
                 Input::new(&self.negator).disabled(fixed(|d| !d.negator.is_empty())),
             ))
-            .child(field("Restrict:", Input::new(&self.restrict)))
-            .child(field("Join:", Input::new(&self.join)))
+            .child(field(
+                "Restrict:",
+                Input::new(&self.restrict).disabled(read_only),
+            ))
+            .child(field("Join:", Input::new(&self.join).disabled(read_only)))
             .child(field(
                 "",
                 Checkbox::new("hashes")
@@ -510,12 +556,16 @@ impl Focusable for OperatorForm {
 impl Document for OperatorForm {
     fn title(&self, _: &App) -> SharedString {
         match &self.original {
+            Some(def) if self.read_only => format!("Properties: Operator: {}", def.name).into(),
             Some(def) => format!("Alter: Operator: {}", def.name).into(),
             None => "Create: Operator".into(),
         }
     }
 
     fn has_changes(&self, cx: &App) -> bool {
+        if self.read_only {
+            return false;
+        }
         match &self.original {
             Some(_) => self
                 .statements(cx)
@@ -529,7 +579,8 @@ impl Document for OperatorForm {
 
 impl Render for OperatorForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = Page::ALL
+        let pages = self.pages();
+        let selected = pages
             .iter()
             .position(|page| *page == self.page)
             .unwrap_or(0);
@@ -543,7 +594,7 @@ impl Render for OperatorForm {
         };
         let page = match self.page {
             Page::General => self.render_general(cx),
-            Page::Comments => editor("Operator Comments", &self.comment, false),
+            Page::Comments => editor("Operator Comments", &self.comment, self.read_only),
             Page::PreviewSql => editor("SQL Preview", &self.preview, true),
         };
         let action = if self.original.is_some() {
@@ -563,26 +614,29 @@ impl Render for OperatorForm {
                         TabBar::new("operator-pages")
                             .underline()
                             .selected_index(selected)
-                            .children(Page::ALL.iter().map(|page| {
+                            .children(pages.iter().map(|page| {
                                 Tab::new()
                                     .prefix(Icon::new(page.icon()).small())
                                     .label(page.label())
                             }))
                             .on_click(cx.listener(|this, ix: &usize, window, cx| {
-                                this.show_page(Page::ALL[*ix], window, cx)
+                                let page = this.pages()[*ix];
+                                this.show_page(page, window, cx)
                             })),
                     )
                     .child(div().flex_1().min_h_0().child(page)),
             )
             .child(
                 button_bar(cx)
-                    .child(
-                        Button::new("run")
-                            .primary()
-                            .label(action)
-                            .loading(self.running)
-                            .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
-                    )
+                    .when(!self.read_only, |bar| {
+                        bar.child(
+                            Button::new("run")
+                                .primary()
+                                .label(action)
+                                .loading(self.running)
+                                .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
+                        )
+                    })
                     .child(
                         Button::new("close")
                             .outline()

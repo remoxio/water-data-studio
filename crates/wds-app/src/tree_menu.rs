@@ -63,6 +63,13 @@ actions!(
         AlterAggregate,
         DropAggregate,
         AggregateProperties,
+        RoutineProperties,
+        OperatorProperties,
+        SequenceProperties,
+        DomainProperties,
+        DatatypeProperties,
+        TriggerProperties,
+        RuleProperties,
         CreateSequence,
         AlterSequence,
         DropSequence,
@@ -262,23 +269,36 @@ fn trigger_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let (noun, folder, alter, drop): (_, _, Box<dyn Action>, Box<dyn Action>) = match kind {
+    type Actions = (Box<dyn Action>, Box<dyn Action>, Box<dyn Action>);
+    let (noun, folder, (alter, drop, properties)): (_, _, Actions) = match kind {
         Kind::Rule => (
             "Rule",
             Folder::Rules,
-            Box::new(AlterRule),
-            Box::new(DropRule),
+            (
+                Box::new(AlterRule),
+                Box::new(DropRule),
+                Box::new(RuleProperties),
+            ),
         ),
         _ => (
             "Trigger",
             Folder::Triggers,
-            Box::new(AlterTrigger),
-            Box::new(DropTrigger),
+            (
+                Box::new(AlterTrigger),
+                Box::new(DropTrigger),
+                Box::new(TriggerProperties),
+            ),
         ),
     };
     let menu = menu
         .menu_icon(format!("Alter {noun}"), AppIcon::Pencil, alter)
-        .menu_icon(format!("Drop {noun}"), AppIcon::Trash, drop);
+        .menu_icon(format!("Drop {noun}"), AppIcon::Trash, drop)
+        .separator()
+        .menu_icon(
+            format!("{noun} Properties"),
+            AppIcon::SlidersHorizontal,
+            properties,
+        );
     let menu = scripting(menu, noun, Some(folder), target, window, cx);
     refresh(queries(menu.separator()).separator())
 }
@@ -489,6 +509,26 @@ fn object_menu(
         }
         Folder::Aggregates if has_aggregates(target) => {
             Some((label.clone(), Box::new(AggregateProperties)))
+        }
+        Folder::Procedures | Folder::Functions if has_routines(target) => {
+            Some((label.clone(), Box::new(RoutineProperties)))
+        }
+        Folder::SystemFunctions
+            if target
+                .dialect()
+                .is_some_and(|d| d.forms().alters_system_functions()) =>
+        {
+            Some(("Function Properties".into(), Box::new(RoutineProperties)))
+        }
+        Folder::Operators if has_operators(target) => {
+            Some((label.clone(), Box::new(OperatorProperties)))
+        }
+        Folder::Sequences if has_sequences(target) => {
+            Some((label.clone(), Box::new(SequenceProperties)))
+        }
+        Folder::Domains if has_domains(target) => Some((label.clone(), Box::new(DomainProperties))),
+        Folder::Datatypes if has_datatypes(target) => {
+            Some((label.clone(), Box::new(DatatypeProperties)))
         }
         folder if folder.is_read_only() => None,
         _ => Some((label.clone(), pending(owner, label))),

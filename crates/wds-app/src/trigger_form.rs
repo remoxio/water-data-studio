@@ -161,11 +161,33 @@ pub fn create(
         .detach();
 }
 
-/// Reads the definition, then opens the form.
 pub fn alter(
     target: TriggerTarget,
     servers: Entity<ServersPanel>,
     work_area: &Entity<WorkArea>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open(target, servers, work_area, false, window, cx);
+}
+
+/// The trigger or rule as Alter shows it, read only.
+pub fn properties(
+    target: TriggerTarget,
+    servers: Entity<ServersPanel>,
+    work_area: &Entity<WorkArea>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open(target, servers, work_area, true, window, cx);
+}
+
+/// Reads the definition, then opens the form.
+fn open(
+    target: TriggerTarget,
+    servers: Entity<ServersPanel>,
+    work_area: &Entity<WorkArea>,
+    read_only: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -179,7 +201,11 @@ pub fn alter(
     });
     let servers = servers.downgrade();
     let work_area = work_area.downgrade();
-    let title = format!("Alter {}", capitalized(target.noun()));
+    let title = if read_only {
+        format!("{} Properties", capitalized(target.noun()))
+    } else {
+        format!("Alter {}", capitalized(target.noun()))
+    };
     window
         .spawn(cx, async move |cx| {
             let result = done.await;
@@ -196,8 +222,12 @@ pub fn alter(
                     return Message::error(title, text).show(window, cx);
                 };
                 let schemas = vec![target.schema.clone().into()];
-                let form =
-                    cx.new(|cx| TriggerForm::new(target, Some(def), schemas, servers, window, cx));
+                let form = cx.new(|cx| {
+                    let mut form =
+                        TriggerForm::new(target, Some(def), schemas, servers, window, cx);
+                    form.read_only = read_only;
+                    form
+                });
                 let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
             });
         })
@@ -277,6 +307,8 @@ pub struct TriggerForm {
     name: Entity<InputState>,
     body: Entity<EditorState>,
     preview: Entity<EditorState>,
+    /// Properties: shown, not altered.
+    read_only: bool,
     page: Page,
     running: bool,
     checking: bool,
@@ -319,6 +351,7 @@ impl TriggerForm {
             target,
             original,
             new_body,
+            read_only: false,
             page: Page::General,
             running: false,
             checking: false,
@@ -476,7 +509,8 @@ impl TriggerForm {
     }
 
     fn render_general(&self, cx: &mut Context<Self>) -> AnyElement {
-        let checkable = self.target.dialect.forms().syntax_check().is_some();
+        let ro = self.read_only;
+        let checkable = !ro && self.target.dialect.forms().syntax_check().is_some();
         v_flex()
             .size_full()
             .gap_2()
@@ -490,9 +524,9 @@ impl TriggerForm {
                     Select::new(schema).disabled(self.schema_locked()),
                 ))
             })
-            .child(field("Name:", Input::new(&self.name)))
+            .child(field("Name:", Input::new(&self.name).disabled(ro)))
             .child(div().pt_2().text_sm().child("Definition"))
-            .child(Editor::new(&self.body).flex_1())
+            .child(Editor::new(&self.body).readonly(ro).flex_1())
             .when(checkable, |form| {
                 form.child(
                     h_flex().child(
@@ -536,12 +570,16 @@ impl Document for TriggerForm {
     fn title(&self, _: &App) -> SharedString {
         let kind = capitalized(self.target.noun());
         match &self.original {
+            Some(def) if self.read_only => format!("Properties: {kind}: {}", def.name).into(),
             Some(def) => format!("Alter: {kind}: {}", def.name).into(),
             None => format!("Create: {kind}").into(),
         }
     }
 
     fn has_changes(&self, cx: &App) -> bool {
+        if self.read_only {
+            return false;
+        }
         match &self.original {
             Some(_) => self
                 .statements(cx)
@@ -588,11 +626,13 @@ impl Render for TriggerForm {
                             .underline()
                             .selected_index(usize::from(self.page == Page::PreviewSql))
                             .child(Tab::new().prefix(Icon::new(icon).small()).label("General"))
-                            .child(
-                                Tab::new()
-                                    .prefix(Icon::new(AppIcon::FileCode).small())
-                                    .label("Preview SQL"),
-                            )
+                            .when(!self.read_only, |bar| {
+                                bar.child(
+                                    Tab::new()
+                                        .prefix(Icon::new(AppIcon::FileCode).small())
+                                        .label("Preview SQL"),
+                                )
+                            })
                             .on_click(cx.listener(move |this, ix: &usize, window, cx| {
                                 this.show_page(pages[*ix], window, cx)
                             })),
@@ -601,13 +641,15 @@ impl Render for TriggerForm {
             )
             .child(
                 button_bar(cx)
-                    .child(
-                        Button::new("run")
-                            .primary()
-                            .label(action)
-                            .loading(self.running)
-                            .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
-                    )
+                    .when(!self.read_only, |bar| {
+                        bar.child(
+                            Button::new("run")
+                                .primary()
+                                .label(action)
+                                .loading(self.running)
+                                .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
+                        )
+                    })
                     .child(
                         Button::new("close")
                             .outline()

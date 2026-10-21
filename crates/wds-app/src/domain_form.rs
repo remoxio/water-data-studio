@@ -7,7 +7,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
 use gpui_kit::component::select::Select;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{Icon, Sizable, v_flex};
+use gpui_kit::component::{Disableable, Icon, Sizable, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::forms::DomainDef;
@@ -122,6 +122,28 @@ pub fn alter(
     window: &mut Window,
     cx: &mut App,
 ) {
+    open(target, servers, work_area, false, window, cx);
+}
+
+/// The domain as Alter shows it, read only.
+pub fn properties(
+    target: DomainTarget,
+    servers: Entity<ServersPanel>,
+    work_area: &Entity<WorkArea>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open(target, servers, work_area, true, window, cx);
+}
+
+fn open(
+    target: DomainTarget,
+    servers: Entity<ServersPanel>,
+    work_area: &Entity<WorkArea>,
+    read_only: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let Some(name) = target.name.clone() else {
         return;
     };
@@ -138,14 +160,18 @@ pub fn alter(
         .spawn(cx, async move |cx| {
             let result = done.await;
             let _ = cx.update(|window, cx| {
-                const TITLE: &str = "Alter Domain";
+                let title = if read_only {
+                    "Domain Properties"
+                } else {
+                    "Alter Domain"
+                };
                 let rows = match result {
                     Ok(rows) => rows,
-                    Err(err) => return Message::error(TITLE, err).show(window, cx),
+                    Err(err) => return Message::error(title, err).show(window, cx),
                 };
                 let Some(def) = forms.domain_def(&target.schema, &name, &rows[..reads]) else {
                     let text = format!("The domain {}.{name} no longer exists.", target.schema);
-                    return Message::error(TITLE, text).show(window, cx);
+                    return Message::error(title, text).show(window, cx);
                 };
                 let text = |row: &wds_catalog::Row, ix: usize| {
                     row.get(ix).cloned().flatten().unwrap_or_default()
@@ -156,7 +182,9 @@ pub fn alter(
                     .collect();
                 let schemas = vec![target.schema.clone().into()];
                 let form = cx.new(|cx| {
-                    DomainForm::new(target, Some(def), schemas, roles, servers, window, cx)
+                    let form =
+                        DomainForm::new(target, Some(def), schemas, roles, servers, window, cx);
+                    if read_only { form.shown_only(cx) } else { form }
                 });
                 let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
             });
@@ -252,6 +280,8 @@ pub struct DomainForm {
     /// Alter's Permissions page.
     permissions: Option<Entity<GrantsEditor>>,
     preview: Entity<EditorState>,
+    /// Properties: shown, not altered.
+    read_only: bool,
     page: Page,
     running: bool,
 }
@@ -306,9 +336,18 @@ impl DomainForm {
             servers,
             target,
             original,
+            read_only: false,
             page: Page::General,
             running: false,
         }
+    }
+
+    fn shown_only(mut self, cx: &mut Context<Self>) -> Self {
+        self.read_only = true;
+        if let Some(permissions) = &self.permissions {
+            permissions.update(cx, |permissions, _| permissions.set_read_only());
+        }
+        self
     }
 
     fn pages(&self) -> Vec<Page> {
@@ -316,7 +355,9 @@ impl DomainForm {
         if self.permissions.is_some() {
             pages.push(Page::Permissions);
         }
-        pages.push(Page::PreviewSql);
+        if !self.read_only {
+            pages.push(Page::PreviewSql);
+        }
         pages
     }
 
@@ -433,6 +474,7 @@ impl DomainForm {
     fn render_general(&self, cx: &mut Context<Self>) -> AnyElement {
         // ALTER DOMAIN cannot change the type or the collation.
         let altering = self.original.is_some();
+        let ro = self.read_only;
         v_flex()
             .size_full()
             .gap_2()
@@ -443,7 +485,7 @@ impl DomainForm {
             .when_some(self.schema.as_ref(), |form, schema| {
                 form.child(field("Schema:", Select::new(schema).disabled(altering)))
             })
-            .child(field("Name:", Input::new(&self.name)))
+            .child(field("Name:", Input::new(&self.name).disabled(ro)))
             .child(field(
                 "Data Type:",
                 Input::new(&self.data_type).disabled(altering),
@@ -452,12 +494,13 @@ impl DomainForm {
                 "Collation:",
                 Input::new(&self.collation).disabled(altering),
             ))
-            .child(field("Default:", Input::new(&self.default)))
+            .child(field("Default:", Input::new(&self.default).disabled(ro)))
             .child(field(
                 "",
                 Checkbox::new("not-null")
                     .label("Not Null")
                     .checked(self.not_null)
+                    .disabled(ro)
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
                         this.not_null = *checked;
                         cx.notify();
@@ -467,11 +510,9 @@ impl DomainForm {
     }
 
     fn render_checks(&self, cx: &mut Context<Self>) -> AnyElement {
+        let ro = self.read_only;
         let rows = self.checks.iter().map(|(name, condition)| {
-            vec![
-                Cell::input(name, false, cx),
-                Cell::input(condition, false, cx),
-            ]
+            vec![Cell::input(name, ro, cx), Cell::input(condition, ro, cx)]
         });
         let selected = self
             .checks_grid
@@ -482,30 +523,33 @@ impl DomainForm {
             Some((name, _)) => format!("Remove the constraint \"{}\"?", name.read(cx).value()),
             None => String::new(),
         };
-        EditGrid::new("domain-checks", &self.checks_grid)
+        let grid = EditGrid::new("domain-checks", &self.checks_grid)
             .column("Name", 220.)
             .column("Condition", 480.)
             .rows(rows)
-            .editable(true)
-            .on_add(
-                "Add constraint",
-                cx.listener(|this, _, window, cx| {
-                    this.checks.push(property_row("", "VALUE ", window, cx));
-                    cx.notify();
-                }),
-            )
-            .on_remove(
-                "Remove constraint",
-                cx.listener(|this, row: &usize, _, cx| {
-                    if *row < this.checks.len() {
-                        this.checks.remove(*row);
-                    }
-                    cx.notify();
-                }),
-            )
-            .remove_question(question)
-            .size_full()
-            .into_any_element()
+            .editable(!ro);
+        if ro {
+            return grid.size_full().into_any_element();
+        }
+        grid.on_add(
+            "Add constraint",
+            cx.listener(|this, _, window, cx| {
+                this.checks.push(property_row("", "VALUE ", window, cx));
+                cx.notify();
+            }),
+        )
+        .on_remove(
+            "Remove constraint",
+            cx.listener(|this, row: &usize, _, cx| {
+                if *row < this.checks.len() {
+                    this.checks.remove(*row);
+                }
+                cx.notify();
+            }),
+        )
+        .remove_question(question)
+        .size_full()
+        .into_any_element()
     }
 }
 
@@ -520,12 +564,16 @@ impl Focusable for DomainForm {
 impl Document for DomainForm {
     fn title(&self, _: &App) -> SharedString {
         match &self.original {
+            Some(def) if self.read_only => format!("Properties: Domain: {}", def.name).into(),
             Some(def) => format!("Alter: Domain: {}", def.name).into(),
             None => "Create: Domain".into(),
         }
     }
 
     fn has_changes(&self, cx: &App) -> bool {
+        if self.read_only {
+            return false;
+        }
         match &self.original {
             Some(_) => self
                 .statements(cx)
@@ -559,7 +607,7 @@ impl Render for DomainForm {
         let page = match self.page {
             Page::General => self.render_general(cx),
             Page::Checks => self.render_checks(cx),
-            Page::Comments => editor("Domain Comments", &self.comment, false),
+            Page::Comments => editor("Domain Comments", &self.comment, self.read_only),
             Page::Permissions => match &self.permissions {
                 Some(permissions) => permissions.clone().into_any_element(),
                 None => div().into_any_element(),
@@ -597,13 +645,15 @@ impl Render for DomainForm {
             )
             .child(
                 button_bar(cx)
-                    .child(
-                        Button::new("run")
-                            .primary()
-                            .label(action)
-                            .loading(self.running)
-                            .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
-                    )
+                    .when(!self.read_only, |bar| {
+                        bar.child(
+                            Button::new("run")
+                                .primary()
+                                .label(action)
+                                .loading(self.running)
+                                .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
+                        )
+                    })
                     .child(
                         Button::new("close")
                             .outline()

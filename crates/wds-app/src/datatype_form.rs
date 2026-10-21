@@ -129,6 +129,28 @@ pub fn alter(
     window: &mut Window,
     cx: &mut App,
 ) {
+    open(target, servers, work_area, false, window, cx);
+}
+
+/// The datatype as Alter shows it, read only.
+pub fn properties(
+    target: DatatypeTarget,
+    servers: Entity<ServersPanel>,
+    work_area: &Entity<WorkArea>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open(target, servers, work_area, true, window, cx);
+}
+
+fn open(
+    target: DatatypeTarget,
+    servers: Entity<ServersPanel>,
+    work_area: &Entity<WorkArea>,
+    read_only: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let Some(name) = target.name.clone() else {
         return;
     };
@@ -145,14 +167,18 @@ pub fn alter(
         .spawn(cx, async move |cx| {
             let result = done.await;
             let _ = cx.update(|window, cx| {
-                const TITLE: &str = "Alter Datatype";
+                let title = if read_only {
+                    "Datatype Properties"
+                } else {
+                    "Alter Datatype"
+                };
                 let rows = match result {
                     Ok(rows) => rows,
-                    Err(err) => return Message::error(TITLE, err).show(window, cx),
+                    Err(err) => return Message::error(title, err).show(window, cx),
                 };
                 let Some(def) = forms.datatype_def(&target.schema, &name, &rows[..reads]) else {
                     let text = format!("The type {}.{name} no longer exists.", target.schema);
-                    return Message::error(TITLE, text).show(window, cx);
+                    return Message::error(title, text).show(window, cx);
                 };
                 let text = |row: &wds_catalog::Row, ix: usize| {
                     row.get(ix).cloned().flatten().unwrap_or_default()
@@ -163,7 +189,9 @@ pub fn alter(
                     .collect();
                 let schemas = vec![target.schema.clone().into()];
                 let form = cx.new(|cx| {
-                    DatatypeForm::new(target, Some(def), schemas, roles, servers, window, cx)
+                    let form =
+                        DatatypeForm::new(target, Some(def), schemas, roles, servers, window, cx);
+                    if read_only { form.shown_only(cx) } else { form }
                 });
                 let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
             });
@@ -266,6 +294,8 @@ pub struct DatatypeForm {
     /// Alter's Permissions page.
     permissions: Option<Entity<GrantsEditor>>,
     preview: Entity<EditorState>,
+    /// Properties: shown, not altered.
+    read_only: bool,
     page: Page,
     running: bool,
     _kind: Subscription,
@@ -336,6 +366,7 @@ impl DatatypeForm {
             servers,
             target,
             original,
+            read_only: false,
             page: Page::General,
             running: false,
             _kind: kind_changed,
@@ -351,6 +382,14 @@ impl DatatypeForm {
         }
     }
 
+    fn shown_only(mut self, cx: &mut Context<Self>) -> Self {
+        self.read_only = true;
+        if let Some(permissions) = &self.permissions {
+            permissions.update(cx, |permissions, _| permissions.set_read_only());
+        }
+        self
+    }
+
     fn pages(&self, cx: &App) -> Vec<Page> {
         let mut pages = vec![Page::General];
         match self.kind(cx) {
@@ -362,7 +401,9 @@ impl DatatypeForm {
         if self.permissions.is_some() {
             pages.push(Page::Permissions);
         }
-        pages.push(Page::PreviewSql);
+        if !self.read_only {
+            pages.push(Page::PreviewSql);
+        }
         pages
     }
 
@@ -506,7 +547,10 @@ impl DatatypeForm {
             .when_some(self.schema.as_ref(), |form, schema| {
                 form.child(field("Schema:", Select::new(schema).disabled(altering)))
             })
-            .child(field("Name:", Input::new(&self.name)))
+            .child(field(
+                "Name:",
+                Input::new(&self.name).disabled(self.read_only),
+            ))
             .child(field("Kind:", Select::new(&self.kind).disabled(altering)))
             .when(self.kind(cx) == TypeKind::Range, |form| {
                 // A range keeps its subtype.
@@ -520,11 +564,12 @@ impl DatatypeForm {
 
     fn render_parts(&self, cx: &mut Context<Self>) -> AnyElement {
         let composite = self.kind(cx) == TypeKind::Composite;
+        let ro = self.read_only;
         let rows = self.parts.iter().map(|row| {
-            let mut cells = vec![Cell::input(&row.name, false, cx)];
+            let mut cells = vec![Cell::input(&row.name, ro, cx)];
             if composite {
-                cells.push(Cell::input(&row.data_type, false, cx));
-                cells.push(Cell::input(&row.collation, false, cx));
+                cells.push(Cell::input(&row.data_type, ro, cx));
+                cells.push(Cell::input(&row.collation, ro, cx));
             }
             cells
         });
@@ -546,48 +591,50 @@ impl DatatypeForm {
         } else {
             grid.column("Value", 280.)
         };
-        grid.rows(rows)
-            .editable(true)
-            .on_add(
-                if composite {
-                    "Add attribute"
-                } else {
-                    "Add value"
-                },
-                cx.listener(|this, _, window, cx| {
-                    let part = TypePart::default();
-                    // After the selected one, else last.
-                    let at = this
-                        .parts_grid
-                        .read(cx)
-                        .selected_row()
-                        .map_or(this.parts.len(), |row| row + 1)
-                        .min(this.parts.len());
-                    this.parts.insert(at, part_row(&part, window, cx));
-                    cx.notify();
-                }),
-            )
-            .on_remove(
-                if composite {
-                    "Remove attribute"
-                } else {
-                    "Remove value"
-                },
-                cx.listener(|this, row: &usize, window, cx| {
-                    let Some(part) = this.parts.get(*row) else {
-                        return;
-                    };
-                    if this.kind(cx) == TypeKind::Enum && part.original.is_some() {
-                        let text = "PostgreSQL cannot remove a value from an enum type.";
-                        return Message::warning("Remove value", text).show(window, cx);
-                    }
-                    this.parts.remove(*row);
-                    cx.notify();
-                }),
-            )
-            .remove_question(question)
-            .size_full()
-            .into_any_element()
+        let grid = grid.rows(rows).editable(!ro);
+        if ro {
+            return grid.size_full().into_any_element();
+        }
+        grid.on_add(
+            if composite {
+                "Add attribute"
+            } else {
+                "Add value"
+            },
+            cx.listener(|this, _, window, cx| {
+                let part = TypePart::default();
+                // After the selected one, else last.
+                let at = this
+                    .parts_grid
+                    .read(cx)
+                    .selected_row()
+                    .map_or(this.parts.len(), |row| row + 1)
+                    .min(this.parts.len());
+                this.parts.insert(at, part_row(&part, window, cx));
+                cx.notify();
+            }),
+        )
+        .on_remove(
+            if composite {
+                "Remove attribute"
+            } else {
+                "Remove value"
+            },
+            cx.listener(|this, row: &usize, window, cx| {
+                let Some(part) = this.parts.get(*row) else {
+                    return;
+                };
+                if this.kind(cx) == TypeKind::Enum && part.original.is_some() {
+                    let text = "PostgreSQL cannot remove a value from an enum type.";
+                    return Message::warning("Remove value", text).show(window, cx);
+                }
+                this.parts.remove(*row);
+                cx.notify();
+            }),
+        )
+        .remove_question(question)
+        .size_full()
+        .into_any_element()
     }
 }
 
@@ -602,12 +649,16 @@ impl Focusable for DatatypeForm {
 impl Document for DatatypeForm {
     fn title(&self, _: &App) -> SharedString {
         match &self.original {
+            Some(def) if self.read_only => format!("Properties: Datatype: {}", def.name).into(),
             Some(def) => format!("Alter: Datatype: {}", def.name).into(),
             None => "Create: Datatype".into(),
         }
     }
 
     fn has_changes(&self, cx: &App) -> bool {
+        if self.read_only {
+            return false;
+        }
         match &self.original {
             Some(_) => self
                 .statements(cx)
@@ -639,7 +690,7 @@ impl Render for DatatypeForm {
         let page = match pages[selected] {
             Page::General => self.render_general(cx),
             Page::Values | Page::Attributes => self.render_parts(cx),
-            Page::Comments => editor("Datatype Comments", &self.comment, false),
+            Page::Comments => editor("Datatype Comments", &self.comment, self.read_only),
             Page::Permissions => match &self.permissions {
                 Some(permissions) => permissions.clone().into_any_element(),
                 None => div().into_any_element(),
@@ -677,13 +728,15 @@ impl Render for DatatypeForm {
             )
             .child(
                 button_bar(cx)
-                    .child(
-                        Button::new("run")
-                            .primary()
-                            .label(action)
-                            .loading(self.running)
-                            .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
-                    )
+                    .when(!self.read_only, |bar| {
+                        bar.child(
+                            Button::new("run")
+                                .primary()
+                                .label(action)
+                                .loading(self.running)
+                                .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
+                        )
+                    })
                     .child(
                         Button::new("close")
                             .outline()

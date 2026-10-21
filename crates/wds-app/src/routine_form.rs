@@ -139,12 +139,34 @@ pub fn create(
         .detach();
 }
 
-/// Reads the procedure or function, its grants and the roles, then opens
-/// the form.
 pub fn alter(
     target: RoutineTarget,
     servers: Entity<ServersPanel>,
     work_area: &Entity<WorkArea>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open(target, servers, work_area, false, window, cx);
+}
+
+/// The procedure or function as Alter shows it, read only.
+pub fn properties(
+    target: RoutineTarget,
+    servers: Entity<ServersPanel>,
+    work_area: &Entity<WorkArea>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open(target, servers, work_area, true, window, cx);
+}
+
+/// Reads the procedure or function, its grants and the roles, then opens
+/// the form.
+fn open(
+    target: RoutineTarget,
+    servers: Entity<ServersPanel>,
+    work_area: &Entity<WorkArea>,
+    read_only: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -160,7 +182,11 @@ pub fn alter(
     });
     let servers = servers.downgrade();
     let work_area = work_area.downgrade();
-    let title = format!("Alter {}", target.noun());
+    let title = if read_only {
+        format!("{} Properties", target.noun())
+    } else {
+        format!("Alter {}", target.noun())
+    };
     window
         .spawn(cx, async move |cx| {
             let result = done.await;
@@ -185,7 +211,13 @@ pub fn alter(
                     .collect();
                 let schemas = vec![target.schema.clone().into()];
                 let form = cx.new(|cx| {
-                    RoutineForm::new(target, Some(def), schemas, roles, servers, window, cx)
+                    let form =
+                        RoutineForm::new(target, Some(def), schemas, roles, servers, window, cx);
+                    if read_only {
+                        form.shown_only(window, cx)
+                    } else {
+                        form
+                    }
                 });
                 let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
             });
@@ -283,6 +315,8 @@ pub struct RoutineForm {
     /// Alter's Permissions page.
     permissions: Option<Entity<GrantsEditor>>,
     preview: Entity<EditorState>,
+    /// Properties: shown, not altered.
+    read_only: bool,
     page: Page,
     running: bool,
     checking: bool,
@@ -342,10 +376,39 @@ impl RoutineForm {
             target,
             original,
             new_source,
+            read_only: false,
             page: Page::General,
             running: false,
             checking: false,
         }
+    }
+
+    /// Properties show what made it: CREATE, where Alter's source is ALTER.
+    fn shown_only(mut self, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        self.read_only = true;
+        if let Some(permissions) = &self.permissions {
+            permissions.update(cx, |permissions, _| permissions.set_read_only());
+        }
+        let source = self.source.read(cx).value().to_string();
+        let opens_with_create = source.trim_start().to_uppercase().starts_with("CREATE");
+        let created = ["PROCEDURE ", "FUNCTION "]
+            .iter()
+            .filter(|_| !opens_with_create)
+            .find_map(|kind| {
+                let altered = format!("ALTER {kind}");
+                source.find(&altered).map(|at| {
+                    format!(
+                        "{}CREATE {kind}{}",
+                        &source[..at],
+                        &source[at + altered.len()..]
+                    )
+                })
+            });
+        if let Some(created) = created {
+            self.source
+                .update(cx, |editor, cx| editor.set_value(created, window, cx));
+        }
+        self
     }
 
     fn pages(&self) -> Vec<Page> {
@@ -364,7 +427,9 @@ impl RoutineForm {
         if self.permissions.is_some() {
             pages.push(Page::Permissions);
         }
-        pages.push(Page::PreviewSql);
+        if !self.read_only {
+            pages.push(Page::PreviewSql);
+        }
         pages
     }
 
@@ -535,7 +600,8 @@ impl RoutineForm {
     }
 
     fn render_general(&self, cx: &mut Context<Self>) -> AnyElement {
-        let checkable = self.target.dialect.forms().syntax_check().is_some();
+        let ro = self.read_only;
+        let checkable = !ro && self.target.dialect.forms().syntax_check().is_some();
         v_flex()
             .size_full()
             .gap_2()
@@ -549,9 +615,9 @@ impl RoutineForm {
                     Select::new(schema).disabled(self.original.is_some()),
                 ))
             })
-            .child(field("Name:", Input::new(&self.name)))
+            .child(field("Name:", Input::new(&self.name).disabled(ro)))
             .child(div().pt_2().text_sm().child(self.target.noun()))
-            .child(Editor::new(&self.source).flex_1())
+            .child(Editor::new(&self.source).readonly(ro).flex_1())
             .when(checkable, |form| {
                 form.child(
                     h_flex().child(
@@ -567,10 +633,11 @@ impl RoutineForm {
     }
 
     fn render_properties(&self, cx: &mut Context<Self>) -> AnyElement {
+        let ro = self.read_only;
         let rows = self
             .properties
             .iter()
-            .map(|(name, value)| vec![Cell::input(name, false, cx), Cell::input(value, false, cx)]);
+            .map(|(name, value)| vec![Cell::input(name, ro, cx), Cell::input(value, ro, cx)]);
         let selected = self
             .properties_grid
             .read(cx)
@@ -580,30 +647,33 @@ impl RoutineForm {
             Some((name, _)) => format!("Remove the property \"{}\"?", name.read(cx).value()),
             None => String::new(),
         };
-        EditGrid::new("routine-properties", &self.properties_grid)
+        let grid = EditGrid::new("routine-properties", &self.properties_grid)
             .column("Name", 220.)
             .column("Value", 420.)
             .rows(rows)
-            .editable(true)
-            .on_add(
-                "Add property",
-                cx.listener(|this, _, window, cx| {
-                    this.properties.push(property_row("", "", window, cx));
-                    cx.notify();
-                }),
-            )
-            .on_remove(
-                "Remove property",
-                cx.listener(|this, row: &usize, _, cx| {
-                    if *row < this.properties.len() {
-                        this.properties.remove(*row);
-                    }
-                    cx.notify();
-                }),
-            )
-            .remove_question(question)
-            .size_full()
-            .into_any_element()
+            .editable(!ro);
+        if ro {
+            return grid.size_full().into_any_element();
+        }
+        grid.on_add(
+            "Add property",
+            cx.listener(|this, _, window, cx| {
+                this.properties.push(property_row("", "", window, cx));
+                cx.notify();
+            }),
+        )
+        .on_remove(
+            "Remove property",
+            cx.listener(|this, row: &usize, _, cx| {
+                if *row < this.properties.len() {
+                    this.properties.remove(*row);
+                }
+                cx.notify();
+            }),
+        )
+        .remove_question(question)
+        .size_full()
+        .into_any_element()
     }
 }
 
@@ -619,12 +689,16 @@ impl Document for RoutineForm {
     fn title(&self, _: &App) -> SharedString {
         let noun = self.target.noun();
         match &self.original {
+            Some(def) if self.read_only => format!("Properties: {noun}: {}", def.name).into(),
             Some(def) => format!("Alter: {noun}: {}", def.name).into(),
             None => format!("Create: {noun}").into(),
         }
     }
 
     fn has_changes(&self, cx: &App) -> bool {
+        if self.read_only {
+            return false;
+        }
         match &self.original {
             Some(_) => self
                 .statements(cx)
@@ -656,7 +730,7 @@ impl Render for RoutineForm {
                         .text_sm()
                         .child(format!("{} Comments", self.target.noun())),
                 )
-                .child(Editor::new(&self.comment).flex_1())
+                .child(Editor::new(&self.comment).readonly(self.read_only).flex_1())
                 .into_any_element(),
             Page::Permissions => match &self.permissions {
                 Some(permissions) => permissions.clone().into_any_element(),
@@ -700,13 +774,15 @@ impl Render for RoutineForm {
             )
             .child(
                 button_bar(cx)
-                    .child(
-                        Button::new("run")
-                            .primary()
-                            .label(action)
-                            .loading(self.running)
-                            .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
-                    )
+                    .when(!self.read_only, |bar| {
+                        bar.child(
+                            Button::new("run")
+                                .primary()
+                                .label(action)
+                                .loading(self.running)
+                                .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
+                        )
+                    })
                     .child(
                         Button::new("close")
                             .outline()

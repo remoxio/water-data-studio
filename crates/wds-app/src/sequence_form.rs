@@ -8,7 +8,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
 use gpui_kit::component::select::Select;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{Icon, Sizable, v_flex};
+use gpui_kit::component::{Disableable, Icon, Sizable, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::forms::{SequenceDef, SequenceFeatures};
@@ -126,6 +126,28 @@ pub fn alter(
     window: &mut Window,
     cx: &mut App,
 ) {
+    open(target, servers, work_area, false, window, cx);
+}
+
+/// The sequence as Alter shows it, read only.
+pub fn properties(
+    target: SequenceTarget,
+    servers: Entity<ServersPanel>,
+    work_area: &Entity<WorkArea>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open(target, servers, work_area, true, window, cx);
+}
+
+fn open(
+    target: SequenceTarget,
+    servers: Entity<ServersPanel>,
+    work_area: &Entity<WorkArea>,
+    read_only: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let Some(name) = target.name.clone() else {
         return;
     };
@@ -142,14 +164,18 @@ pub fn alter(
         .spawn(cx, async move |cx| {
             let result = done.await;
             let _ = cx.update(|window, cx| {
-                const TITLE: &str = "Alter Sequence";
+                let title = if read_only {
+                    "Sequence Properties"
+                } else {
+                    "Alter Sequence"
+                };
                 let rows = match result {
                     Ok(rows) => rows,
-                    Err(err) => return Message::error(TITLE, err).show(window, cx),
+                    Err(err) => return Message::error(title, err).show(window, cx),
                 };
                 let Some(def) = forms.sequence_def(&target.schema, &name, &rows[..reads]) else {
                     let text = format!("The sequence {}.{name} no longer exists.", target.schema);
-                    return Message::error(TITLE, text).show(window, cx);
+                    return Message::error(title, text).show(window, cx);
                 };
                 let text = |row: &wds_catalog::Row, ix: usize| {
                     row.get(ix).cloned().flatten().unwrap_or_default()
@@ -160,7 +186,9 @@ pub fn alter(
                     .collect();
                 let schemas = vec![target.schema.clone().into()];
                 let form = cx.new(|cx| {
-                    SequenceForm::new(target, Some(def), schemas, roles, servers, window, cx)
+                    let form =
+                        SequenceForm::new(target, Some(def), schemas, roles, servers, window, cx);
+                    if read_only { form.shown_only(cx) } else { form }
                 });
                 let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
             });
@@ -263,6 +291,8 @@ pub struct SequenceForm {
     /// Alter's Permissions page.
     permissions: Option<Entity<GrantsEditor>>,
     preview: Entity<EditorState>,
+    /// Properties: shown, not altered.
+    read_only: bool,
     page: Page,
     running: bool,
 }
@@ -348,6 +378,7 @@ impl SequenceForm {
             features,
             target,
             original,
+            read_only: false,
             page: Page::General,
             running: false,
         }
@@ -361,6 +392,14 @@ impl SequenceForm {
             .extended_properties
     }
 
+    fn shown_only(mut self, cx: &mut Context<Self>) -> Self {
+        self.read_only = true;
+        if let Some(permissions) = &self.permissions {
+            permissions.update(cx, |permissions, _| permissions.set_read_only());
+        }
+        self
+    }
+
     fn pages(&self) -> Vec<Page> {
         let mut pages = vec![Page::General];
         pages.push(if self.extended_properties() {
@@ -371,7 +410,9 @@ impl SequenceForm {
         if self.permissions.is_some() {
             pages.push(Page::Permissions);
         }
-        pages.push(Page::PreviewSql);
+        if !self.read_only {
+            pages.push(Page::PreviewSql);
+        }
         pages
     }
 
@@ -489,6 +530,7 @@ impl SequenceForm {
 
     fn render_general(&self, cx: &mut Context<Self>) -> AnyElement {
         let altering = self.original.is_some();
+        let ro = self.read_only;
         let features = self.features;
         let current = self
             .original
@@ -504,31 +546,41 @@ impl SequenceForm {
             .when_some(self.schema.as_ref(), |form, schema| {
                 form.child(field("Schema:", Select::new(schema).disabled(altering)))
             })
-            .child(field("Name:", Input::new(&self.name)))
+            .child(field("Name:", Input::new(&self.name).disabled(ro)))
             .child(field(
                 "Data Type:",
-                Select::new(&self.data_type).disabled(altering && !features.retypes),
+                Select::new(&self.data_type).disabled(ro || altering && !features.retypes),
             ))
             .child(field(
                 "Start With:",
-                Input::new(&self.start).disabled(altering && !features.alters_start),
+                Input::new(&self.start).disabled(ro || altering && !features.alters_start),
             ))
-            .child(field("Increment By:", Input::new(&self.increment)))
-            .child(field("Minimum Value:", Input::new(&self.minimum)))
-            .child(field("Maximum Value:", Input::new(&self.maximum)))
-            .child(field("Cache Size:", Input::new(&self.cache)))
+            .child(field(
+                "Increment By:",
+                Input::new(&self.increment).disabled(ro),
+            ))
+            .child(field(
+                "Minimum Value:",
+                Input::new(&self.minimum).disabled(ro),
+            ))
+            .child(field(
+                "Maximum Value:",
+                Input::new(&self.maximum).disabled(ro),
+            ))
+            .child(field("Cache Size:", Input::new(&self.cache).disabled(ro)))
             .child(field(
                 "",
                 Checkbox::new("cycle")
                     .label("Cycle")
                     .checked(self.cycle)
+                    .disabled(ro)
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
                         this.cycle = *checked;
                         cx.notify();
                     })),
             ))
             .when(features.owned_by, |form| {
-                form.child(field("Owned By:", Input::new(&self.owned_by)))
+                form.child(field("Owned By:", Input::new(&self.owned_by).disabled(ro)))
             })
             .when(current, |form| {
                 form.child(field(
@@ -536,17 +588,18 @@ impl SequenceForm {
                     Input::new(&self.current).disabled(true),
                 ))
             })
-            .when(altering, |form| {
+            .when(altering && !ro, |form| {
                 form.child(field("Restart With:", Input::new(&self.restart)))
             })
             .into_any_element()
     }
 
     fn render_properties(&self, cx: &mut Context<Self>) -> AnyElement {
+        let ro = self.read_only;
         let rows = self
             .properties
             .iter()
-            .map(|(name, value)| vec![Cell::input(name, false, cx), Cell::input(value, false, cx)]);
+            .map(|(name, value)| vec![Cell::input(name, ro, cx), Cell::input(value, ro, cx)]);
         let selected = self
             .properties_grid
             .read(cx)
@@ -556,30 +609,33 @@ impl SequenceForm {
             Some((name, _)) => format!("Remove the property \"{}\"?", name.read(cx).value()),
             None => String::new(),
         };
-        EditGrid::new("sequence-properties", &self.properties_grid)
+        let grid = EditGrid::new("sequence-properties", &self.properties_grid)
             .column("Name", 220.)
             .column("Value", 420.)
             .rows(rows)
-            .editable(true)
-            .on_add(
-                "Add property",
-                cx.listener(|this, _, window, cx| {
-                    this.properties.push(property_row("", "", window, cx));
-                    cx.notify();
-                }),
-            )
-            .on_remove(
-                "Remove property",
-                cx.listener(|this, row: &usize, _, cx| {
-                    if *row < this.properties.len() {
-                        this.properties.remove(*row);
-                    }
-                    cx.notify();
-                }),
-            )
-            .remove_question(question)
-            .size_full()
-            .into_any_element()
+            .editable(!ro);
+        if ro {
+            return grid.size_full().into_any_element();
+        }
+        grid.on_add(
+            "Add property",
+            cx.listener(|this, _, window, cx| {
+                this.properties.push(property_row("", "", window, cx));
+                cx.notify();
+            }),
+        )
+        .on_remove(
+            "Remove property",
+            cx.listener(|this, row: &usize, _, cx| {
+                if *row < this.properties.len() {
+                    this.properties.remove(*row);
+                }
+                cx.notify();
+            }),
+        )
+        .remove_question(question)
+        .size_full()
+        .into_any_element()
     }
 }
 
@@ -594,12 +650,16 @@ impl Focusable for SequenceForm {
 impl Document for SequenceForm {
     fn title(&self, _: &App) -> SharedString {
         match &self.original {
+            Some(def) if self.read_only => format!("Properties: Sequence: {}", def.name).into(),
             Some(def) => format!("Alter: Sequence: {}", def.name).into(),
             None => "Create: Sequence".into(),
         }
     }
 
     fn has_changes(&self, cx: &App) -> bool {
+        if self.read_only {
+            return false;
+        }
         match &self.original {
             Some(_) => self
                 .statements(cx)
@@ -626,7 +686,7 @@ impl Render for SequenceForm {
         };
         let page = match self.page {
             Page::General => self.render_general(cx),
-            Page::Comments => editor("Sequence Comments", &self.comment, false),
+            Page::Comments => editor("Sequence Comments", &self.comment, self.read_only),
             Page::ExtendedProperties => self.render_properties(cx),
             Page::Permissions => match &self.permissions {
                 Some(permissions) => permissions.clone().into_any_element(),
@@ -665,13 +725,15 @@ impl Render for SequenceForm {
             )
             .child(
                 button_bar(cx)
-                    .child(
-                        Button::new("run")
-                            .primary()
-                            .label(action)
-                            .loading(self.running)
-                            .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
-                    )
+                    .when(!self.read_only, |bar| {
+                        bar.child(
+                            Button::new("run")
+                                .primary()
+                                .label(action)
+                                .loading(self.running)
+                                .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
+                        )
+                    })
                     .child(
                         Button::new("close")
                             .outline()

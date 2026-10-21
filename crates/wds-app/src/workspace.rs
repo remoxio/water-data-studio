@@ -59,11 +59,13 @@ use crate::tree_menu::{
     AlterOperator, AlterRoutine, AlterRule, AlterSequence, AlterTable, AlterTrigger, AlterView,
     CreateAggregate, CreateDatabase, CreateDatatype, CreateDomain, CreateIndex, CreateOperator,
     CreateRole, CreateRoutine, CreateRule, CreateSchema, CreateSequence, CreateTable,
-    CreateTrigger, CreateUser, CreateView, DatabaseProperties, DeleteServerGroup, DropAccount,
-    DropAggregate, DropConstraint, DropDatabase, DropDatatype, DropDomain, DropIndex, DropOperator,
-    DropRoutine, DropRule, DropSchema, DropSequence, DropTable, DropTrigger, DropView,
-    IndexProperties, MoveToServerGroup, NewServerGroup, RenameServerGroup, SchemaProperties,
-    ScriptObject, ScriptingOptions, SelectTopRows, TableProperties, Target, ViewProperties,
+    CreateTrigger, CreateUser, CreateView, DatabaseProperties, DatatypeProperties,
+    DeleteServerGroup, DomainProperties, DropAccount, DropAggregate, DropConstraint, DropDatabase,
+    DropDatatype, DropDomain, DropIndex, DropOperator, DropRoutine, DropRule, DropSchema,
+    DropSequence, DropTable, DropTrigger, DropView, IndexProperties, MoveToServerGroup,
+    NewServerGroup, OperatorProperties, RenameServerGroup, RoutineProperties, RuleProperties,
+    SchemaProperties, ScriptObject, ScriptingOptions, SelectTopRows, SequenceProperties,
+    TableProperties, Target, TriggerProperties, ViewProperties,
 };
 use crate::trigger_form::{self, TriggerTarget};
 use crate::view_form::{self, ViewForm};
@@ -1156,6 +1158,18 @@ impl Workspace {
         }
     }
 
+    fn datatype_properties(
+        &mut self,
+        _: &DatatypeProperties,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self.selected_datatype(cx) {
+            let servers = self.servers.clone();
+            datatype_form::properties(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
     fn drop_datatype(&mut self, _: &DropDatatype, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(target) = self.selected_datatype(cx) {
             datatype_form::drop(target, self.servers.downgrade(), window, cx);
@@ -1177,6 +1191,18 @@ impl Workspace {
         if let Some(target) = self.selected_domain(cx) {
             let servers = self.servers.clone();
             domain_form::alter(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn domain_properties(
+        &mut self,
+        _: &DomainProperties,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self.selected_domain(cx) {
+            let servers = self.servers.clone();
+            domain_form::properties(target, servers, &self.work_area(), window, cx);
         }
     }
 
@@ -1204,6 +1230,18 @@ impl Workspace {
         }
     }
 
+    fn sequence_properties(
+        &mut self,
+        _: &SequenceProperties,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self.selected_sequence(cx) {
+            let servers = self.servers.clone();
+            sequence_form::properties(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
     fn drop_sequence(&mut self, _: &DropSequence, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(target) = self.selected_sequence(cx) {
             sequence_form::drop(target, self.servers.downgrade(), window, cx);
@@ -1225,6 +1263,18 @@ impl Workspace {
         if let Some(target) = self.selected_operator(cx) {
             let servers = self.servers.clone();
             operator_form::alter(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn operator_properties(
+        &mut self,
+        _: &OperatorProperties,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self.selected_operator(cx) {
+            let servers = self.servers.clone();
+            operator_form::properties(target, servers, &self.work_area(), window, cx);
         }
     }
 
@@ -1290,6 +1340,18 @@ impl Workspace {
         if let Some(target) = self.selected_routine(cx) {
             let servers = self.servers.clone();
             routine_form::alter(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn routine_properties(
+        &mut self,
+        _: &RoutineProperties,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self.selected_routine(cx) {
+            let servers = self.servers.clone();
+            routine_form::properties(target, servers, &self.work_area(), window, cx);
         }
     }
 
@@ -1715,6 +1777,13 @@ impl Workspace {
         if let Some(target) = self.trigger_target(kind, cx) {
             let servers = self.servers.clone();
             trigger_form::alter(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn trigger_properties(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.trigger_target(kind, cx) {
+            let servers = self.servers.clone();
+            trigger_form::properties(target, servers, &self.work_area(), window, cx);
         }
     }
 
@@ -2486,6 +2555,17 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &DropRule, window, cx| {
                 this.drop_trigger(Kind::Rule, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &TriggerProperties, window, cx| {
+                this.trigger_properties(Kind::Trigger, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RuleProperties, window, cx| {
+                this.trigger_properties(Kind::Rule, window, cx)
+            }))
+            .on_action(cx.listener(Self::routine_properties))
+            .on_action(cx.listener(Self::operator_properties))
+            .on_action(cx.listener(Self::sequence_properties))
+            .on_action(cx.listener(Self::domain_properties))
+            .on_action(cx.listener(Self::datatype_properties))
             .on_action(cx.listener(Self::create_routine))
             .on_action(cx.listener(Self::create_datatype))
             .on_action(cx.listener(Self::alter_datatype))
