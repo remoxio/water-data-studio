@@ -868,3 +868,115 @@ fn creates_alters_and_drops_users_and_roles() {
         run(&conn, &[accounts.drop(name, role)]);
     }
 }
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn alters_views_and_triggers() {
+    use wds_catalog::forms::{TriggerDef, ViewDef};
+    use wds_catalog::table::{Grant, Privilege};
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect();
+    let forms = ORACLE.forms();
+    for sql in [
+        "drop view hydro.wds_form_view",
+        "drop view hydro.wds_form_view2",
+        "drop table hydro.wds_form_t purge",
+    ] {
+        let _ = conn.execute(sql, None);
+    }
+    run(
+        &conn,
+        &[
+            "create view hydro.wds_form_view as select code, name from hydro.stations".into(),
+            "create table hydro.wds_form_t (x number)".into(),
+            "create trigger hydro.wds_form_trg before insert on hydro.wds_form_t for each row when (new.x < 0)
+begin
+  :new.x := 0;
+end;"
+                .into(),
+        ],
+    );
+
+    let old = forms
+        .view_def(
+            HYDRO,
+            "WDS_FORM_VIEW",
+            &read_all(&conn, &forms.view_reads(HYDRO, "WDS_FORM_VIEW")),
+            Quote::Needed,
+        )
+        .unwrap();
+    assert!(
+        old.source
+            .starts_with("CREATE OR REPLACE VIEW HYDRO.WDS_FORM_VIEW AS\nselect code"),
+        "{}",
+        old.source
+    );
+    let new = ViewDef {
+        name: "WDS_FORM_VIEW2".into(),
+        comment: "Stations by code".into(),
+        grants: vec![Grant {
+            grantee: "HYDRO_ANALYST".into(),
+            privileges: [(Privilege::Select, false)].into(),
+        }],
+        ..old.clone()
+    };
+    run(&conn, &forms.alter_view(&old, &new, Quote::Needed));
+    let view = |name: &str| {
+        rows(
+            &conn,
+            "select count(*) from all_views where owner = 'HYDRO' and view_name = ?",
+            &[name],
+        )[0][0]
+            .clone()
+    };
+    assert_eq!(view("WDS_FORM_VIEW").as_deref(), Some("0"));
+    assert_eq!(view("WDS_FORM_VIEW2").as_deref(), Some("1"));
+    let again = forms
+        .view_def(
+            HYDRO,
+            "WDS_FORM_VIEW2",
+            &read_all(&conn, &forms.view_reads(HYDRO, "WDS_FORM_VIEW2")),
+            Quote::Needed,
+        )
+        .unwrap();
+    assert_eq!(again.comment, "Stations by code");
+    assert_eq!(again.grants, new.grants);
+
+    let reads = forms.trigger_reads(
+        wds_catalog::Kind::Trigger,
+        HYDRO,
+        "WDS_FORM_T",
+        "WDS_FORM_TRG",
+    );
+    let old = forms
+        .trigger_def(
+            wds_catalog::Kind::Trigger,
+            HYDRO,
+            "WDS_FORM_T",
+            "WDS_FORM_TRG",
+            &read_all(&conn, &reads),
+            Quote::Needed,
+        )
+        .unwrap();
+    assert!(old.body.contains("WHEN (new.x < 0)"), "{}", old.body);
+    let new = TriggerDef {
+        name: "WDS_FORM_TRG2".into(),
+        body: old.body.replace(":new.x := 0", ":new.x := 7"),
+        ..old.clone()
+    };
+    run(
+        &conn,
+        &forms.alter_trigger(wds_catalog::Kind::Trigger, &old, &new, Quote::Needed),
+    );
+    run(&conn, &["insert into hydro.wds_form_t values (-1)".into()]);
+    assert_eq!(
+        rows(&conn, "select x from hydro.wds_form_t", &[])[0][0].as_deref(),
+        Some("7")
+    );
+    for sql in [
+        "drop view hydro.wds_form_view2",
+        "drop table hydro.wds_form_t purge",
+    ] {
+        conn.execute(sql, None).unwrap();
+    }
+}

@@ -1,15 +1,17 @@
-//! The object forms for Oracle. Its drops are made here; the table, index,
-//! view, trigger and database forms are still to come, so
-//! [`Forms::has_form`] keeps them from opening.
+//! The object forms for Oracle. Views and triggers are made with CREATE OR
+//! REPLACE, which keeps a view's grants; the table, index and database
+//! forms are still to come, so [`Forms::has_form`] keeps them from opening.
 
 use super::{Oracle, ddl};
 use crate::forms::{
-    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, TableFeatures, TriggerDef,
-    TypeModifiers, ViewDef,
+    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, TABLE_PLACEHOLDER,
+    TableFeatures, TriggerDef, TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
 use crate::table::{ColumnGrant, ConstraintKind, Privilege, TableDef, privilege_lists};
+use crate::table::{Grant, grant_list};
+use crate::tree::text;
 use crate::{Folder, Kind, Quote, Row};
 
 const TABLE_PRIVILEGES: [Privilege; 7] = [
@@ -53,9 +55,126 @@ order by column_id";
 
 const TABLES: &str = "select table_name from all_tables where owner = ? order by 1";
 
+const SCHEMAS: &str = "select username from all_users order by 1";
+
+const NO_TABLESPACES: &str = "select tablespace_name from user_tablespaces where 1 = 0";
+
+/// Who can be granted: (name, '1' for a user).
+const GRANTEES: &str = "\
+select username, '1' from all_users
+union all select role, '0' from dba_roles
+union all select 'PUBLIC', '0' from dual
+order by 1";
+
+const DATA_TYPES: &str = "\
+select column_value from table(sys.odcivarchar2list('VARCHAR2', 'NVARCHAR2', 'CHAR', 'NCHAR',
+  'NUMBER', 'FLOAT', 'BINARY_FLOAT', 'BINARY_DOUBLE', 'DATE', 'TIMESTAMP',
+  'TIMESTAMP WITH TIME ZONE', 'TIMESTAMP WITH LOCAL TIME ZONE', 'INTERVAL YEAR TO MONTH',
+  'INTERVAL DAY TO SECOND', 'CLOB', 'NCLOB', 'BLOB', 'RAW', 'BOOLEAN', 'JSON', 'VECTOR', 'ROWID'))";
+
+/// One row: NOT NULL constraints have names.
+const SERVER: &str = "select '1' from dual";
+
+/// One row: a view's query. Takes the schema and the view.
+const VIEW: &str = "select text from all_views where owner = ? and view_name = ?";
+
+/// What is granted on the object as a whole: (grantee, privilege, '1' with
+/// grant option). Takes the schema and the object. The DBA view, as the
+/// owner is the grantor of what an administrator grants on it.
+const GRANTS: &str = "\
+select grantee, privilege, case grantable when 'YES' then '1' else '0' end from dba_tab_privs
+where owner = ? and table_name = ?
+order by grantee, privilege";
+
+/// One row: a table's or view's comment. Takes the schema and the name.
+const COMMENT: &str = "select comments from all_tab_comments where owner = ? and table_name = ?";
+
+/// One row: the trigger's header after its name, its WHEN condition and its
+/// body. Takes the schema and the trigger.
+const TRIGGER: &str = "\
+select description, when_clause, trigger_body from all_triggers
+where owner = ? and trigger_name = ?";
+
+/// `statement` with what follows its first `word` (VIEW), the name it
+/// makes, as `name`.
+fn named_after(statement: &str, word: &str, name: &str) -> String {
+    let upper = statement.to_ascii_uppercase();
+    let Some(at) = upper.find(&format!(" {word} ")) else {
+        return statement.to_owned();
+    };
+    let start = at + word.len() + 2;
+    let rest = &statement[start..];
+    let skipped = rest.len() - rest.trim_start().len();
+    let start = start + skipped;
+    let end = statement[start..]
+        .find(|c: char| c.is_whitespace() || c == '(')
+        .map_or(statement.len(), |n| start + n);
+    format!("{}{name}{}", &statement[..start], &statement[end..])
+}
+
+/// GRANTs and REVOKEs that turn `old` into `new` on `object`. A grant
+/// option taken away goes with its privilege, which is granted again.
+fn alter_grants(object: &str, old: &[Grant], new: &[Grant], quote: Quote) -> Vec<String> {
+    let mut statements = Vec::new();
+    let grantees: std::collections::BTreeSet<&str> =
+        old.iter().chain(new).map(|g| g.grantee.as_str()).collect();
+    for grantee in grantees {
+        let find = |list: &[Grant]| {
+            list.iter()
+                .find(|g| g.grantee == grantee)
+                .map(|g| g.privileges.clone())
+                .unwrap_or_default()
+        };
+        let (before, after) = (find(old), find(new));
+        let who = if grantee == "PUBLIC" {
+            grantee.to_owned()
+        } else {
+            ddl::name(grantee, quote)
+        };
+        let keyword = |p: &Privilege| p.keyword().to_owned();
+        let revoked: Vec<String> = before
+            .iter()
+            .filter(|(p, option)| after.get(p).is_none_or(|kept| **option && !kept))
+            .map(|(p, _)| keyword(p))
+            .collect();
+        if !revoked.is_empty() {
+            statements.push(format!(
+                "REVOKE {} ON {object} FROM {who}",
+                revoked.join(", ")
+            ));
+        }
+        for option in [false, true] {
+            let granted: Vec<String> = after
+                .iter()
+                .filter(|(p, o)| {
+                    **o == option
+                        && (revoked.contains(&keyword(p))
+                            || before.get(p).is_none_or(|was| !was && option))
+                })
+                .map(|(p, _)| keyword(p))
+                .collect();
+            if !granted.is_empty() {
+                let with = if option { " WITH GRANT OPTION" } else { "" };
+                statements.push(format!(
+                    "GRANT {} ON {object} TO {who}{with}",
+                    granted.join(", ")
+                ));
+            }
+        }
+    }
+    statements
+}
+
+fn comment_on(object: &str, comment: &str) -> String {
+    format!(
+        "COMMENT ON TABLE {object} IS '{}'",
+        comment.replace('\'', "''")
+    )
+}
+
 impl Forms for Oracle {
-    fn has_form(&self, _kind: Folder) -> bool {
-        false
+    fn has_form(&self, kind: Folder) -> bool {
+        matches!(kind, Folder::Views | Folder::Triggers)
     }
 
     fn prelude(&self, schema: &str) -> Option<String> {
@@ -139,7 +258,13 @@ impl Forms for Oracle {
     }
 
     fn table_lists(&self, _schema: &str) -> Reads {
-        Vec::new()
+        vec![
+            (SCHEMAS, vec![]),
+            (NO_TABLESPACES, vec![]),
+            (GRANTEES, vec![]),
+            (DATA_TYPES, vec![]),
+            (SERVER, vec![]),
+        ]
     }
 
     fn table_reads(&self, _schema: &str, _name: &str) -> Reads {
@@ -232,37 +357,81 @@ impl Forms for Oracle {
     }
 
     fn new_view_source(&self) -> &'static str {
-        "SELECT * FROM DUAL"
+        "AS\nSELECT * FROM DUAL"
     }
 
-    fn view_reads(&self, _schema: &str, _name: &str) -> Reads {
-        Vec::new()
+    fn view_reads(&self, schema: &str, name: &str) -> Reads {
+        let named = vec![schema.to_owned(), name.to_owned()];
+        vec![
+            (VIEW, named.clone()),
+            (GRANTS, named.clone()),
+            (COMMENT, named),
+        ]
     }
 
     fn view_def(
         &self,
-        _schema: &str,
-        _name: &str,
-        _rows: &[Vec<Row>],
-        _quote: Quote,
+        schema: &str,
+        name: &str,
+        rows: &[Vec<Row>],
+        quote: Quote,
     ) -> Option<ViewDef> {
-        None
+        let query = text(rows.first()?.first()?, 0);
+        let view = ddl::qualified(schema, name, quote);
+        Some(ViewDef {
+            schema: schema.to_owned(),
+            name: name.to_owned(),
+            source: format!("CREATE OR REPLACE VIEW {view} AS\n{}", query.trim()),
+            comment: rows
+                .get(2)
+                .and_then(|rows| rows.first())
+                .map(|row| text(row, 0))
+                .unwrap_or_default(),
+            grants: grant_list(rows.get(1).map_or(&[], Vec::as_slice), &VIEW_PRIVILEGES),
+            ..ViewDef::default()
+        })
     }
 
     fn create_view(
         &self,
-        _schema: &str,
-        _name: &str,
-        _source: &str,
-        _comment: &str,
+        schema: &str,
+        name: &str,
+        source: &str,
+        comment: &str,
         _materialized: bool,
-        _quote: Quote,
+        quote: Quote,
     ) -> Vec<String> {
-        Vec::new()
+        let view = ddl::qualified(schema, name, quote);
+        let mut statements = vec![format!("CREATE VIEW {view} {source}")];
+        if !comment.trim().is_empty() {
+            statements.push(comment_on(&view, comment.trim()));
+        }
+        statements
     }
 
-    fn alter_view(&self, _old: &ViewDef, _new: &ViewDef, _quote: Quote) -> Vec<String> {
-        Vec::new()
+    /// A renamed view is made under its new name, its grants given again,
+    /// and the old one dropped.
+    fn alter_view(&self, old: &ViewDef, new: &ViewDef, quote: Quote) -> Vec<String> {
+        let view = ddl::qualified(&old.schema, &new.name, quote);
+        let renamed = old.name != new.name;
+        let mut statements = Vec::new();
+        if renamed || old.source.trim() != new.source.trim() {
+            let source = new.source.trim();
+            statements.push(if renamed {
+                named_after(source, "VIEW", &view)
+            } else {
+                source.to_owned()
+            });
+        }
+        if renamed {
+            statements.push(self.drop_view(&old.schema, &old.name, false, quote));
+        }
+        let granted: &[Grant] = if renamed { &[] } else { &old.grants };
+        statements.extend(alter_grants(&view, granted, &new.grants, quote));
+        if new.comment.trim() != old.comment.trim() || (renamed && !new.comment.trim().is_empty()) {
+            statements.push(comment_on(&view, new.comment.trim()));
+        }
+        statements
     }
 
     fn drop_view(&self, schema: &str, name: &str, materialized: bool, quote: Quote) -> String {
@@ -278,38 +447,77 @@ impl Forms for Oracle {
         format!("DROP TABLE {}", ddl::qualified(schema, name, quote))
     }
 
-    fn new_trigger_body(&self, _kind: Kind, _schema: &str, _table: &str, _quote: Quote) -> String {
-        String::new()
+    fn new_trigger_body(&self, _kind: Kind, schema: &str, table: &str, quote: Quote) -> String {
+        let table = if table.is_empty() {
+            TABLE_PLACEHOLDER.to_owned()
+        } else {
+            ddl::qualified(schema, table, quote)
+        };
+        format!("BEFORE INSERT ON {table}\nFOR EACH ROW\nBEGIN\n  NULL;\nEND;")
     }
 
-    fn trigger_reads(&self, _kind: Kind, _schema: &str, _table: &str, _name: &str) -> Reads {
-        Vec::new()
+    fn trigger_reads(&self, _kind: Kind, schema: &str, _table: &str, name: &str) -> Reads {
+        vec![(TRIGGER, vec![schema.to_owned(), name.to_owned()])]
     }
 
+    /// Its header as written after its name, its WHEN and its body.
     fn trigger_def(
         &self,
         _kind: Kind,
-        _schema: &str,
-        _table: &str,
-        _name: &str,
-        _rows: &[Vec<Row>],
+        schema: &str,
+        table: &str,
+        name: &str,
+        rows: &[Vec<Row>],
         _quote: Quote,
     ) -> Option<TriggerDef> {
-        None
+        let row = rows.first()?.first()?;
+        let description = text(row, 0);
+        let header = description
+            .trim_start()
+            .split_once(char::is_whitespace)
+            .map_or("", |(_, rest)| rest)
+            .trim();
+        let when = text(row, 1);
+        let mut body = header.to_owned();
+        if !when.trim().is_empty() {
+            body.push_str(&format!("\nWHEN ({})", when.trim()));
+        }
+        body.push_str(&format!("\n{}", text(row, 2).trim()));
+        Some(TriggerDef {
+            schema: schema.to_owned(),
+            table: table.to_owned(),
+            name: name.to_owned(),
+            body,
+        })
     }
 
-    fn create_trigger(&self, _kind: Kind, _def: &TriggerDef, _quote: Quote) -> String {
-        String::new()
+    fn create_trigger(&self, _kind: Kind, def: &TriggerDef, quote: Quote) -> String {
+        format!(
+            "CREATE OR REPLACE TRIGGER {} {}",
+            ddl::qualified(&def.schema, &def.name, quote),
+            def.body.trim()
+        )
     }
 
     fn alter_trigger(
         &self,
-        _kind: Kind,
-        _old: &TriggerDef,
-        _new: &TriggerDef,
-        _quote: Quote,
+        kind: Kind,
+        old: &TriggerDef,
+        new: &TriggerDef,
+        quote: Quote,
     ) -> Vec<String> {
-        Vec::new()
+        let mut statements = Vec::new();
+        if old.name != new.name {
+            statements.push(format!(
+                "ALTER TRIGGER {} RENAME TO {}",
+                ddl::qualified(&old.schema, &old.name, quote),
+                ddl::name(&new.name, quote)
+            ));
+        }
+        if old.body.trim() != new.body.trim() {
+            statements.push(self.create_trigger(kind, new, quote));
+        }
+        statements
     }
 
     fn drop_trigger(
@@ -367,5 +575,56 @@ impl Forms for Oracle {
         _quote: Quote,
     ) -> Vec<String> {
         Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grant(grantee: &str, privileges: &[(Privilege, bool)]) -> Grant {
+        Grant {
+            grantee: grantee.into(),
+            privileges: privileges.iter().copied().collect(),
+        }
+    }
+
+    #[test]
+    fn grants_and_revokes_the_difference() {
+        let old = [
+            grant(
+                "ANN",
+                &[(Privilege::Select, true), (Privilege::Insert, false)],
+            ),
+            grant("BOB", &[(Privilege::Select, false)]),
+        ];
+        let new = [
+            grant(
+                "ANN",
+                &[(Privilege::Select, false), (Privilege::Update, false)],
+            ),
+            grant("PUBLIC", &[(Privilege::Select, true)]),
+        ];
+        assert_eq!(
+            alter_grants("HYDRO.V", &old, &new, Quote::Needed),
+            [
+                "REVOKE SELECT, INSERT ON HYDRO.V FROM ANN",
+                "GRANT SELECT, UPDATE ON HYDRO.V TO ANN",
+                "REVOKE SELECT ON HYDRO.V FROM BOB",
+                "GRANT SELECT ON HYDRO.V TO PUBLIC WITH GRANT OPTION",
+            ]
+        );
+    }
+
+    #[test]
+    fn renames_what_a_view_makes() {
+        assert_eq!(
+            named_after(
+                "CREATE OR REPLACE VIEW HYDRO.A AS\nselect 1 from dual",
+                "VIEW",
+                "HYDRO.B"
+            ),
+            "CREATE OR REPLACE VIEW HYDRO.B AS\nselect 1 from dual"
+        );
     }
 }

@@ -481,15 +481,16 @@ select column_name, comments from (
 order by ix";
 
 /// What is granted on the object: (grantee, privilege, grantable, column),
-/// the column NULL for the whole object.
+/// the column NULL for the whole object. The DBA views, as the owner is the
+/// grantor of what an administrator grants on it.
 const GRANTS: &str = "\
 with t as (select ? s, ? n from dual)
 select grantee, privilege, grantable, column_name from (
-  select p.grantee, p.privilege, p.grantable, null column_name from all_tab_privs p
-  join t on p.table_schema = t.s and p.table_name = t.n
+  select p.grantee, p.privilege, p.grantable, null column_name from dba_tab_privs p
+  join t on p.owner = t.s and p.table_name = t.n
   union all
-  select p.grantee, p.privilege, p.grantable, p.column_name from all_col_privs p
-  join t on p.table_schema = t.s and p.table_name = t.n
+  select p.grantee, p.privilege, p.grantable, p.column_name from dba_col_privs p
+  join t on p.owner = t.s and p.table_name = t.n
 )
 order by grantee, column_name nulls first, privilege";
 
