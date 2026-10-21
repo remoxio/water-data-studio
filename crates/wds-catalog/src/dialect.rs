@@ -58,6 +58,8 @@ impl Dialect {
     pub fn debugger(self) -> Option<&'static dyn crate::debugger::Debugger> {
         match self {
             Dialect::SqlServer => Some(&mssql::SqlServer),
+            Dialect::MySql => Some(&mysql::MYSQL),
+            Dialect::MariaDb => Some(&mysql::MARIADB),
             _ => None,
         }
     }

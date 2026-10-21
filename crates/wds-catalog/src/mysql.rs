@@ -11,6 +11,7 @@ mod alter;
 pub mod completion;
 mod database;
 pub mod ddl;
+mod debug;
 mod forms;
 pub mod script;
 mod scripting;

@@ -233,6 +233,8 @@ impl DebuggerWindow {
         let state = debugger.state(&self.program);
         let reg = self.reg.clone();
         let run = Session::new();
+        // The state is there once the setup has run.
+        let (set_up, ready) = futures::channel::oneshot::channel::<()>();
         let done = run.run(move |conn| -> Outcome {
             let failed = |error: String| Outcome {
                 results: Vec::new(),
@@ -251,6 +253,7 @@ impl DebuggerWindow {
                     return failed(err.to_string());
                 }
             }
+            let _ = set_up.send(());
             let mut outcome = Outcome {
                 results: Vec::new(),
                 error: None,
@@ -287,12 +290,17 @@ impl DebuggerWindow {
             let _ = this.update(cx, |this, cx| this.finish(generation, outcome, cx));
         })
         .detach();
-        self.poll(window, cx);
+        self.poll(ready, window, cx);
         cx.notify();
     }
 
     /// Reads the state until the run ends, catching each pause.
-    fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn poll(
+        &mut self,
+        ready: futures::channel::oneshot::Receiver<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let generation = self.generation;
         let sql = self.debugger().state(&self.program);
         let reg = self.reg.clone();
@@ -300,6 +308,10 @@ impl DebuggerWindow {
             return;
         };
         cx.spawn_in(window, async move |this, cx| {
+            // A failed setup ends the run without it.
+            if ready.await.is_err() {
+                return;
+            }
             loop {
                 cx.background_executor().timer(POLL).await;
                 let current = this
@@ -311,7 +323,6 @@ impl DebuggerWindow {
                     break;
                 }
                 let (sql, reg) = (sql.clone(), reg.clone());
-                // Not there until the setup has run.
                 let rows = control
                     .run(move |conn| {
                         session::connect(conn, &reg).ok()?;
@@ -586,9 +597,11 @@ fn output(results: &[StatementResult]) -> Vec<(String, bool)> {
                 }
                 lines.push((String::new(), false));
             }
-            StatementResult::UpdateCount(count) => {
+            // The debugger's own statements around the call count none.
+            StatementResult::UpdateCount(count) if *count > 0 => {
                 lines.push((format!("{count} row(s) affected"), false))
             }
+            StatementResult::UpdateCount(_) => {}
             StatementResult::Message(text) => lines.push((text.clone(), false)),
         }
     }
