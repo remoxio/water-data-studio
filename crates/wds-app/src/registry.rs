@@ -89,12 +89,24 @@ impl ServerRegistry {
                 let invalid =
                     |e: serde_json::Error| io::Error::other(format!("{}: {e}", path.display()));
                 let json: serde_json::Value = serde_json::from_str(&text).map_err(invalid)?;
+                let settings = settings_of(&self.dir);
                 let password = json
                     .get("password")
                     .and_then(|sealed| sealed.as_str())
-                    .and_then(|sealed| secret::open(&settings_of(&self.dir), sealed))
+                    .and_then(|sealed| secret::open(&settings, sealed))
                     .unwrap_or_default();
-                let reg: Registration = serde_json::from_value(json).map_err(invalid)?;
+                // Files from before the Driver tab: the type's properties
+                // were in its URL.
+                let has_properties = json.get("properties").is_some();
+                let mut reg: Registration = serde_json::from_value(json).map_err(invalid)?;
+                if !has_properties {
+                    reg.properties = crate::servers::default_properties(&reg.server_type);
+                }
+                for property in reg.properties.iter_mut().filter(|p| p.is_secret()) {
+                    if let Some(value) = secret::open(&settings, &property.value) {
+                        property.value = value;
+                    }
+                }
                 self.servers.push(Registration {
                     group: group.to_owned(),
                     password,
@@ -306,6 +318,16 @@ fn write_server(dir: &Path, reg: &Registration) -> io::Result<()> {
         let sealed = secret::seal(&settings_of(dir), &reg.password)?;
         json["password"] = serde_json::Value::String(sealed);
     }
+    for (ix, property) in reg.properties.iter().enumerate() {
+        if property.is_secret() && !property.value.is_empty() {
+            let sealed = secret::seal(&settings_of(dir), &property.value)?;
+            json["properties"][ix]["value"] = serde_json::Value::String(sealed);
+        }
+    }
+    // An empty list is kept: it is not a file from before the Driver tab.
+    if reg.properties.is_empty() {
+        json["properties"] = serde_json::Value::Array(Vec::new());
+    }
     let json = serde_json::to_string_pretty(&json).map_err(io::Error::other)?;
     fs::write(path, json)
 }
@@ -480,6 +502,49 @@ mod tests {
         assert!(loaded.groups().is_empty());
         assert_eq!(loaded.find("VM MySQL").unwrap().group, "");
         assert!(group_name("a/b").is_err());
+        fs::remove_dir_all(&config).unwrap();
+    }
+
+    #[test]
+    fn driver_properties_keep_secrets_sealed() {
+        use crate::servers::{DriverSetting, default_properties};
+        let config = scratch("properties");
+        let mut registry = ServerRegistry::load_from(&config).unwrap();
+        let mut reg = server("VM SQL Server", "");
+        reg.server_type = "MS SQL Server".into();
+        reg.properties = vec![
+            DriverSetting {
+                name: "encrypt".into(),
+                value: "true".into(),
+            },
+            DriverSetting {
+                name: "keyStoreSecret".into(),
+                value: "s3cret".into(),
+            },
+        ];
+        registry.servers.push(reg.clone());
+        registry.write(&reg).unwrap();
+        let text = fs::read_to_string(config.join("connections/VM SQL Server.conn")).unwrap();
+        assert!(
+            text.contains("\"encrypt\"") && !text.contains("s3cret"),
+            "{text}"
+        );
+        let loaded = ServerRegistry::load_from(&config).unwrap();
+        assert_eq!(
+            loaded.find("VM SQL Server").unwrap().properties,
+            reg.properties
+        );
+
+        // Files from before the Driver tab get the type's properties.
+        fs::write(
+            config.join("connections/Old.conn"),
+            r#"{"name": "Old", "server_type": "MS SQL Server"}"#,
+        )
+        .unwrap();
+        let loaded = ServerRegistry::load_from(&config).unwrap();
+        let old = loaded.find("Old").unwrap();
+        assert_eq!(old.properties, default_properties("MS SQL Server"));
+        assert!(!old.jdbc_url().unwrap().contains("trustServerCertificate"));
         fs::remove_dir_all(&config).unwrap();
     }
 }

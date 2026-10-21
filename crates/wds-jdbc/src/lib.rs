@@ -24,7 +24,7 @@ pub mod jvm;
 
 pub use error::{Error, Result};
 pub use jdbc::{
-    Column, ConnectOptions, Connection, DriverInfo, ResultTable, ServerInfo, StatementResult,
-    connect, probe_driver,
+    Column, ConnectOptions, Connection, DriverInfo, DriverProperty, ResultTable, ServerInfo,
+    StatementResult, connect, driver_properties, probe_driver,
 };
 pub use jvm::JvmOptions;

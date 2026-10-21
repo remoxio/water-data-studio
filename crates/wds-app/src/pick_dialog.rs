@@ -1,12 +1,14 @@
 //! Picks one name from a list filled in the background, searching by name:
-//! a collation, a table.
+//! a collation, a table, a driver property with what it is for.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::list::{List, ListDelegate, ListItem, ListState};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, IndexPath, WindowExt, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::message::Message;
@@ -31,13 +33,35 @@ pub fn open(
     cx: &mut App,
     done: impl FnOnce(String, &mut Window, &mut App) + 'static,
 ) {
+    let described = async move {
+        let names = names.await?;
+        Ok(names
+            .into_iter()
+            .map(|name| (name, SharedString::default()))
+            .collect())
+    };
+    open_described(pick, described, window, cx, done);
+}
+
+/// As [`open`], each name with what it is, shown below the list for the
+/// one selected.
+pub fn open_described(
+    pick: Pick,
+    names: impl Future<Output = Result<Vec<(SharedString, SharedString)>, String>> + 'static,
+    window: &mut Window,
+    cx: &mut App,
+    done: impl FnOnce(String, &mut Window, &mut App) + 'static,
+) {
     let done: Done = Rc::new(RefCell::new(Some(Box::new(done))));
     let title = pick.title;
     let list =
         cx.new(|cx| ListState::new(Names::new(pick, done.clone()), window, cx).searchable(true));
-    let view = cx.new(|_| PickDialog {
-        list: list.clone(),
-        done,
+    let view = cx.new(|cx| {
+        cx.observe(&list, |_, _, cx| cx.notify()).detach();
+        PickDialog {
+            list: list.clone(),
+            done,
+        }
     });
     window.open_dialog(cx, move |dialog, window, _| {
         let free = window.viewport_size().height - px(BODY_HEIGHT + 80.);
@@ -69,6 +93,8 @@ pub fn open(
 struct Names {
     /// The entry for none, then the names loaded.
     all: Vec<SharedString>,
+    /// What each of `all` is; empty for none.
+    details: Vec<SharedString>,
     /// What the search keeps: indexes into `all`.
     shown: Vec<usize>,
     /// Into `shown`.
@@ -83,6 +109,7 @@ impl Names {
     fn new(pick: Pick, done: Done) -> Self {
         Self {
             all: Vec::new(),
+            details: Vec::new(),
             shown: Vec::new(),
             selected: None,
             none: pick.none,
@@ -92,13 +119,11 @@ impl Names {
         }
     }
 
-    fn fill(&mut self, names: Vec<SharedString>) {
-        self.all = self
+    fn fill(&mut self, names: Vec<(SharedString, SharedString)>) {
+        let none = self
             .none
-            .map(SharedString::from)
-            .into_iter()
-            .chain(names)
-            .collect();
+            .map(|none| (SharedString::from(none), SharedString::default()));
+        (self.all, self.details) = none.into_iter().chain(names).unzip();
         self.shown = (0..self.all.len()).collect();
         let current = match self.none {
             Some(none) if self.current.is_empty() => none,
@@ -109,6 +134,12 @@ impl Names {
             .iter()
             .position(|name| name.eq_ignore_ascii_case(current));
         self.loading = false;
+    }
+
+    fn detail(&self) -> Option<&SharedString> {
+        self.details
+            .get(*self.shown.get(self.selected?)?)
+            .filter(|detail| !detail.is_empty())
     }
 
     fn picked(&self) -> Option<String> {
@@ -197,6 +228,9 @@ struct PickDialog {
 
 impl Render for PickDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let names = self.list.read(cx).delegate();
+        let described = names.details.iter().any(|detail| !detail.is_empty());
+        let detail = names.detail().cloned();
         v_flex()
             .w_full()
             .h(px(BODY_HEIGHT))
@@ -214,6 +248,21 @@ impl Render for PickDialog {
                             .size_full(),
                     ),
             )
+            .when(described, |dialog| {
+                dialog.child(
+                    div()
+                        .id("pick-detail")
+                        .flex_none()
+                        .h(px(96.))
+                        .p_2()
+                        .text_sm()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .rounded(cx.theme().radius)
+                        .overflow_y_scrollbar()
+                        .children(detail),
+                )
+            })
             .child(
                 h_flex()
                     .gap_2()

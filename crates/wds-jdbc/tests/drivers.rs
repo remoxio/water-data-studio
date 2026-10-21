@@ -36,3 +36,40 @@ fn every_builtin_driver_loads() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Drivers describe the properties they take, without connecting.
+#[test]
+fn drivers_list_their_properties() {
+    jvm::start(&JvmOptions::default()).expect("JVM starts");
+    let mut counts = Vec::new();
+    for spec in drivers::BUILTIN {
+        let dir = drivers::default_drivers_dir();
+        if !spec.jars.iter().all(|jar| dir.join(jar).exists()) {
+            continue;
+        }
+        let opts = ConnectOptions {
+            url: spec.example_url.into(),
+            drivers_dir: dir,
+            ..Default::default()
+        };
+        match wds_jdbc::driver_properties(&opts) {
+            Ok(properties) => counts.push((spec.id, properties)),
+            Err(err) => println!("{:<13} {err}", spec.id),
+        }
+    }
+    for (id, properties) in &counts {
+        println!("{id:<13} {} properties", properties.len());
+    }
+    let of = |id: &str| &counts.iter().find(|(i, _)| *i == id).expect(id).1;
+    let ssl = of("postgresql")
+        .iter()
+        .find(|p| p.name == "sslmode")
+        .expect("sslmode");
+    assert!(!ssl.description.is_empty());
+    assert!(ssl.choices.contains(&"verify-full".to_owned()), "{ssl:?}");
+    let trust = of("mssql")
+        .iter()
+        .find(|p| p.name == "trustServerCertificate");
+    assert!(trust.is_some());
+    assert!(of("oracle").iter().any(|p| p.name == "internal_logon"));
+}

@@ -11,13 +11,19 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{SearchableVec, Select, SelectState};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme, Disableable, IndexPath, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme, Disableable, IndexPath, Sizable, WindowExt, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_jdbc::{JvmOptions, drivers, jvm};
 
+use crate::grid::{self, Cell, EditGrid, GridState};
+use crate::icons::AppIcon;
+use crate::message::Message;
+use crate::pick_dialog::{self, Pick};
 use crate::registry::ServerRegistry;
-use crate::servers::{Location, Registration, SERVER_TYPES, ServerType};
+use crate::servers::{self, DriverSetting, Location, Registration, SERVER_TYPES, ServerType};
 use crate::session::Session;
 
 const TABS: [&str; 8] = [
@@ -95,6 +101,11 @@ pub struct RegisterDialog {
     port: Entity<InputState>,
     database: Entity<InputState>,
     scripts_folder: Entity<InputState>,
+    /// Replaces the URL made from the General tab.
+    url: Entity<InputState>,
+    /// The driver properties' names and values, in order.
+    properties: Vec<(Entity<InputState>, Entity<InputState>)>,
+    properties_grid: Entity<GridState>,
     /// Where the server is kept.
     group: String,
     testing: bool,
@@ -126,6 +137,7 @@ impl RegisterDialog {
         });
         let reg = existing.unwrap_or_else(|| Registration {
             group,
+            properties: servers::default_properties("PostgreSQL"),
             server_type: "PostgreSQL".into(),
             environment: ENVIRONMENTS[0].into(),
             tab_title_format: DEFAULT_TITLE_FORMAT.into(),
@@ -160,6 +172,17 @@ impl RegisterDialog {
             port: text_input(port, window, cx),
             database: text_input(reg.database, window, cx),
             scripts_folder: text_input(reg.scripts_folder, window, cx),
+            url: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Made from the General tab")
+                    .default_value(reg.url)
+            }),
+            properties: reg
+                .properties
+                .iter()
+                .map(|p| property_inputs(&p.name, &p.value, window, cx))
+                .collect(),
+            properties_grid: cx.new(GridState::new),
             group: reg.group,
             registry,
             editing,
@@ -183,6 +206,13 @@ impl RegisterDialog {
 
     fn select_type(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let old_default = default_port(self.server_type()).map(|p| p.to_string());
+        // Properties that were just the type's follow it too.
+        if self.driver_settings(cx) == servers::default_properties(self.server_type().name) {
+            self.properties = servers::default_properties(SERVER_TYPES[ix].name)
+                .iter()
+                .map(|p| property_inputs(&p.name, &p.value, window, cx))
+                .collect();
+        }
         self.type_ix = ix;
         let new_default = default_port(self.server_type()).map(|p| p.to_string());
 
@@ -227,9 +257,138 @@ impl RegisterDialog {
             port,
             database: text(&self.database),
             scripts_folder: text(&self.scripts_folder),
+            properties: self.driver_settings(cx),
+            url: text(&self.url),
             group: self.group.clone(),
             ..Default::default()
         })
+    }
+
+    /// The properties with a name.
+    fn driver_settings(&self, cx: &App) -> Vec<DriverSetting> {
+        self.properties
+            .iter()
+            .map(|(name, value)| DriverSetting {
+                name: name.read(cx).value().trim().to_owned(),
+                value: value.read(cx).value().to_string(),
+            })
+            .filter(|p| !p.name.is_empty())
+            .collect()
+    }
+
+    /// What the driver says of its properties, read in the background.
+    fn driver_properties(
+        &self,
+        cx: &App,
+    ) -> impl Future<Output = Result<Vec<wds_jdbc::DriverProperty>, String>> + use<> {
+        let options = self
+            .registration(cx)
+            .ok()
+            .and_then(|reg| reg.connect_options(drivers::default_drivers_dir()));
+        let session = Session::new();
+        let read = session.run(move |_| {
+            let options = options.ok_or("The server type has no driver.")?;
+            jvm::start(&JvmOptions::default()).map_err(|e| e.to_string())?;
+            wds_jdbc::driver_properties(&options).map_err(|e| e.to_string())
+        });
+        async move {
+            let properties = read
+                .await
+                .unwrap_or_else(|_| Err("The driver thread stopped unexpectedly.".into()));
+            drop(session);
+            properties
+        }
+    }
+
+    /// Picks the row's property from the driver's, each with what it is for.
+    fn pick_property(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((name, value)) = self.properties.get(ix).cloned() else {
+            return;
+        };
+        let read = self.driver_properties(cx);
+        let described = async move {
+            let mut properties = read.await?;
+            properties.sort_by_key(|p| p.name.to_lowercase());
+            Ok(properties
+                .into_iter()
+                .map(|p| (SharedString::from(p.name.clone()), describe(&p).into()))
+                .collect())
+        };
+        let pick = Pick {
+            title: "Driver Property",
+            none: None,
+            current: name.read(cx).value().to_string(),
+        };
+        let this = cx.entity().downgrade();
+        pick_dialog::open_described(pick, described, window, cx, move |picked, window, cx| {
+            name.update(cx, |input, cx| input.set_value(picked.clone(), window, cx));
+            // A new property starts at the driver's default.
+            if value.read(cx).value().is_empty() {
+                let _ = this.update(cx, |this, cx| {
+                    this.fill_default(&picked, &value, window, cx)
+                });
+            }
+        });
+    }
+
+    fn fill_default(
+        &self,
+        property: &str,
+        value: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let read = self.driver_properties(cx);
+        let (property, value) = (property.to_owned(), value.clone());
+        cx.spawn_in(window, async move |_, cx| {
+            let Ok(properties) = read.await else {
+                return;
+            };
+            let default = properties
+                .into_iter()
+                .find(|p| p.name == property)
+                .map(|p| p.value)
+                .unwrap_or_default();
+            if !default.is_empty() {
+                let _ = cx.update(|window, cx| {
+                    value.update(cx, |input, cx| input.set_value(default, window, cx))
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Picks the row's value from those the driver lists for the property.
+    fn pick_value(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((name, value)) = self.properties.get(ix).cloned() else {
+            return;
+        };
+        let property = name.read(cx).value().trim().to_owned();
+        if property.is_empty() {
+            return Message::warning("Driver Property", "Pick the property first.")
+                .show(window, cx);
+        }
+        let read = self.driver_properties(cx);
+        let wanted = property.clone();
+        let choices = async move {
+            let properties = read.await?;
+            let found = properties
+                .into_iter()
+                .find(|p| p.name == wanted)
+                .ok_or_else(|| format!("The driver does not list {wanted}."))?;
+            if found.choices.is_empty() {
+                return Err(format!("{wanted} takes any value; type it in."));
+            }
+            Ok(found.choices.into_iter().map(SharedString::from).collect())
+        };
+        let pick = Pick {
+            title: "Driver Property Value",
+            none: None,
+            current: value.read(cx).value().to_string(),
+        };
+        pick_dialog::open(pick, choices, window, cx, move |picked, window, cx| {
+            value.update(cx, |input, cx| input.set_value(picked, window, cx));
+        });
     }
 
     /// Saves the registration; false (with a notification) when it is invalid.
@@ -431,13 +590,96 @@ impl RegisterDialog {
     }
 
     fn render_driver(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let url = self.registration(cx).ok().and_then(|reg| reg.jdbc_url());
+        let reg = self.registration(cx).ok();
+        let made = reg.as_ref().and_then(Registration::made_url);
+        let url = reg.as_ref().and_then(Registration::jdbc_url);
         let spec = url.as_deref().and_then(drivers::for_url);
+        let rows = self
+            .properties
+            .iter()
+            .enumerate()
+            .map(|(ix, (name, value))| {
+                let pick = |id: &'static str, tooltip: &'static str, open: PropertyDialog| {
+                    Button::new((id, ix))
+                        .icon(AppIcon::Dots)
+                        .xsmall()
+                        .outline()
+                        .tooltip(tooltip)
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| open(this, ix, window, cx)),
+                        )
+                };
+                let picked = |input: &Entity<InputState>, button: Button| {
+                    let text = input.read(cx).value();
+                    Cell::new(
+                        h_flex()
+                            .w_full()
+                            .gap_1()
+                            .pr_1()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(grid::input(input, false, cx)),
+                            )
+                            .child(button),
+                        text,
+                    )
+                };
+                vec![
+                    picked(
+                        name,
+                        pick(
+                            "pick-property",
+                            "Pick from the driver's properties",
+                            Self::pick_property,
+                        ),
+                    ),
+                    picked(
+                        value,
+                        pick(
+                            "pick-value",
+                            "Pick from the values the driver lists",
+                            Self::pick_value,
+                        ),
+                    ),
+                ]
+            });
+        let selected = self
+            .properties_grid
+            .read(cx)
+            .selected_row()
+            .and_then(|row| self.properties.get(row));
+        let question = match selected {
+            Some((name, _)) => format!("Remove the property \"{}\"?", name.read(cx).value()),
+            None => String::new(),
+        };
+        let grid = EditGrid::new("driver-properties", &self.properties_grid)
+            .column("Name", 320.)
+            .column("Value", 480.)
+            .rows(rows)
+            .on_add(
+                "Add property",
+                cx.listener(|this, _, window, cx| {
+                    this.properties.push(property_inputs("", "", window, cx));
+                    cx.notify();
+                }),
+            )
+            .on_remove(
+                "Remove property",
+                cx.listener(|this, row: &usize, _, cx| {
+                    if *row < this.properties.len() {
+                        this.properties.remove(*row);
+                    }
+                    cx.notify();
+                }),
+            )
+            .remove_question(question);
         v_flex()
             .flex_1()
+            .min_h_0()
             .gap_2()
             .text_sm()
-            .child(field("JDBC URL:", url.unwrap_or_default()))
             .child(field("Driver Class:", spec.map(|s| s.class).unwrap_or("—")))
             .child(field(
                 "Driver Jars:",
@@ -447,7 +689,47 @@ impl RegisterDialog {
                 "Drivers Folder:",
                 drivers::default_drivers_dir().display().to_string(),
             ))
+            .child(field("Connection URL:", Input::new(&self.url)))
+            .child(field(
+                "",
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("When empty: {}", made.unwrap_or_default())),
+            ))
+            .child(section("Driver Properties", cx))
+            .child(grid.flex_1().min_h_0())
     }
+}
+
+type PropertyDialog = fn(&mut RegisterDialog, usize, &mut Window, &mut Context<RegisterDialog>);
+
+fn property_inputs(
+    name: &str,
+    value: &str,
+    window: &mut Window,
+    cx: &mut Context<RegisterDialog>,
+) -> (Entity<InputState>, Entity<InputState>) {
+    (
+        text_input(name.to_owned(), window, cx),
+        text_input(value.to_owned(), window, cx),
+    )
+}
+
+/// What the pick dialog tells of a property: the driver's description, its
+/// default and the values it takes.
+fn describe(property: &wds_jdbc::DriverProperty) -> String {
+    let mut lines = vec![property.description.trim().to_owned()];
+    if !property.value.is_empty() {
+        lines.push(format!("Default: {}", property.value));
+    }
+    if !property.choices.is_empty() {
+        lines.push(format!("Values: {}", property.choices.join(", ")));
+    }
+    if property.required {
+        lines.push("Required.".into());
+    }
+    lines.retain(|line| !line.is_empty());
+    lines.join("\n")
 }
 
 fn text_input(

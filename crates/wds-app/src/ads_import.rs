@@ -339,6 +339,8 @@ pub fn registration(
         port: connection.port,
         database: connection.database.clone(),
         scripts_folder: connection.scripts_folder.clone(),
+        properties: crate::servers::default_properties(connection.server_type.unwrap_or_default()),
+        url: String::new(),
         imported_from: connection.path.clone(),
         imported_modified: connection.modified,
     };

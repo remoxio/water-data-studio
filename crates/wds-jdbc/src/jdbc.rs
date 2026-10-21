@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use jni::objects::{Global, JObject, JValue};
+use jni::objects::{Global, JObject, JObjectArray, JValue};
 use jni::{Env, JavaVM, jni_sig, jni_str};
 
 use crate::drivers;
@@ -80,6 +80,18 @@ pub struct DriverInfo {
     pub accepts_url: bool,
 }
 
+/// A property a driver takes, as the driver describes it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DriverProperty {
+    pub name: String,
+    /// Its default, or what the URL gives it.
+    pub value: String,
+    pub required: bool,
+    pub description: String,
+    /// The values it takes; empty when it takes any.
+    pub choices: Vec<String>,
+}
+
 type DriverKey = (String, Vec<PathBuf>);
 
 /// Loaded `java.sql.Driver` instances, keyed by driver class and jars.
@@ -91,23 +103,7 @@ pub fn connect(opts: &ConnectOptions) -> Result<Connection> {
     let (class, jars) = resolve_driver(opts)?;
     with_env(|env| {
         let driver = load_driver(env, &class, &jars)?;
-        let class_object = env
-            .call_method(
-                driver.as_ref(),
-                jni_str!("getClass"),
-                jni_sig!("()Ljava/lang/Class;"),
-                &[],
-            )?
-            .l()?;
-        let loader = env
-            .call_method(
-                &class_object,
-                jni_str!("getClassLoader"),
-                jni_sig!("()Ljava/lang/ClassLoader;"),
-                &[],
-            )?
-            .l()?;
-        use_loader(env, &loader)?;
+        let loader = enter_loader(env, driver.as_ref())?;
 
         let props = env.new_object(jni_str!("java/util/Properties"), jni_sig!("()V"), &[])?;
         let credentials = [("user", &opts.user), ("password", &opts.password)]
@@ -147,6 +143,90 @@ pub fn connect(opts: &ConnectOptions) -> Result<Connection> {
             multiple_results: Cell::new(None),
         })
     })
+}
+
+/// The properties the driver of `opts.url` takes, as it lists them for
+/// that URL.
+pub fn driver_properties(opts: &ConnectOptions) -> Result<Vec<DriverProperty>> {
+    let (class, jars) = resolve_driver(opts)?;
+    with_env(|env| {
+        let driver = load_driver(env, &class, &jars)?;
+        enter_loader(env, driver.as_ref())?;
+        let props = env.new_object(jni_str!("java/util/Properties"), jni_sig!("()V"), &[])?;
+        let url = env.new_string(&opts.url)?;
+        let infos = env
+            .call_method(
+                driver.as_ref(),
+                jni_str!("getPropertyInfo"),
+                jni_sig!(
+                    "(Ljava/lang/String;Ljava/util/Properties;)[Ljava/sql/DriverPropertyInfo;"
+                ),
+                &[JValue::Object(&url), JValue::Object(&props)],
+            )?
+            .l()?;
+        if infos.is_null() {
+            return Ok(Vec::new());
+        }
+        let infos = JObjectArray::<JObject>::cast_local(env, infos)?;
+        let mut properties = Vec::new();
+        for ix in 0..infos.len(env)? {
+            let info = infos.get_element(env, ix)?;
+            let required = env
+                .get_field(&info, jni_str!("required"), jni_sig!("Z"))?
+                .z()?;
+            let choices = env
+                .get_field(&info, jni_str!("choices"), jni_sig!("[Ljava/lang/String;"))?
+                .l()?;
+            let choices = if choices.is_null() {
+                Vec::new()
+            } else {
+                let choices = JObjectArray::<JObject>::cast_local(env, choices)?;
+                let mut list = Vec::new();
+                for ix in 0..choices.len(env)? {
+                    let choice = choices.get_element(env, ix)?;
+                    list.extend(to_rust_string(env, choice)?);
+                }
+                list
+            };
+            properties.push(DriverProperty {
+                name: string_field(env, &info, jni_str!("name"))?,
+                value: string_field(env, &info, jni_str!("value"))?,
+                required,
+                description: string_field(env, &info, jni_str!("description"))?,
+                choices,
+            });
+        }
+        Ok(properties)
+    })
+}
+
+fn string_field(env: &mut Env, obj: &JObject, name: &jni::strings::JNIStr) -> Result<String> {
+    let value = env
+        .get_field(obj, name, jni_sig!("Ljava/lang/String;"))?
+        .l()?;
+    Ok(to_rust_string(env, value)?.unwrap_or_default())
+}
+
+/// Makes the driver's class loader the thread's, and returns it.
+fn enter_loader<'local>(env: &mut Env<'local>, driver: &JObject) -> Result<JObject<'local>> {
+    let class_object = env
+        .call_method(
+            driver,
+            jni_str!("getClass"),
+            jni_sig!("()Ljava/lang/Class;"),
+            &[],
+        )?
+        .l()?;
+    let loader = env
+        .call_method(
+            &class_object,
+            jni_str!("getClassLoader"),
+            jni_sig!("()Ljava/lang/ClassLoader;"),
+            &[],
+        )?
+        .l()?;
+    use_loader(env, &loader)?;
+    Ok(loader)
 }
 
 /// Loads the driver for `opts.url` without connecting.

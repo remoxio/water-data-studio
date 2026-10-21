@@ -27,6 +27,14 @@ pub struct ServerType {
     pub location: Location,
     /// Label of the default authentication type.
     pub auth: &'static str,
+    /// Driver properties a new registration starts with.
+    pub properties: &'static [(&'static str, &'static str)],
+}
+
+impl ServerType {
+    const fn with_properties(self, properties: &'static [(&'static str, &'static str)]) -> Self {
+        Self { properties, ..self }
+    }
 }
 
 const fn network(
@@ -42,6 +50,7 @@ const fn network(
         url,
         location: Location::Network { default_port },
         auth,
+        properties: &[],
     }
 }
 
@@ -91,6 +100,7 @@ pub const SERVER_TYPES: &[ServerType] = &[
         url: "jdbc:derby:{database};create=true",
         location: Location::File,
         auth: "No Authentication",
+        properties: &[],
     },
     network(
         "Apache Hive",
@@ -116,10 +126,13 @@ pub const SERVER_TYPES: &[ServerType] = &[
     network(
         "MS SQL Server",
         "MS SQL Server/Azure SQL",
-        "jdbc:sqlserver://{host}:{port};databaseName={database};encrypt=true;trustServerCertificate=true",
+        "jdbc:sqlserver://{host}:{port};databaseName={database}",
         1433,
         "SQL Server Authentication",
-    ),
+    )
+    // A server has a certificate of its own making until one is installed;
+    // the Driver tab has it checked.
+    .with_properties(&[("encrypt", "true"), ("trustServerCertificate", "true")]),
     network(
         "MariaDB 10.x",
         "MariaDB",
@@ -161,6 +174,7 @@ pub const SERVER_TYPES: &[ServerType] = &[
         url: "jdbc:sqlite:{database}",
         location: Location::File,
         auth: "No Authentication",
+        properties: &[],
     },
     network(
         "Sybase ASE 11/12/15/16",
@@ -173,6 +187,36 @@ pub const SERVER_TYPES: &[ServerType] = &[
 
 pub fn by_name(name: &str) -> Option<&'static ServerType> {
     SERVER_TYPES.iter().find(|t| t.name == name)
+}
+
+/// The driver properties a new registration of the type starts with.
+pub fn default_properties(server_type: &str) -> Vec<DriverSetting> {
+    by_name(server_type)
+        .map(|ty| ty.properties)
+        .unwrap_or_default()
+        .iter()
+        .map(|(name, value)| DriverSetting {
+            name: (*name).to_owned(),
+            value: (*value).to_owned(),
+        })
+        .collect()
+}
+
+/// A driver property of a registration, as the driver takes it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DriverSetting {
+    pub name: String,
+    pub value: String,
+}
+
+impl DriverSetting {
+    /// Kept sealed in the file, like the password.
+    pub fn is_secret(&self) -> bool {
+        let name = self.name.to_lowercase();
+        ["password", "secret", "token"]
+            .iter()
+            .any(|word| name.contains(word))
+    }
 }
 
 /// One registered server, as edited on the Register Server dialog's General tab.
@@ -194,6 +238,13 @@ pub struct Registration {
     pub port: Option<u16>,
     pub database: String,
     pub scripts_folder: String,
+    /// Set on the Driver tab, in order; secret values are sealed in the file.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<DriverSetting>,
+    /// The JDBC URL to connect with instead of the one made from the host,
+    /// port and database.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub url: String,
     /// The server group's path, "/"-separated; its folder, so not in the
     /// file.
     #[serde(skip)]
@@ -219,7 +270,17 @@ impl Registration {
             .replace("{1}", &self.name)
     }
 
+    /// The URL set on the Driver tab, else the one of host, port and
+    /// database.
     pub fn jdbc_url(&self) -> Option<String> {
+        match self.url.trim() {
+            "" => self.made_url(),
+            url => Some(url.to_owned()),
+        }
+    }
+
+    /// The URL of the type's form with the host, port and database.
+    pub fn made_url(&self) -> Option<String> {
         let ty = by_name(&self.server_type)?;
         let port = match (self.port, ty.location) {
             (Some(port), _) => port.to_string(),
@@ -240,6 +301,12 @@ impl Registration {
             url: self.jdbc_url()?,
             user: non_empty(self.login.trim()),
             password: non_empty(&self.password),
+            properties: self
+                .properties
+                .iter()
+                .filter(|p| !p.name.trim().is_empty())
+                .map(|p| (p.name.trim().to_owned(), p.value.clone()))
+                .collect(),
             drivers_dir,
             ..Default::default()
         })
