@@ -1885,3 +1885,80 @@ fn sequences_through_the_forms() {
     assert_eq!(load(SCHEMA, "gauge_no_seq"), None);
     drop_schema(&conn, SCHEMA);
 }
+
+/// Every Script Object of the sample's sequence: CREATE run as a copy and
+/// dropped, ALTER run as it is. A system view reads back for its
+/// properties.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn scripts_sequences_and_system_views() {
+    use wds_catalog::Quote;
+    use wds_catalog::scripts::{ScriptOptions, Scripted, Verb};
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect("waterdata");
+    let scripts = DIALECT.scripts();
+    let o = ScriptOptions {
+        quote: Quote::Needed,
+        qualify: true,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: false,
+        grants: false,
+        format_select: false,
+    };
+    let script = |folder: Folder, schema: &str, name: &str, verb: Verb| {
+        let object = Scripted {
+            folder: Some(folder),
+            schema: schema.into(),
+            name: name.into(),
+            table: String::new(),
+        };
+        let rows: Vec<Vec<wds_catalog::Row>> = scripts
+            .reads(&object, verb, &o)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        scripts
+            .script(&object, verb, &rows, &o)
+            .unwrap_or_else(|err| panic!("{schema}.{name} {verb:?}: {err}"))
+    };
+    run(
+        &conn,
+        &["drop sequence if exists hydro.alert_number_seq_copy".into()],
+    );
+    for &verb in scripts.scripted(Some(Folder::Sequences)) {
+        let statements = script(Folder::Sequences, "hydro", "alert_number_seq", verb);
+        println!("{verb:?}: {statements:?}");
+        match verb {
+            Verb::Create => {
+                let copy: Vec<String> = statements
+                    .iter()
+                    .map(|s| s.replace("alert_number_seq", "alert_number_seq_copy"))
+                    .collect();
+                run(&conn, &copy);
+                run(&conn, &["drop sequence hydro.alert_number_seq_copy".into()]);
+            }
+            Verb::Alter => run(&conn, &statements),
+            Verb::Drop => assert_eq!(statements, ["DROP SEQUENCE hydro.alert_number_seq"]),
+            _ => {}
+        }
+    }
+    let forms = DIALECT.forms();
+    let reads: Vec<Vec<wds_catalog::Row>> = forms
+        .view_reads("sys", "tables")
+        .iter()
+        .map(|(sql, params)| {
+            let params: Vec<&str> = params.iter().map(String::as_str).collect();
+            rows(&conn, sql, &params)
+        })
+        .collect();
+    assert!(
+        forms
+            .view_def("sys", "tables", &reads, Quote::Needed)
+            .is_some(),
+        "a system view's properties"
+    );
+}

@@ -1,7 +1,7 @@
 //! Script Object for MySQL and MariaDB.
 
 use super::script::{self, ViewSource};
-use super::{MySql, ddl, table, trigger};
+use super::{MySql, ddl, sequence, table, trigger};
 use crate::Folder;
 use crate::Row;
 use crate::scripts::{ColumnPrivilege, Reads, ScriptOptions, Scripted, Scripts, Verb};
@@ -25,7 +25,8 @@ impl Scripts for MySql {
             Some(Folder::Procedures | Folder::Functions | Folder::Packages) => {
                 &[&[Create, Alter, Drop], PRIVILEGES]
             }
-            Some(Folder::Sequences | Folder::Events) => &[&[Create, Alter, Drop]],
+            Some(Folder::Sequences) => &[&[Create, Alter, Drop], PRIVILEGES],
+            Some(Folder::Events) => &[&[Create, Alter, Drop]],
             Some(Folder::Indexes) => &[&[Create, Drop]],
             Some(Folder::Constraints | Folder::Triggers) => &[&[Create, Drop]],
             Some(Folder::Tablespaces) => &[&[Create, Drop]],
@@ -55,6 +56,7 @@ impl Scripts for MySql {
                 Grant,
                 Revoke,
             ],
+            Some(Folder::Sequences) if self.maria => &[Create, Alter, Drop, Grant, Revoke],
             _ => &[],
         }
     }
@@ -79,6 +81,7 @@ impl Scripts for MySql {
                 )]
             }
             Some(Folder::Triggers) => trigger::reads(schema, table, name),
+            Some(Folder::Sequences) => sequence::reads(schema, name),
             Some(Folder::Constraints) => {
                 let params = vec![schema.clone(), table.clone()];
                 vec![
@@ -175,6 +178,7 @@ impl Scripts for MySql {
             },
             Some(Folder::Processes) => vec![format!("KILL {}", process_id(name)?)],
             Some(Folder::Triggers) => trigger::table_script(object, verb, rows, o)?,
+            Some(Folder::Sequences) => sequence::script(schema, name, verb, rows, o)?,
             Some(folder) => self.relation_script(*folder, verb, schema, name, rows, o)?,
         })
     }

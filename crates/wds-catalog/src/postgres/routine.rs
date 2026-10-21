@@ -70,12 +70,14 @@ pub fn reads(schema: &str, listed: &str) -> Reads {
     vec![(ROUTINE, params.clone()), (GRANTS, params)]
 }
 
-/// `listed` is the name with its arguments.
+/// `listed` is the name with its arguments. The definition names it as
+/// `quote` has it.
 pub fn def(
     folder: Folder,
     schema: &str,
     listed: &str,
     rows: &[Vec<Row>],
+    quote: Quote,
 ) -> Result<RoutineDef, String> {
     let noun = if folder == Folder::Procedures {
         "procedure"
@@ -85,17 +87,47 @@ pub fn def(
     let row = rows[0]
         .first()
         .ok_or_else(|| format!("The {noun} {schema}.{listed} no longer exists."))?;
+    let name = text(row, 3);
+    let source = renamed(text(row, 0).trim(), &qualified(schema, &name, quote));
     Ok(RoutineDef {
         schema: schema.to_owned(),
-        name: text(row, 3),
+        name,
         procedure: text(row, 2) == "p",
         arguments: text(row, 4),
-        source: text(row, 0).trim().to_owned(),
+        source,
         comment: text(row, 1),
         grants: grant_list(&rows[1], &PRIVILEGES),
         privileges: &PRIVILEGES,
         extended_properties: Vec::new(),
     })
+}
+
+/// The definition with `name` for the one pg_get_functiondef writes after
+/// CREATE OR REPLACE FUNCTION (or PROCEDURE), up to its arguments.
+fn renamed(definition: &str, name: &str) -> String {
+    let Some(start) = [
+        "CREATE OR REPLACE FUNCTION ",
+        "CREATE OR REPLACE PROCEDURE ",
+    ]
+    .iter()
+    .find_map(|head| definition.starts_with(head).then_some(head.len())) else {
+        return definition.to_owned();
+    };
+    let mut quoted = false;
+    let end = definition[start..]
+        .char_indices()
+        .find_map(|(at, c)| match c {
+            '"' => {
+                quoted = !quoted;
+                None
+            }
+            '(' if !quoted => Some(start + at),
+            _ => None,
+        });
+    match end {
+        Some(end) => format!("{}{name}{}", &definition[..start], &definition[end..]),
+        None => definition.to_owned(),
+    }
 }
 
 /// "hydro.cm_to_m(cm numeric)" from the name with its arguments, the name
@@ -195,7 +227,7 @@ pub fn script(
     rows: &[Vec<Row>],
     o: &ScriptOptions,
 ) -> Result<Vec<String>, String> {
-    let def = def(folder, schema, listed, rows)?;
+    let def = def(folder, schema, listed, rows, o.quote)?;
     let kind = keyword(def.procedure);
     let routine = format!(
         "{}({})",
@@ -249,6 +281,21 @@ pub fn script(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renames_as_the_options_quote() {
+        let definition =
+            "CREATE OR REPLACE PROCEDURE hydro.acknowledge_alerts(IN p_code text)\n LANGUAGE sql";
+        assert_eq!(
+            renamed(definition, "\"hydro\".\"acknowledge_alerts\""),
+            "CREATE OR REPLACE PROCEDURE \"hydro\".\"acknowledge_alerts\"(IN p_code text)\n LANGUAGE sql"
+        );
+        let odd = "CREATE OR REPLACE FUNCTION hydro.\"a(b\"(x integer)";
+        assert_eq!(
+            renamed(odd, "hydro.f"),
+            "CREATE OR REPLACE FUNCTION hydro.f(x integer)"
+        );
+    }
     use crate::table::Grant;
     use std::collections::BTreeMap;
 

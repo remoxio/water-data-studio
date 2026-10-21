@@ -299,8 +299,9 @@ pub const TRIGGERS: &str = concat!(
 
 /// One row: the CREATE statement of a view, routine or trigger, as written.
 /// Takes the schema and name.
+/// The system's modules too.
 pub const DEFINITION: &str = concat!(
-    "select m.definition from sys.sql_modules m\n",
+    "select m.definition from sys.all_sql_modules m\n",
     "where m.object_id = ",
     object_id!()
 );

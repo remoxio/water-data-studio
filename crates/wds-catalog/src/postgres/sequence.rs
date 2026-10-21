@@ -6,7 +6,7 @@ use super::{ddl, text};
 use crate::Row;
 use crate::forms::{SequenceDef, SequenceFeatures};
 use crate::postgres::ddl::Quote;
-use crate::scripts::Reads;
+use crate::scripts::{Reads, ScriptOptions, Verb};
 use crate::table::{Privilege, grant_list};
 
 /// One row: (type, start, increment, minimum, maximum, cache, cycle, owning
@@ -164,6 +164,62 @@ pub fn alter(old: &SequenceDef, new: &SequenceDef, quote: Quote) -> Vec<String> 
 
 pub fn drop(schema: &str, name: &str, quote: Quote) -> String {
     format!("DROP SEQUENCE {}", qualified(schema, name, quote))
+}
+
+/// Script Object of a sequence, from the rows of [`reads`]. ALTER writes
+/// what it has now, to be changed; it does not restart it.
+pub fn script(
+    schema: &str,
+    name: &str,
+    verb: Verb,
+    rows: &[Vec<Row>],
+    o: &ScriptOptions,
+) -> Result<Vec<String>, String> {
+    let mut def = def(schema, name, rows)
+        .ok_or_else(|| format!("The sequence {schema}.{name} no longer exists."))?;
+    // The forms set the search path; a script names the column's schema.
+    if !def.owned_by.is_empty() {
+        def.owned_by = format!("{}.{}", ddl::name(schema, o.quote), def.owned_by);
+    }
+    let sequence = qualified(schema, name, o.quote);
+    let exists = if o.conditional_drop { "IF EXISTS " } else { "" };
+    let drop = format!("DROP SEQUENCE {exists}{sequence}");
+    let target = format!("SEQUENCE {sequence}");
+    Ok(match verb {
+        Verb::Drop => vec![drop],
+        Verb::Grant => alter_grants(&target, &[], &def.grants, o.quote),
+        Verb::Revoke => alter_grants(&target, &def.grants, &[], o.quote),
+        Verb::Alter => {
+            let mut options = Vec::new();
+            for (clause, value) in [
+                ("AS", &def.data_type),
+                ("INCREMENT BY", &def.increment),
+                ("MINVALUE", &def.minimum),
+                ("MAXVALUE", &def.maximum),
+                ("START WITH", &def.start),
+                ("CACHE", &def.cache),
+            ] {
+                if !value.is_empty() {
+                    options.push(format!("{clause} {value}"));
+                }
+            }
+            options.push(if def.cycle { "CYCLE" } else { "NO CYCLE" }.into());
+            options.push(match def.owned_by.as_str() {
+                "" => "OWNED BY NONE".into(),
+                column => format!("OWNED BY {column}"),
+            });
+            let gap = format!("\n{}", " ".repeat(o.indent));
+            vec![format!(
+                "ALTER SEQUENCE {sequence}{gap}{}",
+                options.join(&gap)
+            )]
+        }
+        _ => {
+            let mut statements = if o.drop_first { vec![drop] } else { Vec::new() };
+            statements.extend(create(&def, o.quote));
+            statements
+        }
+    })
 }
 
 #[cfg(test)]

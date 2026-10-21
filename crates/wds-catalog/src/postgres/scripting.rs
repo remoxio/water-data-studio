@@ -1,7 +1,8 @@
 //! Script Object for PostgreSQL.
 
 use super::{
-    Postgres, aggregate, datatype, ddl, domain, index, operator, routine, script, table, trigger,
+    Postgres, aggregate, datatype, ddl, domain, index, operator, routine, script, sequence, table,
+    trigger,
 };
 use crate::Row;
 use crate::scripts::{ColumnPrivilege, Reads, ScriptOptions, Scripted, Scripts, Verb};
@@ -24,7 +25,7 @@ impl Scripts for Postgres {
             Some(Folder::MaterializedViews) => &[READ, &[Create, Drop], PRIVILEGES],
             // DROP is scripted, not on the menu.
             Some(Folder::SystemTables) => &[READ, &[Create, Drop]],
-            Some(Folder::SystemViews) => &[READ, &[Create]],
+            Some(Folder::SystemViews) => &[READ, &[Create], PRIVILEGES],
             // A system function's definition is worth reading; a system
             // aggregate's or operator's only names internal functions.
             Some(Folder::SystemFunctions | Folder::SystemProcedures) => &[&[Create]],
@@ -73,6 +74,7 @@ impl Scripts for Postgres {
                 Revoke,
             ],
             Some(Folder::SystemTables) => &[SelectAll, Select, Create, Drop],
+            Some(Folder::SystemViews) => &[SelectAll, Select, Create, Grant, Revoke],
             Some(Folder::Views) => &[Select, Create, CreateOrReplace, Drop, Grant, Revoke],
             Some(Folder::MaterializedViews) => &[SelectAll, Select, Create, Drop, Grant, Revoke],
             Some(Folder::Indexes) => &[Create, CreateFull, Drop],
@@ -81,7 +83,9 @@ impl Scripts for Postgres {
                 &[Create, Alter, Drop, Grant, Revoke]
             }
             Some(Folder::Operators) => &[Create, Alter, Drop],
-            Some(Folder::Functions | Folder::Procedures) => &[Create, Alter, Drop, Grant, Revoke],
+            Some(Folder::Functions | Folder::Procedures | Folder::Sequences) => {
+                &[Create, Alter, Drop, Grant, Revoke]
+            }
             Some(Folder::SystemFunctions) => &[Create],
             _ => &[],
         }
@@ -118,6 +122,7 @@ impl Scripts for Postgres {
                 trigger::reads(trigger_kind(*folder), schema, table, name)
             }
             Some(Folder::Domains) => domain::reads(schema, name),
+            Some(Folder::Sequences) => sequence::reads(schema, name),
             Some(Folder::Operators) => operator::reads(schema, name),
             Some(Folder::Aggregates) => aggregate::reads(schema, name),
             Some(Folder::Functions | Folder::Procedures | Folder::SystemFunctions) => {
@@ -204,6 +209,7 @@ impl Scripts for Postgres {
                 trigger_script(trigger_kind(*folder), object, verb, rows, o)?
             }
             Some(Folder::Domains) => domain::script(schema, name, verb, rows, o)?,
+            Some(Folder::Sequences) => sequence::script(schema, name, verb, rows, o)?,
             Some(Folder::Operators) => operator::script(schema, name, verb, rows, o)?,
             Some(Folder::Aggregates) => aggregate::script(schema, name, verb, rows, o)?,
             Some(folder @ (Folder::Functions | Folder::Procedures | Folder::SystemFunctions)) => {
@@ -280,7 +286,7 @@ from pg_tablespace where spcname = ?";
 /// What a table or view's script reads, each taking its schema and name,
 /// with what the read is for.
 fn relation_reads(folder: Folder, verb: Verb, o: &ScriptOptions) -> Vec<(&'static str, Read)> {
-    let view = folder == Folder::Views;
+    let view = matches!(folder, Folder::Views | Folder::SystemViews);
     let materialized = folder == Folder::MaterializedViews;
     let creates = matches!(verb, Create | CreateOrReplace);
     let mut reads = vec![
@@ -354,7 +360,7 @@ fn relation_script(
             .and_then(|row| row.get(ix).cloned().flatten())
             .unwrap_or_default()
     };
-    let view = folder == Folder::Views;
+    let view = matches!(folder, Folder::Views | Folder::SystemViews);
     let materialized = folder == Folder::MaterializedViews;
     match verb {
         Create if materialized => script::create_materialized_view(

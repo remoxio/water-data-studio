@@ -4,7 +4,7 @@
 use super::alter::{alter_grants, path, property_changes, rename};
 use super::{ddl, routine, table};
 use crate::forms::{SequenceDef, SequenceFeatures};
-use crate::scripts::Reads;
+use crate::scripts::{Reads, ScriptOptions, Verb};
 use crate::table::{Privilege, grant_list};
 use crate::tree::text;
 use crate::{Quote, Row};
@@ -189,6 +189,51 @@ pub fn alter(old: &SequenceDef, new: &SequenceDef, quote: Quote) -> Result<Vec<S
 
 pub fn drop(schema: &str, name: &str, quote: Quote) -> String {
     format!("DROP SEQUENCE {}", ddl::qualified(schema, name, quote))
+}
+
+/// Script Object of a sequence, from the rows of [`reads`]. ALTER writes
+/// what it has now, to be changed; it does not restart it.
+pub fn script(
+    schema: &str,
+    name: &str,
+    verb: Verb,
+    rows: &[Vec<Row>],
+    o: &ScriptOptions,
+) -> Result<Vec<String>, String> {
+    let def = def(schema, name, rows)
+        .ok_or_else(|| format!("The sequence {schema}.{name} no longer exists."))?;
+    let sequence = ddl::qualified(schema, name, o.quote);
+    let exists = if o.conditional_drop { "IF EXISTS " } else { "" };
+    let drop = format!("DROP SEQUENCE {exists}{sequence}");
+    Ok(match verb {
+        Verb::Drop => vec![drop],
+        Verb::Grant => alter_grants(&sequence, &[], &def.grants, o.quote),
+        Verb::Revoke => alter_grants(&sequence, &def.grants, &[], o.quote),
+        Verb::Alter => {
+            let mut options = Vec::new();
+            for (clause, value) in [
+                ("INCREMENT BY", &def.increment),
+                ("MINVALUE", &def.minimum),
+                ("MAXVALUE", &def.maximum),
+            ] {
+                if !value.is_empty() {
+                    options.push(format!("{clause} {value}"));
+                }
+            }
+            options.push(if def.cycle { "CYCLE" } else { "NO CYCLE" }.into());
+            options.push(cache(&def.cache));
+            let gap = format!("\n{}", " ".repeat(o.indent));
+            vec![format!(
+                "ALTER SEQUENCE {sequence}{gap}{}",
+                options.join(&gap)
+            )]
+        }
+        _ => {
+            let mut statements = if o.drop_first { vec![drop] } else { Vec::new() };
+            statements.extend(create(&def, o.quote));
+            statements
+        }
+    })
 }
 
 #[cfg(test)]

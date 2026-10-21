@@ -2390,6 +2390,35 @@ fn scripts_procedures_and_functions() {
             }
         }
     }
+    // Always quoted, the name in the definition is too.
+    let quoted = ScriptOptions {
+        quote: Quote::Always,
+        ..o
+    };
+    let object = Scripted {
+        folder: Some(Folder::Procedures),
+        schema: "hydro".into(),
+        name: "acknowledge_alerts(IN p_code text)".into(),
+        table: String::new(),
+    };
+    let rows: Vec<Vec<wds_catalog::Row>> = scripts
+        .reads(&object, Verb::Create, &quoted)
+        .iter()
+        .map(|(sql, params)| {
+            let params: Vec<&str> = params.iter().map(String::as_str).collect();
+            rows(&conn, sql, &params)
+        })
+        .collect();
+    let create = scripts
+        .script(&object, Verb::Create, &rows, &quoted)
+        .unwrap();
+    assert!(
+        create[0].starts_with(
+            "CREATE OR REPLACE PROCEDURE \"hydro\".\"acknowledge_alerts\"(IN p_code text)"
+        ),
+        "{create:?}"
+    );
+    run(&conn, &create);
     conn.rollback().unwrap();
     println!("{scripted} scripts, {system} of the system's");
     assert!(scripted >= 10, "{scripted} scripts");
@@ -2540,4 +2569,112 @@ fn sequences_through_the_forms() {
     run(&conn, &[forms.drop_sequence(SCHEMA, "gauge_no_seq", quote)]);
     assert_eq!(load(SCHEMA, "gauge_no_seq"), None);
     run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
+}
+
+/// Every Script Object of the sample's sequences, run in a transaction
+/// rolled back: CREATE as a copy, ALTER as it is. System views script their
+/// query and grants, and read back for their properties.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn scripts_sequences_and_system_views() {
+    use wds_catalog::scripts::{ScriptOptions, Scripted, Verb};
+    let conn = connect("waterdata");
+    let scripts = DIALECT.scripts();
+    let o = ScriptOptions {
+        quote: Quote::Needed,
+        qualify: true,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: false,
+        grants: false,
+        format_select: false,
+    };
+    let script = |folder: Folder, schema: &str, name: &str, verb: Verb| {
+        let object = Scripted {
+            folder: Some(folder),
+            schema: schema.into(),
+            name: name.into(),
+            table: String::new(),
+        };
+        let rows: Vec<Vec<wds_catalog::Row>> = scripts
+            .reads(&object, verb, &o)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        scripts
+            .script(&object, verb, &rows, &o)
+            .unwrap_or_else(|err| panic!("{schema}.{name} {verb:?}: {err}"))
+    };
+    conn.begin().unwrap();
+    for &verb in scripts.scripted(Some(Folder::Sequences)) {
+        let statements = script(Folder::Sequences, "hydro", "alert_number_seq", verb);
+        println!("{verb:?}: {statements:?}");
+        match verb {
+            Verb::Create => {
+                let copy: Vec<String> = statements
+                    .iter()
+                    .map(|s| s.replace("alert_number_seq", "alert_number_seq_copy"))
+                    .collect();
+                run(&conn, &copy);
+            }
+            Verb::Alter => run(&conn, &statements),
+            Verb::Drop => assert_eq!(statements, ["DROP SEQUENCE hydro.alert_number_seq"]),
+            Verb::Grant => assert!(
+                statements
+                    .iter()
+                    .any(|s| s.contains("ON SEQUENCE hydro.alert_number_seq TO wds_writer")),
+                "{statements:?}"
+            ),
+            _ => {}
+        }
+    }
+    conn.rollback().unwrap();
+    assert_eq!(
+        scripts.scripted(Some(Folder::SystemViews)),
+        [
+            Verb::SelectAll,
+            Verb::Select,
+            Verb::Create,
+            Verb::Grant,
+            Verb::Revoke
+        ]
+    );
+    let create = script(
+        Folder::SystemViews,
+        "information_schema",
+        "tables",
+        Verb::Create,
+    );
+    println!("{create:?}");
+    assert!(
+        create[0].starts_with("CREATE VIEW information_schema.tables"),
+        "{create:?}"
+    );
+    let grant = script(
+        Folder::SystemViews,
+        "information_schema",
+        "tables",
+        Verb::Grant,
+    );
+    assert!(grant.iter().any(|s| s.ends_with("TO PUBLIC")), "{grant:?}");
+    let forms = DIALECT.forms();
+    let reads: Vec<Vec<wds_catalog::Row>> = forms
+        .view_reads("pg_catalog", "pg_stat_activity")
+        .iter()
+        .map(|(sql, params)| {
+            let params: Vec<&str> = params.iter().map(String::as_str).collect();
+            rows(&conn, sql, &params)
+        })
+        .collect();
+    let view = forms
+        .view_def("pg_catalog", "pg_stat_activity", &reads, Quote::Needed)
+        .expect("a system view's properties");
+    assert!(
+        view.source.contains("pg_stat_get_activity"),
+        "{}",
+        view.source
+    );
 }

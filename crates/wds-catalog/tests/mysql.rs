@@ -1260,3 +1260,63 @@ fn sequences_through_the_forms() {
     assert!(!exists("gauge_no_seq"));
     run(&conn, &[forms.drop_schema(DB, quote)]);
 }
+
+/// Every Script Object of MariaDB's sample sequence: CREATE run as a copy
+/// and dropped, ALTER run as it is.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn scripts_sequences() {
+    use wds_catalog::scripts::{ScriptOptions, Scripted, Verb};
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dialect = Dialect::MariaDb;
+    let conn = connect(dialect, "waterdata");
+    let scripts = dialect.scripts();
+    let o = ScriptOptions {
+        quote: Quote::Needed,
+        qualify: true,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: false,
+        grants: false,
+        format_select: false,
+    };
+    let object = Scripted {
+        folder: Some(Folder::Sequences),
+        schema: "waterdata".into(),
+        name: "alert_number_seq".into(),
+        table: String::new(),
+    };
+    run(
+        &conn,
+        &["drop sequence if exists waterdata.alert_number_seq_copy".into()],
+    );
+    for &verb in scripts.scripted(Some(Folder::Sequences)) {
+        let rows = read_all(&conn, &scripts.reads(&object, verb, &o));
+        let statements = scripts
+            .script(&object, verb, &rows, &o)
+            .unwrap_or_else(|err| panic!("{verb:?}: {err}"));
+        println!("{verb:?}: {statements:?}");
+        match verb {
+            Verb::Create => {
+                let copy: Vec<String> = statements
+                    .iter()
+                    .map(|s| s.replace("alert_number_seq", "alert_number_seq_copy"))
+                    .collect();
+                run(&conn, &copy);
+                run(
+                    &conn,
+                    &["drop sequence waterdata.alert_number_seq_copy".into()],
+                );
+            }
+            Verb::Alter => run(&conn, &statements),
+            Verb::Drop => assert_eq!(statements, ["DROP SEQUENCE waterdata.alert_number_seq"]),
+            _ => {}
+        }
+    }
+    assert!(
+        Dialect::MySql
+            .scripts()
+            .scripted(Some(Folder::Sequences))
+            .is_empty()
+    );
+}

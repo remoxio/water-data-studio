@@ -408,7 +408,8 @@ impl Document for DatabaseProperties {
 impl Render for DatabaseProperties {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if matches!(self.pages[self.page].content, PageContent::Usage(_)) {
-            self.charts_shown.get_or_insert_with(std::time::Instant::now);
+            self.charts_shown
+                .get_or_insert_with(std::time::Instant::now);
         }
         let tabs = self.pages.iter().map(|page| {
             Tab::new()

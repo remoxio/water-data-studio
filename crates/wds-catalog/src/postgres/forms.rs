@@ -387,9 +387,9 @@ impl Forms for Postgres {
         schema: &str,
         name: &str,
         rows: &[Vec<Row>],
-        _: Quote,
+        quote: Quote,
     ) -> Result<RoutineDef, String> {
-        routine::def(folder, schema, name, rows)
+        routine::def(folder, schema, name, rows, quote)
     }
 
     fn create_routine(

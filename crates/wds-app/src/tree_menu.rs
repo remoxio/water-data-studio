@@ -482,7 +482,9 @@ fn object_menu(
         Folder::Tables | Folder::SystemTables => {
             Some(("Table Properties".into(), Box::new(TableProperties)))
         }
-        Folder::Views | Folder::MaterializedViews => Some((label, Box::new(ViewProperties))),
+        Folder::Views | Folder::MaterializedViews | Folder::SystemViews => {
+            Some(("View Properties".into(), Box::new(ViewProperties)))
+        }
         Folder::Aggregates if has_aggregates(target) => {
             Some((label.clone(), Box::new(AggregateProperties)))
         }

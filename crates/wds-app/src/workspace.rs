@@ -991,7 +991,7 @@ impl Workspace {
             Node::Object {
                 db,
                 schema,
-                folder: folder @ (Folder::Views | Folder::MaterializedViews),
+                folder: folder @ (Folder::Views | Folder::MaterializedViews | Folder::SystemViews),
                 name,
                 ..
             } => Some(SelectedView {
