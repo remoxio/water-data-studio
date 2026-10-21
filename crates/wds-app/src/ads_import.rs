@@ -184,10 +184,10 @@ fn password(saved: &str, key: &[u8]) -> Option<String> {
     });
     let (k1, k2, k3) = (k1?, k2?, k3?);
     let mut bytes = hex(saved)?;
-    if bytes.is_empty() || bytes.len() % 8 != 0 {
+    if bytes.is_empty() || !bytes.len().is_multiple_of(8) {
         return None;
     }
-    for block in bytes.chunks_exact_mut(8) {
+    for block in bytes.as_chunks_mut::<8>().0 {
         let block = GenericArray::from_mut_slice(block);
         k3.decrypt_block(block);
         k2.decrypt_block(block);
@@ -200,7 +200,7 @@ fn password(saved: &str, key: &[u8]) -> Option<String> {
 }
 
 fn hex(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 {
+    if !text.len().is_multiple_of(2) {
         return None;
     }
     (0..text.len())
@@ -369,7 +369,7 @@ mod tests {
         if !bytes.is_empty() {
             bytes.resize(bytes.len() + 8 - bytes.len() % 8, 0);
         }
-        for block in bytes.chunks_exact_mut(8) {
+        for block in bytes.as_chunks_mut::<8>().0 {
             let block = GenericArray::from_mut_slice(block);
             for part in key.chunks(8) {
                 Des::new_from_slice(part).unwrap().encrypt_block(block);
