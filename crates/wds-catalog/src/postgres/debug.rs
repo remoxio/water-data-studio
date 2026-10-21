@@ -482,25 +482,6 @@ fn preload(login: &str, libraries: &str) -> String {
     )
 }
 
-impl Requirement {
-    fn met(title: &str, help: &str) -> Self {
-        Self {
-            title: title.into(),
-            met: true,
-            help: help.into(),
-            copy: None,
-            fix: None,
-        }
-    }
-
-    fn missing(title: &str, help: &str) -> Self {
-        Self {
-            met: false,
-            ..Self::met(title, help)
-        }
-    }
-}
-
 /// How to install pldebugger, by the server's system as `version()` tells
 /// it, or why it cannot be.
 fn install(major: u32, version: &str, clouds: &str) -> Requirement {

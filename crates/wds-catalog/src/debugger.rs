@@ -71,6 +71,25 @@ pub struct Requirement {
     pub fix: Option<String>,
 }
 
+impl Requirement {
+    pub(crate) fn met(title: &str, help: &str) -> Self {
+        Self {
+            title: title.into(),
+            met: true,
+            help: help.into(),
+            copy: None,
+            fix: None,
+        }
+    }
+
+    pub(crate) fn missing(title: &str, help: &str) -> Self {
+        Self {
+            met: false,
+            ..Self::met(title, help)
+        }
+    }
+}
+
 /// How a paused statement goes on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resume {

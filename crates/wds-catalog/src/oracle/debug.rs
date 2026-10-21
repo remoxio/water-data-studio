@@ -13,10 +13,10 @@ use std::collections::BTreeSet;
 
 use super::Oracle;
 use super::ddl::quote_ident;
-use crate::debugger::{Debugger, Parameter, Program, Resume, State, json_object};
+use crate::debugger::{Debugger, Parameter, Program, Requirement, Resume, State, json_object};
 use crate::scripts::Reads;
 use crate::tree::text;
-use crate::{Folder, Row};
+use crate::{Folder, Quote, Row};
 
 const STOPPED: &str = "Stopped in the debugger.";
 
@@ -32,8 +32,22 @@ select argument_name, data_type, in_out, position, defaulted from all_arguments
 where owner = ? and object_name = ? and package_name is null and data_level = 0
 order by position";
 
-/// One row: the debugging user.
-const USER: &str = "select user from dual";
+/// One row: what the login may do, more than 0 when it may — create tables,
+/// create procedures, store in its default tablespace, then 2 when it may
+/// create and drop procedures of others — then the login, its default
+/// tablespace, and 1 when it owns the routine. Takes the routine's owner.
+const READINESS: &str = "\
+select
+  (select count(*) from session_privs where privilege in ('CREATE TABLE', 'CREATE ANY TABLE')),
+  (select count(*) from session_privs where privilege in ('CREATE PROCEDURE', 'CREATE ANY PROCEDURE')),
+  (select count(*) from session_privs where privilege = 'UNLIMITED TABLESPACE')
+    + (select count(*) from user_ts_quotas q join user_users u on u.default_tablespace = q.tablespace_name
+       where q.max_bytes <> 0),
+  (select count(*) from session_privs where privilege in ('CREATE ANY PROCEDURE', 'DROP ANY PROCEDURE')),
+  user,
+  (select default_tablespace from user_users),
+  case when user = ? then 1 else 0 end
+from dual";
 
 impl Debugger for Oracle {
     fn debugs(&self, folder: Folder) -> bool {
@@ -45,8 +59,58 @@ impl Debugger for Oracle {
         vec![
             (SOURCE, pair.clone()),
             (ARGUMENTS, pair),
-            (USER, Vec::new()),
+            (READINESS, vec![schema.to_owned()]),
         ]
+    }
+
+    fn requirements(&self, rows: &[Vec<Row>]) -> Vec<Requirement> {
+        let Some(row) = rows.get(2).and_then(|rows| rows.first()) else {
+            return Vec::new();
+        };
+        let yes = |ix| text(row, ix).parse::<u32>().is_ok_and(|n| n > 0);
+        let (login, tablespace) = (text(row, 4), text(row, 5));
+        let name = super::ddl::name(&login, Quote::Needed);
+        let mut grants = Vec::new();
+        if !yes(0) {
+            grants.push("CREATE TABLE");
+        }
+        if !yes(1) {
+            grants.push("CREATE PROCEDURE");
+        }
+        let mut copy = Vec::new();
+        if !grants.is_empty() {
+            copy.push(format!("GRANT {} TO {name};", grants.join(", ")));
+        }
+        if !yes(2) {
+            let tablespace = super::ddl::name(&tablespace, Quote::Needed);
+            copy.push(format!("ALTER USER {name} QUOTA 10M ON {tablespace};"));
+        }
+        const HELPERS: &str = "The debugger's tables and package in your schema";
+        let helpers = if copy.is_empty() {
+            Requirement::met(HELPERS, "They are made for the run and dropped after.")
+        } else {
+            Requirement {
+                copy: Some(copy.join("\n")),
+                ..Requirement::missing(HELPERS, "An administrator lets your login make them:")
+            }
+        };
+        const COPY: &str = "The debug copy in the routine's schema";
+        let copy = if text(row, 6) == "1" {
+            Requirement::met(COPY, "The routine is yours.")
+        } else if text(row, 3) == "2" {
+            Requirement::met(COPY, "Your login may create and drop procedures of others.")
+        } else {
+            Requirement {
+                copy: Some(format!(
+                    "GRANT CREATE ANY PROCEDURE, DROP ANY PROCEDURE TO {name};"
+                )),
+                ..Requirement::missing(
+                    COPY,
+                    "Connect as the routine's owner, or an administrator lets your login make it:",
+                )
+            }
+        };
+        vec![helpers, copy]
     }
 
     fn program(
@@ -66,7 +130,7 @@ impl Debugger for Oracle {
         let user = rows
             .get(2)
             .and_then(|rows| rows.first())
-            .map(|row| text(row, 0))
+            .map(|row| text(row, 4))
             .unwrap_or_else(|| schema.to_owned());
         let id = id.to_uppercase();
         let owner = quote_ident(schema);
@@ -1007,6 +1071,34 @@ end wds_debug_sample;
         assert!(
             body.contains("procedure inner is begin null; end inner;"),
             "nested ones are left as they are"
+        );
+    }
+
+    #[test]
+    fn tells_what_the_login_lacks() {
+        let row = |cells: [&str; 7]| vec![cells.iter().map(|c| Some(c.to_string())).collect()];
+        let ready = row(["1", "1", "1", "2", "SYSTEM", "SYSTEM", "0"]);
+        let all = Oracle.requirements(&[vec![], vec![], ready]);
+        assert!(all.iter().all(|r| r.met), "{all:?}");
+
+        let bare = row(["0", "1", "0", "0", "Ann", "USERS", "0"]);
+        let all = Oracle.requirements(&[vec![], vec![], bare]);
+        assert_eq!(
+            all[0].copy.as_deref(),
+            Some("GRANT CREATE TABLE TO \"Ann\";\nALTER USER \"Ann\" QUOTA 10M ON USERS;")
+        );
+        assert_eq!(
+            all[1].copy.as_deref(),
+            Some("GRANT CREATE ANY PROCEDURE, DROP ANY PROCEDURE TO \"Ann\";")
+        );
+        assert!(!all[0].met && !all[1].met);
+
+        let own = row(["1", "1", "1", "0", "HYDRO", "HYDRO_DATA", "1"]);
+        assert!(
+            Oracle
+                .requirements(&[vec![], vec![], own])
+                .iter()
+                .all(|r| r.met)
         );
     }
 
