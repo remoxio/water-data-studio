@@ -150,6 +150,16 @@ pub enum Node {
         owner_kind: Kind,
         owner: String,
     },
+    /// A function or procedure of a package; `overload` tells apart those
+    /// of the same name, empty when there is one.
+    Member {
+        db: String,
+        schema: String,
+        package: String,
+        name: String,
+        overload: String,
+        function: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -192,6 +202,8 @@ pub enum Kind {
     Function,
     Procedure,
     Synonym,
+    /// Of a procedure or function; `table` holds the routine.
+    Parameter,
     Other,
 }
 
@@ -213,6 +225,7 @@ impl Kind {
             Kind::Function => "Function",
             Kind::Procedure => "Procedure",
             Kind::Synonym => "Synonym",
+            Kind::Parameter => "Parameter",
             Kind::Other => "Other",
         }
     }
@@ -247,7 +260,8 @@ impl Node {
             | Node::TablePart { db, .. }
             | Node::Item { db, .. }
             | Node::ReferencedBy { db, .. }
-            | Node::KeyColumns { db, .. } => Some(db),
+            | Node::KeyColumns { db, .. }
+            | Node::Member { db, .. } => Some(db),
             Node::Roles { db, .. } => db.as_deref(),
             _ => None,
         }
@@ -261,7 +275,8 @@ impl Node {
             | Node::TablePart { schema, .. }
             | Node::Item { schema, .. }
             | Node::ReferencedBy { schema, .. }
-            | Node::KeyColumns { schema, .. } => Some(schema),
+            | Node::KeyColumns { schema, .. }
+            | Node::Member { schema, .. } => Some(schema),
             _ => None,
         }
     }
@@ -337,6 +352,8 @@ impl Node {
             Node::Item { label, .. } => label.clone(),
             Node::ReferencedBy { .. } => "Referenced By".into(),
             Node::KeyColumns { .. } => "Columns".into(),
+            Node::Member { name, overload, .. } if overload.is_empty() => name.clone(),
+            Node::Member { name, overload, .. } => format!("{name} ({overload})"),
         }
     }
 
@@ -388,6 +405,7 @@ impl Node {
             Node::Item { kind, name, .. } => format!("item:{kind:?}:{name}"),
             Node::ReferencedBy { .. } => "referenced-by".into(),
             Node::KeyColumns { .. } => "key-columns".into(),
+            Node::Member { name, overload, .. } => format!("member:{name}:{overload}"),
         }
     }
 }

@@ -595,3 +595,70 @@ fn reads_server_output() {
     assert_eq!(read().as_deref(), Some("one\ntwo"));
     assert_eq!(read(), None);
 }
+
+/// Procedures and functions list their parameters, packages their members
+/// and theirs.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn routines_list_their_parameters() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect();
+    let routine = |f, name: &str| Node::Object {
+        db: DB.into(),
+        schema: HYDRO.into(),
+        folder: f,
+        name: name.into(),
+        table: String::new(),
+    };
+    let functions = children(&conn, &folder(Folder::Functions));
+    assert!(functions.iter().all(|f| !f.empty), "routines expand");
+    assert_eq!(
+        labels(&children(&conn, &routine(Folder::Functions, "CM_TO_M"))),
+        ["RETURN (VARCHAR2)", "CM (NUMBER)"]
+    );
+    assert_eq!(
+        labels(&children(
+            &conn,
+            &routine(Folder::Procedures, "ACKNOWLEDGE_ALERTS")
+        )),
+        ["P_CODE (VARCHAR2)"]
+    );
+    assert_eq!(
+        labels(&children(
+            &conn,
+            &routine(Folder::Functions, "GEO_DISTANCE_KM")
+        ))[1],
+        "A (GEO_POINT)"
+    );
+    let members = children(&conn, &routine(Folder::Packages, "HYDRO_PKG"));
+    assert_eq!(
+        labels(&members),
+        [
+            "ADD_READING",
+            "CLASSIFY",
+            "FLOW_FROM_LEVEL",
+            "PUBLISH_ALERTS",
+            "STAGE_FORECAST"
+        ]
+    );
+    assert!(matches!(
+        members[1].node,
+        Node::Member { function: true, .. }
+    ));
+    assert!(matches!(
+        members[0].node,
+        Node::Member {
+            function: false,
+            ..
+        }
+    ));
+    assert_eq!(
+        labels(&children(&conn, &members[1].node)),
+        [
+            "RETURN (VARCHAR2)",
+            "P_LEVEL (NUMBER)",
+            "P_WARNING (NUMBER)",
+            "P_ALARM (NUMBER)"
+        ]
+    );
+}

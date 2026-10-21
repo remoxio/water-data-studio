@@ -1329,6 +1329,10 @@ fn look(node: &TreeNode, naming: &Naming) -> Look {
             | Node::ReferencedBy { .. }
             | Node::KeyColumns { .. }
             | Node::Members { .. } => AppIcon::FolderClosed,
+            Node::Member { function: true, .. } => AppIcon::SquareFunction,
+            Node::Member {
+                function: false, ..
+            } => AppIcon::SquareTerminal,
             Node::Item { kind, .. } => item_icon(*kind),
             Node::Object { folder, .. } => object_icon(*folder),
             Node::Role { login: true, .. } => AppIcon::User,
@@ -1389,6 +1393,7 @@ pub(crate) fn item_icon(kind: CatalogKind) -> AppIcon {
         CatalogKind::Function => AppIcon::SquareFunction,
         CatalogKind::Procedure => AppIcon::SquareTerminal,
         CatalogKind::Synonym => AppIcon::ArrowRightLeft,
+        CatalogKind::Parameter => AppIcon::Variable,
         CatalogKind::Other => AppIcon::Dot,
     }
 }

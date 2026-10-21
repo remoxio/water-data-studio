@@ -189,6 +189,7 @@ pub fn build(
             ..
         } => trigger_menu(*kind, target, menu, window, cx),
         Node::TablePart { part, .. } => part_menu(*part, target, menu),
+        Node::Member { .. } => refresh(queries(menu).separator()),
         Node::Roles { db: None, logins } if has_accounts(target) => roles_menu(*logins, menu),
         Node::Role { login, .. } if has_accounts(target) => account_menu(*login, menu),
         Node::Process { .. } => {

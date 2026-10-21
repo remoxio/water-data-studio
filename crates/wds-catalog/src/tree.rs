@@ -32,6 +32,22 @@ pub trait Catalog: Sync {
     /// The users (`logins`) or roles of a database, or of the server.
     fn roles(&self, in_database: bool, logins: bool) -> &'static str;
     fn tablespaces(&self) -> &'static str;
+    /// A procedure's or function's parameters, its result first: (name,
+    /// label). Takes the schema and the routine; `None` where routines
+    /// list nothing.
+    fn routine_parameters(&self) -> Option<&'static str> {
+        None
+    }
+    /// A package's functions and procedures: (name, overload, "1" for a
+    /// function). Takes the schema and the package.
+    fn package_members(&self) -> Option<&'static str> {
+        None
+    }
+    /// A package member's parameters, as [`Self::routine_parameters`].
+    /// Takes the schema, the package, the member and its overload.
+    fn member_parameters(&self) -> Option<&'static str> {
+        None
+    }
     /// Whether objects in the tree show their schema, as SQL Server's and
     /// PostgreSQL's do; under a schema of their own they need not.
     fn qualifies_labels(&self) -> bool {
@@ -224,16 +240,21 @@ pub fn expand(dialect: Dialect, node: &Node) -> Expand {
                         }))
                         .collect();
                 }
+                let expands = expands(dialect.catalog(), *folder);
                 system
                     .into_iter()
                     .chain(rows.iter().map(|row| {
-                        Child::new(Node::Object {
+                        let node = Node::Object {
                             db: db.clone(),
                             schema: text(row, 0),
                             folder: *folder,
                             name: text(row, 1),
                             table: text(row, 2),
-                        })
+                        };
+                        Child {
+                            empty: node.is_leaf() && !expands,
+                            node,
+                        }
                     }))
                     .collect()
             })
@@ -429,12 +450,126 @@ pub fn expand(dialect: Dialect, node: &Node) -> Expand {
                     .collect()
             })
         }
+        Node::Object {
+            db,
+            schema,
+            folder: Folder::Procedures | Folder::Functions,
+            name,
+            ..
+        } if catalog.routine_parameters().is_some() => {
+            let sql = catalog.routine_parameters().expect("checked above");
+            query(
+                Some(db),
+                sql,
+                vec![schema.clone(), name.clone()],
+                |_, parent, rows| {
+                    let Node::Object {
+                        db, schema, name, ..
+                    } = parent
+                    else {
+                        unreachable!("parameters are listed under a routine");
+                    };
+                    parameters(db, schema, name, rows)
+                },
+            )
+        }
+        Node::Object {
+            db,
+            schema,
+            folder: Folder::Packages,
+            name,
+            ..
+        } if catalog.package_members().is_some() => {
+            let sql = catalog.package_members().expect("checked above");
+            query(
+                Some(db),
+                sql,
+                vec![schema.clone(), name.clone()],
+                |_, parent, rows| {
+                    let Node::Object {
+                        db, schema, name, ..
+                    } = parent
+                    else {
+                        unreachable!("members are listed under a package");
+                    };
+                    rows.iter()
+                        .map(|row| Child {
+                            node: Node::Member {
+                                db: db.clone(),
+                                schema: schema.clone(),
+                                package: name.clone(),
+                                name: text(row, 0),
+                                overload: text(row, 1),
+                                function: text(row, 2) == "1",
+                            },
+                            empty: false,
+                        })
+                        .collect()
+                },
+            )
+        }
+        Node::Member {
+            db,
+            schema,
+            package,
+            name,
+            overload,
+            ..
+        } => {
+            let sql = catalog.member_parameters().unwrap_or(NO_ROWS);
+            let params = vec![
+                schema.clone(),
+                package.clone(),
+                name.clone(),
+                overload.clone(),
+            ];
+            query(Some(db), sql, params, |_, parent, rows| {
+                let Node::Member {
+                    db,
+                    schema,
+                    package,
+                    name,
+                    ..
+                } = parent
+                else {
+                    unreachable!("parameters are listed under a member");
+                };
+                parameters(db, schema, &format!("{package}.{name}"), rows)
+            })
+        }
         Node::Object { .. }
         | Node::Item { .. }
         | Node::Role { .. }
         | Node::Tablespace { .. }
         | Node::Process { .. } => Expand::Fixed(vec![]),
     }
+}
+
+/// Whether the folder's objects, leaves elsewhere, list parameters or
+/// members.
+fn expands(catalog: &dyn Catalog, folder: Folder) -> bool {
+    match folder {
+        Folder::Procedures | Folder::Functions => catalog.routine_parameters().is_some(),
+        Folder::Packages => catalog.package_members().is_some(),
+        _ => false,
+    }
+}
+
+/// The rows (name, label) of a routine's parameters; `routine` is what
+/// their items hold as their table.
+fn parameters(db: &str, schema: &str, routine: &str, rows: &[Row]) -> Vec<Child> {
+    rows.iter()
+        .map(|row| {
+            Child::new(Node::Item {
+                db: db.to_owned(),
+                schema: schema.to_owned(),
+                table: routine.to_owned(),
+                kind: Kind::Parameter,
+                name: text(row, 0),
+                label: text(row, 1),
+            })
+        })
+        .collect()
 }
 
 /// The folders of a schema, or of a database that is one.

@@ -192,6 +192,18 @@ impl Catalog for Oracle {
         Some(if roles { ROLE_ROLES } else { ROLE_USERS })
     }
 
+    fn routine_parameters(&self) -> Option<&'static str> {
+        Some(ROUTINE_PARAMETERS)
+    }
+
+    fn package_members(&self) -> Option<&'static str> {
+        Some(PACKAGE_MEMBERS)
+    }
+
+    fn member_parameters(&self) -> Option<&'static str> {
+        Some(MEMBER_PARAMETERS)
+    }
+
     fn constants_from(&self) -> &'static str {
         " from dual"
     }
@@ -441,6 +453,43 @@ const TABLE_TRIGGERS: &str = "\
 select trigger_name, trigger_name from all_triggers
 where table_owner = ? and table_name = ?
 order by 1";
+
+/// A parameter as "NAME (TYPE)", OUT and IN OUT ones with their mode; a
+/// function's result as RETURN.
+macro_rules! parameters {
+    ($routine:literal) => {
+        concat!(
+            "select nvl(argument_name, 'RETURN'), nvl(argument_name, 'RETURN') || ' (' ||
+  case when argument_name is null or in_out = 'IN' then '' when in_out = 'OUT' then 'OUT '
+    else 'IN OUT ' end || nvl(type_name, data_type) || ')'
+from all_arguments
+where owner = ? and ",
+            $routine,
+            " and data_level = 0 and data_type is not null
+order by position"
+        )
+    };
+}
+
+/// Takes the schema and the routine.
+const ROUTINE_PARAMETERS: &str = parameters!("object_name = ? and package_name is null");
+
+/// Takes the schema, the package, the member and its overload, empty for
+/// none.
+const MEMBER_PARAMETERS: &str =
+    parameters!("package_name = ? and object_name = ? and nvl(overload, ' ') = nvl(?, ' ')");
+
+/// What a package's specification declares: (name, overload, "1" for a
+/// function, which has a result). Takes the schema and the package.
+const PACKAGE_MEMBERS: &str = "\
+select p.procedure_name, p.overload,
+  case when exists (select 1 from all_arguments a
+    where a.owner = p.owner and a.package_name = p.object_name and a.object_name = p.procedure_name
+      and nvl(a.overload, ' ') = nvl(p.overload, ' ') and a.position = 0 and a.data_level = 0)
+  then '1' else '0' end
+from all_procedures p
+where p.owner = ? and p.object_name = ? and p.procedure_name is not null
+order by p.procedure_name, p.overload";
 
 /// Takes the schema, table and constraint name.
 const CONSTRAINT_COLUMNS: &str = "\
