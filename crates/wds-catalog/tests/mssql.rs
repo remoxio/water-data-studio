@@ -396,6 +396,8 @@ fn scripts_every_object() {
         Folder::SystemIndexes,
         Folder::Constraints,
         Folder::DatabaseTriggers,
+        Folder::Procedures,
+        Folder::Functions,
     ] {
         let node = Node::Folder {
             db: "waterdata".into(),
@@ -460,6 +462,40 @@ fn scripts_every_object() {
     assert!(statements[0].to_lowercase().contains("alter view"));
     // Running the ALTER VIEW leaves the view as it was.
     run(&conn, &statements[..1]);
+
+    let procedure = Scripted {
+        folder: Some(Folder::Procedures),
+        schema: "hydro".into(),
+        name: "acknowledge_alerts".into(),
+        table: String::new(),
+    };
+    let script = |verb| {
+        let read: Vec<Vec<wds_catalog::Row>> = scripts
+            .reads(&procedure, verb, &o)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                self::rows(&conn, sql, &params)
+            })
+            .collect();
+        scripts.script(&procedure, verb, &read, &o).unwrap()
+    };
+    let created = script(wds_catalog::scripts::Verb::Create);
+    assert!(
+        created[0].contains("CREATE PROCEDURE hydro.acknowledge_alerts"),
+        "{}",
+        created[0]
+    );
+    let altered = script(alter);
+    assert!(
+        altered[0].contains("ALTER PROCEDURE hydro.acknowledge_alerts"),
+        "{}",
+        altered[0]
+    );
+    // As the view's, the ALTER changes nothing.
+    run(&conn, &altered);
+    let dropped = script(wds_catalog::scripts::Verb::Drop);
+    assert_eq!(dropped, ["DROP PROCEDURE hydro.acknowledge_alerts"]);
 }
 
 /// What the forms run: CREATE, ALTER and DROP of a table, its index and a

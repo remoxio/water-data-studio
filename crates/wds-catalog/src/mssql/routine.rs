@@ -1,8 +1,8 @@
 //! Stored procedures and functions of SQL Server.
 
-use super::{ddl, table};
+use super::{ddl, script, table};
 use crate::forms::RoutineDef;
-use crate::scripts::{Reads, replace_create};
+use crate::scripts::{Reads, ScriptOptions, Verb, replace_create};
 use crate::table::{Privilege, grant_list};
 use crate::tree::text;
 use crate::{Folder, Quote, Row};
@@ -10,10 +10,11 @@ use crate::{Folder, Quote, Row};
 use Privilege::*;
 
 /// One row, (definition, type), none for no such object; no definition
-/// when it is encrypted or a CLR one. Takes the schema and name.
+/// when it is encrypted or a CLR one. Takes the schema and name; system
+/// ones too.
 const ROUTINE: &str = "\
-select m.definition, o.type from sys.objects o
-left join sys.sql_modules m on m.object_id = o.object_id
+select m.definition, o.type from sys.all_objects o
+left join sys.all_sql_modules m on m.object_id = o.object_id
 where o.object_id = object_id(quotename(?) + '.' + quotename(?))";
 
 /// (name, value) of its extended properties. Takes the schema and name.
@@ -46,17 +47,23 @@ pub const TABLE_FUNCTION_PRIVILEGES: [Privilege; 9] = [
     ViewDefinition,
 ];
 
+fn is_function(folder: Folder) -> bool {
+    matches!(folder, Folder::Functions | Folder::SystemFunctions)
+}
+
 fn keyword(folder: Folder) -> &'static str {
-    match folder {
-        Folder::Functions => "FUNCTION",
-        _ => "PROCEDURE",
+    if is_function(folder) {
+        "FUNCTION"
+    } else {
+        "PROCEDURE"
     }
 }
 
 fn noun(folder: Folder) -> &'static str {
-    match folder {
-        Folder::Functions => "function",
-        _ => "procedure",
+    if is_function(folder) {
+        "function"
+    } else {
+        "procedure"
     }
 }
 
@@ -96,9 +103,9 @@ pub fn def(
              or not written in Transact-SQL."
         ));
     }
-    let privileges: &'static [Privilege] = match (folder, text(row, 1).trim()) {
-        (Folder::Functions, "IF" | "TF" | "FT") => &TABLE_FUNCTION_PRIVILEGES,
-        (Folder::Functions, _) => &SCALAR_PRIVILEGES,
+    let privileges: &'static [Privilege] = match (is_function(folder), text(row, 1).trim()) {
+        (true, "IF" | "TF" | "FT") => &TABLE_FUNCTION_PRIVILEGES,
+        (true, _) => &SCALAR_PRIVILEGES,
         _ => &PROCEDURE_PRIVILEGES,
     };
     Ok(RoutineDef {
@@ -147,6 +154,61 @@ pub fn create(folder: Folder, schema: &str, name: &str, source: &str, quote: Quo
     } else {
         format!("CREATE {keyword} {name}\n{source}")
     }
+}
+
+/// Script Object of a procedure or function, from [`reads`].
+pub fn script(
+    folder: Folder,
+    schema: &str,
+    name: &str,
+    verb: Verb,
+    rows: &[Vec<Row>],
+    o: &ScriptOptions,
+) -> Result<Vec<String>, String> {
+    let object = ddl::qualified(schema, name, o.quote);
+    let exists = if o.conditional_drop { "IF EXISTS " } else { "" };
+    let drop = format!("DROP {} {exists}{object}", keyword(folder));
+    if verb == Verb::Drop {
+        return Ok(vec![drop]);
+    }
+    let def = def(folder, schema, name, rows, o.quote)?;
+    let grants = || {
+        def.grants
+            .iter()
+            .flat_map(|g| script::grants(&object, &ddl::name(&g.grantee, o.quote), &g.privileges))
+    };
+    Ok(match verb {
+        Verb::Grant => grants().collect(),
+        Verb::Revoke => def
+            .grants
+            .iter()
+            .map(|g| {
+                let cascade = if g.privileges.values().any(|option| *option) {
+                    " CASCADE"
+                } else {
+                    ""
+                };
+                format!(
+                    "REVOKE {} ON {object} FROM {}{cascade}",
+                    script::keywords(g.privileges.keys()),
+                    ddl::name(&g.grantee, o.quote)
+                )
+            })
+            .collect(),
+        Verb::Create => {
+            let definition = text(&rows[0][0], 0);
+            let mut statements = Vec::new();
+            if o.drop_first {
+                statements.push(drop);
+            }
+            statements.push(statement(&definition, "CREATE", folder, &object));
+            if o.grants {
+                statements.extend(grants());
+            }
+            statements
+        }
+        _ => vec![def.source.clone()],
+    })
 }
 
 pub fn drop(folder: Folder, schema: &str, name: &str, quote: Quote) -> String {

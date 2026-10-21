@@ -1,6 +1,6 @@
 //! Script Object for SQL Server.
 
-use super::{SqlServer, ddl, script, sequence, table, trigger};
+use super::{SqlServer, ddl, routine, script, sequence, table, trigger};
 use crate::Folder;
 use crate::Row;
 use crate::scripts::{ColumnPrivilege, Reads, ScriptOptions, Scripted, Scripts, Verb};
@@ -74,7 +74,10 @@ impl Scripts for SqlServer {
             ],
             Some(Folder::SystemTables) => &[SelectAll, Select, Create, Drop],
             Some(Folder::SystemViews) => &[SelectAll, Select],
-            Some(Folder::Sequences) => &[Create, Alter, Drop, Grant, Revoke],
+            Some(Folder::Sequences | Folder::Procedures | Folder::Functions) => {
+                &[Create, Alter, Drop, Grant, Revoke]
+            }
+            Some(Folder::SystemProcedures | Folder::SystemFunctions) => &[Create],
             Some(Folder::Views) => &[Select, Create, Alter, Drop, Grant, Revoke],
             Some(Folder::Indexes) => &[Create, CreateFull, Drop],
             Some(Folder::SystemIndexes) => &[Create, CreateFull],
@@ -99,6 +102,12 @@ impl Scripts for SqlServer {
             }
             Some(Folder::Triggers) => trigger::reads(schema, table, name),
             Some(Folder::Sequences) => sequence::reads(schema, name),
+            Some(
+                Folder::Procedures
+                | Folder::Functions
+                | Folder::SystemProcedures
+                | Folder::SystemFunctions,
+            ) => routine::reads(schema, name),
             Some(Folder::Indexes | Folder::SystemIndexes) => {
                 let params = vec![schema.clone(), table.clone(), name.clone()];
                 vec![
@@ -173,6 +182,12 @@ impl Scripts for SqlServer {
             Some(Folder::DatabaseTriggers) => trigger::database_script(name, verb, &rows[0], o)?,
             Some(Folder::Triggers) => trigger::table_script(object, verb, &rows[0], o)?,
             Some(Folder::Sequences) => sequence::script(schema, name, verb, rows, o)?,
+            Some(
+                folder @ (Folder::Procedures
+                | Folder::Functions
+                | Folder::SystemProcedures
+                | Folder::SystemFunctions),
+            ) => routine::script(*folder, schema, name, verb, rows, o)?,
             Some(folder) => relation_script(*folder, verb, schema, name, rows, o)?,
         })
     }
