@@ -25,6 +25,10 @@ pub trait Catalog: Sync {
     fn folder_label(&self, folder: Folder) -> &'static str {
         folder.label()
     }
+    /// Whether a schema holds the system's objects, which are not altered.
+    fn is_system_schema(&self, _schema: &str) -> bool {
+        false
+    }
     /// The folder of system objects shown first inside a folder.
     fn system_folder(&self, _folder: Folder) -> Option<Folder> {
         None

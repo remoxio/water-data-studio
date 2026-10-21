@@ -1942,6 +1942,7 @@ fn operators_through_the_forms() {
     let conn = connect("waterdata");
     let forms = DIALECT.forms();
     let quote = Quote::Needed;
+    // The schema's own; the system's follow them.
     let listed = |schema: &str| -> Vec<String> {
         let node = Node::Folder {
             db: "waterdata".into(),
@@ -1951,7 +1952,9 @@ fn operators_through_the_forms() {
         children(&conn, &node)
             .into_iter()
             .filter_map(|child| match child.node {
-                Node::Object { name, .. } => Some(name),
+                Node::Object {
+                    schema: own, name, ..
+                } if own == schema => Some(name),
                 _ => None,
             })
             .collect()
@@ -2114,14 +2117,22 @@ fn aggregates_through_the_forms() {
         schema: SCHEMA.into(),
         folder: Folder::Aggregates,
     };
-    let names: Vec<String> = children(&conn, &node)
-        .into_iter()
-        .filter_map(|child| match child.node {
-            Node::Object { name, .. } => Some(name),
+    let listed = children(&conn, &node);
+    let names: Vec<String> = listed
+        .iter()
+        .filter_map(|child| match &child.node {
+            Node::Object { schema, name, .. } if schema == SCHEMA => Some(name.clone()),
             _ => None,
         })
         .collect();
     assert_eq!(names, ["total(numeric)"]);
+    // Then the system's, with their schema.
+    let labels: Vec<String> = listed.iter().map(|child| child.node.label()).collect();
+    assert_eq!(labels[0], format!("{SCHEMA}.total(numeric)"));
+    assert!(
+        labels.contains(&"pg_catalog.avg(integer)".to_owned()),
+        "{labels:?}"
+    );
     let created = load(SCHEMA, "total(numeric)").expect("created");
     println!("{created:?}");
     assert_eq!(created.initial_condition, "0");
@@ -2162,9 +2173,10 @@ fn aggregates_through_the_forms() {
     run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
 }
 
-/// Every Script Object of the sample's operators and aggregates; each
-/// CREATE makes a copy, and EXECUTE granted comes back in GRANT and REVOKE,
-/// in a transaction rolled back.
+/// Every Script Object of the sample's operators and aggregates, and of the
+/// system's listed with them; each of the sample's CREATE makes a copy, and
+/// EXECUTE granted comes back in GRANT and REVOKE, in a transaction rolled
+/// back.
 #[test]
 #[ignore = "needs the test VM, see testenv/README.md"]
 fn scripts_operators_and_aggregates() {
@@ -2185,7 +2197,7 @@ fn scripts_operators_and_aggregates() {
         &conn,
         &["GRANT EXECUTE ON FUNCTION hydro.spread(numeric) TO analyst".into()],
     );
-    let mut scripted = 0;
+    let (mut scripted, mut system) = (0, 0);
     for folder in [Folder::Operators, Folder::Aggregates] {
         let node = Node::Folder {
             db: "waterdata".into(),
@@ -2213,7 +2225,17 @@ fn scripts_operators_and_aggregates() {
                     .collect();
                 let statements = scripts
                     .script(&object, verb, &rows, &o)
-                    .unwrap_or_else(|err| panic!("{name} {verb:?}: {err}"));
+                    .unwrap_or_else(|err| panic!("{schema}.{name} {verb:?}: {err}"));
+                if schema != "hydro" {
+                    // Never granted, they have no grants to write.
+                    let privileges = matches!(verb, Verb::Grant | Verb::Revoke);
+                    assert!(
+                        privileges || !statements.is_empty(),
+                        "{schema}.{name} {verb:?}"
+                    );
+                    system += 1;
+                    continue;
+                }
                 println!("{name} {verb:?}: {statements:?}");
                 match (name.as_str(), verb) {
                     ("spread(numeric)", Verb::Grant) => assert!(
@@ -2248,4 +2270,6 @@ fn scripts_operators_and_aggregates() {
     }
     conn.rollback().unwrap();
     assert_eq!(scripted, 8, "{scripted} scripts");
+    println!("{system} scripts of the system's");
+    assert!(system > 1000, "{system} scripts of the system's");
 }

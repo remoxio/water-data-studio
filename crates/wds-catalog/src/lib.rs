@@ -536,7 +536,12 @@ impl Folder {
     pub fn qualifies_names(self) -> bool {
         matches!(
             self,
-            Folder::Tables | Folder::SystemTables | Folder::SystemViews | Folder::Domains
+            Folder::Tables
+                | Folder::SystemTables
+                | Folder::SystemViews
+                | Folder::Domains
+                | Folder::Aggregates
+                | Folder::Operators
         )
     }
 }
