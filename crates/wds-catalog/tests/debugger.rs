@@ -476,6 +476,12 @@ fn postgres_steps_continues_and_stops() {
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dialect = Dialect::Postgres;
     let conn = connect(dialect);
+    // Not in the sample's schema, which other tests script.
+    conn.execute(
+        "create extension if not exists pldbgapi schema public",
+        None,
+    )
+    .unwrap();
     conn.execute(POSTGRES_SAMPLE, None).unwrap();
     let name = "wds_debug_sample(IN p_code character, OUT p_count integer)";
     let debugger = dialect.debugger().unwrap();

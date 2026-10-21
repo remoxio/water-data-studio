@@ -86,8 +86,8 @@ fn walks_the_postgres_server() {
         let mut summary = Vec::new();
         for folder in &folders {
             let listed = children(&conn, &folder.node).len();
-            // The count shown by the expander must match what the folder lists.
-            assert_eq!(folder.empty, listed == 0, "{:?}", folder.node);
+            // Each folder expands, and lists what it has when opened.
+            assert!(!folder.empty, "{:?}", folder.node);
             summary.push(format!("{} {listed}", folder.node.label()));
         }
         println!("  {}: {}", schema.node.label(), summary.join(", "));
@@ -221,8 +221,8 @@ fn table_subtree_of_the_sample_alerts() {
             "Triggers"
         ]
     );
-    let empty: Vec<bool> = parts.iter().map(|part| part.empty).collect();
-    assert_eq!(empty, [false, false, false, false, true, true]);
+    assert!(parts.iter().all(|part| !part.empty), "parts show unread");
+    assert!(children(&conn, &parts[4].node).is_empty(), "no rules");
 
     let columns = children(&conn, &parts[0].node);
     assert_eq!(
@@ -268,7 +268,7 @@ fn table_subtree_of_the_sample_alerts() {
     );
     let view_parts = children(&conn, &referenced_by[2].node);
     assert_eq!(labels(&view_parts), ["Columns", "Rules"]);
-    assert!(!view_parts[0].empty && view_parts[1].empty);
+    assert!(children(&conn, &view_parts[1].node).is_empty(), "no rules");
     assert_eq!(
         labels(&children(&conn, &view_parts[0].node)),
         [

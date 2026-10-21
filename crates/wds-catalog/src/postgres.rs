@@ -8,9 +8,7 @@
 //! empty for the system schemas. Tables, Views, Functions, Aggregates and
 //! Operators each start with a System folder listing the database's system
 //! objects (`pg_catalog`, `information_schema`). Functions, aggregates and
-//! operators show their arguments, as overloaded ones share a name. A
-//! schema counts its folders when it is expanded, so empty folders show no
-//! expander.
+//! operators show their arguments, as overloaded ones share a name.
 
 use crate::tree::{Catalog, Parts};
 use crate::{Folder, Node, TablePart};

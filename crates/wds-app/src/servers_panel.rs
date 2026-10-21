@@ -168,6 +168,24 @@ impl TreeNode {
         }
     }
 
+    /// The node that lists `id`.
+    fn parent_of(&self, id: &str) -> Option<&TreeNode> {
+        if self.children.iter().any(|child| child.id.as_ref() == id) {
+            return Some(self);
+        }
+        self.children.iter().find_map(|child| child.parent_of(id))
+    }
+
+    /// The open nodes below this one, by their parent.
+    fn open_below(&self, open: &mut HashMap<SharedString, HashSet<SharedString>>) {
+        for child in self.children.iter().filter(|child| child.expanded) {
+            open.entry(self.id.clone())
+                .or_default()
+                .insert(child.id.clone());
+            child.open_below(open);
+        }
+    }
+
     fn find_mut(&mut self, id: &str) -> Option<&mut TreeNode> {
         if self.id.as_ref() == id {
             return Some(self);
@@ -245,6 +263,9 @@ pub struct ServersPanel {
     right_clicked: bool,
     /// Server groups shown closed.
     collapsed: HashSet<String>,
+    /// Nodes open before a reload, by their parent: opened again once it
+    /// lists them.
+    reopen: HashMap<SharedString, HashSet<SharedString>>,
     /// Rows selected with Ctrl or Shift; see [`Self::selected_ids`].
     selection: Vec<SharedString>,
     /// Where a Shift click's range starts.
@@ -298,6 +319,7 @@ impl ServersPanel {
             hidden_selection: None,
             right_clicked: false,
             collapsed: HashSet::new(),
+            reopen: HashMap::new(),
             selection: Vec::new(),
             anchor: None,
             pressed: None,
@@ -770,6 +792,7 @@ impl ServersPanel {
                     .map(|child| TreeNode::catalog(&parent_id, &server, Some(dialect), child))
                     .collect();
                 node.load = Load::Loaded;
+                self.open_again(&id, window, cx);
                 return self.rebuild(cx);
             }
             Expand::Query(query) => query,
@@ -848,6 +871,7 @@ impl ServersPanel {
                     })
                     .collect();
                 node.load = Load::Loaded;
+                self.open_again(&request.id, window, cx);
             }
             Err(err) if err.login_rejected => {
                 // Ask again, showing why.
@@ -859,6 +883,31 @@ impl ServersPanel {
             Err(err) => node.load = Load::Failed(err.message),
         }
         self.rebuild(cx);
+    }
+
+    /// Opens the children of `id` that were open before it was reloaded,
+    /// reading them again.
+    fn open_again(&mut self, id: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.reopen.remove(id) else {
+            return;
+        };
+        let Some(node) = self.root.find_mut(id) else {
+            return;
+        };
+        let mut load = Vec::new();
+        for child in node
+            .children
+            .iter_mut()
+            .filter(|child| open.contains(&child.id))
+        {
+            child.expanded = true;
+            if matches!(child.load, Load::NotLoaded) {
+                load.push(child.id.clone());
+            }
+        }
+        for child in load {
+            self.load(child, window, cx);
+        }
     }
 
     fn credentials_for(&mut self, reg: &Registration) -> Option<Credentials> {
@@ -1018,7 +1067,8 @@ impl ServersPanel {
         }
     }
 
-    /// On a "Loading…" or error row, reloads its parent.
+    /// Reads the node's children again; on a leaf, a "Loading…" or an
+    /// error row, its parent's.
     fn refresh(&mut self, _: &Refresh, window: &mut Window, cx: &mut Context<Self>) {
         let Some(selected) = self.tree.read(cx).selected_item() else {
             return;
@@ -1027,13 +1077,23 @@ impl ServersPanel {
             Some(parent) => parent.to_owned().into(),
             None => selected.id.clone(),
         };
+        let leaf = self.root.find(&id).is_some_and(|node| {
+            matches!(&node.kind, Kind::Catalog { node: catalog, .. } if catalog.is_leaf())
+                && node.children.is_empty()
+        });
+        let id = match self.root.parent_of(&id) {
+            Some(parent) if leaf => parent.id.clone(),
+            _ => id,
+        };
         self.reload_id(id, window, cx);
     }
 
+    /// Reads the node's children again, and those of them that were open.
     fn reload_id(&mut self, id: SharedString, window: &mut Window, cx: &mut Context<Self>) {
         let Some(node) = self.root.find_mut(&id) else {
             return;
         };
+        node.open_below(&mut self.reopen);
         node.reset();
         if node.expanded {
             self.load(id, window, cx);

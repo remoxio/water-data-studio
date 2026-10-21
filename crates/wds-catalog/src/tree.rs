@@ -1,15 +1,12 @@
 //! The server tree, the same for every dialect: what each node lists and
 //! how. A dialect's [`Catalog`] supplies the queries.
 
-use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
-
 use crate::{Child, Dialect, Expand, Folder, Kind, Node, Query, Quote, Row, TablePart};
 
 /// The queries behind a dialect's tree. Queries listing objects return
 /// (schema, name) and, for indexes and constraints, their table; queries
-/// listing a table's items return (name, label). Their columns need names
-/// of their own, as they are counted from derived tables.
+/// listing a table's items return (name, label). A node's children are read
+/// when it is expanded, never before: folders and parts show at once.
 pub trait Catalog: Sync {
     /// The folders under the server, in order.
     fn server_nodes(&self) -> Vec<Node>;
@@ -160,17 +157,19 @@ pub fn expand(dialect: Dialect, node: &Node) -> Expand {
         })
     };
     if let Some((db, schema, table, parts)) = relation(node) {
-        let params = catalog
-            .parts(parts)
-            .iter()
-            .filter_map(|part| catalog.part_query(*part))
-            .flat_map(|_| [schema.clone(), table.clone()])
-            .collect();
-        return query(
-            Some(db),
-            counts(dialect, Counted::Parts(parts)),
-            params,
-            list_parts,
+        return Expand::Fixed(
+            catalog
+                .parts(parts)
+                .iter()
+                .map(|part| {
+                    Child::new(Node::TablePart {
+                        db: db.clone(),
+                        schema: schema.clone(),
+                        table: table.clone(),
+                        part: *part,
+                    })
+                })
+                .collect(),
         );
     }
     match node {
@@ -588,51 +587,26 @@ fn parameters(db: &str, schema: &str, routine: &str, rows: &[Row]) -> Vec<Child>
 
 /// The folders of a schema, or of a database that is one.
 fn folders(dialect: Dialect, db: &str, schema: &str) -> Expand {
-    let catalog = dialect.catalog();
-    let params = catalog
-        .folders()
-        .iter()
-        .filter(|folder| catalog.folder_query(**folder).1)
-        .map(|_| schema.to_owned())
-        .collect();
-    Expand::Query(Query {
-        database: Some(db.to_owned()),
-        sql: counts(dialect, Counted::Folders),
-        params,
-        children: Lister {
-            dialect,
-            list: |dialect, parent, rows| {
-                let catalog = dialect.catalog();
-                let (db, schema) = match parent {
-                    Node::Schema { db, schema } => (db, schema.clone()),
-                    Node::Database { db } if catalog.layout() == Layout::Folders => {
-                        (db, dialect.completion().default_schema.to_owned())
-                    }
-                    Node::Database { db } => (db, db.clone()),
-                    _ => unreachable!("folders are listed under a schema or database"),
-                };
-                catalog
-                    .folders()
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, folder)| Child {
-                        node: match folder {
-                            Folder::Users | Folder::Roles => Node::Roles {
-                                db: Some(db.clone()),
-                                logins: *folder == Folder::Users,
-                            },
-                            _ => Node::Folder {
-                                db: db.clone(),
-                                schema: schema.clone(),
-                                folder: *folder,
-                            },
-                        },
-                        empty: is_zero(rows, ix) && catalog.system_folder(*folder).is_none(),
-                    })
-                    .collect()
-            },
-        },
-    })
+    Expand::Fixed(
+        dialect
+            .catalog()
+            .folders()
+            .iter()
+            .map(|folder| {
+                Child::new(match folder {
+                    Folder::Users | Folder::Roles => Node::Roles {
+                        db: Some(db.to_owned()),
+                        logins: *folder == Folder::Users,
+                    },
+                    _ => Node::Folder {
+                        db: db.to_owned(),
+                        schema: schema.to_owned(),
+                        folder: *folder,
+                    },
+                })
+            })
+            .collect(),
+    )
 }
 
 /// A table, or a table or view listed as a dependency: (database, schema,
@@ -671,27 +645,6 @@ fn relation(node: &Node) -> Option<(&String, &String, &String, Parts)> {
         }
         _ => None,
     }
-}
-
-fn list_parts(dialect: Dialect, parent: &Node, rows: &[Row]) -> Vec<Child> {
-    let Some((db, schema, table, parts)) = relation(parent) else {
-        unreachable!("parts are listed under a table or view");
-    };
-    dialect
-        .catalog()
-        .parts(parts)
-        .iter()
-        .enumerate()
-        .map(|(ix, part)| Child {
-            node: Node::TablePart {
-                db: db.clone(),
-                schema: schema.clone(),
-                table: table.clone(),
-                part: *part,
-            },
-            empty: is_zero(rows, ix),
-        })
-        .collect()
 }
 
 /// A row (kind, label, schema, name) of a dependency query. Objects with a
@@ -801,62 +754,10 @@ pub fn label(dialect: Dialect, node: &Node) -> String {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Counted {
-    Folders,
-    Parts(Parts),
-}
-
-/// One row per folder or part, in order: (index, how many it lists). Built
-/// once per dialect from the listing queries, so the two agree.
-fn counts(dialect: Dialect, counted: Counted) -> &'static str {
-    static BUILT: LazyLock<Mutex<HashMap<(Dialect, Counted), &'static str>>> =
-        LazyLock::new(Default::default);
-    let mut built = BUILT.lock().expect("never poisoned");
-    built.entry((dialect, counted)).or_insert_with(|| {
-        let catalog = dialect.catalog();
-        let queries: Vec<Option<&str>> = match counted {
-            Counted::Folders => catalog
-                .folders()
-                .iter()
-                .map(|folder| Some(catalog.folder_query(*folder).0))
-                .collect(),
-            Counted::Parts(parts) => catalog
-                .parts(parts)
-                .iter()
-                .map(|part| catalog.part_query(*part))
-                .collect(),
-        };
-        let selects: Vec<String> = queries
-            .iter()
-            .enumerate()
-            .map(|(ix, sql)| match sql {
-                Some(sql) => format!(
-                    "select {ix} as ix, count(*) as n from ({}) c{ix}",
-                    unordered(sql)
-                ),
-                // Dependencies always has its Referenced By folder.
-                None => format!("select {ix} as ix, 1 as n{}", catalog.constants_from()),
-            })
-            .collect();
-        let sql = format!("{}\norder by ix", selects.join("\nunion all\n"));
-        Box::leak(sql.into_boxed_str())
-    })
-}
-
 const NO_ROWS: &str = "select '' where 1 = 0";
-
-/// Some servers allow no ORDER BY in a derived table.
-fn unordered(sql: &str) -> &str {
-    sql.rfind("\norder by ").map_or(sql, |at| &sql[..at])
-}
 
 fn fixed(nodes: Vec<Node>) -> Expand {
     Expand::Fixed(nodes.into_iter().map(Child::new).collect())
-}
-
-fn is_zero(rows: &[Row], ix: usize) -> bool {
-    rows.get(ix).is_some_and(|row| text(row, 1) == "0")
 }
 
 /// Column `ix` of a row as text; NULL becomes "".
@@ -875,18 +776,18 @@ mod tests {
     #[test]
     fn every_placeholder_is_bound() {
         for dialect in [Dialect::Postgres, Dialect::SqlServer] {
-            let schema = Node::Schema {
-                db: "waterdata".into(),
-                schema: "hydro".into(),
-            };
-            let table = Node::Object {
+            let folder = Node::Folder {
                 db: "waterdata".into(),
                 schema: "hydro".into(),
                 folder: Folder::Tables,
-                name: "stations".into(),
-                table: String::new(),
             };
-            for node in [schema, table] {
+            let columns = Node::TablePart {
+                db: "waterdata".into(),
+                schema: "hydro".into(),
+                table: "stations".into(),
+                part: TablePart::Columns,
+            };
+            for node in [folder, columns] {
                 let Expand::Query(query) = expand(dialect, &node) else {
                     panic!("{node:?} is queried");
                 };
@@ -896,26 +797,32 @@ mod tests {
     }
 
     #[test]
-    fn folders_know_whether_they_are_empty() {
+    fn folders_and_parts_show_without_a_query() {
         let database = Node::Database {
             db: "waterdata".into(),
         };
-        let Expand::Query(query) = expand(Dialect::SqlServer, &database) else {
-            panic!("folders are counted");
+        let Expand::Fixed(folders) = expand(Dialect::SqlServer, &database) else {
+            panic!("folders are not queried");
         };
-        let folders = Dialect::SqlServer.catalog().folders();
-        assert_eq!(
-            folders[..3],
-            [Folder::Tables, Folder::Views, Folder::Synonyms]
-        );
-        let counts: Vec<Row> = (0..folders.len())
-            .map(|ix| row(&[&ix.to_string(), if ix == 2 { "12" } else { "0" }]))
-            .collect();
-        let children = query.children.list(&database, &counts);
-        assert_eq!(children.len(), folders.len());
-        // Tables holds its System Tables folder.
-        assert!(!children[0].empty && !children[2].empty && children[3].empty);
-        assert!(!query.sql.contains("order by s.name"), "{}", query.sql);
+        assert_eq!(folders.len(), Dialect::SqlServer.catalog().folders().len());
+        assert!(folders.iter().all(|folder| !folder.empty), "each expands");
+        let table = Node::Object {
+            db: "waterdata".into(),
+            schema: "hydro".into(),
+            folder: Folder::Tables,
+            name: "stations".into(),
+            table: String::new(),
+        };
+        let Expand::Fixed(parts) = expand(Dialect::Postgres, &table) else {
+            panic!("parts are not queried");
+        };
+        assert!(matches!(
+            parts[0].node,
+            Node::TablePart {
+                part: TablePart::Columns,
+                ..
+            }
+        ));
     }
 
     #[test]

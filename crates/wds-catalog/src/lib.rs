@@ -628,9 +628,9 @@ impl Folder {
     }
 }
 
-/// A child node, and whether it is known to have no children itself (an
-/// empty folder, a database that accepts no connections): such nodes show
-/// no expander.
+/// A child node, and whether it is known to have no children itself (a
+/// leaf, a database that accepts no connections): such nodes show no
+/// expander.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Child {
     pub node: Node,

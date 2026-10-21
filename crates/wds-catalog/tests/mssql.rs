@@ -127,7 +127,7 @@ fn sample_database_fills_every_folder() {
         let objects = children(&conn, &folder.node);
         let names = labels(&objects);
         println!("{}: {names:?}", DIALECT.label(&folder.node));
-        assert_eq!(folder.empty, objects.is_empty(), "{:?}", folder.node);
+        assert!(!folder.empty, "{:?} expands", folder.node);
         listed.insert(DIALECT.label(&folder.node), (objects, names));
     }
     // The sample has no assemblies.

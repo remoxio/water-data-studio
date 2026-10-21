@@ -585,7 +585,7 @@ fn constraint_menu(
     let menu = menu.menu_icon("Drop Constraint", AppIcon::Trash, Box::new(DropConstraint));
     let menu = scripting(menu, owner, Some(Folder::Constraints), target, window, cx);
     let menu = tools(menu, target, window, cx);
-    queries(menu)
+    refresh(queries(menu).separator())
 }
 
 /// An index, under its schema or its table.
@@ -611,7 +611,7 @@ fn index_menu(
         );
     let menu = scripting(menu, owner, Some(Folder::Indexes), target, window, cx);
     let menu = tools(menu, target, window, cx);
-    queries(menu)
+    refresh(queries(menu).separator())
 }
 
 /// A registered server.
