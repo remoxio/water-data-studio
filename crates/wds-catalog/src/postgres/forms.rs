@@ -1,11 +1,11 @@
 //! The object forms for PostgreSQL.
 
 use super::{
-    DATABASE_NAMES, Postgres, database, datatype, ddl, index, routine, table, trigger, view,
+    DATABASE_NAMES, Postgres, database, datatype, ddl, domain, index, routine, table, trigger, view,
 };
 use crate::forms::{
-    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, RoutineDef, SyntaxCheck,
-    TableFeatures, TriggerDef, TypeLists, TypeModifiers, ViewDef,
+    DatabaseFeatures, DatabaseReads, DomainDef, Forms, IndexFeatures, NewDatabase, RoutineDef,
+    SyntaxCheck, TableFeatures, TriggerDef, TypeLists, TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
@@ -376,6 +376,30 @@ impl Forms for Postgres {
         true
     }
 
+    fn has_domains(&self) -> bool {
+        true
+    }
+
+    fn domain_reads(&self, schema: &str, name: &str) -> Reads {
+        domain::reads(schema, name)
+    }
+
+    fn domain_def(&self, schema: &str, name: &str, rows: &[Vec<Row>]) -> Option<DomainDef> {
+        domain::def(schema, name, rows)
+    }
+
+    fn create_domain(&self, def: &DomainDef, quote: Quote) -> Vec<String> {
+        domain::create(def, quote)
+    }
+
+    fn alter_domain(&self, old: &DomainDef, new: &DomainDef, quote: Quote) -> Vec<String> {
+        domain::alter(old, new, quote)
+    }
+
+    fn drop_domain(&self, schema: &str, name: &str, quote: Quote) -> String {
+        domain::drop(schema, name, quote)
+    }
+
     fn new_datatype(&self, schema: &str, quote: Quote) -> Option<String> {
         Some(datatype::template(schema, quote))
     }
@@ -383,6 +407,7 @@ impl Forms for Postgres {
     fn privileges(&self, folder: Folder) -> &'static [Privilege] {
         match folder {
             Folder::Tables => &Privilege::ALL,
+            Folder::Domains => &domain::PRIVILEGES,
             _ => &Privilege::VIEW,
         }
     }

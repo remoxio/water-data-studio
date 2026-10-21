@@ -1625,3 +1625,83 @@ fn scripts_datatypes() {
     conn.rollback().unwrap();
     assert!(created >= 4, "{created} types");
 }
+
+/// Domains through the forms: the sample's read, one created, altered,
+/// renamed, commented, granted and dropped.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn domains_through_the_forms() {
+    use wds_catalog::forms::DomainDef;
+    use wds_catalog::table::{Grant, Privilege};
+    const SCHEMA: &str = "wds_domain_test";
+    let conn = connect("waterdata");
+    let forms = DIALECT.forms();
+    let quote = Quote::Needed;
+    let load = |schema: &str, name: &str| {
+        let rows: Vec<Vec<wds_catalog::Row>> = forms
+            .domain_reads(schema, name)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        forms.domain_def(schema, name, &rows)
+    };
+    let code = load("hydro", "station_code").expect("sample domain");
+    println!("{code:?}");
+    assert_eq!(code.data_type, "text");
+    assert!(!code.checks.is_empty());
+
+    run(
+        &conn,
+        &[
+            format!("DROP SCHEMA IF EXISTS {SCHEMA} CASCADE"),
+            format!("CREATE SCHEMA {SCHEMA}"),
+        ],
+    );
+    let def = DomainDef {
+        schema: SCHEMA.into(),
+        name: "depth".into(),
+        data_type: "numeric(7,1)".into(),
+        default: "0".into(),
+        not_null: true,
+        checks: vec![("depth_positive".into(), "VALUE >= 0".into())],
+        comment: "Water depth".into(),
+        ..Default::default()
+    };
+    run(&conn, &forms.create_domain(&def, quote));
+    let created = load(SCHEMA, "depth").expect("created");
+    assert_eq!(created.data_type, "numeric(7,1)");
+    assert!(created.not_null);
+    assert_eq!(created.comment, "Water depth");
+    assert_eq!(created.checks[0].0, "depth_positive");
+    let changed = DomainDef {
+        name: "level".into(),
+        default: String::new(),
+        not_null: false,
+        checks: vec![
+            ("depth_positive".into(), "VALUE >= -10".into()),
+            ("depth_small".into(), "VALUE < 1000".into()),
+        ],
+        comment: String::new(),
+        grants: vec![Grant {
+            grantee: "analyst".into(),
+            privileges: BTreeMap::from([(Privilege::Usage, false)]),
+        }],
+        ..created.clone()
+    };
+    run(&conn, &forms.alter_domain(&created, &changed, quote));
+    assert_eq!(load(SCHEMA, "depth"), None);
+    let altered = load(SCHEMA, "level").expect("renamed");
+    println!("{altered:?}");
+    assert_eq!(altered.default, "");
+    assert!(!altered.not_null);
+    assert_eq!(altered.checks.len(), 2);
+    assert_eq!(altered.comment, "");
+    assert!(altered.grants.iter().any(|g| g.grantee == "analyst"));
+    assert!(forms.alter_domain(&altered, &altered, quote).is_empty());
+    run(&conn, &[forms.drop_domain(SCHEMA, "level", quote)]);
+    assert_eq!(load(SCHEMA, "level"), None);
+    run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
+}

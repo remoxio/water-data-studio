@@ -20,6 +20,7 @@ pub mod completion;
 mod database;
 mod datatype;
 pub mod ddl;
+mod domain;
 mod forms;
 pub mod index;
 mod routine;

@@ -49,7 +49,10 @@ actions!(
         CreateRoutine,
         AlterRoutine,
         DropRoutine,
-        CreateDatatype
+        CreateDatatype,
+        CreateDomain,
+        AlterDomain,
+        DropDomain
     ]
 );
 
@@ -183,6 +186,10 @@ pub fn build(
 
 fn has_accounts(target: &Target) -> bool {
     target.dialect().is_some_and(|d| d.accounts().is_some())
+}
+
+fn has_domains(target: &Target) -> bool {
+    target.dialect().is_some_and(|d| d.forms().has_domains())
 }
 
 fn new_datatype(target: &Target) -> bool {
@@ -362,6 +369,7 @@ fn folder_menu(
                 Box::new(CreateRoutine)
             }
             Folder::Datatypes if new_datatype(target) => Box::new(CreateDatatype),
+            Folder::Domains if has_domains(target) => Box::new(CreateDomain),
             _ => pending(folder.label(), create.clone()),
         };
         menu.menu_icon(create, AppIcon::Plus, action).separator()
@@ -397,6 +405,8 @@ fn object_menu(
                 (_, "Drop") if views => Box::new(DropView),
                 (_, "Alter") if routines => Box::new(AlterRoutine),
                 (_, "Drop") if routines => Box::new(DropRoutine),
+                (Folder::Domains, "Alter") if has_domains(target) => Box::new(AlterDomain),
+                (Folder::Domains, "Drop") if has_domains(target) => Box::new(DropDomain),
                 // A type's script opens in a new window, to change and run.
                 (Folder::Datatypes, "Alter") if scripts_type(target, Verb::Create) => {
                     Box::new(ScriptObject {

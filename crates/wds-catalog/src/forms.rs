@@ -40,6 +40,22 @@ pub struct RoutineDef {
     pub extended_properties: Vec<(String, String)>,
 }
 
+/// A domain (PostgreSQL) as its form edits it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DomainDef {
+    pub schema: String,
+    pub name: String,
+    pub data_type: String,
+    /// Empty for the type's own.
+    pub collation: String,
+    pub default: String,
+    pub not_null: bool,
+    /// (name, condition) of its CHECK constraints.
+    pub checks: Vec<(String, String)>,
+    pub comment: String,
+    pub grants: Vec<crate::table::Grant>,
+}
+
 /// A table's trigger, or its rule (PostgreSQL), as its form edits it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TriggerDef {
@@ -440,6 +456,27 @@ pub trait Forms: Sync {
     fn drop_routine(&self, _folder: Folder, _schema: &str, _name: &str, _quote: Quote) -> String {
         String::new()
     }
+    /// Whether the forms make domains.
+    fn has_domains(&self) -> bool {
+        false
+    }
+    /// What [`Self::domain_def`] reads.
+    fn domain_reads(&self, _schema: &str, _name: &str) -> Reads {
+        Vec::new()
+    }
+    fn domain_def(&self, _schema: &str, _name: &str, _rows: &[Vec<Row>]) -> Option<DomainDef> {
+        None
+    }
+    fn create_domain(&self, _def: &DomainDef, _quote: Quote) -> Vec<String> {
+        Vec::new()
+    }
+    fn alter_domain(&self, _old: &DomainDef, _new: &DomainDef, _quote: Quote) -> Vec<String> {
+        Vec::new()
+    }
+    fn drop_domain(&self, _schema: &str, _name: &str, _quote: Quote) -> String {
+        String::new()
+    }
+
     /// What Create Datatype opens a query window with; `None` where types
     /// are not made that way.
     fn new_datatype(&self, _schema: &str, _quote: Quote) -> Option<String> {

@@ -21,6 +21,7 @@ use crate::data_compare;
 use crate::database_form::DatabaseForm;
 use crate::database_properties;
 use crate::desktop_entry;
+use crate::domain_form::{self, DomainTarget};
 use crate::icons::AppIcon;
 use crate::index_form::{self, IndexForm};
 use crate::login_dialog::{self, Login};
@@ -45,12 +46,12 @@ use crate::servers_panel::error_text;
 use crate::session::{self, Session};
 use crate::table_form::{Lists, TableForm};
 use crate::tree_menu::{
-    AlterAccount, AlterIndex, AlterRoutine, AlterRule, AlterTable, AlterTrigger, AlterView,
-    CreateDatabase, CreateDatatype, CreateIndex, CreateRole, CreateRoutine, CreateRule,
-    CreateSchema, CreateTable, CreateTrigger, CreateUser, CreateView, DatabaseProperties,
-    DropAccount, DropConstraint, DropDatabase, DropIndex, DropRoutine, DropRule, DropSchema,
-    DropTrigger, DropView, IndexProperties, SchemaProperties, ScriptObject, ScriptingOptions,
-    SelectTopRows, TableProperties, Target, ViewProperties,
+    AlterAccount, AlterDomain, AlterIndex, AlterRoutine, AlterRule, AlterTable, AlterTrigger,
+    AlterView, CreateDatabase, CreateDatatype, CreateDomain, CreateIndex, CreateRole,
+    CreateRoutine, CreateRule, CreateSchema, CreateTable, CreateTrigger, CreateUser, CreateView,
+    DatabaseProperties, DropAccount, DropConstraint, DropDatabase, DropDomain, DropIndex,
+    DropRoutine, DropRule, DropSchema, DropTrigger, DropView, IndexProperties, SchemaProperties,
+    ScriptObject, ScriptingOptions, SelectTopRows, TableProperties, Target, ViewProperties,
 };
 use crate::trigger_form::{self, TriggerTarget};
 use crate::view_form::{self, ViewForm};
@@ -968,6 +969,30 @@ impl Workspace {
         };
         let (db, schema) = (db.to_owned(), schema.to_owned());
         self.open_query(&target.server, db, Some(schema), &text, window, cx);
+    }
+
+    fn selected_domain(&self, cx: &App) -> Option<DomainTarget> {
+        DomainTarget::of(self.servers.read(cx).selected_target(cx)?)
+    }
+
+    fn create_domain(&mut self, _: &CreateDomain, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_domain(cx) {
+            let servers = self.servers.clone();
+            domain_form::create(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn alter_domain(&mut self, _: &AlterDomain, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_domain(cx) {
+            let servers = self.servers.clone();
+            domain_form::alter(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn drop_domain(&mut self, _: &DropDomain, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_domain(cx) {
+            domain_form::drop(target, self.servers.downgrade(), window, cx);
+        }
     }
 
     fn selected_routine(&self, cx: &App) -> Option<RoutineTarget> {
@@ -2103,6 +2128,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(Self::create_routine))
             .on_action(cx.listener(Self::create_datatype))
+            .on_action(cx.listener(Self::create_domain))
+            .on_action(cx.listener(Self::alter_domain))
+            .on_action(cx.listener(Self::drop_domain))
             .on_action(cx.listener(Self::alter_routine))
             .on_action(cx.listener(Self::drop_routine))
             .on_action(cx.listener(Self::create_role))

@@ -11,6 +11,7 @@ mod data_compare_view;
 mod database_form;
 mod database_properties;
 mod desktop_entry;
+mod domain_form;
 mod grid;
 mod icons;
 mod index_form;
