@@ -54,6 +54,9 @@ struct TreeNode {
     expanded: bool,
     load: Load,
     children: Vec<TreeNode>,
+    /// Known to have no children, such as a database that accepts no
+    /// connections: a reload keeps it so.
+    empty: bool,
 }
 
 impl TreeNode {
@@ -66,6 +69,7 @@ impl TreeNode {
             expanded,
             load: Load::Loaded,
             children: Vec::new(),
+            empty: false,
         }
     }
 
@@ -126,6 +130,7 @@ impl TreeNode {
             },
             expanded: false,
             children: Vec::new(),
+            empty,
         }
     }
 
@@ -198,7 +203,7 @@ impl TreeNode {
     fn reset(&mut self) {
         // Roles with members are leaves that have children.
         let leaf = matches!(&self.kind, Kind::Catalog { node, .. } if node.is_leaf());
-        if !leaf || !self.children.is_empty() {
+        if !self.empty && (!leaf || !self.children.is_empty()) {
             self.load = Load::NotLoaded;
             self.children.clear();
         }
@@ -310,6 +315,7 @@ impl ServersPanel {
                 expanded: true,
                 load: Load::Loaded,
                 children: Vec::new(),
+                empty: false,
             },
             known: HashMap::new(),
             sessions: HashMap::new(),
@@ -1078,8 +1084,8 @@ impl ServersPanel {
             None => selected.id.clone(),
         };
         let leaf = self.root.find(&id).is_some_and(|node| {
-            matches!(&node.kind, Kind::Catalog { node: catalog, .. } if catalog.is_leaf())
-                && node.children.is_empty()
+            let leaf = matches!(&node.kind, Kind::Catalog { node, .. } if node.is_leaf());
+            (leaf || node.empty) && node.children.is_empty()
         });
         let id = match self.root.parent_of(&id) {
             Some(parent) if leaf => parent.id.clone(),
