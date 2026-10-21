@@ -64,6 +64,7 @@ actions!(
         DropAggregate,
         AggregateProperties,
         RoutineProperties,
+        DebugProcedure,
         OperatorProperties,
         SequenceProperties,
         DomainProperties,
@@ -488,6 +489,11 @@ fn object_menu(
     {
         menu = menu
             .menu_icon("Alter Function", AppIcon::Pencil, Box::new(AlterRoutine))
+            .separator();
+    }
+    if folder == Folder::Procedures && target.dialect().is_some_and(|d| d.debugger().is_some()) {
+        menu = menu
+            .menu_icon("Debug Procedure", AppIcon::Bolt, Box::new(DebugProcedure))
             .separator();
     }
     if folder == Folder::Tables {

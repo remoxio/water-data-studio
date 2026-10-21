@@ -14,6 +14,7 @@ mod data_compare_view;
 mod database_form;
 mod database_properties;
 mod datatype_form;
+mod debugger_window;
 mod desktop_entry;
 mod domain_form;
 mod grid;
@@ -85,6 +86,7 @@ fn main() {
         gpui_kit::init(cx);
         cx.set_global(options::Options::load());
         menus::init(cx);
+        debugger_window::bind_keys(cx);
 
         let (registry, mut load_error) = match ServerRegistry::load() {
             Ok(registry) => (registry, None),

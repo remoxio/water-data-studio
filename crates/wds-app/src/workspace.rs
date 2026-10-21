@@ -59,7 +59,7 @@ use crate::tree_menu::{
     AlterOperator, AlterRoutine, AlterRule, AlterSequence, AlterTable, AlterTrigger, AlterView,
     CreateAggregate, CreateDatabase, CreateDatatype, CreateDomain, CreateIndex, CreateOperator,
     CreateRole, CreateRoutine, CreateRule, CreateSchema, CreateSequence, CreateTable,
-    CreateTrigger, CreateUser, CreateView, DatabaseProperties, DatatypeProperties,
+    CreateTrigger, CreateUser, CreateView, DatabaseProperties, DatatypeProperties, DebugProcedure,
     DeleteServerGroup, DomainProperties, DropAccount, DropAggregate, DropConstraint, DropDatabase,
     DropDatatype, DropDomain, DropIndex, DropOperator, DropRoutine, DropRule, DropSchema,
     DropSequence, DropTable, DropTrigger, DropView, IndexProperties, MoveToServerGroup,
@@ -1355,6 +1355,13 @@ impl Workspace {
         }
     }
 
+    fn debug_procedure(&mut self, _: &DebugProcedure, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_routine(cx) {
+            let servers = self.servers.clone();
+            crate::debugger_window::open(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
     fn drop_routine(&mut self, _: &DropRoutine, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(target) = self.selected_routine(cx) {
             routine_form::drop(target, self.servers.downgrade(), window, cx);
@@ -2562,6 +2569,7 @@ impl Render for Workspace {
                 this.trigger_properties(Kind::Rule, window, cx)
             }))
             .on_action(cx.listener(Self::routine_properties))
+            .on_action(cx.listener(Self::debug_procedure))
             .on_action(cx.listener(Self::operator_properties))
             .on_action(cx.listener(Self::sequence_properties))
             .on_action(cx.listener(Self::domain_properties))

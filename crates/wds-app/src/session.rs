@@ -23,6 +23,8 @@ pub fn connect(conn: &mut Option<Connection>, reg: &Registration) -> wds_jdbc::R
     Ok(())
 }
 
+/// Clones queue jobs on the same connection.
+#[derive(Clone)]
 pub struct Session {
     jobs: mpsc::Sender<Job>,
 }

@@ -72,8 +72,8 @@ pub trait Debugger: Sync {
         id: &str,
     ) -> Result<Program, String>;
     /// The statements that call the debug copy with the parameters' values,
-    /// each SQL as typed, `None` to leave it out; when `rollback`, in a
-    /// transaction rolled back after. The last of them may fail: the ones
+    /// each SQL as typed; `None` gives its default, else NULL. When
+    /// `rollback`, in a transaction rolled back after. The last of them may fail: the ones
     /// after it still run.
     fn call(&self, program: &Program, values: &[Option<String>], rollback: bool) -> Vec<String>;
     /// One row of [`State`]; run on the controlling connection.
@@ -83,6 +83,8 @@ pub trait Debugger: Sync {
     /// breakpoints from then on; also sets them before the run.
     fn resume(&self, program: &Program, how: Resume, arrived: u64, breakpoints: &[usize])
     -> String;
+    /// Sets the breakpoints while the run goes on.
+    fn breakpoints(&self, program: &Program, breakpoints: &[usize]) -> String;
     /// What an error says when the run was stopped.
     fn stopped(&self) -> &'static str;
 }

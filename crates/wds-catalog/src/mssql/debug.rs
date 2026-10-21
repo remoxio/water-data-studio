@@ -115,8 +115,12 @@ end"
         let mut passed = Vec::new();
         let mut shown = vec!["@wds_return as [Return Value]".to_owned()];
         for (ix, (parameter, value)) in program.parameters.iter().zip(values).enumerate() {
-            let Some(value) = value.as_deref().filter(|v| !v.trim().is_empty()) else {
-                continue;
+            // Left empty: its default, else NULL; an OUTPUT one is shown, so
+            // it gets a variable.
+            let value = match value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+                Some(value) => value,
+                None if parameter.table || (parameter.has_default && !parameter.output) => continue,
+                None => "NULL",
             };
             if parameter.output {
                 let variable = format!("@wds_{}", ix + 1);
@@ -180,16 +184,30 @@ end"
             Resume::Continue => "run",
             Resume::Stop => "stop",
         };
-        let lines: String = breakpoints.iter().map(|line| format!("{line},")).collect();
         format!(
-            "update {} set mode = '{mode}', resume = {arrived}, breakpoints = ',{lines}' where id = 1",
-            control_table(&program.id)
+            "update {} set mode = '{mode}', resume = {arrived}, breakpoints = '{}' where id = 1",
+            control_table(&program.id),
+            breakpoint_list(breakpoints)
+        )
+    }
+
+    fn breakpoints(&self, program: &Program, breakpoints: &[usize]) -> String {
+        format!(
+            "update {} set breakpoints = '{}' where id = 1",
+            control_table(&program.id),
+            breakpoint_list(breakpoints)
         )
     }
 
     fn stopped(&self) -> &'static str {
         STOPPED
     }
+}
+
+/// ",3,8,": the hook looks for ",line,".
+fn breakpoint_list(lines: &[usize]) -> String {
+    let lines: String = lines.iter().map(|line| format!("{line},")).collect();
+    format!(",{lines}")
 }
 
 fn state_table(id: &str) -> String {
