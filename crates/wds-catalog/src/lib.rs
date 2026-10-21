@@ -18,7 +18,7 @@ pub mod scripts;
 pub mod table;
 pub mod tree;
 
-pub use dialect::Dialect;
+pub use dialect::{Dialect, ServerOutput};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Quote {

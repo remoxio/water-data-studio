@@ -203,6 +203,25 @@ const NONE: &str = "select '', '' from dual where 1 = 0";
 /// One row: the server's description of itself. No parameters.
 pub const VERSION: &str = "select banner_full from v$version";
 
+/// DBMS_OUTPUT's buffer, without a limit.
+pub const SERVER_OUTPUT_ON: &str = "begin dbms_output.enable(null); end;";
+
+/// One row: the lines DBMS_OUTPUT holds, taken from it; NULL for none.
+pub const SERVER_OUTPUT: &str = "\
+with function server_output return clob is
+  line varchar2(32767);
+  status integer;
+  lines clob;
+begin
+  loop
+    dbms_output.get_line(line, status);
+    exit when status <> 0;
+    lines := lines || line || chr(10);
+  end loop;
+  return rtrim(lines, chr(10));
+end;
+select server_output() from dual";
+
 /// Data Compare's tables and views: (schema, name). No parameters.
 pub const DATA_TABLES: &str = "\
 select distinct o.owner, o.object_name from all_objects o

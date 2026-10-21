@@ -576,3 +576,22 @@ fn data_compare_reads_columns() {
     println!("{select}");
     assert_eq!(rows(&conn, &select, &[]).len(), 16);
 }
+
+/// What a block prints with DBMS_OUTPUT is read after it, once.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn reads_server_output() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect();
+    let output = ORACLE.server_output().expect("Oracle has DBMS_OUTPUT");
+    run(
+        &conn,
+        &[
+            output.enable.to_owned(),
+            "begin dbms_output.put_line('one'); dbms_output.put_line('two'); end;".to_owned(),
+        ],
+    );
+    let read = || rows(&conn, output.read, &[])[0][0].clone();
+    assert_eq!(read().as_deref(), Some("one\ntwo"));
+    assert_eq!(read(), None);
+}

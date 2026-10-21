@@ -18,7 +18,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use wds_catalog::Dialect;
+use wds_catalog::{Dialect, ServerOutput};
 use wds_jdbc::{Connection, ResultTable, StatementResult};
 
 use crate::completion::{Location, SqlCompletions};
@@ -461,10 +461,11 @@ impl QueryWindow {
             return Message::warning("Execute", text).show(window, cx);
         };
         let started = chrono::Local::now();
+        let output = self.dialect.and_then(Dialect::server_output);
         let done = self
             .session
             .get_or_insert_with(Session::new)
-            .run(move |conn| run_script(conn, &reg, batches, max_rows));
+            .run(move |conn| run_script(conn, &reg, batches, max_rows, output));
         self.running = true;
         self.status = Some("Executing…".into());
         cx.notify();
@@ -807,6 +808,7 @@ fn run_script(
     reg: &Registration,
     batches: Vec<String>,
     max_rows: Option<usize>,
+    output: Option<ServerOutput>,
 ) -> Vec<Outcome> {
     if let Err(err) = session::connect(conn, reg) {
         return vec![Outcome::Error {
@@ -814,6 +816,16 @@ fn run_script(
         }];
     }
     let mut outcomes = Vec::new();
+    if let Some(output) = output
+        && let Err(err) = conn
+            .as_ref()
+            .expect("connected above")
+            .execute(output.enable, None)
+    {
+        outcomes.push(Outcome::Error {
+            message: error_text(&err.to_string()),
+        });
+    }
     for sql in batches {
         let start = Instant::now();
         let result = conn
@@ -821,17 +833,31 @@ fn run_script(
             .expect("connected above")
             .execute(&sql, max_rows);
         let millis = start.elapsed().as_millis();
+        // What it printed shows after its results, or before its error.
+        let printed: Vec<Outcome> = output
+            .and_then(|output| conn.as_ref()?.query(output.read, &[]).ok())
+            .and_then(|table| table.rows.into_iter().next()?.into_iter().next()?)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| Outcome::Message {
+                text: line.to_owned(),
+            })
+            .collect();
         match result {
-            Ok(results) => outcomes.extend(results.into_iter().map(|result| match result {
-                StatementResult::Rows(table) => Outcome::Rows {
-                    sql: sql.clone(),
-                    table,
-                    millis,
-                },
-                StatementResult::UpdateCount(count) => Outcome::Count { count, millis },
-                StatementResult::Message(text) => Outcome::Message { text },
-            })),
+            Ok(results) => {
+                outcomes.extend(results.into_iter().map(|result| match result {
+                    StatementResult::Rows(table) => Outcome::Rows {
+                        sql: sql.clone(),
+                        table,
+                        millis,
+                    },
+                    StatementResult::UpdateCount(count) => Outcome::Count { count, millis },
+                    StatementResult::Message(text) => Outcome::Message { text },
+                }));
+                outcomes.extend(printed);
+            }
             Err(err) => {
+                outcomes.extend(printed);
                 // SQLState class 08: the connection is gone.
                 if matches!(&err, wds_jdbc::Error::Java { sql_state: Some(state), .. } if state.starts_with("08"))
                 {

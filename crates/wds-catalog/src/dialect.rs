@@ -5,6 +5,15 @@ use crate::scripts::Scripts;
 use crate::tree::{self, Catalog};
 use crate::{Expand, Node, Quote, mssql, mysql, oracle, postgres};
 
+/// What statements print to a buffer of the session, read after each.
+#[derive(Debug, Clone, Copy)]
+pub struct ServerOutput {
+    /// Turns the buffer on.
+    pub enable: &'static str,
+    /// One row: what was printed since, its lines; NULL for nothing.
+    pub read: &'static str,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Dialect {
     Postgres,
@@ -203,6 +212,17 @@ impl Dialect {
             Dialect::SqlServer => mssql::ddl::drop_database(database, quote),
             Dialect::MySql | Dialect::MariaDb => mysql::ddl::drop_database(database, quote),
             Dialect::Oracle => oracle::ddl::drop_database(database, quote),
+        }
+    }
+
+    /// Oracle's DBMS_OUTPUT; the others send what is printed as warnings.
+    pub fn server_output(self) -> Option<ServerOutput> {
+        match self {
+            Dialect::Oracle => Some(ServerOutput {
+                enable: oracle::SERVER_OUTPUT_ON,
+                read: oracle::SERVER_OUTPUT,
+            }),
+            _ => None,
         }
     }
 
