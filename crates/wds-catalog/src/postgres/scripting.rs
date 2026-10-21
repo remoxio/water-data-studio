@@ -47,6 +47,8 @@ impl Scripts for Postgres {
                 | Folder::Users
                 | Folder::Roles
                 | Folder::Schemas
+                | Folder::SystemSchemas
+                | Folder::DatabaseLinks
                 | Folder::Assemblies
                 | Folder::XmlSchemaCollections
                 | Folder::AsymmetricKeys

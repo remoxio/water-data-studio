@@ -1,0 +1,578 @@
+//! Walks the Oracle object tree of the test VM, scripts every object of the
+//! HYDRO sample and re-creates some of them in a schema of their own. Needs
+//! the VM (see `testenv/`):
+//!
+//!     cargo test -p wds-catalog --test oracle -- --ignored --nocapture
+
+use std::env;
+
+use wds_catalog::scripts::{ScriptOptions, Scripted, Verb};
+use wds_catalog::{Child, Dialect, Expand, Folder, Node, Quote, Row};
+use wds_jdbc::{ConnectOptions, Connection, JvmOptions, StatementResult, drivers, jvm};
+
+const ORACLE: Dialect = Dialect::Oracle;
+const DB: &str = "freepdb1";
+const HYDRO: &str = "HYDRO";
+/// Where scripted objects are made again.
+const COPY: &str = "WDS_SCRIPTED";
+
+/// The tests change the sample, so they take turns.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn connect() -> Connection {
+    connect_as("system")
+}
+
+fn connect_as(user: &str) -> Connection {
+    jvm::start(&JvmOptions::default()).expect("JVM starts");
+    let host = env::var("WDS_TESTENV_HOST").unwrap_or_else(|_| "192.168.122.60".into());
+    let password = env::var("WDS_TESTENV_PASSWORD").unwrap_or_else(|_| "Wds_Test_2026".into());
+    wds_jdbc::connect(&ConnectOptions {
+        url: format!("jdbc:oracle:thin:@//{host}:1521/{DB}"),
+        user: Some(user.into()),
+        password: Some(password),
+        drivers_dir: drivers::default_drivers_dir(),
+        ..Default::default()
+    })
+    .expect("connects")
+}
+
+fn children(conn: &Connection, node: &Node) -> Vec<Child> {
+    match ORACLE.expand(node) {
+        Expand::Fixed(children) => children,
+        Expand::Query(query) => {
+            let params: Vec<&str> = query.params.iter().map(String::as_str).collect();
+            let table = conn
+                .query(query.sql, &params)
+                .unwrap_or_else(|err| panic!("{node:?}: {err}\n{}", query.sql));
+            query.children.list(node, &table.rows)
+        }
+    }
+}
+
+fn labels(children: &[Child]) -> Vec<String> {
+    children.iter().map(|c| ORACLE.label(&c.node)).collect()
+}
+
+/// Expands `node` and everything below it, checking that nodes counted as
+/// empty list nothing.
+fn walk(conn: &Connection, node: &Node, depth: usize, out: &mut Vec<String>) {
+    for child in children(conn, node) {
+        out.push(format!(
+            "{}{}",
+            "  ".repeat(depth),
+            ORACLE.label(&child.node)
+        ));
+        if child.empty {
+            assert!(
+                child.node.is_leaf() || children(conn, &child.node).is_empty(),
+                "{:?} is counted empty",
+                child.node
+            );
+        } else {
+            walk(conn, &child.node, depth + 1, out);
+        }
+    }
+}
+
+fn rows(conn: &Connection, sql: &str, params: &[&str]) -> Vec<Row> {
+    conn.query(sql, params)
+        .unwrap_or_else(|err| panic!("{sql}\n{err}"))
+        .rows
+}
+
+fn run(conn: &Connection, statements: &[String]) {
+    for sql in statements {
+        if let Err(err) = conn.execute(sql, None) {
+            panic!("{sql}\n{err}");
+        }
+    }
+}
+
+fn folder(f: Folder) -> Node {
+    Node::Folder {
+        db: DB.into(),
+        schema: HYDRO.into(),
+        folder: f,
+    }
+}
+
+fn options(qualify: bool) -> ScriptOptions {
+    ScriptOptions {
+        quote: Quote::Needed,
+        qualify,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: false,
+        grants: false,
+        format_select: false,
+    }
+}
+
+fn read_all(conn: &Connection, reads: &[(&'static str, Vec<String>)]) -> Vec<Vec<Row>> {
+    reads
+        .iter()
+        .map(|(sql, params)| {
+            let params: Vec<&str> = params.iter().map(String::as_str).collect();
+            rows(conn, sql, &params)
+        })
+        .collect()
+}
+
+fn script(conn: &Connection, object: &Scripted, verb: Verb, o: &ScriptOptions) -> Vec<String> {
+    let scripts = ORACLE.scripts();
+    let rows = read_all(conn, &scripts.reads(object, verb, o));
+    scripts
+        .script(object, verb, &rows, o)
+        .unwrap_or_else(|err| panic!("{object:?} {verb:?}: {err}"))
+}
+
+fn object(f: Folder, name: &str, table: &str) -> Scripted {
+    Scripted {
+        folder: Some(f),
+        schema: HYDRO.into(),
+        name: name.into(),
+        table: table.into(),
+    }
+}
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn walks_the_server() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect();
+    let top = children(&conn, &Node::Server);
+    assert_eq!(
+        labels(&top),
+        ["Schemas", "Storage", "Management", "Security"]
+    );
+    assert_eq!(top[0].node, ORACLE.schemas_node(DB));
+    let schemas = children(&conn, &top[0].node);
+    println!("schemas: {:?}", labels(&schemas));
+    assert_eq!(
+        labels(&schemas)[..4],
+        ["System Schemas", HYDRO, "HYDRO_ANALYST", "PDBADMIN"]
+    );
+    assert!(!schemas[1].empty, "schemas hold their objects");
+    let system = labels(&children(&conn, &schemas[0].node));
+    assert!(system.contains(&"SYSTEM".to_owned()) && !system.contains(&HYDRO.to_owned()));
+    let tablespaces = labels(&children(&conn, &Node::Tablespaces));
+    assert!(tablespaces.contains(&"USERS".to_owned()), "{tablespaces:?}");
+    let sessions = labels(&children(&conn, &Node::ProcessInfo));
+    assert!(
+        sessions.iter().any(|s| s.ends_with(" - SYSTEM")),
+        "{sessions:?}"
+    );
+    let security = children(&conn, &Node::Security);
+    let mut out = Vec::new();
+    walk(&conn, &security[0].node, 0, &mut out);
+    let roles = out.join("\n");
+    assert!(roles.contains("DBA\n  Role Members\n"), "{roles}");
+    assert_eq!(labels(&security), ["Roles", "Users"]);
+    let users = labels(&children(&conn, &security[1].node));
+    assert!(users.contains(&HYDRO.to_owned()));
+}
+
+/// Every folder of HYDRO lists something, and everything below the tables,
+/// views, indexes and constraints expands.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn walks_the_sample_schema() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect();
+    let schema = Node::Schema {
+        db: DB.into(),
+        schema: HYDRO.into(),
+    };
+    let folders = children(&conn, &schema);
+    assert_eq!(folders.len(), ORACLE.catalog().folders().len());
+    for f in &folders {
+        let objects = labels(&children(&conn, &f.node));
+        println!("{}: {objects:?}", ORACLE.label(&f.node));
+        // Another schema's domains and links show only to it.
+        let Node::Folder { folder: f_kind, .. } = f.node else {
+            unreachable!()
+        };
+        if !matches!(f_kind, Folder::Domains | Folder::DatabaseLinks) {
+            assert!(!objects.is_empty() && !f.empty, "{:?} is empty", f.node);
+        }
+    }
+    let tables = labels(&children(&conn, &folder(Folder::Tables)));
+    assert_eq!(tables[0], "System Tables");
+    for internal in ["AQ$", "MLOG$", "VECTOR$", "DM$", "ORA$", "SYS_IOT", "BIN$"] {
+        assert!(
+            tables.iter().all(|t| !t.starts_with(internal)),
+            "{internal} tables: {tables:?}"
+        );
+    }
+    assert!(
+        !tables.contains(&"MAINTENANCE_CREW".to_owned()),
+        "nested tables"
+    );
+    let system = labels(&children(&conn, &folder(Folder::SystemTables)));
+    println!("System Tables: {system:?}");
+    assert!(
+        !system.contains(&"MAINTENANCE_CREW".to_owned()),
+        "nested tables"
+    );
+    for expected in ["ALERT_QT", "DM$P5FLOW_MODEL", "MLOG$_MEASUREMENTS"] {
+        assert!(system.contains(&expected.to_owned()), "{expected}");
+    }
+    let views = labels(&children(&conn, &folder(Folder::Views)));
+    assert!(
+        views
+            .iter()
+            .all(|v| !v.starts_with("DM$") && !v.starts_with("AQ$"))
+    );
+    let indexes = labels(&children(&conn, &folder(Folder::Indexes)));
+    assert!(
+        indexes
+            .iter()
+            .all(|i| !i.contains("[DM$") && !i.contains("[VECTOR$"))
+    );
+    let own = connect_as("hydro");
+    for f in [Folder::Domains, Folder::DatabaseLinks] {
+        let objects = labels(&children(&own, &folder(f)));
+        println!("{f:?} to HYDRO: {objects:?}");
+        assert!(!objects.is_empty(), "{f:?}");
+    }
+    let mut out = Vec::new();
+    for f in [
+        Folder::Tables,
+        Folder::Views,
+        Folder::MaterializedViews,
+        Folder::Indexes,
+        Folder::Constraints,
+    ] {
+        walk(&conn, &folder(f), 0, &mut out);
+    }
+    let text = out.join("\n");
+    assert!(text.contains("NAME (VARCHAR2(60))"), "typed columns");
+    assert!(text.contains("WARNING_LEVEL_CM (NUMBER(7,1))"), "{text}");
+    assert!(
+        text.contains("STATIONS_PK [STATIONS]"),
+        "keys with their table"
+    );
+    assert!(
+        text.contains("\n    RIVERS\n"),
+        "foreign keys in dependencies"
+    );
+    assert!(
+        !text.contains("HYDRO."),
+        "the schema's own objects go unqualified"
+    );
+}
+
+/// Every scripted verb of every HYDRO object scripts.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn scripts_every_object() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect();
+    let scripts = ORACLE.scripts();
+    let mut scripted = 0;
+    let system = [Folder::SystemTables, Folder::SystemViews];
+    for &f in ORACLE.catalog().folders().iter().chain(&system) {
+        for child in children(&conn, &folder(f)) {
+            let Node::Object {
+                schema,
+                name,
+                table,
+                ..
+            } = &child.node
+            else {
+                continue;
+            };
+            let object = Scripted {
+                folder: Some(f),
+                schema: schema.clone(),
+                name: name.clone(),
+                table: table.clone(),
+            };
+            for &verb in scripts.scripted(Some(f)) {
+                for o in [options(true), options(false)] {
+                    let rows = read_all(&conn, &scripts.reads(&object, verb, &o));
+                    let statements = match scripts.script(&object, verb, &rows, &o) {
+                        Err(err) if err.contains("domain") => continue,
+                        done => done.unwrap_or_else(|err| panic!("{object:?} {verb:?}: {err}")),
+                    };
+                    if !matches!(verb, Verb::Grant | Verb::Revoke) {
+                        assert!(!statements.is_empty(), "{object:?} {verb:?}");
+                    }
+                    if matches!(verb, Verb::Create | Verb::CreateOrReplace) {
+                        let created = &statements[0];
+                        let verb = if f == Folder::Constraints {
+                            "ALTER TABLE"
+                        } else {
+                            "CREATE"
+                        };
+                        assert!(created.starts_with(verb), "{created}");
+                        assert!(!created.contains(" EDITIONABLE "), "{created}");
+                        let header = created.lines().next().unwrap_or_default();
+                        if o.qualify {
+                            assert!(header.contains("HYDRO."), "{created}");
+                        }
+                    }
+                    scripted += 1;
+                }
+            }
+        }
+    }
+    println!("{scripted} scripts");
+    let stations = object(Folder::Tables, "STATIONS", "");
+    let full = script(&conn, &stations, Verb::CreateFull, &options(true));
+    println!("{}", full.join("\n/\n"));
+    assert!(full[0].contains("TABLESPACE"), "with its storage");
+    assert!(
+        full.iter()
+            .any(|s| s.starts_with("CREATE INDEX HYDRO.STATIONS_RIVER_IX"))
+    );
+    assert!(full.iter().any(|s| s.starts_with("COMMENT ON")));
+    let grants = script(&conn, &stations, Verb::Grant, &options(true));
+    println!("{grants:?}");
+    assert!(grants.contains(&"GRANT SELECT ON HYDRO.STATIONS TO HYDRO_READER".to_owned()));
+    let revokes = script(&conn, &stations, Verb::Revoke, &options(true));
+    assert!(revokes.contains(&"REVOKE SELECT ON HYDRO.STATIONS FROM HYDRO_READER".to_owned()));
+    assert_eq!(
+        script(&conn, &stations, Verb::Delete, &options(true)),
+        ["DELETE FROM HYDRO.STATIONS\nWHERE STATION_ID = <STATION_ID>"]
+    );
+    let insert = &script(&conn, &stations, Verb::Insert, &options(false))[0];
+    assert!(
+        insert.starts_with("INSERT INTO STATIONS(STATION_ID, CODE, "),
+        "{insert}"
+    );
+    assert!(
+        !insert.contains("CODE_HASH"),
+        "virtual columns are left out"
+    );
+    let session = Scripted {
+        folder: Some(Folder::Processes),
+        schema: String::new(),
+        name: "12,345".into(),
+        table: String::new(),
+    };
+    assert_eq!(
+        script(&conn, &session, Verb::Drop, &options(true)),
+        ["ALTER SYSTEM KILL SESSION '12,345' IMMEDIATE"]
+    );
+}
+
+/// CREATE scripts of HYDRO objects, unqualified, run in another schema
+/// make the same objects; their DROP scripts drop them.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn recreates_scripted_objects() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect();
+    let _ = conn.execute(&format!("DROP USER {COPY} CASCADE"), None);
+    run(
+        &conn,
+        &[
+            format!(
+                "CREATE USER {COPY} NO AUTHENTICATION QUOTA UNLIMITED ON USERS \
+             QUOTA UNLIMITED ON HYDRO_DATA"
+            ),
+            format!("ALTER SESSION SET CURRENT_SCHEMA = {COPY}"),
+        ],
+    );
+    let o = options(false);
+    let made = [
+        (Folder::Sequences, "ALERT_NUMBER_SEQ"),
+        (Folder::Domains, "STATION_CODE"),
+        (Folder::Domains, "STATION_STATUS"),
+        (Folder::Datatypes, "GEO_POINT"),
+        (Folder::Datatypes, "COUNTRY_LIST"),
+        (Folder::Tables, "RIVERS"),
+        (Folder::Tables, "STATIONS"),
+        (Folder::Views, "ACTIVE_STATIONS"),
+        (Folder::Functions, "CM_TO_M"),
+        (Folder::Procedures, "ACKNOWLEDGE_ALERTS"),
+        (Folder::Packages, "HYDRO_PKG"),
+    ];
+    for (f, name) in made {
+        let verb = if f == Folder::Tables {
+            Verb::CreateFull
+        } else {
+            Verb::Create
+        };
+        let statements = script(&conn, &object(f, name, ""), verb, &o);
+        // Grants, triggers and indexes of types the copy lacks are not the point.
+        let created: Vec<String> = statements
+            .into_iter()
+            .filter(|s| !s.starts_with("GRANT") && !s.contains("TRIGGER"))
+            .filter(|s| !s.contains("INDEXTYPE IS"))
+            .collect();
+        run(&conn, &created);
+    }
+    let copied = rows(
+        &conn,
+        "select object_type || ' ' || object_name from dba_objects where owner = ? \
+         and object_name not like 'SYS%' order by 1",
+        &[COPY],
+    );
+    let copied: Vec<String> = copied.into_iter().map(|r| r[0].clone().unwrap()).collect();
+    println!("{copied:?}");
+    for (f, name) in made {
+        assert!(
+            copied.iter().any(|c| c.ends_with(&format!(" {name}"))),
+            "{f:?} {name} in {copied:?}"
+        );
+    }
+    let invalid = rows(
+        &conn,
+        "select object_name from dba_objects where owner = ? and status <> 'VALID' \
+         and object_type in ('FUNCTION', 'VIEW', 'TYPE', 'TYPE BODY')",
+        &[COPY],
+    );
+    // ACKNOWLEDGE_ALERTS uses ALERTS, which is not copied.
+    assert!(invalid.is_empty(), "invalid: {invalid:?}");
+    for (f, name) in made.iter().rev() {
+        let mut dropped = object(*f, name, "");
+        dropped.schema = COPY.into();
+        run(&conn, &script(&conn, &dropped, Verb::Drop, &options(true)));
+    }
+    let left = rows(
+        &conn,
+        "select object_name from dba_objects where owner = ? and object_name not like 'SYS%'",
+        &[COPY],
+    );
+    assert!(left.is_empty(), "left: {left:?}");
+    run(&conn, &[format!("DROP USER {COPY} CASCADE")]);
+}
+
+/// EXECUTE and EXECUTE BIND of HYDRO's functions and procedures run once
+/// their values are filled in.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn executes_routines() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // Their owner runs them: SYSTEM's privileges are not theirs to inherit.
+    let conn = connect_as("hydro");
+    let o = options(true);
+    let filled = |sql: &str| {
+        sql.replace("<CM>", "250")
+            .replace("<P_CODE>", "'DA001'")
+            .replace("<P_FROM>", "TIMESTAMP '2020-01-01 00:00:00'")
+            .replace("<P_TO>", "TIMESTAMP '2030-01-01 00:00:00'")
+    };
+    let cm_to_m = object(Folder::Functions, "CM_TO_M", "");
+    let execute = script(&conn, &cm_to_m, Verb::Execute, &o);
+    assert_eq!(execute, ["SELECT HYDRO.CM_TO_M(<CM>)\nFROM DUAL"]);
+    let bound = script(&conn, &cm_to_m, Verb::ExecuteBind, &o);
+    assert_eq!(
+        bound,
+        [
+            "WITH ARGS AS (\n    SELECT <CM> CM FROM DUAL\n)\nSELECT HYDRO.CM_TO_M(ARGS.CM)\nFROM ARGS"
+        ]
+    );
+    for sql in [&execute[0], &bound[0]] {
+        let value = rows(&conn, &filled(sql), &[]);
+        assert_eq!(value.len(), 1, "{sql}");
+    }
+    let stats = object(Folder::Functions, "STATION_STATS", "");
+    for verb in [Verb::Execute, Verb::ExecuteBind] {
+        let sql = &script(&conn, &stats, verb, &o)[0];
+        assert!(sql.contains("TABLE(HYDRO.STATION_STATS("), "{sql}");
+        rows(&conn, &filled(sql), &[]);
+    }
+    let acknowledge = object(Folder::Procedures, "ACKNOWLEDGE_ALERTS", "");
+    let call = script(&conn, &acknowledge, Verb::Execute, &o);
+    assert_eq!(call, ["CALL HYDRO.ACKNOWLEDGE_ALERTS(<P_CODE>)"]);
+    let block = script(&conn, &acknowledge, Verb::ExecuteBind, &o);
+    assert_eq!(
+        block,
+        [
+            "DECLARE\n    P_CODE VARCHAR2(32767) := <P_CODE>;\nBEGIN\n    \
+          HYDRO.ACKNOWLEDGE_ALERTS(P_CODE);\nEND;"
+        ]
+    );
+    conn.begin().unwrap();
+    for sql in [&call[0], &block[0]] {
+        run(&conn, &[filled(sql).replace("'DA001'", "'XX999'")]);
+    }
+    conn.rollback().unwrap();
+}
+
+/// A batch of SQL and PL/SQL runs statement by statement.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn runs_batches_statement_by_statement() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect();
+    let batch = "select 1 from dual;\n-- a block\nbegin\n  null;\nend;";
+    let statements = ORACLE.statements(batch);
+    assert_eq!(statements.len(), 2);
+    for sql in &statements {
+        let results = conn
+            .execute(sql, None)
+            .unwrap_or_else(|err| panic!("{sql}\n{err}"));
+        assert!(!results.is_empty() || sql.contains("begin"));
+        if sql.starts_with("select") {
+            assert!(matches!(results[0], StatementResult::Rows(_)));
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn completion_lists() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect();
+    let queries = ORACLE.completion();
+    let keywords = rows(&conn, queries.keywords, &[]);
+    assert!(
+        keywords
+            .iter()
+            .any(|row| row[0].as_deref() == Some("SELECT"))
+    );
+    let schemas = rows(&conn, queries.schemas, &[]);
+    assert!(schemas.iter().any(|row| row[0].as_deref() == Some(HYDRO)));
+    let objects = rows(&conn, queries.objects, &[HYDRO]);
+    let names: Vec<String> = objects
+        .iter()
+        .map(|row| format!("{} {}", row[0].clone().unwrap(), row[1].clone().unwrap()))
+        .collect();
+    for expected in ["STATIONS table", "HYDRO_PKG package", "CM_TO_M function"] {
+        assert!(names.contains(&expected.to_owned()), "{expected}");
+    }
+    let columns = rows(&conn, queries.columns, &[HYDRO, "STATIONS"]);
+    assert_eq!(columns[2][0].as_deref(), Some("NAME"));
+}
+
+/// Data Compare reads a table's columns: its key, what is generated, what
+/// is read as hexadecimal.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn data_compare_reads_columns() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect();
+    let tables = rows(&conn, ORACLE.data_tables(), &[]);
+    assert!(
+        tables
+            .iter()
+            .any(|r| r[0].as_deref() == Some(HYDRO) && r[1].as_deref() == Some("STATIONS"))
+    );
+    let columns = wds_catalog::data_compare::table_columns(&rows(
+        &conn,
+        ORACLE.data_columns(),
+        &[HYDRO, "STATIONS"],
+    ));
+    let column = |name: &str| columns.iter().find(|c| c.name == name).unwrap();
+    assert_eq!(column("STATION_ID").key, Some(1));
+    assert!(!column("STATION_ID").generated, "BY DEFAULT takes values");
+    assert!(column("CODE_HASH").generated && column("CODE_HASH").hex);
+    let select = wds_catalog::data_compare::select(
+        ORACLE,
+        HYDRO,
+        "STATIONS",
+        &columns,
+        &["STATION_ID".into(), "CODE_HASH".into()],
+        &["STATION_ID".into()],
+        "",
+        Quote::Needed,
+    )
+    .unwrap();
+    println!("{select}");
+    assert_eq!(rows(&conn, &select, &[]).len(), 16);
+}

@@ -3,7 +3,7 @@
 use crate::forms::Forms;
 use crate::scripts::Scripts;
 use crate::tree::{self, Catalog};
-use crate::{Expand, Node, Quote, mssql, mysql, postgres};
+use crate::{Expand, Node, Quote, mssql, mysql, oracle, postgres};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Dialect {
@@ -11,6 +11,7 @@ pub enum Dialect {
     SqlServer,
     MySql,
     MariaDb,
+    Oracle,
 }
 
 impl Dialect {
@@ -20,6 +21,7 @@ impl Dialect {
             Dialect::SqlServer => &mssql::SqlServer,
             Dialect::MySql => &mysql::MYSQL,
             Dialect::MariaDb => &mysql::MARIADB,
+            Dialect::Oracle => &oracle::Oracle,
         }
     }
 
@@ -29,6 +31,7 @@ impl Dialect {
             Dialect::SqlServer => &mssql::SqlServer,
             Dialect::MySql => &mysql::MYSQL,
             Dialect::MariaDb => &mysql::MARIADB,
+            Dialect::Oracle => &oracle::Oracle,
         }
     }
 
@@ -38,6 +41,7 @@ impl Dialect {
             Dialect::SqlServer => &mssql::SqlServer,
             Dialect::MySql => &mysql::MYSQL,
             Dialect::MariaDb => &mysql::MARIADB,
+            Dialect::Oracle => &oracle::Oracle,
         }
     }
 
@@ -46,7 +50,7 @@ impl Dialect {
         match self {
             Dialect::MySql => Some(&mysql::MYSQL),
             Dialect::MariaDb => Some(&mysql::MARIADB),
-            Dialect::Postgres | Dialect::SqlServer => None,
+            Dialect::Postgres | Dialect::SqlServer | Dialect::Oracle => None,
         }
     }
 
@@ -55,6 +59,7 @@ impl Dialect {
             Dialect::Postgres => postgres::completion::QUERIES,
             Dialect::SqlServer => mssql::completion::queries(),
             Dialect::MySql | Dialect::MariaDb => mysql::completion::queries(),
+            Dialect::Oracle => oracle::completion::QUERIES,
         }
     }
 
@@ -73,6 +78,7 @@ impl Dialect {
             Dialect::Postgres => postgres::ddl::name(name, quote),
             Dialect::SqlServer => mssql::ddl::name(name, quote),
             Dialect::MySql | Dialect::MariaDb => mysql::ddl::name(name, quote),
+            Dialect::Oracle => oracle::ddl::name(name, quote),
         }
     }
 
@@ -96,7 +102,7 @@ impl Dialect {
     /// The node listing a database's schemas, to reload when they change.
     pub fn schemas_node(self, db: &str) -> Node {
         match self.layout() {
-            tree::Layout::Folders => Node::Folder {
+            tree::Layout::Folders | tree::Layout::Service => Node::Folder {
                 db: db.to_owned(),
                 schema: self.completion().default_schema.to_owned(),
                 folder: crate::Folder::Schemas,
@@ -116,6 +122,7 @@ impl Dialect {
             Dialect::Postgres => postgres::VERSION,
             Dialect::SqlServer => mssql::VERSION,
             Dialect::MySql | Dialect::MariaDb => mysql::VERSION,
+            Dialect::Oracle => oracle::VERSION,
         }
     }
 
@@ -125,27 +132,29 @@ impl Dialect {
             Dialect::Postgres => postgres::DATA_TABLES,
             Dialect::SqlServer => mssql::DATA_TABLES,
             Dialect::MySql | Dialect::MariaDb => mysql::DATA_TABLES,
+            Dialect::Oracle => oracle::DATA_TABLES,
         }
     }
 
     /// A table's columns for Data Compare: (name, type, its place in the
-    /// primary key, '1' when generated, '1' when read through hex()). Takes
+    /// primary key, '1' when generated, '1' when read as hexadecimal). Takes
     /// the schema and the table.
     pub fn data_columns(self) -> &'static str {
         match self {
             Dialect::Postgres => postgres::DATA_COLUMNS,
             Dialect::SqlServer => mssql::DATA_COLUMNS,
             Dialect::MySql | Dialect::MariaDb => mysql::DATA_COLUMNS,
+            Dialect::Oracle => oracle::DATA_COLUMNS,
         }
     }
 
     /// A column as Data Compare reads it.
     pub fn data_column(self, column: &str, hex: bool, quote: Quote) -> String {
         let name = self.name(column, quote);
-        if hex {
-            format!("hex({name}) as {name}")
-        } else {
-            name
+        match (hex, self) {
+            (false, _) => name,
+            (true, Dialect::Oracle) => format!("rawtohex({name}) {name}"),
+            (true, _) => format!("hex({name}) as {name}"),
         }
     }
 
@@ -166,6 +175,7 @@ impl Dialect {
             Dialect::Postgres => postgres::ddl::select_top(schema, table, rows, quote),
             Dialect::SqlServer => mssql::ddl::select_top(schema, table, rows, quote),
             Dialect::MySql | Dialect::MariaDb => mysql::ddl::select_top(schema, table, rows, quote),
+            Dialect::Oracle => oracle::ddl::select_top(schema, table, rows, quote),
         }
     }
 
@@ -174,6 +184,7 @@ impl Dialect {
             Dialect::Postgres => postgres::ddl::create_schema(schema, quote),
             Dialect::SqlServer => mssql::ddl::create_schema(schema, quote),
             Dialect::MySql | Dialect::MariaDb => mysql::ddl::create_database(schema, quote),
+            Dialect::Oracle => oracle::ddl::create_schema(schema, quote),
         }
     }
 
@@ -182,6 +193,7 @@ impl Dialect {
             Dialect::Postgres => postgres::ddl::drop_schema(schema, quote),
             Dialect::SqlServer => mssql::ddl::drop_schema(schema, quote),
             Dialect::MySql | Dialect::MariaDb => mysql::ddl::drop_database(schema, quote),
+            Dialect::Oracle => oracle::ddl::drop_schema(schema, quote),
         }
     }
 
@@ -190,6 +202,16 @@ impl Dialect {
             Dialect::Postgres => postgres::ddl::drop_database(database, quote),
             Dialect::SqlServer => mssql::ddl::drop_database(database, quote),
             Dialect::MySql | Dialect::MariaDb => mysql::ddl::drop_database(database, quote),
+            Dialect::Oracle => oracle::ddl::drop_database(database, quote),
+        }
+    }
+
+    /// The statements of a batch, each run on its own: Oracle runs one at a
+    /// time, SQL without its `;`.
+    pub fn statements(self, batch: &str) -> Vec<String> {
+        match self {
+            Dialect::Oracle => oracle::ddl::statements(batch),
+            _ => vec![batch.to_owned()],
         }
     }
 }

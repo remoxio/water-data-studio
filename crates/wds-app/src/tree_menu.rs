@@ -249,8 +249,14 @@ fn has_rules(target: &Target) -> bool {
 /// A table's Columns, Constraints, Indexes, Rules or Triggers.
 fn part_menu(part: TablePart, target: &Target, menu: PopupMenu) -> PopupMenu {
     let create: Option<(_, Box<dyn Action>)> = match part {
-        TablePart::Indexes => Some(("Create Index", Box::new(CreateIndex))),
-        TablePart::Triggers => Some(("Create Trigger", Box::new(CreateTrigger))),
+        TablePart::Indexes => Some((
+            "Create Index",
+            form(target, "Indexes", "Create Index", CreateIndex),
+        )),
+        TablePart::Triggers => Some((
+            "Create Trigger",
+            form(target, "Triggers", "Create Trigger", CreateTrigger),
+        )),
         TablePart::Rules if has_rules(target) => Some(("Create Rule", Box::new(CreateRule))),
         _ => None,
     };
@@ -284,9 +290,9 @@ fn trigger_menu(
             "Trigger",
             Folder::Triggers,
             (
-                Box::new(AlterTrigger),
+                form(target, "Trigger", "Alter Trigger", AlterTrigger),
                 Box::new(DropTrigger),
-                Box::new(TriggerProperties),
+                form(target, "Trigger", "Trigger Properties", TriggerProperties),
             ),
         ),
     };
@@ -349,7 +355,12 @@ fn database_menu(
         .menu_icon(
             "Database Properties",
             AppIcon::SlidersHorizontal,
-            Box::new(DatabaseProperties),
+            form(
+                target,
+                "Database",
+                "Database Properties",
+                DatabaseProperties,
+            ),
         );
     let menu = tools(menu, target, window, cx);
     refresh(queries(menu).separator())
@@ -362,7 +373,8 @@ fn databases_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let menu = menu.menu_icon("Create Database", AppIcon::Plus, Box::new(CreateDatabase));
+    let create = form(target, "Databases", "Create Database", CreateDatabase);
+    let menu = menu.menu_icon("Create Database", AppIcon::Plus, create);
     let menu = tools(menu, target, window, cx);
     refresh(queries(menu).separator())
 }
@@ -380,7 +392,7 @@ fn schema_menu(
         .menu_icon(
             "Schema Properties",
             AppIcon::SlidersHorizontal,
-            Box::new(SchemaProperties),
+            form(target, "Schema", "Schema Properties", SchemaProperties),
         );
     let menu = scripting(menu, owner, None, target, window, cx);
     let menu = tools(menu, target, window, cx);
@@ -400,11 +412,13 @@ fn folder_menu(
     } else {
         let create = format!("Create {}", folder.singular());
         let action: Box<dyn Action> = match folder {
-            Folder::Tables => Box::new(CreateTable),
-            Folder::Views | Folder::MaterializedViews => Box::new(CreateView),
-            Folder::Indexes => Box::new(CreateIndex),
+            Folder::Tables => form(target, folder.label(), &create, CreateTable),
+            Folder::Views | Folder::MaterializedViews => {
+                form(target, folder.label(), &create, CreateView)
+            }
+            Folder::Indexes => form(target, folder.label(), &create, CreateIndex),
             Folder::Schemas => Box::new(CreateSchema),
-            Folder::Triggers => Box::new(CreateTrigger),
+            Folder::Triggers => form(target, folder.label(), &create, CreateTrigger),
             Folder::Rules if has_rules(target) => Box::new(CreateRule),
             Folder::Procedures | Folder::Functions if has_routines(target) => {
                 Box::new(CreateRoutine)
@@ -444,9 +458,9 @@ fn object_menu(
             let routines =
                 matches!(folder, Folder::Procedures | Folder::Functions) && has_routines(target);
             let action: Box<dyn Action> = match (folder, verb) {
-                (Folder::Tables, "Alter") => Box::new(AlterTable),
+                (Folder::Tables, "Alter") => form(target, owner, &label, AlterTable),
                 (Folder::Tables, "Drop") => Box::new(DropTable),
-                (_, "Alter") if views => Box::new(AlterView),
+                (_, "Alter") if views => form(target, owner, &label, AlterView),
                 (_, "Drop") if views => Box::new(DropView),
                 (_, "Alter") if routines => Box::new(AlterRoutine),
                 (_, "Drop") if routines => Box::new(DropRoutine),
@@ -501,12 +515,14 @@ fn object_menu(
     // System objects have none, but for their tables.
     let label = format!("{owner} Properties");
     let properties: Option<(String, Box<dyn Action>)> = match folder {
-        Folder::Tables | Folder::SystemTables => {
-            Some(("Table Properties".into(), Box::new(TableProperties)))
-        }
-        Folder::Views | Folder::MaterializedViews | Folder::SystemViews => {
-            Some(("View Properties".into(), Box::new(ViewProperties)))
-        }
+        Folder::Tables | Folder::SystemTables => Some((
+            "Table Properties".into(),
+            form(target, owner, "Table Properties", TableProperties),
+        )),
+        Folder::Views | Folder::MaterializedViews | Folder::SystemViews => Some((
+            "View Properties".into(),
+            form(target, owner, "View Properties", ViewProperties),
+        )),
         Folder::Aggregates if has_aggregates(target) => {
             Some((label.clone(), Box::new(AggregateProperties)))
         }
@@ -565,13 +581,17 @@ fn index_menu(
 ) -> PopupMenu {
     let owner = Folder::Indexes.singular();
     let menu = menu
-        .menu_icon("Alter Index", AppIcon::Pencil, Box::new(AlterIndex))
+        .menu_icon(
+            "Alter Index",
+            AppIcon::Pencil,
+            form(target, owner, "Alter Index", AlterIndex),
+        )
         .menu_icon("Drop Index", AppIcon::Trash, Box::new(DropIndex))
         .separator()
         .menu_icon(
             "Index Properties",
             AppIcon::SlidersHorizontal,
-            Box::new(IndexProperties),
+            form(target, owner, "Index Properties", IndexProperties),
         );
     let menu = scripting(menu, owner, Some(Folder::Indexes), target, window, cx);
     let menu = tools(menu, target, window, cx);
@@ -855,6 +875,15 @@ impl MenuIcon for PopupMenu {
     ) -> Self {
         let icon = Icon::new(icon).relative().top(rems(0.125));
         self.menu_with_icon(label, icon, action)
+    }
+}
+
+/// `action` where the dialect's forms open; else it is still to come.
+fn form(target: &Target, owner: &str, label: &str, action: impl Action) -> Box<dyn Action> {
+    if target.dialect().is_none_or(|d| d.forms().has_forms()) {
+        Box::new(action)
+    } else {
+        pending(owner.to_owned(), label.to_owned())
     }
 }
 

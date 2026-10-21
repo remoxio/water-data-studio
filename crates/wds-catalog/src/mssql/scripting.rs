@@ -50,7 +50,9 @@ impl Scripts for SqlServer {
                 | Folder::AsymmetricKeys
                 | Folder::Certificates
                 | Folder::SymmetricKeys
-                | Folder::AuditSpecifications,
+                | Folder::AuditSpecifications
+                | Folder::SystemSchemas
+                | Folder::DatabaseLinks,
             ) => &[],
             Some(Folder::Schemas) => &[&[Create, Drop]],
             Some(Folder::Processes) => &[&[Drop]],

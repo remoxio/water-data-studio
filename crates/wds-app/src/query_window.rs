@@ -430,7 +430,10 @@ impl QueryWindow {
             _ => text.to_string(),
         };
         let separator = cx.global::<Options>().separator_for(self.dialect);
-        let batches = wds_catalog::batches(&script, &separator);
+        let mut batches = wds_catalog::batches(&script, &separator);
+        if let Some(dialect) = self.dialect {
+            batches = batches.iter().flat_map(|b| dialect.statements(b)).collect();
+        }
         if batches.is_empty() {
             return;
         }

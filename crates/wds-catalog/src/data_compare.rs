@@ -521,6 +521,7 @@ pub fn literal(value: Option<&str>, kind: ValueKind, dialect: Dialect) -> String
             Dialect::SqlServer => format!("0x{value}"),
             Dialect::MySql | Dialect::MariaDb => format!("X'{value}'"),
             Dialect::Postgres => format!("'\\x{value}'"),
+            Dialect::Oracle => format!("HEXTORAW('{value}')"),
         },
         _ => {
             let mut text = value.replace('\'', "''");

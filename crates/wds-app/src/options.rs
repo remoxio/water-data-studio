@@ -85,6 +85,16 @@ pub fn script_keys(dialect: Dialect) -> ScriptKeys {
             completion_case: "mariadb.completion_case",
             completion_schema: None,
         },
+        Dialect::Oracle => ScriptKeys {
+            page: SCRIPTS_ORACLE,
+            quote: "oracle.quote_identifier",
+            qualify: "oracle.qualify_with_schema",
+            separator: "oracle.statement_separator",
+            quote_table_completion: "oracle.quote_table_completion",
+            quote_column_completion: "oracle.quote_column_completion",
+            completion_case: "oracle.completion_case",
+            completion_schema: None,
+        },
     }
 }
 pub const AUTO_COMPLETE: &str = "auto_completion.enabled";
@@ -100,6 +110,7 @@ pub const SCRIPTS_POSTGRES: usize = 3;
 pub const SCRIPTS_SQL_SERVER: usize = 4;
 pub const SCRIPTS_MYSQL: usize = 5;
 pub const SCRIPTS_MARIADB: usize = 6;
+pub const SCRIPTS_ORACLE: usize = 7;
 pub const TAB_POSITION: &str = "documents.tab_position";
 /// "Follow system" follows the desktop's light or dark mode.
 pub const THEME: &str = "appearance.theme";
@@ -312,6 +323,42 @@ pub const PAGES: &[Page] = &[
             },
         ],
     },
+    Page {
+        path: ["Scripts", "Oracle"],
+        settings: &[
+            Setting {
+                key: "oracle.quote_identifier",
+                label: "Quote Identifier",
+                kind: Kind::Choice(QUOTE_DOUBLE, "None"),
+            },
+            Setting {
+                key: "oracle.qualify_with_schema",
+                label: "Qualify Object w/ Schema",
+                kind: Kind::Check(true),
+            },
+            Setting {
+                key: "oracle.quote_table_completion",
+                label: "Quote Identifier for Table Completion",
+                kind: Kind::Choice(QUOTE_DOUBLE, "None"),
+            },
+            Setting {
+                key: "oracle.quote_column_completion",
+                label: "Quote Identifier for Column Completion",
+                kind: Kind::Choice(QUOTE_DOUBLE, "None"),
+            },
+            // PL/SQL holds `;`, so its blocks end at a line of their own.
+            Setting {
+                key: "oracle.statement_separator",
+                label: "Statement Separator",
+                kind: Kind::Text("/"),
+            },
+            Setting {
+                key: "oracle.completion_case",
+                label: "Case for Auto Completion",
+                kind: Kind::Choice(COMPLETION_CASE, "Default"),
+            },
+        ],
+    },
 ];
 
 /// Values set by the user; the others are the defaults.
@@ -455,6 +502,7 @@ mod tests {
             Dialect::SqlServer,
             Dialect::MySql,
             Dialect::MariaDb,
+            Dialect::Oracle,
         ] {
             let keys = script_keys(dialect);
             let page = &PAGES[keys.page];

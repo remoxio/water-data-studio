@@ -53,6 +53,7 @@ pub fn dialect(server_type: &str) -> Option<Dialect> {
         "MS SQL Server" => Some(Dialect::SqlServer),
         "MySQL" => Some(Dialect::MySql),
         "MariaDB 10.x" => Some(Dialect::MariaDb),
+        "Oracle 9i/10g/11g/12c/18c/19c/21c" => Some(Dialect::Oracle),
         _ => None,
     }
 }

@@ -391,6 +391,12 @@ pub struct NewDatabase {
 }
 
 pub trait Forms: Sync {
+    /// Whether the table, index, view, trigger and database forms open;
+    /// drops are made either way.
+    fn has_forms(&self) -> bool {
+        true
+    }
+
     /// Runs first in a form's transaction: names in its statements, such as
     /// a view's source, may leave out `schema`.
     fn prelude(&self, schema: &str) -> Option<String>;

@@ -23,6 +23,7 @@ pub fn install(editor: &mut EditorState, dialect: Option<Dialect>, cx: &mut Cont
     let reserved = match dialect {
         Some(Dialect::SqlServer) => wds_catalog::mssql::ddl::RESERVED,
         Some(Dialect::MySql | Dialect::MariaDb) => wds_catalog::mysql::ddl::RESERVED,
+        Some(Dialect::Oracle) => wds_catalog::oracle::ddl::RESERVED,
         _ => RESERVED,
     };
     let stock = input_highlighter_factory();

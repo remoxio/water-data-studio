@@ -12,6 +12,7 @@ pub mod forms;
 pub mod index;
 pub mod mssql;
 pub mod mysql;
+pub mod oracle;
 pub mod postgres;
 pub mod scripts;
 pub mod table;
@@ -421,6 +422,7 @@ pub enum Folder {
     Datatypes,
     Packages,
     Events,
+    DatabaseLinks,
     /// Not listed under a schema: what Script Object scripts of the
     /// server's tablespaces and sessions.
     Tablespaces,
@@ -430,6 +432,8 @@ pub enum Folder {
     Users,
     Roles,
     Schemas,
+    /// The schemas that come with the server (Oracle's).
+    SystemSchemas,
     Assemblies,
     XmlSchemaCollections,
     AsymmetricKeys,
@@ -473,6 +477,8 @@ impl Folder {
             Folder::Users => "Users",
             Folder::Roles => "Roles",
             Folder::Schemas => "Schemas",
+            Folder::SystemSchemas => "System Schemas",
+            Folder::DatabaseLinks => "Database Links",
             Folder::Assemblies => "Assemblies",
             Folder::XmlSchemaCollections => "XML Schema Collections",
             Folder::AsymmetricKeys => "Asymmetric Keys",
@@ -517,6 +523,8 @@ impl Folder {
             Folder::Users => "User",
             Folder::Roles => "Role",
             Folder::Schemas => "Schema",
+            Folder::SystemSchemas => "System Schema",
+            Folder::DatabaseLinks => "Database Link",
             Folder::Assemblies => "Assembly",
             Folder::XmlSchemaCollections => "XML Schema Collection",
             Folder::AsymmetricKeys => "Asymmetric Key",
@@ -538,6 +546,7 @@ impl Folder {
                 | Folder::SystemFunctions
                 | Folder::SystemAggregates
                 | Folder::SystemOperators
+                | Folder::SystemSchemas
         )
     }
 
