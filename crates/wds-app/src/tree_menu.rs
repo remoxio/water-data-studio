@@ -491,9 +491,18 @@ fn object_menu(
             .menu_icon("Alter Function", AppIcon::Pencil, Box::new(AlterRoutine))
             .separator();
     }
-    if folder == Folder::Procedures && target.dialect().is_some_and(|d| d.debugger().is_some()) {
+    if target
+        .dialect()
+        .and_then(|d| d.debugger())
+        .is_some_and(|debugger| debugger.debugs(folder))
+    {
+        let label = if folder == Folder::Functions {
+            "Debug Function"
+        } else {
+            "Debug Procedure"
+        };
         menu = menu
-            .menu_icon("Debug Procedure", AppIcon::Bolt, Box::new(DebugProcedure))
+            .menu_icon(label, AppIcon::Bolt, Box::new(DebugProcedure))
             .separator();
     }
     if folder == Folder::Tables {

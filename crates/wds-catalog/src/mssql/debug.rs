@@ -107,6 +107,8 @@ end"
             cleanup: vec![format!("drop procedure if exists {copy}")],
             copy,
             id: id.to_owned(),
+            object: String::new(),
+            api: String::new(),
         })
     }
 

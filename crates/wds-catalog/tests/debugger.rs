@@ -59,6 +59,30 @@ begin
   end if;
 end";
 
+/// The PostgreSQL sample, the same again; its body starts after the `$$`.
+const POSTGRES_SAMPLE: &str =
+    "create or replace procedure hydro.wds_debug_sample(p_code char(5), out p_count int)
+language plpgsql as $$
+declare
+  i int := 0;
+  v_name varchar(60);
+begin
+  select name into v_name from hydro.stations where code = p_code;
+  get diagnostics p_count = row_count;
+  while i < 3 loop
+    i := i + 1;
+  end loop;
+  begin
+    if v_name is null then
+      raise exception 'no such station';
+    end if;
+    update hydro.stations set name = name where code = p_code;
+  exception when others then
+    v_name := sqlerrm;
+  end;
+  raise notice 'i=%, name=%', i, v_name;
+end $$";
+
 fn connect(dialect: Dialect) -> Connection {
     jvm::start(&JvmOptions::default()).expect("JVM starts");
     let host = env::var("WDS_TESTENV_HOST").unwrap_or_else(|_| "192.168.122.60".into());
@@ -66,6 +90,10 @@ fn connect(dialect: Dialect) -> Connection {
     let (url, user) = match dialect {
         Dialect::MySql => (format!("jdbc:mysql://{host}:3306/waterdata"), "root"),
         Dialect::MariaDb => (format!("jdbc:mariadb://{host}:3307/waterdata"), "root"),
+        Dialect::Postgres => (
+            format!("jdbc:postgresql://{host}:5432/waterdata"),
+            "postgres",
+        ),
         _ => (
             format!(
                 "jdbc:sqlserver://{host}:1433;databaseName=waterdata;encrypt=true;trustServerCertificate=true"
@@ -170,6 +198,73 @@ fn debug(
             paused.push(state);
             let sql = debugger.resume(program, how, handled, &breakpoints);
             control.execute(&sql, None).unwrap();
+        }
+    }
+    (paused, runner.join().unwrap())
+}
+
+/// [`debug`] for a server's own debugger: the run says where to attach, and
+/// each resume waits for the next pause.
+fn debug_attached(
+    program: &Program,
+    values: Vec<Option<String>>,
+    breakpoints: Vec<usize>,
+    mut decide: impl FnMut(&State) -> Resume,
+) -> (Vec<State>, Run) {
+    let dialect = Dialect::Postgres;
+    let debugger = dialect.debugger().unwrap();
+    let (announce, announced) = mpsc::channel();
+    let runner = {
+        let program = program.clone();
+        thread::spawn(move || {
+            let debugger = dialect.debugger().unwrap();
+            let conn = connect(dialect);
+            for sql in &program.setup {
+                conn.execute(sql, None)
+                    .unwrap_or_else(|err| panic!("{sql}\n{err}"));
+            }
+            let mut run = Run {
+                results: Vec::new(),
+                error: None,
+            };
+            for sql in debugger.call(&program, &values, false) {
+                let heard = |message: String| {
+                    if let Some(key) = debugger.announced(&message) {
+                        let _ = announce.send(key);
+                    }
+                };
+                match conn.execute_watched(&sql, None, heard) {
+                    Ok(results) => run.results.extend(results),
+                    Err(err) => run.error = Some(err.to_string()),
+                }
+            }
+            run
+        })
+    };
+    let Ok(key) = announced.recv_timeout(Duration::from_secs(60)) else {
+        let run = runner.join().unwrap();
+        panic!(
+            "the run said nowhere to attach: {:?} {:?}",
+            run.error, run.results
+        );
+    };
+    let control = connect(dialect);
+    for sql in debugger.attach(program, &key) {
+        control.execute(&sql, None).unwrap();
+    }
+    for &line in &breakpoints {
+        control
+            .execute(&debugger.breakpoint(program, line, true), None)
+            .unwrap();
+    }
+    let mut paused = Vec::new();
+    while let Ok(table) = control.query(&debugger.state(program), &[]) {
+        let state = debugger.parse_state(&table.rows).expect("a state");
+        let how = decide(&state);
+        paused.push(state);
+        let resumed = control.execute(&debugger.resume(program, how, 0, &[]), None);
+        if how == Resume::Stop || resumed.is_err() {
+            break;
         }
     }
     (paused, runner.join().unwrap())
@@ -373,4 +468,78 @@ fn mysql_and_mariadb_step_continue_and_stop() {
         conn.execute("drop procedure waterdata.wds_debug_sample", None)
             .unwrap();
     }
+}
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn postgres_steps_continues_and_stops() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dialect = Dialect::Postgres;
+    let conn = connect(dialect);
+    conn.execute(POSTGRES_SAMPLE, None).unwrap();
+    let name = "wds_debug_sample(IN p_code character, OUT p_count integer)";
+    let debugger = dialect.debugger().unwrap();
+    let read: Vec<Vec<Row>> = debugger
+        .reads("hydro", name)
+        .iter()
+        .map(|(sql, params)| {
+            let params: Vec<&str> = params.iter().map(String::as_str).collect();
+            rows(&conn, sql, &params)
+        })
+        .collect();
+    let unmet: Vec<_> = debugger
+        .requirements(&read)
+        .into_iter()
+        .filter(|r| !r.met)
+        .collect();
+    assert!(unmet.is_empty(), "{unmet:?}");
+    let program = self::program(dialect, &conn, "hydro", name, "p1").unwrap();
+    assert!(program.source.starts_with(
+        "CREATE OR REPLACE PROCEDURE hydro.wds_debug_sample(IN p_code character, OUT p_count integer) LANGUAGE plpgsql AS $$\ndeclare"
+    ));
+    assert_eq!(program.stops, [6, 7, 8, 9, 12, 13, 15, 17, 19]);
+    let values = vec![Some("'ZZ999'".to_owned()), None];
+
+    let (states, run) = debug_attached(&program, values.clone(), vec![], |_| Resume::Step);
+    assert_eq!(
+        lines(&states),
+        [6, 7, 8, 9, 9, 9, 12, 13, 17, 19],
+        "{:?}",
+        run.error
+    );
+    for line in lines(&states) {
+        assert!(program.stops.contains(&line), "line {line} is no stop");
+    }
+    let last = states.last().unwrap();
+    assert_eq!(variable(last, "i"), Some("3"));
+    assert_eq!(variable(last, "v_name"), Some("no such station"));
+    assert_eq!(variable(last, "p_count"), Some("0"));
+    assert!(run.error.is_none(), "{:?}", run.error);
+    let messages: Vec<_> = run
+        .results
+        .iter()
+        .filter_map(|r| match r {
+            StatementResult::Message(m) => Some(m.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        messages.contains(&"i=3, name=no such station"),
+        "{messages:?}"
+    );
+
+    let (states, _) = debug_attached(&program, values.clone(), vec![9, 19], |_| Resume::Continue);
+    assert_eq!(lines(&states), [6, 9, 9, 9, 19]);
+
+    let (states, run) = debug_attached(&program, values, vec![], |state| {
+        if state.line == 12 {
+            Resume::Stop
+        } else {
+            Resume::Step
+        }
+    });
+    assert_eq!(lines(&states), [6, 7, 8, 9, 9, 9, 12]);
+    assert!(run.error.expect("stopped").contains(debugger.stopped()));
+    conn.execute("drop procedure hydro.wds_debug_sample(char, out int)", None)
+        .unwrap();
 }

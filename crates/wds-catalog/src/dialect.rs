@@ -57,6 +57,7 @@ impl Dialect {
     /// Debugging procedures, where WDS can.
     pub fn debugger(self) -> Option<&'static dyn crate::debugger::Debugger> {
         match self {
+            Dialect::Postgres => Some(&postgres::Postgres),
             Dialect::SqlServer => Some(&mssql::SqlServer),
             Dialect::MySql => Some(&mysql::MYSQL),
             Dialect::MariaDb => Some(&mysql::MARIADB),

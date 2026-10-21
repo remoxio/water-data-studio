@@ -1,10 +1,11 @@
-//! Debugging procedures, the same for every dialect that has it: the
+//! Debugging procedures, the same for every dialect that has it. Either the
 //! dialect's [`Debugger`] makes a debug copy of a procedure whose statements
 //! first tell where they are and what the variables hold, then wait while
-//! paused. A second connection reads that and tells them to go on.
+//! paused, and a second connection reads that and tells them to go on; or
+//! the server has a debugger of its own the second connection attaches to.
 
-use crate::Row;
 use crate::scripts::Reads;
+use crate::{Folder, Row};
 
 /// A parameter of the procedure being debugged.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +36,36 @@ pub struct Program {
     pub copy: String,
     /// What the helpers' names end with, unique to the run.
     pub id: String,
+    /// What the server's own debugger knows the routine by; empty for a
+    /// debug copy.
+    pub object: String,
+    /// Where the server's debugger is, as its calls are qualified: "public.".
+    pub api: String,
+}
+
+/// How the controlling connection follows the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Follow {
+    /// The hooks keep a state [`Debugger::state`] reads, and wait for what
+    /// [`Debugger::resume`] writes.
+    Polled,
+    /// The server's debugger: the run tells in a message where to attach,
+    /// and each [`Debugger::resume`] waits for the next pause.
+    Attached,
+}
+
+/// Something the server needs before it debugs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Requirement {
+    pub title: String,
+    pub met: bool,
+    /// What it is, or how to get it while it is not met.
+    pub help: String,
+    /// What to copy for that: a command for the server, SQL for an
+    /// administrator.
+    pub copy: Option<String>,
+    /// SQL this login may run to meet it.
+    pub fix: Option<String>,
 }
 
 /// How a paused statement goes on.
@@ -60,8 +91,21 @@ pub struct State {
 }
 
 pub trait Debugger: Sync {
-    /// What [`Self::program`] reads. Takes the schema and the procedure.
+    /// Whether it debugs the routines of `folder`.
+    fn debugs(&self, folder: Folder) -> bool {
+        folder == Folder::Procedures
+    }
+    fn follow(&self) -> Follow {
+        Follow::Polled
+    }
+    /// What [`Self::program`] and [`Self::requirements`] read. Takes the
+    /// schema and the routine.
     fn reads(&self, schema: &str, name: &str) -> Reads;
+    /// What the server lacks, met or not, from [`Self::reads`]; empty when
+    /// it needs nothing.
+    fn requirements(&self, _rows: &[Vec<Row>]) -> Vec<Requirement> {
+        Vec::new()
+    }
     /// The debug program, its helpers named with `id`. `Err` says why the
     /// procedure cannot be debugged.
     fn program(
@@ -87,6 +131,33 @@ pub trait Debugger: Sync {
     fn breakpoints(&self, program: &Program, breakpoints: &[usize]) -> String;
     /// What an error says when the run was stopped.
     fn stopped(&self) -> &'static str;
+
+    /// Attached: where the run's `message` says to attach, if it says.
+    fn announced(&self, _message: &str) -> Option<String> {
+        None
+    }
+    /// Attached: attaches to the run at `key` and waits for its first pause.
+    fn attach(&self, _program: &Program, _key: &str) -> Vec<String> {
+        Vec::new()
+    }
+    /// Attached: sets the breakpoint on `line`, or clears it, while paused.
+    fn breakpoint(&self, _program: &Program, _line: usize, _on: bool) -> String {
+        String::new()
+    }
+    /// Attached: a query on the run's connection before the call, whose
+    /// value [`Self::cancel`] takes.
+    fn identify(&self) -> Option<&'static str> {
+        None
+    }
+    /// Attached: why a run of `login` ended without the debugger reaching it.
+    fn unreached(&self, _login: &str) -> String {
+        String::new()
+    }
+    /// Attached: stops the run told by `who` while it runs, from another
+    /// connection.
+    fn cancel(&self, _who: &str) -> String {
+        String::new()
+    }
 }
 
 /// `value` as a string of a JSON object's values by key, in order; `None`

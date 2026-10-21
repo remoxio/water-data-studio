@@ -25,6 +25,7 @@ use crate::view_form::{property_row, sql_editor};
 use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
 
 /// A procedure or function, or the folder that lists them.
+#[derive(Clone)]
 pub struct RoutineTarget {
     pub server: String,
     pub dialect: Dialect,

@@ -14,6 +14,7 @@ mod data_compare_view;
 mod database_form;
 mod database_properties;
 mod datatype_form;
+mod debug_setup;
 mod debugger_window;
 mod desktop_entry;
 mod domain_form;

@@ -8,7 +8,10 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::Duration;
 
 use jni::objects::{Global, JObject, JObjectArray, JValue};
 use jni::{Env, JavaVM, jni_sig, jni_str};
@@ -93,6 +96,9 @@ pub struct DriverProperty {
 }
 
 type DriverKey = (String, Vec<PathBuf>);
+
+/// How often a watched statement's warnings are read.
+const WATCH: Duration = Duration::from_millis(50);
 
 /// Loaded `java.sql.Driver` instances, keyed by driver class and jars.
 static DRIVERS: Mutex<BTreeMap<DriverKey, Arc<Global<JObject<'static>>>>> =
@@ -500,6 +506,46 @@ impl Connection {
         })
     }
 
+    /// [`Self::execute`], handing each message to `heard` as soon as the
+    /// server sends it, while the statement still runs. The results have
+    /// them too.
+    pub fn execute_watched(
+        &self,
+        sql: &str,
+        max_rows: Option<usize>,
+        heard: impl FnMut(String) + Send,
+    ) -> Result<Vec<StatementResult>> {
+        let multiple = self.multiple_results()?;
+        with_env(|env| {
+            use_loader(env, &self.loader)?;
+            let stmt = env
+                .call_method(
+                    &self.inner,
+                    jni_str!("createStatement"),
+                    jni_sig!("()Ljava/sql/Statement;"),
+                    &[],
+                )?
+                .l()?;
+            let watched = env.new_global_ref(&stmt)?;
+            let done = AtomicBool::new(false);
+            let results = thread::scope(|scope| {
+                let (watched, done) = (&watched, &done);
+                scope.spawn(move || watch(watched, done, heard));
+                let results = run_statement(env, &stmt, sql, max_rows, multiple)
+                    .map_err(|err| take_exception(env, err));
+                done.store(true, Ordering::Release);
+                results
+            });
+            if env
+                .call_method(&stmt, jni_str!("close"), jni_sig!("()V"), &[])
+                .is_err()
+            {
+                env.exception_clear();
+            }
+            results
+        })
+    }
+
     /// Starts a transaction: what runs next is kept by [`Self::commit`] or
     /// undone by [`Self::rollback`].
     pub fn begin(&self) -> Result<()> {
@@ -669,6 +715,26 @@ fn run_statement(
             .map(StatementResult::Message),
     );
     Ok(results)
+}
+
+/// Hands on the statement's new warnings from another thread until `done`.
+/// Drivers whose `getWarnings` waits for the statement hand them on at the end.
+fn watch(stmt: &Global<JObject<'static>>, done: &AtomicBool, mut heard: impl FnMut(String)) {
+    let _ = with_env(|env| {
+        let mut seen = 0;
+        loop {
+            let last = done.load(Ordering::Acquire);
+            let messages = warnings(env, stmt)?;
+            for message in messages.iter().skip(seen) {
+                heard(message.clone());
+            }
+            seen = seen.max(messages.len());
+            if last {
+                return Ok(());
+            }
+            thread::sleep(WATCH);
+        }
+    });
 }
 
 /// The messages of the statement's warnings, in order.

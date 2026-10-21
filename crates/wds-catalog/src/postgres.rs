@@ -84,6 +84,7 @@ pub mod completion;
 mod database;
 mod datatype;
 pub mod ddl;
+mod debug;
 mod domain;
 mod forms;
 pub mod index;

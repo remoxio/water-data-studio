@@ -1,9 +1,16 @@
 //! Debug Procedure: the procedure's source with its breakpoints and where
 //! the run is, the parameters it runs with, its variables, and what it gave.
-//! One session runs the debug copy, the other steps it.
+//! One session runs it, the other steps it: polling a debug copy's state, or
+//! attached to the server's own debugger.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use futures::StreamExt;
+use futures::channel::{mpsc, oneshot};
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
@@ -12,11 +19,12 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Disableable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use wds_catalog::Dialect;
-use wds_catalog::debugger::{Program, Resume, State};
+use wds_catalog::debugger::{Follow, Program, Resume, State};
+use wds_catalog::{Dialect, Folder, Row};
 use wds_jdbc::StatementResult;
 
 use crate::appearance;
+use crate::debug_setup;
 use crate::grid::{self, Cell, EditGrid, GridState};
 use crate::icons::AppIcon;
 use crate::message::Message;
@@ -24,6 +32,7 @@ use crate::routine_form::RoutineTarget;
 use crate::servers::Registration;
 use crate::servers_panel::ServersPanel;
 use crate::session::{self, Session};
+use crate::sql_highlighter;
 use crate::toolbar::{separator, toolbar};
 use crate::work_area::{Document, DocumentEvent, WorkArea};
 
@@ -49,7 +58,8 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// Reads the procedure and makes its debug program, then opens the window.
+/// Reads the routine and makes its debug program, then opens the window,
+/// or first Set Up Debugging when the server lacks something.
 pub fn open(
     target: RoutineTarget,
     servers: Entity<ServersPanel>,
@@ -57,7 +67,11 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
-    const TITLE: &str = "Debug Procedure";
+    let title = if target.folder == Folder::Functions {
+        "Debug Function"
+    } else {
+        "Debug Procedure"
+    };
     let (Some(debugger), Some(name)) = (target.dialect.debugger(), target.name.clone()) else {
         return;
     };
@@ -66,7 +80,7 @@ pub fn open(
     });
     let Some(reg) = reg else {
         let text = format!("Not connected to {}.", target.server);
-        return Message::error(TITLE, text).show(window, cx);
+        return Message::error(title, text).show(window, cx);
     };
     let reads = debugger.reads(&target.schema, &name);
     let done = servers.update(cx, |servers, _| {
@@ -78,11 +92,34 @@ pub fn open(
             let rows = done.await;
             let _ = cx.update(|window, cx| {
                 let id = run_id();
-                let program =
-                    rows.and_then(|rows| debugger.program(&target.schema, &name, &rows, &id));
+                let program = rows.and_then(|rows| {
+                    let program = debugger.program(&target.schema, &name, &rows, &id)?;
+                    Ok((program, debugger.requirements(&rows)))
+                });
                 match program {
-                    Err(err) => Message::error(TITLE, err).show(window, cx),
-                    Ok(program) => {
+                    Err(err) => Message::error(title, err).show(window, cx),
+                    Ok((_, requirements)) if requirements.iter().any(|r| !r.met) => {
+                        let (server, database) = (target.server.clone(), target.db.clone());
+                        let again: debug_setup::Again = {
+                            let servers = servers.clone();
+                            let work_area = work_area.clone();
+                            Rc::new(move |window, cx| {
+                                if let Some(area) = work_area.upgrade() {
+                                    open(target.clone(), servers.clone(), &area, window, cx);
+                                }
+                            })
+                        };
+                        debug_setup::show(
+                            requirements,
+                            server,
+                            database,
+                            servers.clone(),
+                            again,
+                            window,
+                            cx,
+                        );
+                    }
+                    Ok((program, _)) => {
                         let title = format!("Debug: {}.{name}", target.schema);
                         let view = cx.new(|cx| {
                             DebuggerWindow::new(title, target.dialect, program, reg, window, cx)
@@ -128,9 +165,19 @@ pub struct DebuggerWindow {
     program: Program,
     reg: Registration,
     lines: Vec<SharedString>,
+    /// Each line's colors, as the editor's.
+    colors: Vec<Vec<(Range<usize>, HighlightStyle)>>,
+    /// The highlight theme they are of.
+    colored_by: usize,
     values: Vec<Entity<InputState>>,
     rollback: bool,
     breakpoints: BTreeSet<usize>,
+    /// The breakpoints an attached run has.
+    applied: BTreeSet<usize>,
+    /// The debugger attached to the run.
+    reached: bool,
+    /// What tells the run's connection, to stop it while it runs.
+    who: Option<String>,
     /// Where F9 sets a breakpoint: the line clicked, or where the run is.
     cursor: Option<usize>,
     phase: Phase,
@@ -182,9 +229,14 @@ impl DebuggerWindow {
             program,
             reg,
             lines,
+            colors: Vec::new(),
+            colored_by: 0,
             values,
             rollback: true,
             breakpoints: BTreeSet::new(),
+            applied: BTreeSet::new(),
+            reached: false,
+            who: None,
             cursor: None,
             phase: Phase::Ready,
             state: None,
@@ -206,6 +258,45 @@ impl DebuggerWindow {
             .expect("opened only where it debugs")
     }
 
+    fn attached(&self) -> bool {
+        self.debugger().follow() == Follow::Attached
+    }
+
+    /// Colors the lines for the theme, unless they are already.
+    fn color(&mut self, cx: &App) {
+        let theme = cx.theme().highlight_theme.clone();
+        let key = Arc::as_ptr(&theme) as usize;
+        if key == self.colored_by {
+            return;
+        }
+        self.colored_by = key;
+        let text = self.lines.join("\n");
+        let runs = sql_highlighter::runs(&text, Some(self.dialect), &*theme);
+        let mut colors = Vec::with_capacity(self.lines.len());
+        let (mut start, mut first) = (0, 0);
+        for line in &self.lines {
+            let end = start + line.len();
+            while runs.get(first).is_some_and(|(range, _)| range.end <= start) {
+                first += 1;
+            }
+            colors.push(
+                runs[first..]
+                    .iter()
+                    .take_while(|(range, _)| range.start < end)
+                    .filter(|(range, _)| range.end > start)
+                    .map(|(range, style)| {
+                        (
+                            range.start.max(start) - start..range.end.min(end) - start,
+                            *style,
+                        )
+                    })
+                    .collect(),
+            );
+            start = end + 1;
+        }
+        self.colors = colors;
+    }
+
     fn running(&self) -> bool {
         matches!(
             self.phase,
@@ -220,6 +311,7 @@ impl DebuggerWindow {
             return;
         }
         let debugger = self.debugger();
+        let attached = self.attached();
         let values: Vec<Option<String>> = self
             .values
             .iter()
@@ -227,14 +319,19 @@ impl DebuggerWindow {
             .collect();
         let breakpoints: Vec<usize> = self.breakpoints.iter().copied().collect();
         let mut setup = self.program.setup.clone();
-        setup.push(debugger.resume(&self.program, how, 0, &breakpoints));
+        if !attached {
+            setup.push(debugger.resume(&self.program, how, 0, &breakpoints));
+        }
         let calls = debugger.call(&self.program, &values, self.rollback);
         let cleanup = self.program.cleanup.clone();
-        let state = debugger.state(&self.program);
+        // An attached run's state is the controlling session's to read.
+        let state = (!attached).then(|| debugger.state(&self.program));
+        let identify = debugger.identify();
         let reg = self.reg.clone();
         let run = Session::new();
-        // The state is there once the setup has run.
-        let (set_up, ready) = futures::channel::oneshot::channel::<()>();
+        // The state is there once the setup has run; it brings who runs.
+        let (set_up, ready) = oneshot::channel::<Option<String>>();
+        let (tell, heard) = mpsc::unbounded::<String>();
         let done = run.run(move |conn| -> Outcome {
             let failed = |error: String| Outcome {
                 results: Vec::new(),
@@ -253,21 +350,35 @@ impl DebuggerWindow {
                     return failed(err.to_string());
                 }
             }
-            let _ = set_up.send(());
+            let who = identify
+                .and_then(|sql| conn.query(sql, &[]).ok())
+                .and_then(|table| table.rows.first()?.first()?.clone());
+            let _ = set_up.send(who);
             let mut outcome = Outcome {
                 results: Vec::new(),
                 error: None,
                 last: None,
             };
             for sql in &calls {
-                match conn.execute(sql, None) {
+                let done = if attached {
+                    let tell = tell.clone();
+                    conn.execute_watched(sql, None, move |message| {
+                        let _ = tell.unbounded_send(message);
+                    })
+                } else {
+                    conn.execute(sql, None)
+                };
+                match done {
                     Ok(results) => outcome.results.extend(results),
                     Err(err) => {
                         outcome.error.get_or_insert(err.to_string());
                     }
                 }
             }
-            outcome.last = conn.query(&state, &[]).ok().map(|table| table.rows);
+            drop(tell);
+            if let Some(state) = &state {
+                outcome.last = conn.query(state, &[]).ok().map(|table| table.rows);
+            }
             for sql in &cleanup {
                 let _ = conn.execute(sql, None);
             }
@@ -277,6 +388,9 @@ impl DebuggerWindow {
         self.control = Some(Session::new());
         self.generation += 1;
         self.handled = 0;
+        self.applied.clear();
+        self.reached = false;
+        self.who = None;
         self.state = None;
         self.output.clear();
         self.phase = Phase::Starting;
@@ -290,14 +404,151 @@ impl DebuggerWindow {
             let _ = this.update(cx, |this, cx| this.finish(generation, outcome, cx));
         })
         .detach();
-        self.poll(ready, window, cx);
+        if attached {
+            self.hear(how, ready, heard, window, cx);
+        } else {
+            self.poll(ready, window, cx);
+        }
         cx.notify();
+    }
+
+    /// Shows what an attached run tells as it runs, and attaches where it
+    /// says to.
+    fn hear(
+        &mut self,
+        how: Resume,
+        ready: oneshot::Receiver<Option<String>>,
+        mut heard: mpsc::UnboundedReceiver<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let generation = self.generation;
+        let debugger = self.debugger();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(who) = ready.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, _| {
+                if this.generation == generation {
+                    this.who = who;
+                }
+            });
+            while let Some(message) = heard.next().await {
+                let _ = this.update(cx, |this, cx| {
+                    if this.generation != generation {
+                        return;
+                    }
+                    match debugger.announced(&message) {
+                        Some(key) => this.attach(&key, how, cx),
+                        None => {
+                            this.output.push((message, false));
+                            cx.notify();
+                        }
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Attaches the controlling session to the run, and pauses where it
+    /// waits, or goes on to a breakpoint when started with Continue.
+    fn attach(&mut self, key: &str, how: Resume, cx: &mut Context<Self>) {
+        self.reached = true;
+        let debugger = self.debugger();
+        let attach = debugger.attach(&self.program, key);
+        let sync = self.sync_breakpoints();
+        let breakpoints = self.breakpoints.clone();
+        let program = self.program.clone();
+        let reg = self.reg.clone();
+        let Some(control) = self.control.clone() else {
+            return;
+        };
+        let job = control.run(move |conn| -> Option<Vec<Row>> {
+            session::connect(conn, &reg).ok()?;
+            let conn = conn.as_ref()?;
+            for sql in attach.iter().chain(&sync) {
+                conn.execute(sql, None).ok()?;
+            }
+            let state = debugger.state(&program);
+            let rows = conn.query(&state, &[]).ok()?.rows;
+            let line = debugger.parse_state(&rows)?.line;
+            if how == Resume::Continue && !breakpoints.contains(&line) {
+                let go = debugger.resume(&program, Resume::Continue, 0, &[]);
+                conn.execute(&go, None).ok()?;
+                return conn.query(&state, &[]).ok().map(|table| table.rows);
+            }
+            Some(rows)
+        });
+        self.after(job, cx);
+    }
+
+    /// Shows the pause the controlling session's `job` ends at; none when
+    /// the run ended, which its outcome shows.
+    fn after(&mut self, job: oneshot::Receiver<Option<Vec<Row>>>, cx: &mut Context<Self>) {
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let rows = job.await.ok().flatten();
+            let _ = this.update(cx, |this, cx| {
+                if generation != this.generation || !this.running() || this.phase == Phase::Stopping
+                {
+                    return;
+                }
+                if let Some(state) = rows.and_then(|rows| this.debugger().parse_state(&rows)) {
+                    this.pause(state, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn pause(&mut self, state: State, cx: &mut Context<Self>) {
+        self.phase = Phase::Paused;
+        self.cursor = Some(state.line);
+        if let Some(ix) = state.line.checked_sub(1) {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+        }
+        self.state = Some(state);
+        cx.notify();
+    }
+
+    /// What gives an attached run the breakpoints set now.
+    fn sync_breakpoints(&mut self) -> Vec<String> {
+        let debugger = self.debugger();
+        let mut sql: Vec<String> = self
+            .breakpoints
+            .difference(&self.applied)
+            .map(|&line| debugger.breakpoint(&self.program, line, true))
+            .collect();
+        sql.extend(
+            self.applied
+                .difference(&self.breakpoints)
+                .map(|&line| debugger.breakpoint(&self.program, line, false)),
+        );
+        self.applied = self.breakpoints.clone();
+        sql
+    }
+
+    /// Stops an attached run that is not paused, from a connection of its own.
+    fn cancel(&self) {
+        let Some(who) = &self.who else {
+            return;
+        };
+        let sql = self.debugger().cancel(who);
+        let reg = self.reg.clone();
+        drop(Session::new().run(move |conn| {
+            if session::connect(conn, &reg).is_ok()
+                && let Some(conn) = conn.as_ref()
+            {
+                let _ = conn.execute(&sql, None);
+            }
+        }));
     }
 
     /// Reads the state until the run ends, catching each pause.
     fn poll(
         &mut self,
-        ready: futures::channel::oneshot::Receiver<()>,
+        ready: oneshot::Receiver<Option<String>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -354,13 +605,7 @@ impl DebuggerWindow {
         }
         if state.paused && state.arrived > self.handled && self.phase != Phase::Stopping {
             self.handled = state.arrived;
-            self.phase = Phase::Paused;
-            self.cursor = Some(state.line);
-            if let Some(ix) = state.line.checked_sub(1) {
-                self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
-            }
-            self.state = Some(state);
-            cx.notify();
+            self.pause(state, cx);
         }
     }
 
@@ -380,7 +625,14 @@ impl DebuggerWindow {
         {
             self.state = Some(last);
         }
-        self.output = output(&outcome.results);
+        // An attached run's messages were shown as they came.
+        let attached = self.attached();
+        let lines = output(&outcome.results, !attached);
+        if attached {
+            self.output.extend(lines);
+        } else {
+            self.output = lines;
+        }
         if let Some(error) = outcome.error {
             let stopped = error.contains(self.debugger().stopped());
             if stopped {
@@ -393,6 +645,10 @@ impl DebuggerWindow {
             };
             self.output.push((text, !stopped));
         } else {
+            if attached && !self.reached {
+                let why = self.debugger().unreached(&self.reg.login);
+                self.output.push((why, true));
+            }
             self.output.push(("Finished.".into(), false));
         }
         cx.notify();
@@ -403,6 +659,20 @@ impl DebuggerWindow {
         match self.phase {
             Phase::Ready | Phase::Finished | Phase::Stopped if how != Resume::Stop => {
                 self.start(how, window, cx)
+            }
+            Phase::Paused | Phase::Running | Phase::Starting if self.attached() => {
+                let paused = self.phase == Phase::Paused;
+                if how == Resume::Stop {
+                    if paused {
+                        self.send(self.debugger().resume(&self.program, how, 0, &[]));
+                    } else {
+                        self.cancel();
+                    }
+                    self.phase = Phase::Stopping;
+                } else if paused {
+                    self.advance(how, cx);
+                }
+                cx.notify();
             }
             Phase::Paused | Phase::Running | Phase::Starting => {
                 if how != Resume::Stop && self.phase != Phase::Paused {
@@ -421,6 +691,29 @@ impl DebuggerWindow {
             }
             _ => {}
         }
+    }
+
+    /// Steps or continues a paused attached run, to its next pause.
+    fn advance(&mut self, how: Resume, cx: &mut Context<Self>) {
+        let debugger = self.debugger();
+        let sync = self.sync_breakpoints();
+        let go = debugger.resume(&self.program, how, 0, &[]);
+        let state = debugger.state(&self.program);
+        let reg = self.reg.clone();
+        let Some(control) = self.control.clone() else {
+            return;
+        };
+        let job = control.run(move |conn| -> Option<Vec<Row>> {
+            session::connect(conn, &reg).ok()?;
+            let conn = conn.as_ref()?;
+            for sql in &sync {
+                conn.execute(sql, None).ok()?;
+            }
+            conn.execute(&go, None).ok()?;
+            conn.query(&state, &[]).ok().map(|table| table.rows)
+        });
+        self.phase = Phase::Running;
+        self.after(job, cx);
     }
 
     /// Runs `sql` on the controlling session, not waiting for it.
@@ -447,7 +740,14 @@ impl DebuggerWindow {
             self.breakpoints.insert(stop);
         }
         self.cursor = Some(stop);
-        if self.running() {
+        if self.attached() {
+            // An attached run takes them while paused; else at its next pause.
+            if self.phase == Phase::Paused {
+                for sql in self.sync_breakpoints() {
+                    self.send(sql);
+                }
+            }
+        } else if self.running() {
             let breakpoints: Vec<usize> = self.breakpoints.iter().copied().collect();
             self.send(self.debugger().breakpoints(&self.program, &breakpoints));
         }
@@ -527,7 +827,10 @@ impl DebuggerWindow {
                         this.cursor = Some(line);
                         cx.notify();
                     }))
-                    .child(self.lines[ix].clone()),
+                    .child(
+                        StyledText::new(self.lines[ix].clone())
+                            .with_highlights(self.colors.get(ix).cloned().unwrap_or_default()),
+                    ),
             )
             .into_any_element()
     }
@@ -580,8 +883,9 @@ impl DebuggerWindow {
     }
 }
 
-/// The results as lines: each table's columns and rows, counts, messages.
-fn output(results: &[StatementResult]) -> Vec<(String, bool)> {
+/// The results as lines: each table's columns and rows, counts, and the
+/// messages unless they were shown already.
+fn output(results: &[StatementResult], messages: bool) -> Vec<(String, bool)> {
     let mut lines = Vec::new();
     for result in results {
         match result {
@@ -602,7 +906,8 @@ fn output(results: &[StatementResult]) -> Vec<(String, bool)> {
                 lines.push((format!("{count} row(s) affected"), false))
             }
             StatementResult::UpdateCount(_) => {}
-            StatementResult::Message(text) => lines.push((text.clone(), false)),
+            StatementResult::Message(text) if messages => lines.push((text.clone(), false)),
+            StatementResult::Message(_) => {}
         }
     }
     lines
@@ -625,7 +930,13 @@ impl Document for DebuggerWindow {
 /// A run left paused would wait forever: closing the window stops it.
 impl Drop for DebuggerWindow {
     fn drop(&mut self) {
-        if self.running() {
+        if self.running() && self.attached() {
+            if self.phase == Phase::Paused {
+                self.send(self.debugger().resume(&self.program, Resume::Stop, 0, &[]));
+            } else {
+                self.cancel();
+            }
+        } else if self.running() {
             let breakpoints: Vec<usize> = self.breakpoints.iter().copied().collect();
             let sql =
                 self.debugger()
@@ -637,6 +948,7 @@ impl Drop for DebuggerWindow {
 
 impl Render for DebuggerWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.color(cx);
         let parameters = self.render_parameters(cx).into_any_element();
         let theme = cx.theme();
         let paused = self.phase == Phase::Paused;

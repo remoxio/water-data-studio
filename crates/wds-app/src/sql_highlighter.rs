@@ -5,7 +5,7 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui_kit::component::highlighter::input_highlighter_factory;
+use gpui_kit::component::highlighter::{SyntaxHighlighter, input_highlighter_factory};
 use gpui_kit::component::input::{
     EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope,
 };
@@ -20,12 +20,7 @@ use crate::options::Options;
 /// words; without a dialect, PostgreSQL's words and the general separator.
 pub fn install(editor: &mut EditorState, dialect: Option<Dialect>, cx: &mut Context<EditorState>) {
     let separator = cx.global::<Options>().separator_for(dialect);
-    let reserved = match dialect {
-        Some(Dialect::SqlServer) => wds_catalog::mssql::ddl::RESERVED,
-        Some(Dialect::MySql | Dialect::MariaDb) => wds_catalog::mysql::ddl::RESERVED,
-        Some(Dialect::Oracle) => wds_catalog::oracle::ddl::RESERVED,
-        _ => RESERVED,
-    };
+    let reserved = reserved(dialect);
     let stock = input_highlighter_factory();
     editor.set_highlighter_factory(
         Rc::new(move |language| {
@@ -45,6 +40,48 @@ pub fn install(editor: &mut EditorState, dialect: Option<Dialect>, cx: &mut Cont
         }),
         cx,
     );
+}
+
+fn reserved(dialect: Option<Dialect>) -> &'static [&'static str] {
+    match dialect {
+        Some(Dialect::SqlServer) => wds_catalog::mssql::ddl::RESERVED,
+        Some(Dialect::MySql | Dialect::MariaDb) => wds_catalog::mysql::ddl::RESERVED,
+        Some(Dialect::Oracle) => wds_catalog::oracle::ddl::RESERVED,
+        _ => RESERVED,
+    }
+}
+
+/// `source` colored as the editor colors it, for SQL shown outside one.
+pub fn runs(
+    source: &str,
+    dialect: Option<Dialect>,
+    theme: &dyn HighlightStyleResolver,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut highlighter = SyntaxHighlighter::new("sql");
+    highlighter.update(None, &Rope::from(source), None);
+    let resolver = SqlStyles(theme);
+    let runs = highlighter.styles(&(0..source.len()), &resolver);
+    let mut parser = Parser::new();
+    let mut keywords = Vec::new();
+    if source.len() <= MAX_REPARSE
+        && parser
+            .set_language(&tree_sitter_sequel::LANGUAGE.into())
+            .is_ok()
+        && let Some(tree) = parser.parse(source, None)
+    {
+        visit(
+            &mut tree.walk(),
+            source,
+            false,
+            reserved(dialect),
+            &mut keywords,
+        );
+    }
+    keywords.sort_by_key(|range| range.start);
+    match resolver.style("keyword") {
+        Some(keyword) if !keywords.is_empty() => overlay(runs, &keywords, keyword),
+        _ => runs,
+    }
 }
 
 struct BatchHighlighter {
