@@ -99,10 +99,11 @@ cargo run -p wds-app
 
 The window follows Aqua Data Studio's layout: its menu bar, the Servers /
 Files / Projects tabs on the left, and the Register Server dialog (Server ›
-Register Server…, or Insert). Registered servers are saved to
-`~/.config/waterdatastudio/servers.json` (override with `WDS_CONFIG_DIR`);
-"Remember Password" keeps the password in the system keychain, never in that
-file.
+Register Server…, or Insert). Each registered server is saved as a file in
+`~/.config/waterdatastudio/connections/` (override with `WDS_CONFIG_DIR`),
+and a server group (New Server Group in the tree) is a folder there;
+"Remember Password" keeps the password in the system keychain, never in those
+files.
 
 In the server tree, right-click selects a node and opens its menu (a schema,
 a folder of objects, an object). F5 refreshes the selected node while the tree
@@ -136,7 +137,7 @@ or right (Options › General › Appearance, with the theme: follow the system,
 light or dark) and drag to reorder. Closing one with
 unsaved input asks first. Query Analyzer as opens a query window logged in as
 another user. F5 or Ctrl+E runs the query.
-File › Options (Ctrl+,) is saved to `options.json` next to `servers.json`.
+File › Options (Ctrl+,) is saved to `options.json` next to `connections/`.
 Icons are [Tabler](https://tabler.io/icons) (MIT) and, where Tabler has none,
 [Material Design Icons](https://pictogrammers.com/library/mdi/) (Apache-2.0),
 bundled in `crates/wds-app/assets/icons` with their licenses. Toolbar icons are
