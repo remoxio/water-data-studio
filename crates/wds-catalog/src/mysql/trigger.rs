@@ -3,7 +3,7 @@
 
 use super::ddl;
 use crate::forms::{TABLE_PLACEHOLDER, TriggerDef};
-use crate::scripts::Reads;
+use crate::scripts::{Reads, ScriptOptions, Scripted, Verb};
 use crate::tree::text;
 use crate::{Quote, Row};
 
@@ -80,4 +80,32 @@ pub fn alter(maria: bool, old: &TriggerDef, new: &TriggerDef, quote: Quote) -> V
 
 pub fn drop(name: &str, quote: Quote) -> String {
     format!("DROP TRIGGER {}", ddl::name(name, quote))
+}
+
+/// CREATE or DROP of a table's trigger from the rows of [`reads`].
+pub fn table_script(
+    object: &Scripted,
+    verb: Verb,
+    rows: &[Vec<Row>],
+    o: &ScriptOptions,
+) -> Result<Vec<String>, String> {
+    let Scripted {
+        schema,
+        name,
+        table,
+        ..
+    } = object;
+    let exists = if o.conditional_drop { "IF EXISTS " } else { "" };
+    let drop = format!("DROP TRIGGER {exists}{}", ddl::name(name, o.quote));
+    if verb == Verb::Drop {
+        return Ok(vec![drop]);
+    }
+    let def = trigger_def(schema, table, name, rows, o.quote)
+        .ok_or_else(|| format!("The trigger {name} of {schema}.{table} no longer exists."))?;
+    let create = create(&def, o.quote);
+    Ok(if o.drop_first {
+        vec![drop, create]
+    } else {
+        vec![create]
+    })
 }

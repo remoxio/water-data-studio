@@ -2152,14 +2152,15 @@ fn scripted(node: &Node) -> Option<(String, Scripted)> {
             db,
             schema,
             table,
-            kind: kind @ (Kind::Index | Kind::Constraint),
+            kind: kind @ (Kind::Index | Kind::Constraint | Kind::Trigger | Kind::Rule),
             name,
             ..
         } => {
-            let folder = if *kind == Kind::Index {
-                Folder::Indexes
-            } else {
-                Folder::Constraints
+            let folder = match kind {
+                Kind::Index => Folder::Indexes,
+                Kind::Constraint => Folder::Constraints,
+                Kind::Trigger => Folder::Triggers,
+                _ => Folder::Rules,
             };
             object(db, Some(folder), schema, name, table)
         }

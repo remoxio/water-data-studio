@@ -2,7 +2,7 @@
 
 use super::ddl;
 use crate::forms::{TABLE_PLACEHOLDER, TriggerDef};
-use crate::scripts::{Reads, ScriptOptions, Verb};
+use crate::scripts::{Reads, ScriptOptions, Scripted, Verb};
 use crate::tree::text;
 use crate::{Quote, Row};
 
@@ -48,6 +48,11 @@ pub fn trigger_def(
 /// The trigger as written, its `CREATE TRIGGER … ON …` written again with
 /// `name` and `table`: comments before it and all after the table stay.
 pub fn with_opening(definition: &str, name: &str, table: &str) -> String {
+    opening(definition, "CREATE", name, table)
+}
+
+/// [`with_opening`], opening with `verb`.
+fn opening(definition: &str, verb: &str, name: &str, table: &str) -> String {
     let rewritten = || {
         let (lead, rest) = ddl::split_opening(definition, "TRIGGER")?;
         let rest = ddl::keyword(rest, "ON")?;
@@ -55,9 +60,49 @@ pub fn with_opening(definition: &str, name: &str, table: &str) -> String {
             return None;
         }
         let rest = &rest[ddl::name_len(rest)..];
-        Some(format!("{lead}CREATE TRIGGER {name} ON {table}{rest}"))
+        Some(format!("{lead}{verb} TRIGGER {name} ON {table}{rest}"))
     };
     rewritten().unwrap_or_else(|| definition.to_owned())
+}
+
+/// CREATE, ALTER or DROP of a table's trigger from the rows of [`reads`].
+pub fn table_script(
+    object: &Scripted,
+    verb: Verb,
+    rows: &[Row],
+    o: &ScriptOptions,
+) -> Result<Vec<String>, String> {
+    let Scripted {
+        schema,
+        name,
+        table,
+        ..
+    } = object;
+    let trigger = ddl::qualified(schema, name, o.quote);
+    let exists = if o.conditional_drop { "IF EXISTS " } else { "" };
+    let drop = format!("DROP TRIGGER {exists}{trigger}");
+    if verb == Verb::Drop {
+        return Ok(vec![drop]);
+    }
+    let row = rows
+        .first()
+        .ok_or_else(|| format!("The trigger {schema}.{name} no longer exists."))?;
+    let definition = text(row, 0);
+    if definition.trim().is_empty() {
+        return Err(format!("The trigger {schema}.{name} is encrypted."));
+    }
+    let table = ddl::qualified(schema, table, o.quote);
+    Ok(match verb {
+        Verb::Alter => vec![opening(definition.trim(), "ALTER", &trigger, &table)],
+        _ => {
+            let create = opening(definition.trim(), "CREATE", &trigger, &table);
+            if o.drop_first {
+                vec![drop, create]
+            } else {
+                vec![create]
+            }
+        }
+    })
 }
 
 /// A database trigger's CREATE TRIGGER as written. Takes the name.

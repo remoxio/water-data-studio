@@ -120,12 +120,14 @@ pub fn build(
             folder: Folder::Triggers,
             table,
             ..
-        } if !table.is_empty() => trigger_menu(Kind::Trigger, menu),
+        } if !table.is_empty() => trigger_menu(Kind::Trigger, target, menu, window, cx),
         Node::Object {
             folder: Folder::Rules,
             table,
             ..
-        } if has_rules(target) && !table.is_empty() => trigger_menu(Kind::Rule, menu),
+        } if has_rules(target) && !table.is_empty() => {
+            trigger_menu(Kind::Rule, target, menu, window, cx)
+        }
         Node::Object {
             folder: Folder::DatabaseTriggers,
             ..
@@ -152,7 +154,7 @@ pub fn build(
         Node::Item {
             kind: kind @ (Kind::Trigger | Kind::Rule),
             ..
-        } => trigger_menu(*kind, menu),
+        } => trigger_menu(*kind, target, menu, window, cx),
         Node::TablePart { part, .. } => part_menu(*part, target, menu),
         Node::Roles { db: None, logins } if has_accounts(target) => roles_menu(*logins, menu),
         Node::Role { login, .. } if has_accounts(target) => account_menu(*login, menu),
@@ -200,14 +202,31 @@ fn part_menu(part: TablePart, target: &Target, menu: PopupMenu) -> PopupMenu {
 }
 
 /// A table's trigger or rule.
-fn trigger_menu(kind: Kind, menu: PopupMenu) -> PopupMenu {
-    let (noun, alter, drop): (_, Box<dyn Action>, Box<dyn Action>) = match kind {
-        Kind::Rule => ("Rule", Box::new(AlterRule), Box::new(DropRule)),
-        _ => ("Trigger", Box::new(AlterTrigger), Box::new(DropTrigger)),
+fn trigger_menu(
+    kind: Kind,
+    target: &Target,
+    menu: PopupMenu,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let (noun, folder, alter, drop): (_, _, Box<dyn Action>, Box<dyn Action>) = match kind {
+        Kind::Rule => (
+            "Rule",
+            Folder::Rules,
+            Box::new(AlterRule),
+            Box::new(DropRule),
+        ),
+        _ => (
+            "Trigger",
+            Folder::Triggers,
+            Box::new(AlterTrigger),
+            Box::new(DropTrigger),
+        ),
     };
     let menu = menu
         .menu_icon(format!("Alter {noun}"), AppIcon::Pencil, alter)
         .menu_icon(format!("Drop {noun}"), AppIcon::Trash, drop);
+    let menu = scripting(menu, noun, Some(folder), target, window, cx);
     refresh(queries(menu.separator()).separator())
 }
 

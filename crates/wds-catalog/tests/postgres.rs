@@ -1395,3 +1395,65 @@ fn database_properties_fill_their_pages() {
         }
     }
 }
+
+/// Script Object of every trigger and rule of the sample: CREATE (after a
+/// DROP IF EXISTS), ALTER and DROP run, in a transaction rolled back.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn scripts_triggers_and_rules() {
+    use wds_catalog::scripts::{ScriptOptions, Scripted, Verb};
+    let conn = connect("waterdata");
+    let scripts = DIALECT.scripts();
+    let o = ScriptOptions {
+        quote: Quote::Needed,
+        qualify: true,
+        indent: 4,
+        drop_first: true,
+        conditional_drop: true,
+        grants: false,
+        format_select: false,
+    };
+    let mut scripted = 0;
+    conn.begin().unwrap();
+    for folder in [Folder::Triggers, Folder::Rules] {
+        let node = Node::Folder {
+            db: "waterdata".into(),
+            schema: "hydro".into(),
+            folder,
+        };
+        for child in children(&conn, &node) {
+            let Node::Object {
+                schema,
+                name,
+                table,
+                ..
+            } = &child.node
+            else {
+                continue;
+            };
+            let object = Scripted {
+                folder: Some(folder),
+                schema: schema.clone(),
+                name: name.clone(),
+                table: table.clone(),
+            };
+            for verb in [Verb::Create, Verb::Alter, Verb::Drop] {
+                let rows: Vec<Vec<wds_catalog::Row>> = scripts
+                    .reads(&object, verb, &o)
+                    .iter()
+                    .map(|(sql, params)| {
+                        let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                        rows(&conn, sql, &params)
+                    })
+                    .collect();
+                let statements = scripts
+                    .script(&object, verb, &rows, &o)
+                    .unwrap_or_else(|err| panic!("{object:?} {verb:?}: {err}"));
+                run(&conn, &statements);
+                scripted += 1;
+            }
+        }
+    }
+    conn.rollback().unwrap();
+    assert!(scripted >= 9, "{scripted} scripts");
+}

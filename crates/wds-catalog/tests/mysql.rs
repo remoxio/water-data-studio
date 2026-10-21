@@ -1081,3 +1081,53 @@ fn database_properties_fill_their_pages() {
         assert_eq!(pages[4].len(), 1);
     }
 }
+
+/// Script Object of every trigger of the sample: its CREATE makes a copy
+/// under another name, which its DROP then drops.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn scripts_triggers() {
+    use wds_catalog::scripts::{Scripted, Verb};
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    for dialect in DIALECTS {
+        let conn = connect(dialect, "waterdata");
+        let scripts = dialect.scripts();
+        let o = options(false);
+        let mut scripted = 0;
+        for child in children(dialect, &conn, &folder("waterdata", Folder::Triggers)) {
+            let Node::Object {
+                schema,
+                name,
+                table,
+                ..
+            } = &child.node
+            else {
+                continue;
+            };
+            let script = |name: &str, verb| {
+                let object = Scripted {
+                    folder: Some(Folder::Triggers),
+                    schema: schema.clone(),
+                    name: name.into(),
+                    table: table.clone(),
+                };
+                let rows = read_all(&conn, &scripts.reads(&object, verb, &o));
+                scripts
+                    .script(&object, verb, &rows, &o)
+                    .unwrap_or_else(|err| panic!("{object:?} {verb:?}: {err}"))
+            };
+            let copy = format!("{name}_copy");
+            let create = script(name, Verb::Create);
+            assert_eq!(create.len(), 1, "{create:?}");
+            let create = create[0].replacen(name.as_str(), &copy, 1);
+            assert!(
+                create.starts_with(&format!("CREATE TRIGGER {copy} ")),
+                "{create}"
+            );
+            run(&conn, &[create]);
+            run(&conn, &script(&copy, Verb::Drop));
+            scripted += 2;
+        }
+        assert!(scripted >= 8, "{dialect:?}: {scripted} scripts");
+    }
+}

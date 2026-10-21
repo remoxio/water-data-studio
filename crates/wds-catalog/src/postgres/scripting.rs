@@ -1,9 +1,9 @@
 //! Script Object for PostgreSQL.
 
-use super::{Postgres, ddl, index, script, table};
-use crate::Folder;
+use super::{Postgres, ddl, index, script, table, trigger};
 use crate::Row;
 use crate::scripts::{ColumnPrivilege, Reads, ScriptOptions, Scripted, Scripts, Verb};
+use crate::{Folder, Kind};
 
 use Verb::*;
 
@@ -70,6 +70,7 @@ impl Scripts for Postgres {
             Some(Folder::Views) => &[Select, Create, CreateOrReplace, Drop, Grant, Revoke],
             Some(Folder::MaterializedViews) => &[SelectAll, Select, Create, Drop, Grant, Revoke],
             Some(Folder::Indexes) => &[Create, CreateFull, Drop],
+            Some(Folder::Triggers | Folder::Rules) => &[Create, Alter, Drop],
             _ => &[],
         }
     }
@@ -100,6 +101,9 @@ impl Scripts for Postgres {
                     (table::COLUMNS, params.clone()),
                     (table::CONSTRAINTS, params),
                 ]
+            }
+            Some(folder @ (Folder::Triggers | Folder::Rules)) => {
+                trigger::reads(trigger_kind(*folder), schema, table, name)
             }
             Some(folder) => {
                 let params = vec![schema.clone(), name.clone()];
@@ -173,9 +177,64 @@ impl Scripts for Postgres {
                 "SELECT pg_terminate_backend({})",
                 crate::mysql::process_id(name)?
             )],
+            Some(folder @ (Folder::Triggers | Folder::Rules)) => {
+                trigger_script(trigger_kind(*folder), object, verb, rows, o)?
+            }
             Some(folder) => relation_script(*folder, verb, schema, name, rows, o),
         })
     }
+}
+
+fn trigger_kind(folder: Folder) -> Kind {
+    match folder {
+        Folder::Rules => Kind::Rule,
+        _ => Kind::Trigger,
+    }
+}
+
+/// A table's trigger or rule. ALTER replaces it where it is: CREATE OR
+/// REPLACE TRIGGER needs PostgreSQL 14. A constraint trigger is written as
+/// PostgreSQL writes it, and altered by dropping it first.
+fn trigger_script(
+    kind: Kind,
+    object: &Scripted,
+    verb: Verb,
+    rows: &[Vec<Row>],
+    o: &ScriptOptions,
+) -> Result<Vec<String>, String> {
+    let Scripted {
+        schema,
+        name,
+        table,
+        ..
+    } = object;
+    let exists = if o.conditional_drop { "IF EXISTS " } else { "" };
+    let drop = format!(
+        "DROP {} {exists}{} ON {}",
+        trigger::keyword(kind),
+        ddl::name(name, o.quote),
+        table::qualified(schema, table, o.quote)
+    );
+    if verb == Drop {
+        return Ok(vec![drop]);
+    }
+    let gone = || format!("{schema}.{name} on {table} no longer exists.");
+    let (create, replaceable) = match trigger::trigger_def(kind, schema, table, name, rows) {
+        Some(def) => (trigger::create(kind, &def, o.quote), true),
+        None => {
+            let row = rows
+                .first()
+                .and_then(|rows| rows.first())
+                .ok_or_else(gone)?;
+            (crate::tree::text(row, 0), false)
+        }
+    };
+    Ok(match verb {
+        Alter if replaceable => vec![create.replacen("CREATE", "CREATE OR REPLACE", 1)],
+        Alter => vec![drop, create],
+        _ if o.drop_first => vec![drop, create],
+        _ => vec![create],
+    })
 }
 
 /// One row: (owner, location) of a tablespace. Takes its name.

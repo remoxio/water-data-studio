@@ -27,7 +27,7 @@ const RULE: &str = concat!(
     " and r.rulename = ?"
 );
 
-fn keyword(kind: Kind) -> &'static str {
+pub(super) fn keyword(kind: Kind) -> &'static str {
     match kind {
         Kind::Rule => "RULE",
         _ => "TRIGGER",
