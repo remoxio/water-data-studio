@@ -2,7 +2,7 @@
 //! and as their form makes and alters them. A multirange type comes with
 //! its range type.
 
-use super::table::{alter_grants, literal, qualified};
+use super::table::{alter_grants, grantee, literal, qualified};
 use super::text;
 use crate::Row;
 use crate::forms::{TypeDef, TypeKind, TypePart};
@@ -205,6 +205,74 @@ fn storage(code: &str) -> &'static str {
         "m" => "main",
         _ => "extended",
     }
+}
+
+/// An ALTER TYPE to fill in, as the type's kind takes one: a value after
+/// the last, an attribute, else a new name.
+pub fn alter_script(
+    schema: &str,
+    name: &str,
+    rows: &[Vec<Row>],
+    o: &ScriptOptions,
+) -> Result<Vec<String>, String> {
+    let row = rows[0]
+        .first()
+        .ok_or_else(|| format!("The type {schema}.{name} no longer exists."))?;
+    let change = match text(row, 0).as_str() {
+        "e" => match rows[1].last() {
+            Some(last) => format!("ADD VALUE '<NEW_VALUE>' AFTER {}", literal(&text(last, 0))),
+            None => "ADD VALUE '<NEW_VALUE>'".to_owned(),
+        },
+        "c" => "ADD ATTRIBUTE <ATTRIBUTE_NAME> <DATATYPE>".to_owned(),
+        _ => "RENAME TO <NEW_NAME>".to_owned(),
+    };
+    Ok(vec![format!(
+        "ALTER TYPE {}\n{}{change}",
+        qualified(schema, name, o.quote),
+        " ".repeat(o.indent)
+    )])
+}
+
+/// What [`grant_script`] reads: the grants.
+pub fn grant_reads(schema: &str, name: &str) -> Reads {
+    vec![(GRANTS, vec![schema.to_owned(), name.to_owned()])]
+}
+
+/// GRANT (or REVOKE) of the USAGE granted on the type, by grantee; none
+/// when nothing is granted.
+pub fn grant_script(
+    schema: &str,
+    name: &str,
+    rows: &[Row],
+    grant: bool,
+    o: &ScriptOptions,
+) -> Vec<String> {
+    let target = format!("TYPE {}", qualified(schema, name, o.quote));
+    usage_script(&target, rows, grant, o)
+}
+
+/// GRANT (or REVOKE) of the USAGE on `target` ("TYPE hydro.t") the rows
+/// of a grants read have.
+pub(super) fn usage_script(
+    target: &str,
+    rows: &[Row],
+    grant: bool,
+    o: &ScriptOptions,
+) -> Vec<String> {
+    grant_list(rows, &PRIVILEGES)
+        .iter()
+        .flat_map(|g| {
+            let to = grantee(&g.grantee, o.quote);
+            g.privileges
+                .values()
+                .map(move |&option| match (grant, option) {
+                    (true, false) => format!("GRANT USAGE ON {target} TO {to}"),
+                    (true, true) => format!("GRANT USAGE ON {target} TO {to} WITH GRANT OPTION"),
+                    (false, false) => format!("REVOKE USAGE ON {target} FROM {to}"),
+                    (false, true) => format!("REVOKE USAGE ON {target} FROM {to} CASCADE"),
+                })
+        })
+        .collect()
 }
 
 pub fn drop(schema: &str, name: &str, o: &ScriptOptions) -> String {

@@ -6,7 +6,7 @@ use super::text;
 use crate::Row;
 use crate::forms::DomainDef;
 use crate::postgres::ddl::{self, Quote};
-use crate::scripts::Reads;
+use crate::scripts::{Reads, ScriptOptions, Verb};
 use crate::table::{Privilege, grant_list, unwrap_parens};
 
 macro_rules! domain_oid {
@@ -185,6 +185,40 @@ pub fn alter(old: &DomainDef, new: &DomainDef, quote: Quote) -> Vec<String> {
 
 pub fn drop(schema: &str, name: &str, quote: Quote) -> String {
     format!("DROP DOMAIN {}", qualified(schema, name, quote))
+}
+
+/// Script Object of a domain, from the rows of [`reads`]: CREATE as the
+/// form makes it, an ALTER to fill in, DROP, and the USAGE granted.
+pub fn script(
+    schema: &str,
+    name: &str,
+    verb: Verb,
+    rows: &[Vec<Row>],
+    o: &ScriptOptions,
+) -> Result<Vec<String>, String> {
+    let target = qualified(schema, name, o.quote);
+    let exists = if o.conditional_drop { "IF EXISTS " } else { "" };
+    let drop = format!("DROP DOMAIN {exists}{target}");
+    Ok(match verb {
+        Verb::Drop => vec![drop],
+        Verb::Alter => vec![format!(
+            "ALTER DOMAIN {target}\n{}ADD CONSTRAINT <CONSTRAINT_NAME> CHECK (<CONDITION>)",
+            " ".repeat(o.indent)
+        )],
+        Verb::Grant | Verb::Revoke => super::datatype::usage_script(
+            &format!("DOMAIN {target}"),
+            &rows[2],
+            verb == Verb::Grant,
+            o,
+        ),
+        _ => {
+            let def = def(schema, name, rows)
+                .ok_or_else(|| format!("The domain {schema}.{name} no longer exists."))?;
+            let mut statements = if o.drop_first { vec![drop] } else { Vec::new() };
+            statements.extend(create(&def, o.quote));
+            statements
+        }
+    })
 }
 
 #[cfg(test)]

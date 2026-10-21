@@ -1829,3 +1829,97 @@ fn datatypes_through_the_forms() {
     assert_eq!(load("alert"), None);
     run(&conn, &[format!("DROP SCHEMA {SCHEMA} CASCADE")]);
 }
+
+/// Every Script Object of the sample's types and domains; each domain's
+/// CREATE makes a copy, and USAGE granted comes back in GRANT and REVOKE,
+/// in a transaction rolled back.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn scripts_types_and_domains() {
+    use wds_catalog::scripts::{ScriptOptions, Scripted, Verb};
+    let conn = connect("waterdata");
+    let scripts = DIALECT.scripts();
+    let o = ScriptOptions {
+        quote: Quote::Needed,
+        qualify: true,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: false,
+        grants: false,
+        format_select: false,
+    };
+    conn.begin().unwrap();
+    run(
+        &conn,
+        &[
+            "GRANT USAGE ON TYPE hydro.alert_level TO analyst".into(),
+            "GRANT USAGE ON DOMAIN hydro.level_cm TO analyst WITH GRANT OPTION".into(),
+        ],
+    );
+    let mut scripted = 0;
+    for folder in [Folder::Datatypes, Folder::Domains] {
+        let node = Node::Folder {
+            db: "waterdata".into(),
+            schema: "hydro".into(),
+            folder,
+        };
+        for child in children(&conn, &node) {
+            let Node::Object { schema, name, .. } = &child.node else {
+                continue;
+            };
+            let object = Scripted {
+                folder: Some(folder),
+                schema: schema.clone(),
+                name: name.clone(),
+                table: String::new(),
+            };
+            for &verb in scripts.scripted(Some(folder)) {
+                let rows: Vec<Vec<wds_catalog::Row>> = scripts
+                    .reads(&object, verb, &o)
+                    .iter()
+                    .map(|(sql, params)| {
+                        let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                        rows(&conn, sql, &params)
+                    })
+                    .collect();
+                let statements = match scripts.script(&object, verb, &rows, &o) {
+                    Ok(statements) => statements,
+                    Err(err) if name.contains("multirange") => {
+                        println!("{err}");
+                        continue;
+                    }
+                    Err(err) => panic!("{name} {verb:?}: {err}"),
+                };
+                println!("{name} {verb:?}: {statements:?}");
+                match (name.as_str(), verb) {
+                    // With PUBLIC's default USAGE, written out by the grant.
+                    ("alert_level", Verb::Grant) => assert!(
+                        statements
+                            .contains(&"GRANT USAGE ON TYPE hydro.alert_level TO analyst".into()),
+                        "{statements:?}"
+                    ),
+                    ("level_cm", Verb::Revoke) => assert!(
+                        statements.contains(
+                            &"REVOKE USAGE ON DOMAIN hydro.level_cm FROM analyst CASCADE".into()
+                        ),
+                        "{statements:?}"
+                    ),
+                    (_, Verb::Alter) => assert!(statements[0].starts_with("ALTER ")),
+                    (_, Verb::Create) if folder == Folder::Domains => {
+                        let copy: Vec<String> = statements
+                            .iter()
+                            .map(|s| {
+                                s.replace(&format!("hydro.{name}"), &format!("hydro.{name}_copy"))
+                            })
+                            .collect();
+                        run(&conn, &copy);
+                    }
+                    _ => {}
+                }
+                scripted += 1;
+            }
+        }
+    }
+    conn.rollback().unwrap();
+    assert!(scripted >= 25, "{scripted} scripts");
+}
