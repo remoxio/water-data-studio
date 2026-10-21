@@ -1,11 +1,10 @@
 //! Import from Aqua Data Studio: its registered servers, each with what
-//! importing would do; the ones WDS takes can be imported, with their
-//! passwords, and the wizard run again later.
+//! importing would do; the ones WDS takes are imported as ADS has them,
+//! a saved password remembered, and the wizard can run again later.
 
 use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, WindowExt, h_flex, v_flex};
 use gpui_kit::*;
@@ -19,10 +18,8 @@ use crate::registry::ServerRegistry;
 const TITLE: &str = "Import from Aqua Data Studio";
 const WIDTH: f32 = 1080.;
 const BODY_HEIGHT: f32 = 520.;
-/// What a known password shows as, ten dots whatever its length: no one
-/// types these characters.
-const HIDDEN: &str =
-    "\u{e000}\u{e000}\u{e000}\u{e000}\u{e000}\u{e000}\u{e000}\u{e000}\u{e000}\u{e000}";
+/// A saved password, whatever its length.
+const HIDDEN: &str = "••••••••••";
 
 pub fn open(registry: Entity<ServerRegistry>, window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
@@ -44,21 +41,6 @@ struct Row {
     connection: AdsConnection,
     status: Status,
     checked: bool,
-    /// The password read from ADS or filled in for all.
-    known: Option<String>,
-    /// Shows [`HIDDEN`] for `known`, or what is typed over it.
-    password: Entity<InputState>,
-}
-
-impl Row {
-    fn password(&self, cx: &App) -> String {
-        let typed = self.password.read(cx).value();
-        if typed.as_ref() == HIDDEN {
-            self.known.clone().unwrap_or_default()
-        } else {
-            typed.to_string()
-        }
-    }
 }
 
 struct ImportDialog {
@@ -69,8 +51,6 @@ struct ImportDialog {
     /// Why the folder could not be read.
     error: Option<String>,
     grid: Entity<GridState>,
-    same_password: Entity<InputState>,
-    remember: bool,
 }
 
 impl ImportDialog {
@@ -82,12 +62,6 @@ impl ImportDialog {
             rows: Vec::new(),
             error: None,
             grid: cx.new(GridState::new),
-            same_password: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .masked(true)
-                    .placeholder("Password")
-            }),
-            remember: true,
         };
         this.read(window, cx);
         this
@@ -116,20 +90,10 @@ impl ImportDialog {
         };
         for connection in connections {
             let status = ads_import::status(&connection, self.registry.read(cx));
-            let known = connection.password.clone();
-            let shown = if known.is_some() { HIDDEN } else { "" };
-            let password = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .masked(true)
-                    .placeholder("Ask on connect")
-                    .default_value(shown)
-            });
             self.rows.push(Row {
                 checked: matches!(status, Status::New),
                 connection,
                 status,
-                known,
-                password,
             });
         }
         self.grid.update(cx, |grid, cx| grid.clear(cx));
@@ -156,17 +120,6 @@ impl ImportDialog {
         .detach();
     }
 
-    /// The password typed below goes to every checked row.
-    fn fill_passwords(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let password = self.same_password.read(cx).value().to_string();
-        let shown = if password.is_empty() { "" } else { HIDDEN };
-        for row in self.rows.iter_mut().filter(|r| r.checked) {
-            row.known = Some(password.clone()).filter(|p| !p.is_empty());
-            row.password
-                .update(cx, |input, cx| input.set_value(shown, window, cx));
-        }
-    }
-
     fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut imported = 0;
         let mut failed = Vec::new();
@@ -175,11 +128,11 @@ impl ImportDialog {
             .iter()
             .filter(|r| r.checked && r.status.importable())
         {
-            let password = row.password(cx);
-            let remember = self.remember;
+            // As ADS has it: a saved password is remembered, else asked for.
+            let password = row.connection.password.clone().unwrap_or_default();
             let saved = self.registry.update(cx, |registry, cx| {
                 let (previous, reg) =
-                    ads_import::registration(&row.connection, &password, remember, registry);
+                    ads_import::registration(&row.connection, &password, true, registry);
                 let saved = registry.save(previous.as_deref(), reg);
                 cx.notify();
                 saved
@@ -241,14 +194,11 @@ impl Render for ImportDialog {
                     Cell::text(host),
                     Cell::text(c.login.clone()),
                     Cell::text(row.status.label()),
-                    // Never in the clear.
-                    if importable {
-                        Cell::input(&row.password, false, cx)
-                    } else if row.password(cx).is_empty() {
-                        Cell::text("")
+                    Cell::text(if c.password.is_some() {
+                        HIDDEN
                     } else {
-                        Cell::text("••••••••••")
-                    },
+                        "Not saved"
+                    }),
                 ]
             })
             .collect();
@@ -298,30 +248,6 @@ impl Render for ImportDialog {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(
-                        Checkbox::new("remember")
-                            .label("Remember passwords")
-                            .checked(self.remember)
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                this.remember = *checked;
-                                cx.notify();
-                            })),
-                    )
-                    .child(div().flex_1())
-                    .child(div().text_sm().child("For the checked servers:"))
-                    .child(div().w(px(180.)).child(Input::new(&self.same_password)))
-                    .child(
-                        Button::new("fill")
-                            .outline()
-                            .label("Fill")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.fill_passwords(window, cx)
-                            })),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
                     .pt_2()
                     .border_t_1()
                     .border_color(theme.border)
@@ -329,7 +255,7 @@ impl Render for ImportDialog {
                         div()
                             .text_sm()
                             .text_color(theme.muted_foreground)
-                            .child("Only the types WDS supports can be imported; run this again from File later."),
+                            .child("Imported as ADS has them, passwords too; change them in Server Properties. Run this again from File."),
                     )
                     .child(div().flex_1())
                     .child(
