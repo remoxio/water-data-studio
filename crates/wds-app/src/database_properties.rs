@@ -18,6 +18,9 @@ use crate::work_area::{Document, DocumentEvent, button_bar};
 
 const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
 const CHART_SIZE: f32 = 220.;
+/// A little longer than a chart takes to draw in. Shown again later, the
+/// charts are drawn at once.
+const CHARTS_DRAWN: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// Each page's rows, or why the database's own catalogs could not be read.
 type PageRows = Result<Vec<Row>, String>;
@@ -52,6 +55,8 @@ pub struct DatabaseProperties {
     grids: Vec<Entity<GridState>>,
     options: Entity<PropertyGridState>,
     focus: FocusHandle,
+    /// When the usage charts were first shown.
+    charts_shown: Option<std::time::Instant>,
 }
 
 impl DatabaseProperties {
@@ -69,6 +74,7 @@ impl DatabaseProperties {
             grids: pages.iter().map(|_| cx.new(GridState::new)).collect(),
             options: cx.new(|_| PropertyGridState::new(true)),
             focus: cx.focus_handle(),
+            charts_shown: None,
         }
     }
 
@@ -91,7 +97,12 @@ impl DatabaseProperties {
                 render_table(ix, columns, rows, &self.grids[ix]).into_any_element()
             }
             PageContent::Options(options) => render_options(options, first, &self.options),
-            PageContent::Usage(charts) => render_usage(charts, first, cx),
+            PageContent::Usage(charts) => {
+                let appear = self
+                    .charts_shown
+                    .is_none_or(|shown| shown.elapsed() < CHARTS_DRAWN);
+                render_usage(charts, first, appear, cx)
+            }
         }
     }
 }
@@ -277,6 +288,7 @@ fn render_options(
 fn render_usage(
     charts: &'static [(&'static str, &'static [&'static str])],
     row: Option<&Row>,
+    appear: bool,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -349,7 +361,8 @@ fn render_usage(
         let pie = PieChart::new(slices.clone())
             .value(|(_, size, _)| *size as f32)
             .color(|(_, _, color)| *color)
-            .inner_radius(CHART_SIZE / 4.);
+            .inner_radius(CHART_SIZE / 4.)
+            .appear(appear);
         panels.push(
             v_flex()
                 .gap_3()
@@ -394,6 +407,9 @@ impl Document for DatabaseProperties {
 
 impl Render for DatabaseProperties {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if matches!(self.pages[self.page].content, PageContent::Usage(_)) {
+            self.charts_shown.get_or_insert_with(std::time::Instant::now);
+        }
         let tabs = self.pages.iter().map(|page| {
             Tab::new()
                 .prefix(Icon::new(icon(page)).small())
