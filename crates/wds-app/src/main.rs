@@ -73,18 +73,23 @@ impl AssetSource for AppAssets {
 fn main() {
     #[cfg(target_os = "linux")]
     desktop_entry::install();
+    let moved = registry::move_old_settings();
     gpui_kit::application().with_assets(AppAssets).run(|cx| {
         gpui_kit::init(cx);
         cx.set_global(options::Options::load());
         menus::init(cx);
 
-        let (registry, load_error) = match ServerRegistry::load() {
+        let (registry, mut load_error) = match ServerRegistry::load() {
             Ok(registry) => (registry, None),
             Err(err) => (
                 ServerRegistry::empty(),
                 Some(format!("Could not read the registered servers: {err}")),
             ),
         };
+        if let Err(err) = moved {
+            let text = format!("Could not move the settings to ~/.waterdatastudio: {err}");
+            load_error = Some(load_error.map_or(text.clone(), |e| format!("{e}\n{text}")));
+        }
         let registry = cx.new(|_| registry);
         workspace::open(registry, load_error, cx);
     });

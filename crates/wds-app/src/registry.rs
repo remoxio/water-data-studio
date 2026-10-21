@@ -1,6 +1,6 @@
 //! Registered servers, one JSON file each under `connections/` in the
-//! user's config directory; a server group is a folder there, and may hold
-//! groups of its own. Passwords never go into those files: with "Remember
+//! settings folder; a server group is a folder there, and may hold groups
+//! of its own. Passwords never go into those files: with "Remember
 //! Password" they are kept in the operating system's credential store
 //! (Secret Service, Keychain, Windows Credential Manager).
 
@@ -21,9 +21,8 @@ pub struct ServerRegistry {
 }
 
 impl ServerRegistry {
-    /// Loads `connections/` from `WDS_CONFIG_DIR`, or else from the
-    /// platform's config directory. The `servers.json` of earlier versions
-    /// is moved there first and kept as `servers.json.bak`.
+    /// Loads `connections/` from the settings folder. The `servers.json` of
+    /// earlier versions is moved there first and kept as `servers.json.bak`.
     pub fn load() -> io::Result<Self> {
         Self::load_from(&config_dir())
     }
@@ -320,11 +319,58 @@ fn forget_password(name: &str) {
     }
 }
 
+/// The settings folder: `WDS_CONFIG_DIR`, else `.waterdatastudio` in the
+/// home folder; the old one until [`move_old_settings`] has moved it.
 pub(crate) fn config_dir() -> PathBuf {
-    env::var_os("WDS_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(|| dirs::config_dir().map(|dir| dir.join("waterdatastudio")))
+    if let Some(dir) = env::var_os("WDS_CONFIG_DIR") {
+        return PathBuf::from(dir);
+    }
+    let dir = dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
+        .join(".waterdatastudio");
+    match old_config_dir() {
+        Some(old) if !dir.exists() && old.exists() => old,
+        _ => dir,
+    }
+}
+
+/// Where earlier versions kept the settings: the platform's config folder.
+fn old_config_dir() -> Option<PathBuf> {
+    dirs::config_dir().map(|dir| dir.join("waterdatastudio"))
+}
+
+/// Moves the settings of earlier versions to `~/.waterdatastudio`, once.
+pub fn move_old_settings() -> io::Result<()> {
+    if env::var_os("WDS_CONFIG_DIR").is_some() {
+        return Ok(());
+    }
+    let (Some(home), Some(old)) = (dirs::home_dir(), old_config_dir()) else {
+        return Ok(());
+    };
+    let dir = home.join(".waterdatastudio");
+    if dir.exists() || !old.exists() {
+        return Ok(());
+    }
+    // Another file system: copied, then removed.
+    if fs::rename(&old, &dir).is_err() {
+        copy_folder(&old, &dir)?;
+        fs::remove_dir_all(&old)?;
+    }
+    Ok(())
+}
+
+fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_folder(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -99,9 +99,11 @@ cargo run -p wds-app
 
 The window follows Aqua Data Studio's layout: its menu bar, the Servers /
 Files / Projects tabs on the left, and the Register Server dialog (Server ›
-Register Server…, or Insert). Each registered server is saved as a file in
-`~/.config/waterdatastudio/connections/` (override with `WDS_CONFIG_DIR`),
-and a server group (New Server Group in the tree) is a folder there;
+Register Server…, or Insert). WDS keeps its settings in `~/.waterdatastudio`
+on every system (override with `WDS_CONFIG_DIR`; the `~/.config` folder of
+earlier versions is moved there once). Each registered server is a file in
+its `connections/`, and a server group (New Server Group in the tree) is a
+folder there;
 "Remember Password" keeps the password in the system keychain, never in those
 files.
 
