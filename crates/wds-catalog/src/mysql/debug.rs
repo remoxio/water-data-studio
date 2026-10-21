@@ -744,7 +744,12 @@ fn instrument(
         _ => {
             walker.edits.push((0, 0, "BEGIN\n".into()));
             walker.nodes(std::slice::from_ref(&node), &in_scope);
-            walker.edits.push((body.len(), body.len(), "\nEND".into()));
+            let end = if body.trim_end().ends_with(';') {
+                "\nEND"
+            } else {
+                ";\nEND"
+            };
+            walker.edits.push((body.len(), body.len(), end.into()));
         }
     }
     // What reads the counts the hooks change reads the saved ones.
@@ -930,7 +935,7 @@ END";
     fn a_single_statement_gets_a_block() {
         let copy = instrument("SELECT 1", 1, "h", &[]).unwrap();
         assert!(copy.body.starts_with("BEGIN\nSET @__wds_rc"));
-        assert!(copy.body.ends_with("SELECT 1\nEND"));
+        assert!(copy.body.ends_with("SELECT 1;\nEND"), "{}", copy.body);
         assert_eq!(copy.stops, [2]);
     }
 }

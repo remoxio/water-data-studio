@@ -939,3 +939,70 @@ fn oracle_debugs_a_package_member() {
     conn.execute("drop package hydro.wds_debug_pkg", None)
         .unwrap();
 }
+
+/// Every procedure of the sample databases makes a debug copy that the
+/// server takes.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn copies_every_procedure() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failed = Vec::new();
+    for (dialect, list) in [
+        (
+            Dialect::SqlServer,
+            "select schema_name(schema_id), name from sys.procedures where is_ms_shipped = 0 and name not like 'wds%' order by 1, 2",
+        ),
+        (
+            Dialect::MySql,
+            "select routine_schema, routine_name from information_schema.routines where routine_type = 'PROCEDURE' and routine_schema = 'waterdata' and routine_name not like 'wds%' order by 2",
+        ),
+        (
+            Dialect::MariaDb,
+            "select routine_schema, routine_name from information_schema.routines where routine_type = 'PROCEDURE' and routine_schema = 'waterdata' and routine_name not like 'wds%' order by 2",
+        ),
+    ] {
+        let conn = connect(dialect);
+        let procedures = rows(&conn, list, &[]);
+        assert!(!procedures.is_empty(), "{dialect:?}");
+        for (ix, procedure) in procedures.iter().enumerate() {
+            let (schema, name) = (procedure[0].clone().unwrap(), procedure[1].clone().unwrap());
+            let label = format!("{dialect:?} {schema}.{name}");
+            let program = match program(dialect, &conn, &schema, &name, &format!("c{ix}")) {
+                Ok(program) => program,
+                Err(err) if err.contains("Natively compiled") => continue,
+                Err(err) => {
+                    failed.push(format!("{label}: {err}"));
+                    continue;
+                }
+            };
+            for sql in &program.setup {
+                if let Err(err) = conn.execute(sql, None) {
+                    failed.push(format!("{label}: {err}"));
+                    break;
+                }
+            }
+            for sql in &program.cleanup {
+                let _ = conn.execute(sql, None);
+            }
+        }
+        eprintln!("{dialect:?}: {} procedures", procedures.len());
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+
+    // A body of one statement still gives its rows.
+    let dialect = Dialect::MySql;
+    let conn = connect(dialect);
+    let program = program(dialect, &conn, "waterdata", "station_stats", "s1").unwrap();
+    let values = vec![
+        Some("'DU001'".to_owned()),
+        Some("'2026-08-01'".to_owned()),
+        Some("'2026-09-01'".to_owned()),
+    ];
+    let (states, run) = debug(dialect, &program, values, vec![], |_| Resume::Step);
+    assert_eq!(states.len(), 1, "{:?}", run.error);
+    let table = run.results.iter().find_map(|r| match r {
+        StatementResult::Rows(table) => Some(table),
+        _ => None,
+    });
+    assert!(!table.expect("its rows").rows.is_empty());
+}
