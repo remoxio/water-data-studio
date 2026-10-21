@@ -68,8 +68,10 @@ impl NameDialog {
 
 impl Render for NameDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Room above the field for its focus ring.
         v_flex()
             .w_full()
+            .pt_1()
             .gap_3()
             .child(field(self.label, Input::new(&self.input)))
             .child(

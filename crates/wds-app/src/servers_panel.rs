@@ -15,12 +15,13 @@ use wds_jdbc::{Connection, ResultTable, ServerInfo, StatementResult};
 use crate::icons::AppIcon;
 use crate::login_dialog::{self, Login};
 use crate::menus::{self, Refresh};
+use crate::message::Message;
 use crate::options::Options;
 use crate::registry::ServerRegistry;
 use crate::servers::Registration;
 use crate::session::{self, Session};
 use crate::tree_menu::{self, Target};
-use crate::tree_row::{Click, DraggedObjects, tree_row};
+use crate::tree_row::{Click, DraggedObjects, OnDrop, tree_row};
 
 const ROOT_ID: &str = "root";
 /// Joins tree ids; cannot appear in a server or object name typed by a person.
@@ -221,6 +222,10 @@ struct Look {
     error: bool,
     /// The name a drag drops into a query; `None` when it cannot be dragged.
     text: Option<SharedString>,
+    /// A server's row: the server.
+    server: Option<SharedString>,
+    /// The root's or a group's row: where dropped servers go.
+    group: Option<SharedString>,
 }
 
 pub struct ServersPanel {
@@ -350,6 +355,31 @@ impl ServersPanel {
         match &self.root.find(&item.id)?.kind {
             Kind::Catalog { server, .. } => Some(server.clone()),
             _ => None,
+        }
+    }
+
+    /// Into `group` ("" for none), the servers dropped on it.
+    fn move_servers(
+        &mut self,
+        servers: &[SharedString],
+        group: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let moved = self.registry.update(cx, |registry, cx| {
+            let moving: Vec<String> = servers
+                .iter()
+                .filter(|s| registry.find(s).is_some_and(|reg| reg.group != group))
+                .map(|s| s.to_string())
+                .collect();
+            let moved = moving
+                .iter()
+                .try_for_each(|server| registry.move_server(server, group));
+            cx.notify();
+            moved
+        });
+        if let Err(err) = moved {
+            Message::error("Move to Server Group", err).show(window, cx);
         }
     }
 
@@ -1275,6 +1305,8 @@ fn note(
             icon,
             error,
             text: None,
+            server: None,
+            group: None,
         },
     );
     TreeItem::new(id, text.to_owned())
@@ -1320,10 +1352,24 @@ fn look(node: &TreeNode, naming: &Naming) -> Look {
             .and_then(|(dialect, quote)| dialect.sql_name(node, *quote))
             .map(Into::into),
     };
+    let server = match &node.kind {
+        Kind::Catalog {
+            server,
+            node: Node::Server,
+        } => Some(server.into()),
+        _ => None,
+    };
+    let group = match &node.kind {
+        Kind::Root => Some("".into()),
+        Kind::Group(path) => Some(path.into()),
+        Kind::Catalog { .. } => None,
+    };
     Look {
         icon,
         error: false,
         text,
+        server,
+        group,
     }
 }
 
@@ -1395,6 +1441,10 @@ impl Render for ServersPanel {
             .join(", ");
         let dragged = DraggedObjects {
             text: dragged.into(),
+            servers: selected
+                .iter()
+                .filter_map(|id| looks.get(id)?.server.clone())
+                .collect(),
         };
         let selected: Rc<HashSet<SharedString>> = Rc::new(selected.into_iter().collect());
         let panel = cx.entity().downgrade();
@@ -1413,6 +1463,8 @@ impl Render for ServersPanel {
                         icon: AppIcon::FolderClosed,
                         error: false,
                         text: None,
+                        server: None,
+                        group: None,
                     });
                     let is_selected = selected.contains(&item.id);
                     // A selected row drags the whole selection.
@@ -1420,8 +1472,21 @@ impl Render for ServersPanel {
                         if is_selected && selected.len() > 1 {
                             dragged.clone()
                         } else {
-                            DraggedObjects { text }
+                            DraggedObjects {
+                                text,
+                                servers: look.server.clone().into_iter().collect(),
+                            }
                         }
+                    });
+                    let drop = look.group.clone().map(|group| {
+                        let panel = clicks.clone();
+                        Rc::new(
+                            move |drag: &DraggedObjects, window: &mut Window, cx: &mut App| {
+                                let _ = panel.update(cx, |this, cx| {
+                                    this.move_servers(&drag.servers, &group, window, cx)
+                                });
+                            },
+                        ) as OnDrop
                     });
                     let theme = cx.theme();
                     let (icon_color, text_color) = if look.error {
@@ -1440,7 +1505,7 @@ impl Render for ServersPanel {
                         let _ = panel
                             .update(cx, |this, cx| this.row_clicked(ix, &id, click, window, cx));
                     };
-                    tree_row(ix, entry, is_selected, content, drag, on_click, cx)
+                    tree_row(ix, entry, is_selected, content, drag, drop, on_click, cx)
                 })
                 .context_menu(move |ix, entry, menu, window, cx| {
                     // Right-click selects, so the commands act on this row.

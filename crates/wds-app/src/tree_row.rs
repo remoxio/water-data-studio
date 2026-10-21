@@ -20,10 +20,15 @@ pub enum Click {
     Toggle(bool),
 }
 
+/// What a row does with dragged objects dropped on it.
+pub type OnDrop = Rc<dyn Fn(&DraggedObjects, &mut Window, &mut App)>;
+
 /// Selected tree objects being dragged: their names, comma separated.
 #[derive(Clone)]
 pub struct DraggedObjects {
     pub text: SharedString,
+    /// The servers among them, which a server group takes.
+    pub servers: Vec<SharedString>,
 }
 
 impl Render for DraggedObjects {
@@ -49,12 +54,14 @@ impl Render for DraggedObjects {
 
 /// Handles the left button itself, so GPUI Kit's click (select and toggle)
 /// does not run.
+#[allow(clippy::too_many_arguments)]
 pub fn tree_row(
     ix: usize,
     entry: &TreeEntry,
     selected: bool,
     content: impl IntoElement,
     drag: Option<DraggedObjects>,
+    on_drop: Option<OnDrop>,
     on_click: impl Fn(Click, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> ListItem {
@@ -94,6 +101,21 @@ pub fn tree_row(
         })
         .on_mouse_up(MouseButton::Left, move |_, window, cx| {
             on_release(Click::Release, window, cx)
+        })
+        // Takes dragged servers, as a server group does.
+        .when_some(on_drop, |row, on_drop| {
+            row.drag_over::<DraggedObjects>(|style, drag, _, cx| {
+                if drag.servers.is_empty() {
+                    style
+                } else {
+                    style.bg(cx.theme().drop_target)
+                }
+            })
+            .on_drop(move |drag: &DraggedObjects, window, cx| {
+                if !drag.servers.is_empty() {
+                    on_drop(drag, window, cx)
+                }
+            })
         })
         .child(
             h_flex()

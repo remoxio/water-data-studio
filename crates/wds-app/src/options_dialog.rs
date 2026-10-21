@@ -239,7 +239,7 @@ impl OptionsDialog {
                             let _ =
                                 this.update(cx, |this, cx| this.row_clicked(ix, &id, click, cx));
                         };
-                        tree_row(ix, entry, selected, content, None, on_click, cx)
+                        tree_row(ix, entry, selected, content, None, None, on_click, cx)
                     })),
             )
     }
