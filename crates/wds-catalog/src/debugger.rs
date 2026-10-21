@@ -41,6 +41,9 @@ pub struct Program {
     pub object: String,
     /// Where the server's debugger is, as its calls are qualified: "public.".
     pub api: String,
+    /// A trigger's routine runs when a statement fires it: one to start
+    /// from, edited in place of the parameters.
+    pub fires: Option<String>,
 }
 
 /// How the controlling connection follows the run.
@@ -116,7 +119,8 @@ pub trait Debugger: Sync {
         id: &str,
     ) -> Result<Program, String>;
     /// The statements that call the debug copy with the parameters' values,
-    /// each SQL as typed; `None` gives its default, else NULL. When
+    /// each SQL as typed; `None` gives its default, else NULL. A trigger's
+    /// routine has one value: the statement that fires it. When
     /// `rollback`, in a transaction rolled back after. The last of them may fail: the ones
     /// after it still run.
     fn call(&self, program: &Program, values: &[Option<String>], rollback: bool) -> Vec<String>;
@@ -150,7 +154,7 @@ pub trait Debugger: Sync {
         None
     }
     /// Attached: why a run of `login` ended without the debugger reaching it.
-    fn unreached(&self, _login: &str) -> String {
+    fn unreached(&self, _program: &Program, _login: &str) -> String {
         String::new()
     }
     /// Attached: stops the run told by `who` while it runs, from another

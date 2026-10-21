@@ -46,6 +46,32 @@ cross join lateral rows from (
 where n.nspname = ? and p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')' = ?
 order by a.ord";
 
+/// The triggers that run the routine: (table, `tgtype`, the columns an
+/// INSERT can give). Takes the schema and the name with its arguments.
+const TRIGGERS: &str = "\
+select pg_catalog.quote_ident(tn.nspname) || '.' || pg_catalog.quote_ident(c.relname), t.tgtype::int,
+  (select string_agg(pg_catalog.quote_ident(a.attname), ', ' order by a.attnum)
+   from pg_catalog.pg_attribute a where a.attrelid = c.oid and a.attnum > 0
+   and not a.attisdropped and a.attidentity <> 'a' and a.attgenerated = '')
+from pg_catalog.pg_trigger t
+join pg_catalog.pg_class c on c.oid = t.tgrelid
+join pg_catalog.pg_namespace tn on tn.oid = c.relnamespace
+join pg_catalog.pg_proc p on p.oid = t.tgfoid
+join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+where not t.tgisinternal
+and n.nspname = ? and p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')' = ?
+order by t.tgname";
+
+/// The event triggers that run the routine: (event). Takes the schema and
+/// the name with its arguments.
+const EVENT_TRIGGERS: &str = "\
+select e.evtevent
+from pg_catalog.pg_event_trigger e
+join pg_catalog.pg_proc p on p.oid = e.evtfoid
+join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+where n.nspname = ? and p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')' = ?
+order by e.evtname";
+
 /// One row: whether pldebugger is installed on the server, created in the
 /// database, the login a superuser, the plugin preloaded somewhere (settings
 /// a login may not see are left out of `pg_settings`); the
@@ -83,8 +109,10 @@ impl Debugger for Postgres {
         let pair = vec![schema.to_owned(), name.to_owned()];
         vec![
             (ROUTINE, pair.clone()),
-            (ARGUMENTS, pair),
+            (ARGUMENTS, pair.clone()),
             (READINESS, Vec::new()),
+            (TRIGGERS, pair.clone()),
+            (EVENT_TRIGGERS, pair),
         ]
     }
 
@@ -230,6 +258,18 @@ impl Debugger for Postgres {
                 text(row, 5)
             )
         };
+        let result = text(row, 5);
+        let fires = match result.as_str() {
+            "trigger" => Some(fires(
+                &routine,
+                rows.get(3).map(Vec::as_slice).unwrap_or_default(),
+            )),
+            "event_trigger" => Some(fires_event(
+                &routine,
+                rows.get(4).map(Vec::as_slice).unwrap_or_default(),
+            )),
+            _ => None,
+        };
         Ok(Program {
             source: format!("{header}{body}{tag}"),
             parameters,
@@ -240,10 +280,22 @@ impl Debugger for Postgres {
             id: id.to_owned(),
             object: oid,
             api,
+            fires,
         })
     }
 
     fn call(&self, program: &Program, values: &[Option<String>], rollback: bool) -> Vec<String> {
+        let around = |call: String| {
+            if rollback {
+                vec!["begin".into(), call, "rollback".into()]
+            } else {
+                vec![call]
+            }
+        };
+        if program.fires.is_some() {
+            let statement = values.first().cloned().flatten().unwrap_or_default();
+            return around(statement.trim().trim_end_matches(';').to_owned());
+        }
         let given: Vec<Option<&str>> = values
             .iter()
             .map(|value| value.as_deref().map(str::trim).filter(|v| !v.is_empty()))
@@ -274,11 +326,7 @@ impl Debugger for Postgres {
         } else {
             format!("select * from {}({})", program.copy, arguments.join(", "))
         };
-        if rollback {
-            vec!["begin".into(), call, "rollback".into()]
-        } else {
-            vec![call]
-        }
+        around(call)
     }
 
     fn state(&self, program: &Program) -> String {
@@ -294,7 +342,14 @@ impl Debugger for Postgres {
         let variables = rows
             .iter()
             .filter(|row| row.get(1).is_some_and(Option::is_some))
-            .map(|row| (text(row, 1), row.get(2).cloned().flatten()))
+            // pldebugger tells NULL as the text "NULL".
+            .map(|row| {
+                let value = row.get(2).cloned().flatten().filter(|v| v != "NULL");
+                (text(row, 1), value)
+            })
+            // A trigger's TG_ variables are worked out only when used, and
+            // read NULL before: they would mislead.
+            .filter(|(name, value)| !(name.starts_with("tg_") && value.is_none()))
             .collect();
         Some(State {
             arrived: 0,
@@ -350,7 +405,15 @@ impl Debugger for Postgres {
         Some("select pg_catalog.pg_backend_pid()")
     }
 
-    fn unreached(&self, login: &str) -> String {
+    fn unreached(&self, program: &Program, login: &str) -> String {
+        if program.fires.is_some() {
+            return "The run did not stop: the statement did not fire the trigger.".into();
+        }
+        if program.setup.iter().any(|sql| sql.starts_with("load ")) {
+            return "The run did not stop: the routine did not run, as a STRICT one does \
+                    not when an argument is NULL."
+                .into();
+        }
         format!(
             "The run did not stop: the server does not load plugin_debugger for this login. \
              An administrator loads it, with no restart: {}",
@@ -361,6 +424,48 @@ impl Debugger for Postgres {
     fn cancel(&self, who: &str) -> String {
         let pid: String = who.chars().filter(char::is_ascii_digit).collect();
         format!("select pg_catalog.pg_cancel_backend({pid})")
+    }
+}
+
+/// A statement that fires the first of the trigger rows (table, `tgtype`,
+/// columns), to fill in.
+fn fires(routine: &str, triggers: &[Row]) -> String {
+    let Some(trigger) = triggers.first() else {
+        return format!(
+            "-- No trigger runs {routine} yet: create one, then a statement that fires it here."
+        );
+    };
+    let (table, columns) = (text(trigger, 0), text(trigger, 2));
+    let kind: u32 = text(trigger, 1).parse().unwrap_or(0);
+    let first = columns.split(", ").next().unwrap_or_default();
+    // pg_trigger.tgtype: 4 INSERT, 8 DELETE, 16 UPDATE, 32 TRUNCATE.
+    if kind & 4 != 0 {
+        let values: Vec<String> = columns
+            .split(", ")
+            .map(|column| format!("<{}>", column.trim_matches('"')))
+            .collect();
+        format!(
+            "insert into {table} ({columns})\nvalues ({})",
+            values.join(", ")
+        )
+    } else if kind & 16 != 0 {
+        format!("update {table} set {first} = {first}\nwhere <condition>")
+    } else if kind & 8 != 0 {
+        format!("delete from {table}\nwhere <condition>")
+    } else {
+        format!("truncate {table}")
+    }
+}
+
+/// A statement that fires the first of the event trigger rows (event).
+fn fires_event(routine: &str, triggers: &[Row]) -> String {
+    match triggers.first().map(|row| text(row, 0)).as_deref() {
+        None => format!(
+            "-- No event trigger runs {routine} yet: create one, then a statement that fires it here."
+        ),
+        Some("sql_drop") => "drop table <table>".into(),
+        Some("table_rewrite") => "alter table <table> alter column <column> type <type>".into(),
+        Some(_) => "create table wds_fires_it (id int)".into(),
     }
 }
 

@@ -14,7 +14,7 @@ use futures::channel::{mpsc, oneshot};
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{Editor, EditorState, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Disableable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -148,6 +148,8 @@ enum Phase {
     Paused,
     Stopping,
     Finished,
+    /// Finished with an error.
+    Failed,
     Stopped,
 }
 
@@ -170,6 +172,8 @@ pub struct DebuggerWindow {
     /// The highlight theme they are of.
     colored_by: usize,
     values: Vec<Entity<InputState>>,
+    /// The statement that fires a trigger's routine, in place of values.
+    fires: Option<Entity<EditorState>>,
     rollback: bool,
     breakpoints: BTreeSet<usize>,
     /// The breakpoints an attached run has.
@@ -217,6 +221,10 @@ impl DebuggerWindow {
                 cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
             })
             .collect();
+        let fires = program
+            .fires
+            .as_deref()
+            .map(|statement| crate::view_form::sql_editor(statement, dialect, window, cx));
         let lines = program
             .source
             .replace('\t', "    ")
@@ -232,6 +240,7 @@ impl DebuggerWindow {
             colors: Vec::new(),
             colored_by: 0,
             values,
+            fires,
             rollback: true,
             breakpoints: BTreeSet::new(),
             applied: BTreeSet::new(),
@@ -312,11 +321,16 @@ impl DebuggerWindow {
         }
         let debugger = self.debugger();
         let attached = self.attached();
-        let values: Vec<Option<String>> = self
-            .values
-            .iter()
-            .map(|value| Some(value.read(cx).value().trim().to_owned()).filter(|v| !v.is_empty()))
-            .collect();
+        let values: Vec<Option<String>> = match &self.fires {
+            Some(statement) => vec![Some(statement.read(cx).value().to_string())],
+            None => self
+                .values
+                .iter()
+                .map(|value| {
+                    Some(value.read(cx).value().trim().to_owned()).filter(|v| !v.is_empty())
+                })
+                .collect(),
+        };
         let breakpoints: Vec<usize> = self.breakpoints.iter().copied().collect();
         let mut setup = self.program.setup.clone();
         if !attached {
@@ -635,9 +649,11 @@ impl DebuggerWindow {
         }
         if let Some(error) = outcome.error {
             let stopped = error.contains(self.debugger().stopped());
-            if stopped {
-                self.phase = Phase::Stopped;
-            }
+            self.phase = if stopped {
+                Phase::Stopped
+            } else {
+                Phase::Failed
+            };
             let text = if stopped {
                 "Stopped.".to_owned()
             } else {
@@ -646,7 +662,7 @@ impl DebuggerWindow {
             self.output.push((text, !stopped));
         } else {
             if attached && !self.reached {
-                let why = self.debugger().unreached(&self.reg.login);
+                let why = self.debugger().unreached(&self.program, &self.reg.login);
                 self.output.push((why, true));
             }
             self.output.push(("Finished.".into(), false));
@@ -657,7 +673,9 @@ impl DebuggerWindow {
     /// Steps or continues a paused run, or starts one; stops a running one.
     fn resume(&mut self, how: Resume, window: &mut Window, cx: &mut Context<Self>) {
         match self.phase {
-            Phase::Ready | Phase::Finished | Phase::Stopped if how != Resume::Stop => {
+            Phase::Ready | Phase::Finished | Phase::Failed | Phase::Stopped
+                if how != Resume::Stop =>
+            {
                 self.start(how, window, cx)
             }
             Phase::Paused | Phase::Running | Phase::Starting if self.attached() => {
@@ -765,6 +783,7 @@ impl DebuggerWindow {
             },
             Phase::Stopping => "Stopping…".into(),
             Phase::Finished => "Finished.".into(),
+            Phase::Failed => "Ended with an error.".into(),
             Phase::Stopped => "Stopped.".into(),
         }
     }
@@ -950,6 +969,7 @@ impl Render for DebuggerWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.color(cx);
         let parameters = self.render_parameters(cx).into_any_element();
+        let locked = self.running();
         let theme = cx.theme();
         let paused = self.phase == Phase::Paused;
         let idle = !self.running();
@@ -1074,8 +1094,18 @@ impl Render for DebuggerWindow {
                             .h_full()
                             .p_2()
                             .gap_2()
-                            .child(grid::section("Parameters", cx))
-                            .child(div().h(px(170.)).child(parameters))
+                            .map(|panel| match &self.fires {
+                                Some(statement) => {
+                                    panel.child(grid::section("Fired By", cx)).child(
+                                        v_flex().h(px(170.)).child(
+                                            Editor::new(statement).readonly(locked).flex_1(),
+                                        ),
+                                    )
+                                }
+                                None => panel
+                                    .child(grid::section("Parameters", cx))
+                                    .child(div().h(px(170.)).child(parameters)),
+                            })
                             .child(grid::section("Variables", cx))
                             .child(div().flex_1().min_h_0().child(self.render_variables())),
                     ),

@@ -549,3 +549,46 @@ fn postgres_steps_continues_and_stops() {
     conn.execute("drop procedure hydro.wds_debug_sample(char, out int)", None)
         .unwrap();
 }
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn postgres_debugs_a_trigger_by_firing_it() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dialect = Dialect::Postgres;
+    let conn = connect(dialect);
+    conn.execute(
+        "create extension if not exists pldbgapi schema public",
+        None,
+    )
+    .unwrap();
+    let program = self::program(dialect, &conn, "hydro", "raise_alert()", "t1").unwrap();
+    let fires = program.fires.clone().expect("a trigger's routine is fired");
+    assert!(
+        fires.starts_with("insert into hydro.measurements (station_id, measured_at, level"),
+        "{fires}"
+    );
+    assert!(program.parameters.is_empty());
+    let statement = "insert into hydro.measurements (station_id, measured_at, level) \
+                     values ((select min(station_id) from hydro.stations), now(), 999)";
+    let before = rows(&conn, "select count(*) from hydro.measurements", &[]);
+    let (states, run) = debug_attached(&program, vec![Some(statement.into())], vec![], |_| {
+        Resume::Stop
+    });
+    assert_eq!(lines(&states), [5], "{:?}", run.error);
+    assert_eq!(variable(&states[0], "status"), Some("red"));
+    assert!(
+        states[0]
+            .variables
+            .iter()
+            .all(|(name, _)| !name.starts_with("tg_")),
+        "{:?}",
+        states[0].variables
+    );
+    assert!(
+        run.error
+            .expect("stopped")
+            .contains(dialect.debugger().unwrap().stopped())
+    );
+    let after = rows(&conn, "select count(*) from hydro.measurements", &[]);
+    assert_eq!(before, after, "the stopped insert left nothing");
+}

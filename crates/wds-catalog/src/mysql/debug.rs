@@ -140,6 +140,7 @@ end"
             id: id.to_owned(),
             object: String::new(),
             api: String::new(),
+            fires: None,
         })
     }
 
