@@ -20,6 +20,10 @@ pub enum Verb {
     Drop,
     Grant,
     Revoke,
+    /// Runs a procedure or function, its arguments to be filled in.
+    Execute,
+    /// Runs it with its arguments bound apart from the call.
+    ExecuteBind,
 }
 
 impl Verb {
@@ -37,6 +41,8 @@ impl Verb {
             Verb::Drop => "DROP",
             Verb::Grant => "GRANT",
             Verb::Revoke => "REVOKE",
+            Verb::Execute => "EXECUTE",
+            Verb::ExecuteBind => "EXECUTE BIND",
         }
     }
 }

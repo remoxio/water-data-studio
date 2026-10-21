@@ -2368,22 +2368,34 @@ fn scripts_procedures_and_functions() {
                 let statements = scripts
                     .script(&object, verb, &rows, &o)
                     .unwrap_or_else(|err| panic!("{schema}.{name} {verb:?}: {err}"));
-                if folder.is_system() {
-                    assert_eq!(verb, Verb::Create);
-                    assert!(
-                        statements[0].starts_with("CREATE OR REPLACE"),
+                let first = statements[0].as_str();
+                match verb {
+                    Verb::Create => assert!(
+                        first.starts_with("CREATE FUNCTION")
+                            || first.starts_with("CREATE PROCEDURE"),
                         "{statements:?}"
-                    );
+                    ),
+                    Verb::Execute => assert!(
+                        first.starts_with("SELECT ") || first.starts_with("CALL "),
+                        "{statements:?}"
+                    ),
+                    Verb::ExecuteBind => assert!(
+                        first.starts_with("PREPARE ") || first.starts_with("DO $$"),
+                        "{statements:?}"
+                    ),
+                    _ => {}
+                }
+                if folder.is_system() {
                     system += 1;
                     continue;
                 }
                 println!("{name} {verb:?}: {statements:?}");
                 match verb {
-                    Verb::Create | Verb::Alter => {
-                        assert!(statements[0].starts_with("CREATE OR REPLACE"));
+                    Verb::CreateOrReplace => {
+                        assert!(first.starts_with("CREATE OR REPLACE"));
                         run(&conn, &statements);
                     }
-                    Verb::Drop => assert!(statements[0].starts_with("DROP ")),
+                    Verb::Drop => assert!(first.starts_with("DROP ")),
                     _ => {}
                 }
                 scripted += 1;
@@ -2401,17 +2413,18 @@ fn scripts_procedures_and_functions() {
         name: "acknowledge_alerts(IN p_code text)".into(),
         table: String::new(),
     };
-    let rows: Vec<Vec<wds_catalog::Row>> = scripts
-        .reads(&object, Verb::Create, &quoted)
-        .iter()
-        .map(|(sql, params)| {
-            let params: Vec<&str> = params.iter().map(String::as_str).collect();
-            rows(&conn, sql, &params)
-        })
-        .collect();
-    let create = scripts
-        .script(&object, Verb::Create, &rows, &quoted)
-        .unwrap();
+    let script_of = |object: &Scripted, verb: Verb, o: &ScriptOptions| {
+        let rows: Vec<Vec<wds_catalog::Row>> = scripts
+            .reads(object, verb, o)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        scripts.script(object, verb, &rows, o).unwrap()
+    };
+    let create = script_of(&object, Verb::CreateOrReplace, &quoted);
     assert!(
         create[0].starts_with(
             "CREATE OR REPLACE PROCEDURE \"hydro\".\"acknowledge_alerts\"(IN p_code text)"
@@ -2419,6 +2432,51 @@ fn scripts_procedures_and_functions() {
         "{create:?}"
     );
     run(&conn, &create);
+
+    // Run with values filled in: the procedure in its DO block, the
+    // function as a prepared statement.
+    let bind = script_of(&object, Verb::ExecuteBind, &o);
+    println!("{bind:?}");
+    assert!(bind[0].contains("p_code text := <p_code>;"), "{bind:?}");
+    run(&conn, &[bind[0].replace("<p_code>", "'XX001'")]);
+    let function = Scripted {
+        folder: Some(Folder::Functions),
+        schema: "hydro".into(),
+        name: "cm_to_m(cm numeric)".into(),
+        table: String::new(),
+    };
+    assert_eq!(
+        script_of(&function, Verb::Execute, &o),
+        ["SELECT hydro.cm_to_m(<cm>)"]
+    );
+    let bind = script_of(&function, Verb::ExecuteBind, &o);
+    assert_eq!(
+        bind,
+        [
+            "PREPARE cm_to_m_bind(numeric) AS\n    SELECT hydro.cm_to_m($1)",
+            "EXECUTE cm_to_m_bind(<cm>)",
+            "DEALLOCATE cm_to_m_bind",
+        ]
+    );
+    run(&conn, &bind[..1]);
+    let metres = rows(&conn, &bind[1].replace("<cm>", "150"), &[]);
+    println!("{metres:?}");
+    assert!(
+        metres[0][0]
+            .as_deref()
+            .is_some_and(|m| m.starts_with("1.5"))
+    );
+    run(&conn, &bind[2..]);
+    // A notice comes back with the results.
+    let results = conn
+        .execute("DO $$ BEGIN RAISE NOTICE 'from the server'; END $$", None)
+        .unwrap();
+    assert!(
+        results.iter().any(
+            |r| matches!(r, wds_jdbc::StatementResult::Message(m) if m.contains("from the server"))
+        ),
+        "{results:?}"
+    );
     conn.rollback().unwrap();
     println!("{scripted} scripts, {system} of the system's");
     assert!(scripted >= 10, "{scripted} scripts");

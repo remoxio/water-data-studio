@@ -256,6 +256,10 @@ enum Outcome {
     Error {
         message: String,
     },
+    /// A notice, a PRINT, a warning.
+    Message {
+        text: String,
+    },
 }
 
 struct ResultView {
@@ -523,6 +527,10 @@ impl QueryWindow {
                     false,
                 )),
                 Outcome::Error { message } => self.messages.push((message, true)),
+                Outcome::Message { text } => {
+                    self.messages.push((text, false));
+                    continue;
+                }
             }
             self.messages.push((String::new(), false));
         }
@@ -818,6 +826,7 @@ fn run_script(
                     millis,
                 },
                 StatementResult::UpdateCount(count) => Outcome::Count { count, millis },
+                StatementResult::Message(text) => Outcome::Message { text },
             })),
             Err(err) => {
                 // SQLState class 08: the connection is gone.

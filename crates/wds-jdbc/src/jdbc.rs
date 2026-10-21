@@ -67,6 +67,8 @@ pub struct ResultTable {
 pub enum StatementResult {
     Rows(ResultTable),
     UpdateCount(i64),
+    /// What the server told along the way: a notice, a PRINT, a warning.
+    Message(String),
 }
 
 #[derive(Debug, Clone)]
@@ -572,7 +574,39 @@ fn run_statement(
         }
         is_result_set = more;
     }
+    results.extend(
+        warnings(env, stmt)?
+            .into_iter()
+            .map(StatementResult::Message),
+    );
     Ok(results)
+}
+
+/// The messages of the statement's warnings, in order.
+fn warnings(env: &mut Env, stmt: &JObject) -> Result<Vec<String>> {
+    let mut messages = Vec::new();
+    let mut warning = env
+        .call_method(
+            stmt,
+            jni_str!("getWarnings"),
+            jni_sig!("()Ljava/sql/SQLWarning;"),
+            &[],
+        )?
+        .l()?;
+    while !warning.is_null() {
+        if let Some(message) = call_string(env, &warning, jni_str!("getMessage"))? {
+            messages.push(message);
+        }
+        warning = env
+            .call_method(
+                &warning,
+                jni_str!("getNextWarning"),
+                jni_sig!("()Ljava/sql/SQLWarning;"),
+                &[],
+            )?
+            .l()?;
+    }
+    Ok(messages)
 }
 
 fn read_result_set(env: &mut Env, rs: &JObject, max_rows: Option<usize>) -> Result<ResultTable> {

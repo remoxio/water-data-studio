@@ -370,6 +370,8 @@ impl MySql {
             Grant => script::grant(&def, o, &privileges),
             Revoke => script::revoke(&def, o, &privileges),
             Alter => vec![script::alter(&def, o)],
+            // Only procedures and functions run.
+            Execute | ExecuteBind => Vec::new(),
         })
     }
 }

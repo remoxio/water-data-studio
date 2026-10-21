@@ -533,7 +533,7 @@ impl ServersPanel {
                 .into_iter()
                 .find_map(|result| match result {
                     StatementResult::Rows(table) => Some(table),
-                    StatementResult::UpdateCount(_) => None,
+                    _ => None,
                 })
                 .ok_or_else(|| "The query returns no rows.".to_owned())
         });

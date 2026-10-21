@@ -108,6 +108,8 @@ fn verb_icon(verb: Verb) -> AppIcon {
         Verb::Drop => AppIcon::Trash,
         Verb::Grant => AppIcon::ShieldCheck,
         Verb::Revoke => AppIcon::ShieldX,
+        Verb::Execute => AppIcon::Play,
+        Verb::ExecuteBind => AppIcon::Variable,
     }
 }
 

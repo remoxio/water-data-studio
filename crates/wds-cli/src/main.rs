@@ -115,6 +115,7 @@ fn run(args: Args) -> wds_jdbc::Result<()> {
             match result {
                 StatementResult::Rows(table) => print_table(&table),
                 StatementResult::UpdateCount(n) => println!("{n} row(s) affected"),
+                StatementResult::Message(text) => println!("{text}"),
             }
         }
     }

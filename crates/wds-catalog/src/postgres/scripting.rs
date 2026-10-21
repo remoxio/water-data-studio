@@ -15,6 +15,7 @@ const READ: &[Verb] = &[SelectAll, Select];
 const DDL_FULL: &[Verb] = &[Create, CreateFull, Alter, Drop];
 const DDL: &[Verb] = &[Create, Alter, Drop];
 const PRIVILEGES: &[Verb] = &[Grant, Revoke];
+const RUN: &[Verb] = &[Execute, ExecuteBind];
 
 impl Scripts for Postgres {
     fn menu(&self, folder: Option<Folder>) -> &'static [&'static [Verb]] {
@@ -28,15 +29,13 @@ impl Scripts for Postgres {
             Some(Folder::SystemViews) => &[READ, &[Create], PRIVILEGES],
             // A system function's definition is worth reading; a system
             // aggregate's or operator's only names internal functions.
-            Some(Folder::SystemFunctions | Folder::SystemProcedures) => &[&[Create]],
-            Some(
-                Folder::Sequences
-                | Folder::Procedures
-                | Folder::Functions
-                | Folder::Aggregates
-                | Folder::Domains
-                | Folder::Datatypes,
-            ) => &[DDL, PRIVILEGES],
+            Some(Folder::SystemFunctions | Folder::SystemProcedures) => &[&[Create], RUN],
+            Some(Folder::Procedures | Folder::Functions) => {
+                &[&[Create, CreateOrReplace, Drop], RUN, PRIVILEGES]
+            }
+            Some(Folder::Sequences | Folder::Aggregates | Folder::Domains | Folder::Datatypes) => {
+                &[DDL, PRIVILEGES]
+            }
             Some(Folder::Synonyms) => &[&[Create, Drop], PRIVILEGES],
             Some(Folder::Defaults) => &[&[Create, Drop]],
             Some(Folder::Indexes) => &[&[Create, CreateFull, Drop]],
@@ -83,10 +82,17 @@ impl Scripts for Postgres {
                 &[Create, Alter, Drop, Grant, Revoke]
             }
             Some(Folder::Operators) => &[Create, Alter, Drop],
-            Some(Folder::Functions | Folder::Procedures | Folder::Sequences) => {
-                &[Create, Alter, Drop, Grant, Revoke]
-            }
-            Some(Folder::SystemFunctions) => &[Create],
+            Some(Folder::Sequences) => &[Create, Alter, Drop, Grant, Revoke],
+            Some(Folder::Functions | Folder::Procedures) => &[
+                Create,
+                CreateOrReplace,
+                Drop,
+                Execute,
+                ExecuteBind,
+                Grant,
+                Revoke,
+            ],
+            Some(Folder::SystemFunctions) => &[Create, Execute, ExecuteBind],
             _ => &[],
         }
     }
@@ -126,7 +132,7 @@ impl Scripts for Postgres {
             Some(Folder::Operators) => operator::reads(schema, name),
             Some(Folder::Aggregates) => aggregate::reads(schema, name),
             Some(Folder::Functions | Folder::Procedures | Folder::SystemFunctions) => {
-                routine::reads(schema, name)
+                routine::script_reads(schema, name)
             }
             Some(Folder::Datatypes) => match verb {
                 Create | Alter => datatype::reads(schema, name),
@@ -396,5 +402,7 @@ fn relation_script(
         Grant => script::grant(&def, o, &privileges),
         Revoke => script::revoke(&def, o, &privileges),
         Alter => vec![script::alter(&def, o)],
+        // Only procedures and functions run.
+        Execute | ExecuteBind => Vec::new(),
     }
 }
