@@ -43,6 +43,7 @@ actions!(
         NextTab,
         PreviousTab,
         CloseTab,
+        DataCompare,
         CloseWindow,
         Quit,
         About
@@ -405,7 +406,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 sep(),
                 b.submenu("Compare Tools", |b| {
                     vec![
-                        b.pending("Data Compare", ""),
+                        b.action("Data Compare", "", DataCompare),
                         b.pending("Schema Compare", ""),
                         b.pending("Database Synchronization", ""),
                         MenuItem::separator(),

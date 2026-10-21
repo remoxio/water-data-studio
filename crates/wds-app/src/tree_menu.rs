@@ -585,7 +585,7 @@ fn tools(
                 menu.menu_icon(
                     "Data Compare",
                     AppIcon::GitCompareArrows,
-                    pending("Tools › Compare Tools", "Data Compare"),
+                    Box::new(crate::menus::DataCompare),
                 )
             })
             .menu_icon(

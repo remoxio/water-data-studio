@@ -1,0 +1,1065 @@
+//! Data Compare: two tables or queries, their rows matched by key columns,
+//! and the script that makes one side like the other. This is the dialog
+//! that sets a compare up and the run that reads both sides.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
+use gpui_kit::component::radio::{Radio, RadioGroup};
+use gpui_kit::component::select::{Select, SelectEvent};
+use gpui_kit::component::{ActiveTheme, Disableable, WindowExt, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use wds_catalog::Dialect;
+use wds_catalog::data_compare::{
+    self, Comparison, DataColumn, DataSide, Direction, Statements, TableColumn, ValueKind,
+    primary_key, table_columns,
+};
+
+use crate::data_compare_view::DataCompareView;
+use crate::icons::AppIcon;
+use crate::message::Message;
+use crate::options::Options;
+use crate::pick_dialog::{self, Pick};
+use crate::register_dialog::{field, section};
+use crate::registry::ServerRegistry;
+use crate::servers_panel::ServersPanel;
+use crate::sql_highlighter;
+use crate::table_form::{Choice, choice, picked};
+use crate::workspace::Workspace;
+
+const WIDTH: f32 = 1040.;
+const BODY_HEIGHT: f32 = 600.;
+
+/// What a compare reads on one side.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SideSettings {
+    pub server: String,
+    pub database: String,
+    /// (schema, table); MySQL's schema is the database.
+    pub table: Option<(String, String)>,
+    /// When set, this query's rows instead of the table's.
+    pub query: Option<String>,
+    pub key: String,
+    /// Separated by commas; `*` or nothing for all of them.
+    pub columns: String,
+    pub sort: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    pub source: SideSettings,
+    pub target: SideSettings,
+    pub only_different: bool,
+    pub ignore_case: bool,
+    pub max_rows: Option<usize>,
+    pub script: Option<Direction>,
+    pub statements: Statements,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            source: SideSettings::default(),
+            target: SideSettings::default(),
+            only_different: false,
+            ignore_case: false,
+            max_rows: None,
+            script: None,
+            statements: Statements {
+                insert: true,
+                update: true,
+                delete: true,
+            },
+        }
+    }
+}
+
+impl SideSettings {
+    /// `database.table` or `schema.table` for headings.
+    pub fn label(&self) -> String {
+        match (&self.query, &self.table) {
+            (Some(_), _) => format!("{} (query)", self.database),
+            (None, Some((schema, table))) if schema == &self.database => {
+                format!("{schema}.{table}")
+            }
+            (None, Some((schema, table))) => format!("{}.{schema}.{table}", self.database),
+            (None, None) => self.database.clone(),
+        }
+    }
+
+    fn keys(&self) -> Vec<String> {
+        split(&self.key)
+    }
+}
+
+fn split(list: &str) -> Vec<String> {
+    list.split(',')
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+/// What the dialog and the results reach the app through.
+#[derive(Clone)]
+pub struct Services {
+    pub servers: WeakEntity<ServersPanel>,
+    pub workspace: WeakEntity<Workspace>,
+    pub registry: Entity<ServerRegistry>,
+}
+
+impl Services {
+    pub fn dialect(&self, server: &str, cx: &App) -> Option<Dialect> {
+        let reg = self.registry.read(cx).find(server)?;
+        crate::servers::dialect(&reg.server_type)
+    }
+}
+
+/// One side's rows as read.
+#[derive(Clone)]
+pub struct Read {
+    pub side: DataSide,
+    /// More rows were there than Max Rows let in.
+    pub truncated: bool,
+}
+
+/// A finished compare: what the results show.
+#[derive(Clone)]
+pub struct Outcome {
+    pub settings: Settings,
+    pub source: Read,
+    pub target: Read,
+    pub comparison: Comparison,
+}
+
+/// Opens the dialog with `settings`; Compare shows the results in `into`,
+/// or in a new tab.
+pub fn open(
+    context: Services,
+    settings: Settings,
+    into: Option<WeakEntity<DataCompareView>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let view = cx.new(|cx| DataCompareDialog::new(context, settings, into, window, cx));
+    window.open_dialog(cx, move |dialog, window, _| {
+        let free = window.viewport_size().height - px(BODY_HEIGHT + 80.);
+        dialog
+            .title("Data Compare")
+            .width(px(WIDTH))
+            .margin_top((free / 2.).max(px(16.)))
+            .overlay_closable(false)
+            .child(view.clone())
+    });
+}
+
+struct SidePanel {
+    server: Choice,
+    database: Choice,
+    table: Option<(String, String)>,
+    query_mode: bool,
+    query: Entity<EditorState>,
+    key: Entity<InputState>,
+    columns: Entity<InputState>,
+    sort: Entity<InputState>,
+    /// The table's columns, once read.
+    table_columns: Vec<TableColumn>,
+}
+
+impl SidePanel {
+    fn new(
+        side: &SideSettings,
+        servers: &[SharedString],
+        window: &mut Window,
+        cx: &mut Context<DataCompareDialog>,
+    ) -> Self {
+        let input = |text: &str,
+                     placeholder: &'static str,
+                     window: &mut Window,
+                     cx: &mut Context<DataCompareDialog>| {
+            let text = text.to_owned();
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(placeholder)
+                    .default_value(text)
+            })
+        };
+        let query = cx.new(|cx| {
+            let mut editor = EditorState::new(window, cx).language("sql");
+            sql_highlighter::install(&mut editor, None, cx);
+            editor.set_value(side.query.clone().unwrap_or_default(), window, cx);
+            editor
+        });
+        let databases: Vec<SharedString> = (!side.database.is_empty())
+            .then(|| side.database.clone().into())
+            .into_iter()
+            .collect();
+        Self {
+            server: choice(servers, &side.server, window, cx),
+            database: choice(&databases, &side.database, window, cx),
+            table: side.table.clone(),
+            query_mode: side.query.is_some(),
+            query,
+            key: input(&side.key, "Columns that match the rows", window, cx),
+            columns: input(
+                if side.columns.is_empty() {
+                    "*"
+                } else {
+                    &side.columns
+                },
+                "*",
+                window,
+                cx,
+            ),
+            sort: input(&side.sort, "The key columns", window, cx),
+            table_columns: Vec::new(),
+        }
+    }
+
+    fn settings(&self, cx: &App) -> SideSettings {
+        let text = |state: &Entity<InputState>| state.read(cx).value().trim().to_owned();
+        SideSettings {
+            server: picked(&self.server, cx),
+            database: picked(&self.database, cx),
+            table: self.table.clone(),
+            query: self
+                .query_mode
+                .then(|| self.query.read(cx).value().to_string()),
+            key: text(&self.key),
+            columns: text(&self.columns),
+            sort: text(&self.sort),
+        }
+    }
+}
+
+pub struct DataCompareDialog {
+    context: Services,
+    source: SidePanel,
+    target: SidePanel,
+    only_different: bool,
+    ignore_case: bool,
+    max_rows: Entity<InputState>,
+    script: Option<Direction>,
+    statements: Statements,
+    into: Option<WeakEntity<DataCompareView>>,
+    comparing: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Which {
+    Source,
+    Target,
+}
+
+impl DataCompareDialog {
+    fn new(
+        context: Services,
+        settings: Settings,
+        into: Option<WeakEntity<DataCompareView>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let servers: Vec<SharedString> = context
+            .registry
+            .read(cx)
+            .servers()
+            .iter()
+            .filter(|reg| crate::servers::dialect(&reg.server_type).is_some())
+            .map(|reg| reg.name.clone().into())
+            .collect();
+        let source = SidePanel::new(&settings.source, &servers, window, cx);
+        let target = SidePanel::new(&settings.target, &servers, window, cx);
+        let mut subscriptions = Vec::new();
+        for select in [&source.server, &target.server] {
+            subscriptions.push(cx.subscribe_in(
+                select,
+                window,
+                |this, select, _: &SelectEvent<Vec<SharedString>>, window, cx| {
+                    if let Some(which) = this.which(|side| &side.server == select) {
+                        this.load_databases(which, window, cx);
+                    }
+                },
+            ));
+        }
+        for select in [&source.database, &target.database] {
+            subscriptions.push(cx.subscribe_in(
+                select,
+                window,
+                |this, select, _: &SelectEvent<Vec<SharedString>>, _, cx| {
+                    if let Some(which) = this.which(|side| &side.database == select) {
+                        let side = this.side_mut(which);
+                        side.table = None;
+                        side.table_columns.clear();
+                        cx.notify();
+                    }
+                },
+            ));
+        }
+        let max_rows = settings
+            .max_rows
+            .map(|rows| rows.to_string())
+            .unwrap_or_default();
+        let mut this = Self {
+            context,
+            source,
+            target,
+            only_different: settings.only_different,
+            ignore_case: settings.ignore_case,
+            max_rows: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("All")
+                    .default_value(max_rows)
+            }),
+            script: settings.script,
+            statements: settings.statements,
+            into,
+            comparing: false,
+            _subscriptions: subscriptions,
+        };
+        for which in [Which::Source, Which::Target] {
+            let side = this.side(which);
+            if !picked(&side.server, cx).is_empty() {
+                this.load_databases(which, window, cx);
+                if side_has_table(this.side(which)) {
+                    this.load_columns(which, false, window, cx);
+                }
+            }
+        }
+        this
+    }
+
+    fn side(&self, which: Which) -> &SidePanel {
+        match which {
+            Which::Source => &self.source,
+            Which::Target => &self.target,
+        }
+    }
+
+    fn side_mut(&mut self, which: Which) -> &mut SidePanel {
+        match which {
+            Which::Source => &mut self.source,
+            Which::Target => &mut self.target,
+        }
+    }
+
+    /// The side `test` is true of; after Swap, the panels changed places.
+    fn which(&self, test: impl Fn(&SidePanel) -> bool) -> Option<Which> {
+        if test(&self.source) {
+            Some(Which::Source)
+        } else if test(&self.target) {
+            Some(Which::Target)
+        } else {
+            None
+        }
+    }
+
+    fn load_databases(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) {
+        let server = picked(&self.side(which).server, cx);
+        let current = picked(&self.side(which).database, cx);
+        let default = self
+            .context
+            .registry
+            .read(cx)
+            .find(&server)
+            .map(|reg| reg.database.clone())
+            .unwrap_or_default();
+        let Ok(done) = self
+            .context
+            .servers
+            .update(cx, |servers, _| servers.databases(&server))
+        else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let result = done.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let databases = match result {
+                    Ok(databases) => databases,
+                    Err(_) => {
+                        let text =
+                            format!("Log in to {server} first: expand it in the Servers panel.");
+                        return Message::warning("Data Compare", text).show(window, cx);
+                    }
+                };
+                let items: Vec<SharedString> = databases.into_iter().map(Into::into).collect();
+                let wanted = [current, default]
+                    .into_iter()
+                    .find(|name| items.iter().any(|item| item.as_ref() == name));
+                let select = this.side(which).database.clone();
+                select.update(cx, |select, cx| {
+                    select.set_items(items, window, cx);
+                    if let Some(name) = wanted {
+                        select.set_selected_value(&SharedString::from(name), window, cx);
+                    }
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn pick_table(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) {
+        let side = self.side(which);
+        let (server, database) = (picked(&side.server, cx), picked(&side.database, cx));
+        let Some(dialect) = self.context.dialect(&server, cx) else {
+            return;
+        };
+        if database.is_empty() {
+            return Message::warning("Data Compare", "Choose the database first.").show(window, cx);
+        }
+        let Ok(read) = self.context.servers.update(cx, |servers, _| {
+            servers.query_all(&server, &database, vec![(dialect.data_tables(), vec![])])
+        }) else {
+            return;
+        };
+        // MySQL names tables without the database they are in.
+        let short = !dialect.has_schemas();
+        let label = move |schema: &str, table: &str| {
+            if short {
+                table.to_owned()
+            } else {
+                format!("{schema}.{table}")
+            }
+        };
+        let current = side
+            .table
+            .as_ref()
+            .map(|(schema, table)| label(schema, table))
+            .unwrap_or_default();
+        let tables: Rc<std::cell::RefCell<HashMap<String, (String, String)>>> = Rc::default();
+        let found = tables.clone();
+        let names = async move {
+            let rows = read.await?;
+            let mut names = Vec::new();
+            for row in &rows[0] {
+                let text = |ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
+                let (schema, table) = (text(0), text(1));
+                let name = label(&schema, &table);
+                found.borrow_mut().insert(name.clone(), (schema, table));
+                names.push(name.into());
+            }
+            Ok(names)
+        };
+        let pick = Pick {
+            title: "Table",
+            none: None,
+            current,
+        };
+        let this = cx.entity().downgrade();
+        pick_dialog::open(pick, names, window, cx, move |name, window, cx| {
+            let Some(table) = tables.borrow().get(&name).cloned() else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                let side = this.side_mut(which);
+                side.table = Some(table);
+                side.query_mode = false;
+                this.load_columns(which, true, window, cx);
+            });
+        });
+    }
+
+    /// Reads the table's columns; `fill` sets the key to its primary key and
+    /// selects every column.
+    fn load_columns(
+        &mut self,
+        which: Which,
+        fill: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let side = self.side(which);
+        let (server, database) = (picked(&side.server, cx), picked(&side.database, cx));
+        let (Some(dialect), Some((schema, table))) =
+            (self.context.dialect(&server, cx), side.table.clone())
+        else {
+            return;
+        };
+        let Ok(read) = self.context.servers.update(cx, |servers, _| {
+            servers.query_all(
+                &server,
+                &database,
+                vec![(dialect.data_columns(), vec![schema, table])],
+            )
+        }) else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let result = read.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(rows) => {
+                    let columns = table_columns(&rows[0]);
+                    let side = this.side_mut(which);
+                    if fill {
+                        let key = primary_key(&columns).join(", ");
+                        side.key
+                            .update(cx, |input, cx| input.set_value(key, window, cx));
+                        side.columns
+                            .update(cx, |input, cx| input.set_value("*", window, cx));
+                        side.sort
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                    }
+                    side.table_columns = columns;
+                    cx.notify();
+                }
+                Err(err) => Message::error("Data Compare", err).show(window, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn pick_columns(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) {
+        let side = self.side(which);
+        if side.table_columns.is_empty() {
+            return Message::warning("Data Compare", "Choose a table first.").show(window, cx);
+        }
+        let settings = side.settings(cx);
+        let this = cx.entity().downgrade();
+        crate::data_compare_columns::open(
+            side.table_columns.clone(),
+            &settings,
+            window,
+            cx,
+            move |key, columns, sort, window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    let side = this.side(which);
+                    side.key
+                        .update(cx, |input, cx| input.set_value(key, window, cx));
+                    side.columns
+                        .update(cx, |input, cx| input.set_value(columns, window, cx));
+                    side.sort
+                        .update(cx, |input, cx| input.set_value(sort, window, cx));
+                });
+            },
+        );
+    }
+
+    fn settings(&self, cx: &App) -> Settings {
+        Settings {
+            source: self.source.settings(cx),
+            target: self.target.settings(cx),
+            only_different: self.only_different,
+            ignore_case: self.ignore_case,
+            max_rows: self
+                .max_rows
+                .read(cx)
+                .value()
+                .trim()
+                .parse()
+                .ok()
+                .filter(|rows| *rows > 0),
+            script: self.script,
+            statements: self.statements,
+        }
+    }
+
+    fn compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.comparing {
+            return;
+        }
+        let settings = self.settings(cx);
+        if let Err(missing) = check(&settings, &self.context, cx) {
+            return Message::warning("Data Compare", missing).show(window, cx);
+        }
+        if let Some(mismatch) = mismatch(
+            &self.source.table_columns,
+            &self.target.table_columns,
+            &settings,
+        ) {
+            // A question, as the results can still be read.
+            let this = cx.entity().downgrade();
+            return Message::question("Data Compare", mismatch).ask(
+                window,
+                cx,
+                move |answer, window, cx| {
+                    if answer == Some(0) {
+                        let _ = this.update(cx, |this, cx| this.run(window, cx));
+                    }
+                },
+            );
+        }
+        self.run(window, cx);
+    }
+
+    fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = self.settings(cx);
+        self.comparing = true;
+        cx.notify();
+        let done = start(&self.context, settings, cx);
+        let (context, into) = (self.context.clone(), self.into.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let result = done.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.comparing = false;
+                cx.notify();
+                match result {
+                    Ok(outcome) => {
+                        window.close_dialog(cx);
+                        show(context, outcome, into, window, cx);
+                    }
+                    Err(err) => Message::error("Data Compare", err).show(window, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn render_side(&self, which: Which, cx: &mut Context<Self>) -> impl IntoElement {
+        let side = self.side(which);
+        let id = |name: &str| SharedString::from(format!("{name}-{}", which as u8));
+        let table = side
+            .table
+            .as_ref()
+            .map(|(schema, table)| {
+                if self
+                    .context
+                    .dialect(&picked(&side.server, cx), cx)
+                    .is_some_and(|d| !d.has_schemas())
+                {
+                    table.clone()
+                } else {
+                    format!("{schema}.{table}")
+                }
+            })
+            .unwrap_or_default();
+        let query_mode = side.query_mode;
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .child(section(
+                match which {
+                    Which::Source => "Source",
+                    Which::Target => "Target",
+                },
+                cx,
+            ))
+            .child(field("Server:", Select::new(&side.server)))
+            .child(field("Database:", Select::new(&side.database)))
+            .child(
+                RadioGroup::horizontal(id("mode"))
+                    .child(Radio::new(id("table")).label("Table"))
+                    .child(Radio::new(id("query")).label("Query"))
+                    .selected_index(Some(query_mode as usize))
+                    .on_click(cx.listener(move |this, ix: &usize, _, cx| {
+                        this.side_mut(which).query_mode = *ix == 1;
+                        cx.notify();
+                    })),
+            )
+            .map(|panel| {
+                if query_mode {
+                    panel.child(Editor::new(&side.query).h(px(118.)).w_full())
+                } else {
+                    panel.child(field(
+                        "Table:",
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_8()
+                                    .px_3()
+                                    .text_sm()
+                                    .border_1()
+                                    .border_color(cx.theme().input)
+                                    .rounded(cx.theme().radius)
+                                    .bg(cx.theme().muted)
+                                    .child(table),
+                            )
+                            .child(
+                                Button::new(id("pick-table"))
+                                    .outline()
+                                    .label("...")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.pick_table(which, window, cx)
+                                    })),
+                            ),
+                    ))
+                }
+            })
+            .child(field("Key columns:", Input::new(&side.key)))
+            .child(field(
+                "Columns:",
+                h_flex()
+                    .gap_1()
+                    .child(div().flex_1().min_w_0().child(Input::new(&side.columns)))
+                    .child(
+                        Button::new(id("pick-columns"))
+                            .outline()
+                            .label("...")
+                            .disabled(query_mode)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.pick_columns(which, window, cx)
+                            })),
+                    ),
+            ))
+            .child(field("Sort columns:", Input::new(&side.sort)))
+    }
+}
+
+fn side_has_table(side: &SidePanel) -> bool {
+    side.table.is_some() && !side.query_mode
+}
+
+/// What is missing before a compare can run.
+fn check(settings: &Settings, context: &Services, cx: &App) -> Result<(), String> {
+    for (side, name) in [(&settings.source, "source"), (&settings.target, "target")] {
+        if side.server.is_empty() || side.database.is_empty() {
+            return Err(format!("Choose the {name}'s server and database."));
+        }
+        if context.dialect(&side.server, cx).is_none() {
+            return Err(format!("{} cannot be compared yet.", side.server));
+        }
+        match &side.query {
+            Some(query) if query.trim().is_empty() => {
+                return Err(format!("Write the {name}'s query."));
+            }
+            None if side.table.is_none() => return Err(format!("Choose the {name}'s table.")),
+            _ => {}
+        }
+    }
+    if settings.source.keys().is_empty() {
+        return Err("Choose the key columns that match the rows.".into());
+    }
+    Ok(())
+}
+
+/// The question when the two tables' columns differ.
+fn mismatch(source: &[TableColumn], target: &[TableColumn], settings: &Settings) -> Option<String> {
+    if source.is_empty() || target.is_empty() || settings.source.query.is_some() {
+        return None;
+    }
+    let names = |columns: &[TableColumn], others: &[TableColumn]| -> Vec<String> {
+        columns
+            .iter()
+            .filter(|c| !others.iter().any(|o| o.name.eq_ignore_ascii_case(&c.name)))
+            .map(|c| c.name.clone())
+            .collect()
+    };
+    let (only_source, only_target) = (names(source, target), names(target, source));
+    if only_source.is_empty() && only_target.is_empty() {
+        return None;
+    }
+    let mut text = String::from("The two tables have different columns.");
+    if !only_source.is_empty() {
+        text.push_str(&format!(" Only the source has {}.", only_source.join(", ")));
+    }
+    if !only_target.is_empty() {
+        text.push_str(&format!(" Only the target has {}.", only_target.join(", ")));
+    }
+    text.push_str(" Compare the columns both have?");
+    Some(text)
+}
+
+/// Reads both sides and compares them.
+pub fn start(
+    context: &Services,
+    settings: Settings,
+    cx: &mut App,
+) -> impl Future<Output = Result<Outcome, String>> + use<> {
+    let quote = |server: &str, cx: &App| {
+        context
+            .dialect(server, cx)
+            .map(|dialect| cx.global::<Options>().quote(dialect))
+    };
+    let source = read(
+        context,
+        &settings.source,
+        settings.max_rows,
+        quote(&settings.source.server, cx),
+        cx,
+    );
+    let target = read(
+        context,
+        &settings.target,
+        settings.max_rows,
+        quote(&settings.target.server, cx),
+        cx,
+    );
+    async move {
+        let (source, target) = futures::join!(source, target);
+        let (source, target) = (source?, target?);
+        let comparison = data_compare::compare(
+            &source.side,
+            &target.side,
+            &settings.source.keys(),
+            settings.ignore_case,
+        )?;
+        Ok(Outcome {
+            settings,
+            source,
+            target,
+            comparison,
+        })
+    }
+}
+
+/// Reads one side: the table's columns first, to read its binary values
+/// as hexadecimal and to know which ones scripts leave out.
+fn read(
+    context: &Services,
+    side: &SideSettings,
+    max_rows: Option<usize>,
+    quote: Option<wds_catalog::Quote>,
+    cx: &mut App,
+) -> impl Future<Output = Result<Read, String>> + use<> {
+    let servers = context.servers.clone();
+    let dialect = context.dialect(&side.server, cx);
+    let side = side.clone();
+    let columns = match (&side.query, &side.table, dialect) {
+        (None, Some((schema, table)), Some(dialect)) => servers
+            .update(cx, |servers, _| {
+                servers.query_all(
+                    &side.server,
+                    &side.database,
+                    vec![(dialect.data_columns(), vec![schema.clone(), table.clone()])],
+                )
+            })
+            .ok(),
+        _ => None,
+    };
+    let servers_for_rows = servers.clone();
+    let mut cx_async = cx.to_async();
+    async move {
+        let (Some(dialect), Some(quote)) = (dialect, quote) else {
+            return Err(format!("{} cannot be compared yet.", side.server));
+        };
+        let (sql, described) = match (&side.query, columns) {
+            (Some(query), _) => (query.clone(), Vec::new()),
+            (None, Some(columns)) => {
+                let described = table_columns(&columns.await?[0]);
+                let (schema, table) = side.table.clone().unwrap_or_default();
+                let sql = data_compare::select(
+                    dialect,
+                    &schema,
+                    &table,
+                    &described,
+                    &split(&side.columns),
+                    &side.keys(),
+                    &side.sort,
+                    quote,
+                )?;
+                (sql, described)
+            }
+            (None, None) => return Err("Choose a table or write a query.".into()),
+        };
+        let rows = servers_for_rows
+            .update(&mut cx_async, |servers, _| {
+                servers.query_table(&side.server, &side.database, sql, max_rows)
+            })
+            .map_err(|_| "The window was closed.".to_owned())?;
+        let table = rows.await?;
+        let columns = table
+            .columns
+            .iter()
+            .map(|column| {
+                let about = described
+                    .iter()
+                    .find(|c| c.name.eq_ignore_ascii_case(&column.name));
+                DataColumn {
+                    name: column.name.clone(),
+                    kind: if about.is_some_and(|c| c.hex) {
+                        ValueKind::Binary
+                    } else {
+                        ValueKind::of_sql_type(column.sql_type)
+                    },
+                    identity: column.auto_increment,
+                    generated: about.is_some_and(|c| c.generated),
+                }
+            })
+            .collect();
+        Ok(Read {
+            side: DataSide {
+                columns,
+                rows: table.rows,
+            },
+            truncated: table.truncated,
+        })
+    }
+}
+
+/// Shows `outcome` in `into`, or in a new tab, and its script when the
+/// settings ask for one.
+pub fn show(
+    context: Services,
+    outcome: Outcome,
+    into: Option<WeakEntity<DataCompareView>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let script = outcome.settings.script;
+    let view = match into.and_then(|view| view.upgrade()) {
+        Some(view) => {
+            view.update(cx, |view, cx| view.set_outcome(outcome, window, cx));
+            view
+        }
+        None => {
+            let view = cx.new(|cx| DataCompareView::new(context.clone(), outcome, window, cx));
+            let _ = context.workspace.update(cx, |workspace, cx| {
+                workspace.open_document(view.clone(), window, cx)
+            });
+            view
+        }
+    };
+    if let Some(direction) = script {
+        view.update(cx, |view, cx| view.open_script(direction, window, cx));
+    }
+}
+
+impl Render for DataCompareDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let border = cx.theme().border;
+        let source = self.render_side(Which::Source, cx).into_any_element();
+        let target = self.render_side(Which::Target, cx).into_any_element();
+        let scripting = self.script.is_some();
+        let script_index = match self.script {
+            None => 0,
+            Some(Direction::TargetLikeSource) => 1,
+            Some(Direction::SourceLikeTarget) => 2,
+        };
+        let statement = |id: &'static str,
+                         label: &'static str,
+                         checked: bool,
+                         set: fn(&mut Statements, bool)| {
+            Checkbox::new(id)
+                .label(label)
+                .checked(checked)
+                .disabled(!scripting)
+                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                    set(&mut this.statements, *checked);
+                    cx.notify();
+                }))
+        };
+        v_flex()
+            .w_full()
+            .h(px(BODY_HEIGHT))
+            .gap_3()
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap_4()
+                    .child(source)
+                    .child(
+                        v_flex().pt(px(120.)).child(
+                            Button::new("swap")
+                                .outline()
+                                .icon(AppIcon::ArrowRightLeft)
+                                .tooltip("Swap Source and Target")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    std::mem::swap(&mut this.source, &mut this.target);
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .child(target),
+            )
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap_4()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .gap_2()
+                            .child(section("Options", cx))
+                            .child(
+                                Checkbox::new("only-different")
+                                    .label("Only show rows that differ")
+                                    .checked(self.only_different)
+                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                        this.only_different = *checked;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Checkbox::new("ignore-case")
+                                    .label("Ignore letter case")
+                                    .checked(self.ignore_case)
+                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                        this.ignore_case = *checked;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(field("Max rows:", Input::new(&self.max_rows).w(px(120.)))),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .gap_2()
+                            .child(section("Script", cx))
+                            .child(
+                                RadioGroup::vertical("script")
+                                    .child(Radio::new("no-script").label("No script"))
+                                    .child(
+                                        Radio::new("target-like-source")
+                                            .label("Make the target like the source"),
+                                    )
+                                    .child(
+                                        Radio::new("source-like-target")
+                                            .label("Make the source like the target"),
+                                    )
+                                    .selected_index(Some(script_index))
+                                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                                        this.script = match ix {
+                                            1 => Some(Direction::TargetLikeSource),
+                                            2 => Some(Direction::SourceLikeTarget),
+                                            _ => None,
+                                        };
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_4()
+                                    .child(statement(
+                                        "insert",
+                                        "INSERT",
+                                        self.statements.insert,
+                                        |s, on| s.insert = on,
+                                    ))
+                                    .child(statement(
+                                        "update",
+                                        "UPDATE",
+                                        self.statements.update,
+                                        |s, on| s.update = on,
+                                    ))
+                                    .child(statement(
+                                        "delete",
+                                        "DELETE",
+                                        self.statements.delete,
+                                        |s, on| s.delete = on,
+                                    )),
+                            ),
+                    ),
+            )
+            .child(div().flex_1())
+            .child(
+                h_flex()
+                    .gap_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(border)
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("compare")
+                            .primary()
+                            .label("Compare")
+                            .min_w(px(80.))
+                            .loading(self.comparing)
+                            .on_click(cx.listener(|this, _, window, cx| this.compare(window, cx))),
+                    )
+                    .child(
+                        Button::new("cancel")
+                            .outline()
+                            .label("Cancel")
+                            .min_w(px(80.))
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    ),
+            )
+    }
+}

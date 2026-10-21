@@ -119,6 +119,41 @@ impl Dialect {
         }
     }
 
+    /// Data Compare's tables and views: (schema, name), run in the database.
+    pub fn data_tables(self) -> &'static str {
+        match self {
+            Dialect::Postgres => postgres::DATA_TABLES,
+            Dialect::SqlServer => mssql::DATA_TABLES,
+            Dialect::MySql | Dialect::MariaDb => mysql::DATA_TABLES,
+        }
+    }
+
+    /// A table's columns for Data Compare: (name, type, its place in the
+    /// primary key, '1' when generated, '1' when read through hex()). Takes
+    /// the schema and the table.
+    pub fn data_columns(self) -> &'static str {
+        match self {
+            Dialect::Postgres => postgres::DATA_COLUMNS,
+            Dialect::SqlServer => mssql::DATA_COLUMNS,
+            Dialect::MySql | Dialect::MariaDb => mysql::DATA_COLUMNS,
+        }
+    }
+
+    /// A column as Data Compare reads it.
+    pub fn data_column(self, column: &str, hex: bool, quote: Quote) -> String {
+        let name = self.name(column, quote);
+        if hex {
+            format!("hex({name}) as {name}")
+        } else {
+            name
+        }
+    }
+
+    /// `schema.table` as SQL writes it; MySQL's schema is the database.
+    pub fn qualified(self, schema: &str, table: &str, quote: Quote) -> String {
+        format!("{}.{}", self.name(schema, quote), self.name(table, quote))
+    }
+
     /// The first `rows` rows of a table; `schema` is left out when `None`.
     pub fn select_top(
         self,

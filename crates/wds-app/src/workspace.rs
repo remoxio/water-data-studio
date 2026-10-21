@@ -16,6 +16,7 @@ use wds_catalog::{Dialect, Folder, Kind, Node, TablePart};
 
 use crate::account_form::{self, AccountForm, Place as AccountPlace};
 use crate::appearance;
+use crate::data_compare;
 use crate::database_form::DatabaseForm;
 use crate::database_properties;
 use crate::desktop_entry;
@@ -23,8 +24,8 @@ use crate::icons::AppIcon;
 use crate::index_form::{self, IndexForm};
 use crate::login_dialog::{self, Login};
 use crate::menus::{
-    About, CloseTab, CloseWindow, Connect, Disconnect, Execute, NextTab, Pending, PreviousTab,
-    QueryAnalyzer, QueryAnalyzerAs, Reconnect, RegisterServer, RegisterServerClone,
+    About, CloseTab, CloseWindow, Connect, DataCompare, Disconnect, Execute, NextTab, Pending,
+    PreviousTab, QueryAnalyzer, QueryAnalyzerAs, Reconnect, RegisterServer, RegisterServerClone,
     RestorePanelLayout, ServerProperties, ServerSupportInformation, ShowOptions, ToggleAllPanels,
     ToggleFilePanel, ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
 };
@@ -50,7 +51,7 @@ use crate::tree_menu::{
 };
 use crate::trigger_form::{self, TriggerTarget};
 use crate::view_form::{self, ViewForm};
-use crate::work_area::WorkArea;
+use crate::work_area::{Document, WorkArea};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SidePanel {
@@ -74,6 +75,8 @@ pub struct Workspace {
     side: Option<SidePanel>,
     /// The panel "Restore/Hide All Panels" brings back.
     last_side: SidePanel,
+    /// What the last Data Compare compared, for the next one.
+    pub(crate) last_compare: Option<data_compare::Settings>,
     /// Re-applies the desktop's look when it switches between light and dark.
     _appearance: Subscription,
     /// Menus with checked items follow the options.
@@ -121,6 +124,7 @@ impl Workspace {
             registry,
             side: Some(SidePanel::Servers),
             last_side: SidePanel::Servers,
+            last_compare: None,
             _appearance: appearance,
             _options: options,
         }
@@ -1447,7 +1451,56 @@ impl Workspace {
         });
     }
 
-    fn open_query(
+    pub(crate) fn open_document<T: Document>(
+        &mut self,
+        document: Entity<T>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.work_area
+            .update(cx, |area, cx| area.open(document, window, cx));
+    }
+
+    /// Opens with the last compare's settings, or with the table selected in
+    /// the server tree as the source.
+    fn data_compare(&mut self, _: &DataCompare, window: &mut Window, cx: &mut Context<Self>) {
+        let mut settings = self.last_compare.clone().unwrap_or_default();
+        let target = self.servers.read(cx).selected_target(cx);
+        if let Some(Target {
+            server,
+            node:
+                Node::Object {
+                    db,
+                    schema,
+                    folder: Folder::Tables | Folder::Views,
+                    name,
+                    ..
+                },
+            ..
+        }) = target
+        {
+            let table = Some((schema, name));
+            if settings.source.table != table || settings.source.server != server {
+                settings.source = data_compare::SideSettings {
+                    server: server.clone(),
+                    database: db,
+                    table,
+                    ..Default::default()
+                };
+                if settings.target.server.is_empty() {
+                    settings.target.server = server;
+                }
+            }
+        }
+        let services = data_compare::Services {
+            servers: self.servers.downgrade(),
+            workspace: cx.entity().downgrade(),
+            registry: self.registry.clone(),
+        };
+        data_compare::open(services, settings, None, window, cx);
+    }
+
+    pub(crate) fn open_query(
         &mut self,
         server: &str,
         database: String,
@@ -1812,6 +1865,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::create_database))
             .on_action(cx.listener(Self::drop_database))
             .on_action(cx.listener(Self::database_properties))
+            .on_action(cx.listener(Self::data_compare))
             .on_action(cx.listener(Self::drop_schema))
             .on_action(cx.listener(Self::schema_properties))
             .on_action(cx.listener(Self::script_object))
@@ -1910,7 +1964,14 @@ impl Render for Workspace {
                                         panel.child(self.render_side_panel(side, cx))
                                     }),
                             )
-                            .child(resizable_panel().child(self.work_area.clone())),
+                            // A wide document scrolls inside the area, not
+                            // past the window.
+                            .child(
+                                resizable_panel()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(self.work_area.clone()),
+                            ),
                     ),
             )
             .child(StatusBar::new().left(format!("{registered} server(s) registered")))

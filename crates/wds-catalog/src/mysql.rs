@@ -196,6 +196,29 @@ impl Catalog for MySql {
 
 pub const VERSION: &str = "select version()";
 
+/// Data Compare's tables and views: (database, name), in the database
+/// connected to. No parameters.
+pub const DATA_TABLES: &str = "\
+select table_schema, table_name from information_schema.tables
+where table_schema = database()
+order by 2";
+
+/// A table's columns for Data Compare: (name, type, its place in the primary
+/// key, '1' when generated, '1' when read through hex()). Takes the schema and
+/// the table.
+pub const DATA_COLUMNS: &str = "\
+select c.column_name, c.column_type, k.ordinal_position,
+case when c.extra like '%VIRTUAL GENERATED%' or c.extra like '%STORED GENERATED%'
+or c.extra like '%PERSISTENT GENERATED%' then '1' else '0' end,
+case when c.data_type in ('binary', 'varbinary', 'tinyblob', 'blob', 'mediumblob', 'longblob',
+'geometry', 'point', 'linestring', 'polygon', 'multipoint', 'multilinestring', 'multipolygon',
+'geometrycollection', 'geomcollection') then '1' else '0' end
+from information_schema.columns c
+left join information_schema.key_column_usage k on k.table_schema = c.table_schema
+and k.table_name = c.table_name and k.column_name = c.column_name and k.constraint_name = 'PRIMARY'
+where c.table_schema = ? and c.table_name = ?
+order by c.ordinal_position";
+
 /// Nothing; for folders the server does not have.
 const NONE: &str = "select '' as s, '' as n from dual where 1 = 0";
 

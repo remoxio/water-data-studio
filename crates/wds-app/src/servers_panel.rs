@@ -10,7 +10,7 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, WindowExt, h_flex, v_flex}
 use gpui_kit::*;
 use wds_catalog::tree::Lister;
 use wds_catalog::{Child, Dialect, Expand, Folder, Kind as CatalogKind, Node, Query, Quote, Row};
-use wds_jdbc::{Connection, ServerInfo};
+use wds_jdbc::{Connection, ResultTable, ServerInfo, StatementResult};
 
 use crate::icons::AppIcon;
 use crate::login_dialog::{self, Login};
@@ -398,6 +398,36 @@ impl ServersPanel {
                 .map(|(sql, params)| run_query(conn, reg.clone(), sql, params))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|err| error_text(&err.message))
+        });
+        async move {
+            job?.await
+                .unwrap_or_else(|_| Err(THREAD_STOPPED.to_owned()))
+        }
+    }
+
+    /// Runs `sql` on the tree's connection to `database`: its first result
+    /// set, with the columns, at most `max_rows` rows of it.
+    pub fn query_table(
+        &mut self,
+        server: &str,
+        database: &str,
+        sql: String,
+        max_rows: Option<usize>,
+    ) -> impl Future<Output = Result<ResultTable, String>> + use<> {
+        let job = self.connection_job(server, database, move |conn, reg| {
+            connect(conn, reg).map_err(|err| error_text(&err.message))?;
+            let results = conn
+                .as_ref()
+                .expect("connected above")
+                .execute(&sql, max_rows)
+                .map_err(|err| error_text(&err.to_string()))?;
+            results
+                .into_iter()
+                .find_map(|result| match result {
+                    StatementResult::Rows(table) => Some(table),
+                    StatementResult::UpdateCount(_) => None,
+                })
+                .ok_or_else(|| "The query returns no rows.".to_owned())
         });
         async move {
             job?.await

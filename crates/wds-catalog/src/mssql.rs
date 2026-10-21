@@ -199,6 +199,28 @@ impl Catalog for SqlServer {
 
 pub const VERSION: &str = "select @@version";
 
+/// Data Compare's tables and views: (schema, name). No parameters.
+pub const DATA_TABLES: &str = "\
+select s.name, o.name from sys.objects o
+join sys.schemas s on s.schema_id = o.schema_id
+where o.type in ('U', 'V') and o.is_ms_shipped = 0
+order by 1, 2";
+
+/// A table's columns for Data Compare: (name, type, its place in the primary
+/// key, '1' when generated, '1' when read through hex()). Takes the schema and
+/// the table.
+/// The driver reads geography and geometry as hexadecimal itself.
+pub const DATA_COLUMNS: &str = "\
+select c.name, type_name(c.user_type_id),
+(select ic.key_ordinal from sys.indexes i
+join sys.index_columns ic on ic.object_id = i.object_id and ic.index_id = i.index_id
+where i.object_id = c.object_id and i.is_primary_key = 1 and ic.column_id = c.column_id),
+case when c.is_computed = 1 or c.generated_always_type <> 0 or left(c.name, 1) = '$'
+or type_name(c.system_type_id) = 'timestamp' then '1' else '0' end, '0'
+from sys.columns c
+where c.object_id = object_id(quotename(?) + '.' + quotename(?)) and c.is_hidden = 0
+order by c.column_id";
+
 /// Nothing; for folders SQL Server does not have.
 const NONE: &str = "select '' as s, '' as n where 1 = 0";
 

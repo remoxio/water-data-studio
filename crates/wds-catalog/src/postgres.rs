@@ -192,7 +192,28 @@ const NONE: &str = "select '', '' where false";
 /// One row: the server's description of itself. No parameters.
 pub const VERSION: &str = "select pg_catalog.version()";
 
-/// One row: the database's tablespace. Takes the database name.
+/// Data Compare's tables and views: (schema, name). No parameters.
+pub const DATA_TABLES: &str = "\
+select n.nspname, c.relname from pg_catalog.pg_class c
+join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+where c.relkind in ('r', 'p', 'v', 'm', 'f')
+and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\\_toast%'
+order by 1, 2";
+
+/// A table's columns for Data Compare: (name, type, its place in the primary
+/// key, '1' when generated, '1' when read through hex()). Takes the schema and
+/// the table.
+pub const DATA_COLUMNS: &str = "\
+select a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod),
+(select array_position(i.indkey::int2[], a.attnum) from pg_catalog.pg_index i
+where i.indrelid = c.oid and i.indisprimary),
+case when a.attgenerated <> '' then '1' else '0' end, '0'
+from pg_catalog.pg_class c
+join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+join pg_catalog.pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+where n.nspname = ? and c.relname = ?
+order by a.attnum";
+
 /// Every database's name, for picking a template. No parameters.
 pub const DATABASE_NAMES: &str = "select datname from pg_catalog.pg_database order by 1";
 

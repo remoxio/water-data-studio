@@ -43,10 +43,14 @@ pub struct ServerInfo {
     pub driver_version: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Column {
     pub name: String,
     pub type_name: String,
+    /// Its `java.sql.Types` code.
+    pub sql_type: i32,
+    /// The server numbers it: identity, serial, auto_increment.
+    pub auto_increment: bool,
 }
 
 /// Rows of one result set, every value rendered by `ResultSet.getString`.
@@ -590,6 +594,22 @@ fn read_result_set(env: &mut Env, rs: &JObject, max_rows: Option<usize>) -> Resu
             name: call_string_at(env, &md, jni_str!("getColumnLabel"), i)?.unwrap_or_default(),
             type_name: call_string_at(env, &md, jni_str!("getColumnTypeName"), i)?
                 .unwrap_or_default(),
+            sql_type: env
+                .call_method(
+                    &md,
+                    jni_str!("getColumnType"),
+                    jni_sig!("(I)I"),
+                    &[JValue::Int(i)],
+                )?
+                .i()?,
+            auto_increment: env
+                .call_method(
+                    &md,
+                    jni_str!("isAutoIncrement"),
+                    jni_sig!("(I)Z"),
+                    &[JValue::Int(i)],
+                )?
+                .z()?,
         });
     }
 
