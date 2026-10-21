@@ -754,6 +754,14 @@ fn forms_create_alter_and_drop() {
     assert_eq!(altered.comment, "Above 200");
     run(&conn, &[forms.drop_view(SCHEMA, "very_high", false, quote)]);
 
+    run(&conn, &[forms.drop_table(SCHEMA, "water_gauges", quote)]);
+    let left = rows(
+        &conn,
+        "select name from sys.tables where schema_id = schema_id(?)",
+        &[SCHEMA],
+    );
+    assert!(left.is_empty(), "{left:?}");
+
     drop_schema(&conn, SCHEMA);
 }
 

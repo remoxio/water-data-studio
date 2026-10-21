@@ -23,6 +23,7 @@ actions!(
         SelectTopRows,
         CreateTable,
         AlterTable,
+        DropTable,
         TableProperties,
         CreateIndex,
         AlterIndex,
@@ -413,6 +414,7 @@ fn object_menu(
                 matches!(folder, Folder::Procedures | Folder::Functions) && has_routines(target);
             let action: Box<dyn Action> = match (folder, verb) {
                 (Folder::Tables, "Alter") => Box::new(AlterTable),
+                (Folder::Tables, "Drop") => Box::new(DropTable),
                 (_, "Alter") if views => Box::new(AlterView),
                 (_, "Drop") if views => Box::new(DropView),
                 (_, "Alter") if routines => Box::new(AlterRoutine),

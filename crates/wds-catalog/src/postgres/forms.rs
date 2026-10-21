@@ -283,6 +283,10 @@ impl Forms for Postgres {
         view::drop_view(schema, name, materialized, quote)
     }
 
+    fn drop_table(&self, schema: &str, name: &str, quote: Quote) -> String {
+        format!("DROP TABLE {}", table::qualified(schema, name, quote))
+    }
+
     fn has_rules(&self) -> bool {
         true
     }

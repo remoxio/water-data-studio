@@ -442,6 +442,7 @@ pub trait Forms: Sync {
     ) -> Vec<String>;
     fn alter_view(&self, old: &ViewDef, new: &ViewDef, quote: Quote) -> Vec<String>;
     fn drop_view(&self, schema: &str, name: &str, materialized: bool, quote: Quote) -> String;
+    fn drop_table(&self, schema: &str, name: &str, quote: Quote) -> String;
     /// What turns an object's extended properties `before` into `after`;
     /// `kind` is what the server calls the object ("VIEW").
     fn extended_property_changes(

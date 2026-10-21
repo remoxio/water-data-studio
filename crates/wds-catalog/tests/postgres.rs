@@ -697,6 +697,17 @@ fn creates_and_alters_tables() {
     );
     assert_eq!(rows[0][0], None, "the sequence is dropped");
 
+    let drop = DIALECT
+        .forms()
+        .drop_table(SCHEMA, "alerts_copy", Quote::Needed);
+    assert_eq!(drop, format!("DROP TABLE {SCHEMA}.alerts_copy"));
+    run(&conn, &[drop]);
+    let table = format!("{SCHEMA}.alerts_copy");
+    let left = conn
+        .query("select pg_catalog.to_regclass(?)::text", &[&table])
+        .unwrap()
+        .rows;
+    assert_eq!(left[0][0], None, "the table is dropped");
     run(&conn, &reset);
 }
 

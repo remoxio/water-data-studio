@@ -60,9 +60,9 @@ use crate::tree_menu::{
     CreateRule, CreateSchema, CreateTable, CreateTrigger, CreateUser, CreateView,
     DatabaseProperties, DeleteServerGroup, DropAccount, DropAggregate, DropConstraint,
     DropDatabase, DropDatatype, DropDomain, DropIndex, DropOperator, DropRoutine, DropRule,
-    DropSchema, DropTrigger, DropView, IndexProperties, MoveToServerGroup, NewServerGroup,
-    RenameServerGroup, SchemaProperties, ScriptObject, ScriptingOptions, SelectTopRows,
-    TableProperties, Target, ViewProperties,
+    DropSchema, DropTable, DropTrigger, DropView, IndexProperties, MoveToServerGroup,
+    NewServerGroup, RenameServerGroup, SchemaProperties, ScriptObject, ScriptingOptions,
+    SelectTopRows, TableProperties, Target, ViewProperties,
 };
 use crate::trigger_form::{self, TriggerTarget};
 use crate::view_form::{self, ViewForm};
@@ -1485,6 +1485,61 @@ impl Workspace {
         self.open_table_form(server, db, schema, Some(name), false, window, cx);
     }
 
+    fn drop_table(&mut self, _: &DropTable, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+            return;
+        };
+        let Some(dialect) = target.dialect() else {
+            return;
+        };
+        let Target {
+            server,
+            node:
+                Node::Object {
+                    db,
+                    schema,
+                    folder: Folder::Tables,
+                    name,
+                    ..
+                },
+            ..
+        } = target
+        else {
+            return;
+        };
+        let servers = self.servers.downgrade();
+        let question = format!("Are you sure you want to DROP the table {schema}.{name}?");
+        Message::question("Drop Table", question).ask(window, cx, move |answer, window, cx| {
+            if answer != Some(0) {
+                return;
+            }
+            let quote = cx.global::<Options>().quote(dialect);
+            let sql = dialect.forms().drop_table(&schema, &name, quote);
+            let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql))
+            else {
+                return;
+            };
+            window
+                .spawn(cx, async move |cx| {
+                    let result = done.await;
+                    let _ = cx.update(|window, cx| match result {
+                        Ok(()) => {
+                            let _ = servers.update(cx, |servers, cx| {
+                                servers.reload_matching(
+                                    &server,
+                                    |node| lists_table_objects(node, &db),
+                                    window,
+                                    cx,
+                                )
+                            });
+                        }
+                        Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
+                    });
+                })
+                .detach();
+        });
+    }
+
     fn table_properties(
         &mut self,
         _: &TableProperties,
@@ -2249,6 +2304,26 @@ impl Workspace {
     }
 }
 
+/// Whether `node` lists tables of `db`, or what goes with a dropped one:
+/// its constraints, indexes, triggers and rules, and what it referenced.
+/// SQL Server's folders list every schema.
+fn lists_table_objects(node: &Node, db: &str) -> bool {
+    match node {
+        Node::Folder {
+            db: d,
+            folder:
+                Folder::Tables
+                | Folder::Constraints
+                | Folder::Indexes
+                | Folder::Triggers
+                | Folder::Rules,
+            ..
+        }
+        | Node::ReferencedBy { db: d, .. } => d == db,
+        _ => false,
+    }
+}
+
 /// Whether `node` lists the constraints of `table`, or what dropping one
 /// changes: its index, its column's NOT NULL.
 fn lists_constraints(node: &Node, db: &str, schema: &str, table: &str) -> bool {
@@ -2349,6 +2424,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::select_top_rows))
             .on_action(cx.listener(Self::create_table))
             .on_action(cx.listener(Self::alter_table))
+            .on_action(cx.listener(Self::drop_table))
             .on_action(cx.listener(Self::table_properties))
             .on_action(cx.listener(Self::create_index))
             .on_action(cx.listener(Self::alter_index))

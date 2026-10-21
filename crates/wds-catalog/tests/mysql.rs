@@ -655,6 +655,14 @@ fn forms_create_alter_and_drop() {
             .collect();
         assert_eq!(left, ["PRIMARY"]);
 
+        run(&conn, &[forms.drop_table(DB, "water_gauges", quote)]);
+        let left = rows(
+            &conn,
+            "select table_name from information_schema.tables where table_schema = ?",
+            &[DB],
+        );
+        assert!(left.is_empty(), "{left:?}");
+
         run(&setup, &[forms.drop_schema(DB, quote)]);
     }
 }

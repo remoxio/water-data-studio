@@ -400,6 +400,10 @@ impl Forms for MySql {
         format!("DROP VIEW {}", ddl::qualified(schema, name, quote))
     }
 
+    fn drop_table(&self, schema: &str, name: &str, quote: Quote) -> String {
+        format!("DROP TABLE {}", ddl::qualified(schema, name, quote))
+    }
+
     fn new_trigger_body(&self, _: Kind, _: &str, table: &str, quote: Quote) -> String {
         trigger::new_body(table, quote)
     }

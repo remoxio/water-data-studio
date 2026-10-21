@@ -373,6 +373,10 @@ impl Forms for SqlServer {
         format!("DROP VIEW {}", ddl::qualified(schema, name, quote))
     }
 
+    fn drop_table(&self, schema: &str, name: &str, quote: Quote) -> String {
+        format!("DROP TABLE {}", ddl::qualified(schema, name, quote))
+    }
+
     fn extended_property_changes(
         &self,
         kind: &str,
