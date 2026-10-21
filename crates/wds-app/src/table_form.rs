@@ -699,6 +699,11 @@ impl TableForm {
                 .as_ref()
                 .map(|def| def.lob_tablespace.clone())
                 .unwrap_or_default(),
+            dependents: self
+                .original
+                .as_ref()
+                .map(|def| def.dependents.clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -747,9 +752,14 @@ impl TableForm {
         if self.read_only {
             pages.push(Page::Dependencies);
         }
-        pages.push(Page::Comments);
+        let forms = self.dialect.forms();
+        if forms.has_comments() {
+            pages.push(Page::Comments);
+        }
         if !self.read_only {
-            pages.push(Page::Permissions);
+            if !forms.privileges(Folder::Tables).is_empty() {
+                pages.push(Page::Permissions);
+            }
             pages.push(Page::PreviewSql);
         }
         pages
@@ -1087,11 +1097,13 @@ impl TableForm {
                 ),
             ));
         }
-        general.push(Property::new(
-            "Comments",
-            "The column's comment.",
-            value(selected.map(|row| &row.comment), true, false),
-        ));
+        if self.dialect.forms().has_comments() {
+            general.push(Property::new(
+                "Comments",
+                "The column's comment.",
+                value(selected.map(|row| &row.comment), true, false),
+            ));
+        }
         if features.arrays {
             general.push(Property::new(
                 "Array Dimension",

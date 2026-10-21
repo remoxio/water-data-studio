@@ -318,6 +318,7 @@ pub fn table_def(
         elements: Vec::new(),
         suffix: String::new(),
         lob_tablespace: String::new(),
+        dependents: Vec::new(),
     }
 }
 

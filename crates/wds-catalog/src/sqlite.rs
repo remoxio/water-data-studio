@@ -12,6 +12,7 @@ pub mod completion;
 pub mod ddl;
 mod forms;
 mod scripting;
+mod table;
 
 pub struct Sqlite;
 

@@ -26,6 +26,9 @@ pub struct TableDef {
     pub suffix: String,
     /// SQL Server's filegroup of large values (TEXTIMAGE_ON); empty for none.
     pub lob_tablespace: String,
+    /// What makes again what making the table again drops: SQLite's
+    /// indexes and triggers of the table.
+    pub dependents: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

@@ -131,7 +131,7 @@ pub fn statements(batch: &str) -> Vec<String> {
 
 /// The next token of `sql` from `at`, past spaces and comments: a word, a
 /// quoted name or string, or one symbol, as (start, end) in bytes.
-fn token(sql: &str, mut at: usize) -> Option<(usize, usize)> {
+pub(super) fn token(sql: &str, mut at: usize) -> Option<(usize, usize)> {
     let bytes = sql.as_bytes();
     loop {
         while at < bytes.len() && bytes[at].is_ascii_whitespace() {
@@ -164,6 +164,20 @@ fn token(sql: &str, mut at: usize) -> Option<(usize, usize)> {
             }
             (end + 1).min(bytes.len())
         }
+        // A number, with its decimals and exponent.
+        b if b.is_ascii_digit()
+            || (b == b'.' && bytes.get(at + 1).is_some_and(u8::is_ascii_digit)) =>
+        {
+            let mut end = at + 1;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric()
+                    || bytes[end] == b'.'
+                    || (matches!(bytes[end], b'+' | b'-') && matches!(bytes[end - 1], b'e' | b'E')))
+            {
+                end += 1;
+            }
+            end
+        }
         b if b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80 => {
             let mut end = at;
             while end < bytes.len()
@@ -181,7 +195,7 @@ fn token(sql: &str, mut at: usize) -> Option<(usize, usize)> {
 }
 
 /// The tokens of `sql` from `at` on, as their spans.
-fn tokens_from(sql: &str, at: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+pub(super) fn tokens_from(sql: &str, at: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
     std::iter::successors(token(sql, at), move |&(_, end)| token(sql, end))
 }
 

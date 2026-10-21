@@ -493,3 +493,129 @@ fn makes_every_index_again() {
     drop(conn);
     let _ = std::fs::remove_file(file);
 }
+
+fn table_def(conn: &Connection, name: &str) -> wds_catalog::table::TableDef {
+    let forms = SQLITE.forms();
+    let read: Vec<Vec<Row>> = forms
+        .table_reads(MAIN, name)
+        .iter()
+        .map(|(sql, params)| {
+            let params: Vec<&str> = params.iter().map(String::as_str).collect();
+            rows(conn, sql, &params)
+        })
+        .collect();
+    forms.table_def(MAIN, name, &read)
+}
+
+/// Each table read by the form and written back is a table SQLite takes,
+/// with its columns.
+#[test]
+#[ignore = "needs testenv/sqlite/waterdata.db, see testenv/README.md"]
+fn writes_every_table_back() {
+    let file = sample("tables");
+    let conn = connect(&file);
+    let copy =
+        std::env::temp_dir().join(format!("wds-sqlite-{}-tables-again.db", std::process::id()));
+    let _ = std::fs::remove_file(&copy);
+    let again = connect(&copy);
+    for object in objects(&conn, Folder::Tables) {
+        let def = table_def(&conn, &object.name);
+        assert!(!def.columns.is_empty(), "{}", object.name);
+        for sql in SQLITE.forms().create_table(&def, Quote::Needed) {
+            again
+                .execute(&sql, None)
+                .unwrap_or_else(|err| panic!("{sql}\n{err}"));
+        }
+        let columns = |c: &Connection| {
+            rows(
+                c,
+                "select name, type, \"notnull\", pk from pragma_table_info(?)",
+                &[&object.name],
+            )
+        };
+        assert_eq!(columns(&again), columns(&conn), "{}", object.name);
+    }
+    drop(again);
+    let _ = std::fs::remove_file(copy);
+    drop(conn);
+    let _ = std::fs::remove_file(file);
+}
+
+/// A change ALTER TABLE cannot make makes the table again, with its rows,
+/// indexes and triggers, and the views on it still work.
+#[test]
+#[ignore = "needs testenv/sqlite/waterdata.db, see testenv/README.md"]
+fn makes_a_table_again() {
+    let file = sample("rebuild");
+    let conn = connect(&file);
+    let forms = SQLITE.forms();
+    let count = |sql: &str| rows(&conn, sql, &[])[0][0].clone();
+    let before = count("select count(*) from stations");
+    let old = table_def(&conn, "stations");
+    let mut new = old.clone();
+    // NOT NULL goes only by making the table again; the table is STRICT.
+    let lat = new.columns.iter_mut().find(|c| c.name == "lat").unwrap();
+    lat.nullable = true;
+    let code = new.columns.iter_mut().find(|c| c.name == "code").unwrap();
+    code.name = "station_code".into();
+    for constraint in &mut new.constraints {
+        for column in &mut constraint.columns {
+            if column == "code" {
+                *column = "station_code".into();
+            }
+        }
+    }
+    new.columns.push(wds_catalog::table::ColumnDef {
+        name: "note".into(),
+        data_type: "TEXT".into(),
+        nullable: true,
+        ..Default::default()
+    });
+    let statements = forms.alter_table(&old, &new, Quote::Needed);
+    conn.execute("begin", None).unwrap();
+    for sql in &statements {
+        conn.execute(sql, None)
+            .unwrap_or_else(|err| panic!("{sql}\n{err}"));
+    }
+    conn.execute("commit", None).unwrap();
+    assert_eq!(count("select count(*) from stations"), before);
+    assert_eq!(
+        count("select \"notnull\" from pragma_table_info('stations') where name = 'lat'")
+            .as_deref(),
+        Some("0")
+    );
+    let check = count("select sql from sqlite_schema where name = 'stations'").unwrap();
+    assert!(check.contains("CHECK (station_code glob"), "{check}");
+    let dependents = count(
+        "select count(*) from sqlite_schema where tbl_name = 'stations' and type in ('index', 'trigger') and sql is not null",
+    );
+    assert_eq!(
+        dependents.as_deref(),
+        Some(old.dependents.len().to_string()).as_deref()
+    );
+    for view in ["open_alerts", "latest_levels", "station_stats"] {
+        rows(&conn, &format!("select count(*) from {view}"), &[]);
+    }
+    assert!(rows(&conn, "pragma foreign_key_check", &[]).is_empty());
+    assert!(rows(&conn, "pragma integrity_check", &[])[0][0].as_deref() == Some("ok"));
+
+    // ALTER TABLE does what it can on its own.
+    let old = table_def(&conn, "stations");
+    let mut new = old.clone();
+    new.columns.retain(|c| c.name != "note");
+    new.columns.push(wds_catalog::table::ColumnDef {
+        name: "remark".into(),
+        data_type: "TEXT".into(),
+        nullable: true,
+        ..Default::default()
+    });
+    assert_eq!(
+        forms.alter_table(&old, &new, Quote::Needed),
+        [
+            "ALTER TABLE stations DROP COLUMN note",
+            "ALTER TABLE stations ADD COLUMN remark TEXT"
+        ]
+    );
+    drop(conn);
+    let _ = std::fs::remove_file(file);
+}

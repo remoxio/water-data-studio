@@ -1,9 +1,9 @@
-//! The object forms for SQLite. Its views and triggers cannot be altered:
-//! Alter makes them again, a view with its triggers, which dropping it
-//! drops. The table and index forms are still to come, so
-//! [`Forms::has_form`] keeps them from opening. SQLite has no privileges.
+//! The object forms for SQLite. Its views, indexes and triggers cannot be
+//! altered: Alter makes them again, a view with its triggers, which
+//! dropping it drops. Tables are in [`table`]. SQLite has no privileges, and
+//! no Create Database: a database is a file.
 
-use super::{Sqlite, ddl};
+use super::{Sqlite, ddl, table};
 use crate::forms::{
     DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, SyntaxCheck,
     TABLE_PLACEHOLDER, TableFeatures, TriggerDef, TypeModifiers, ViewDef,
@@ -80,7 +80,10 @@ fn renamed(statement: &str, span: Option<(usize, usize)>, name: &str, quote: Quo
 
 impl Forms for Sqlite {
     fn has_form(&self, kind: Folder) -> bool {
-        matches!(kind, Folder::Views | Folder::Indexes | Folder::Triggers)
+        matches!(
+            kind,
+            Folder::Tables | Folder::Views | Folder::Indexes | Folder::Triggers
+        )
     }
 
     /// SQLite's DDL is transactional.
@@ -182,32 +185,53 @@ impl Forms for Sqlite {
         ]
     }
 
-    fn table_reads(&self, _schema: &str, _name: &str) -> Reads {
-        Vec::new()
+    fn collations(&self) -> Option<&'static str> {
+        Some("select name from pragma_collation_list order by 1")
     }
 
-    fn table_def(&self, schema: &str, name: &str, _rows: &[Vec<Row>]) -> TableDef {
-        TableDef {
-            schema: schema.to_owned(),
-            name: name.to_owned(),
-            ..TableDef::default()
-        }
+    fn table_reads(&self, schema: &str, name: &str) -> Reads {
+        let named = vec![schema.to_owned(), name.to_owned()];
+        vec![(table::TABLE, named.clone()), (table::DEPENDENTS, named)]
+    }
+
+    fn table_def(&self, schema: &str, name: &str, rows: &[Vec<Row>]) -> TableDef {
+        let statement = rows
+            .first()
+            .and_then(|rows| rows.first())
+            .map(|row| text(row, 0))
+            .unwrap_or_default();
+        let dependents = rows
+            .get(1)
+            .into_iter()
+            .flatten()
+            .map(|row| text(row, 0))
+            .collect();
+        table::parse(schema, name, &statement, dependents)
     }
 
     fn table_columns(&self) -> &'static str {
         TABLE_COLUMNS
     }
 
-    fn type_modifiers(&self, _data_type: &str) -> TypeModifiers {
-        TypeModifiers::default()
+    /// What other databases' types take, which SQLite reads but ignores.
+    fn type_modifiers(&self, data_type: &str) -> TypeModifiers {
+        let upper = data_type.to_ascii_uppercase();
+        let numeric = matches!(upper.as_str(), "DECIMAL" | "NUMERIC");
+        TypeModifiers {
+            length: upper.contains("CHAR"),
+            precision: numeric,
+            scale: numeric,
+            collation: !numeric,
+            ..TypeModifiers::default()
+        }
     }
 
-    fn create_table(&self, _def: &TableDef, _quote: Quote) -> Vec<String> {
-        Vec::new()
+    fn create_table(&self, def: &TableDef, quote: Quote) -> Vec<String> {
+        vec![table::create(def, &def.name, quote)]
     }
 
-    fn alter_table(&self, _old: &TableDef, _new: &TableDef, _quote: Quote) -> Vec<String> {
-        Vec::new()
+    fn alter_table(&self, old: &TableDef, new: &TableDef, quote: Quote) -> Vec<String> {
+        table::alter(old, new, quote)
     }
 
     /// SQLite drops no constraint but by making its table again.

@@ -388,6 +388,7 @@ pub fn table_def(
         elements,
         suffix: field(11),
         lob_tablespace: field(12),
+        dependents: Vec::new(),
     }
 }
 
