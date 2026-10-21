@@ -1356,7 +1356,8 @@ impl Workspace {
     }
 
     fn debug_procedure(&mut self, _: &DebugProcedure, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_routine(cx) {
+        let selected = self.servers.read(cx).selected_target(cx);
+        if let Some(target) = selected.and_then(crate::debugger_window::DebugTarget::of) {
             let servers = self.servers.clone();
             crate::debugger_window::open(target, servers, &self.work_area(), window, cx);
         }

@@ -19,8 +19,8 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Disableable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use wds_catalog::debugger::{Follow, Program, Resume, State};
-use wds_catalog::{Dialect, Folder, Row};
+use wds_catalog::debugger::{Follow, Program, Resume, Routine, State};
+use wds_catalog::{Dialect, Folder, Node, Row};
 use wds_jdbc::StatementResult;
 
 use crate::appearance;
@@ -28,12 +28,12 @@ use crate::debug_setup;
 use crate::grid::{self, Cell, EditGrid, GridState};
 use crate::icons::AppIcon;
 use crate::message::Message;
-use crate::routine_form::RoutineTarget;
 use crate::servers::Registration;
 use crate::servers_panel::ServersPanel;
 use crate::session::{self, Session};
 use crate::sql_highlighter;
 use crate::toolbar::{separator, toolbar};
+use crate::tree_menu::Target;
 use crate::work_area::{Document, DocumentEvent, WorkArea};
 
 actions!(
@@ -58,21 +58,77 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// A routine, or a package's, to debug from the tree.
+#[derive(Clone)]
+pub struct DebugTarget {
+    server: String,
+    dialect: Dialect,
+    db: String,
+    function: bool,
+    routine: Routine,
+}
+
+impl DebugTarget {
+    pub fn of(target: Target) -> Option<Self> {
+        let dialect = target.dialect()?;
+        let debugger = dialect.debugger()?;
+        let (db, function, routine) = match target.node {
+            Node::Object {
+                db,
+                schema,
+                folder: folder @ (Folder::Procedures | Folder::Functions),
+                name,
+                ..
+            } if debugger.debugs(folder) => {
+                let routine = Routine {
+                    schema,
+                    name,
+                    package: None,
+                };
+                (db, folder == Folder::Functions, routine)
+            }
+            Node::Member {
+                db,
+                schema,
+                package,
+                name,
+                overload,
+                function,
+            } if debugger.debugs_members() => {
+                let routine = Routine {
+                    schema,
+                    name,
+                    package: Some((package, overload)),
+                };
+                (db, function, routine)
+            }
+            _ => return None,
+        };
+        Some(Self {
+            server: target.server,
+            dialect,
+            db,
+            function,
+            routine,
+        })
+    }
+}
+
 /// Reads the routine and makes its debug program, then opens the window,
 /// or first Set Up Debugging when the server lacks something.
 pub fn open(
-    target: RoutineTarget,
+    target: DebugTarget,
     servers: Entity<ServersPanel>,
     work_area: &Entity<WorkArea>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let title = if target.folder == Folder::Functions {
+    let title = if target.function {
         "Debug Function"
     } else {
         "Debug Procedure"
     };
-    let (Some(debugger), Some(name)) = (target.dialect.debugger(), target.name.clone()) else {
+    let Some(debugger) = target.dialect.debugger() else {
         return;
     };
     let reg = servers.update(cx, |servers, _| {
@@ -82,7 +138,7 @@ pub fn open(
         let text = format!("Not connected to {}.", target.server);
         return Message::error(title, text).show(window, cx);
     };
-    let reads = debugger.reads(&target.schema, &name);
+    let reads = debugger.reads(&target.routine);
     let done = servers.update(cx, |servers, _| {
         servers.query_all(&target.server, &target.db, reads)
     });
@@ -93,7 +149,7 @@ pub fn open(
             let _ = cx.update(|window, cx| {
                 let id = run_id();
                 let program = rows.and_then(|rows| {
-                    let program = debugger.program(&target.schema, &name, &rows, &id)?;
+                    let program = debugger.program(&target.routine, &rows, &id)?;
                     Ok((program, debugger.requirements(&rows)))
                 });
                 match program {
@@ -120,7 +176,13 @@ pub fn open(
                         );
                     }
                     Ok((program, _)) => {
-                        let title = format!("Debug: {}.{name}", target.schema);
+                        let routine = &target.routine;
+                        let title = match &routine.package {
+                            Some((package, _)) => {
+                                format!("Debug: {}.{package}.{}", routine.schema, routine.name)
+                            }
+                            None => format!("Debug: {}.{}", routine.schema, routine.name),
+                        };
                         let view = cx.new(|cx| {
                             DebuggerWindow::new(title, target.dialect, program, reg, window, cx)
                         });

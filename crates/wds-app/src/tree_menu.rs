@@ -197,7 +197,24 @@ pub fn build(
             ..
         } => trigger_menu(*kind, target, menu, window, cx),
         Node::TablePart { part, .. } => part_menu(*part, target, menu),
-        Node::Member { .. } => refresh(queries(menu).separator()),
+        Node::Member { function, .. } => {
+            let menu = if target
+                .dialect()
+                .and_then(|d| d.debugger())
+                .is_some_and(|debugger| debugger.debugs_members())
+            {
+                let label = if *function {
+                    "Debug Function"
+                } else {
+                    "Debug Procedure"
+                };
+                menu.menu_icon(label, AppIcon::Bolt, Box::new(DebugProcedure))
+                    .separator()
+            } else {
+                menu
+            };
+            refresh(queries(menu).separator())
+        }
         Node::Roles { db: None, logins } if has_accounts(target) => roles_menu(*logins, menu),
         Node::Role { login, .. } if has_accounts(target) => account_menu(*login, menu, window, cx),
         Node::Process { .. } => {

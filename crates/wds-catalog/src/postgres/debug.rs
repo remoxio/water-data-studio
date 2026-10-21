@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use super::Postgres;
 use super::ddl::ident;
-use crate::debugger::{Debugger, Follow, Parameter, Program, Requirement, Resume, State};
+use crate::debugger::{Debugger, Follow, Parameter, Program, Requirement, Resume, Routine, State};
 use crate::scripts::Reads;
 use crate::tree::text;
 use crate::{Folder, Row};
@@ -105,7 +105,8 @@ impl Debugger for Postgres {
         Follow::Attached
     }
 
-    fn reads(&self, schema: &str, name: &str) -> Reads {
+    fn reads(&self, routine: &Routine) -> Reads {
+        let (schema, name) = (&routine.schema, &routine.name);
         let pair = vec![schema.to_owned(), name.to_owned()];
         vec![
             (ROUTINE, pair.clone()),
@@ -176,13 +177,8 @@ impl Debugger for Postgres {
         vec![package, extension, loaded]
     }
 
-    fn program(
-        &self,
-        schema: &str,
-        name: &str,
-        rows: &[Vec<Row>],
-        id: &str,
-    ) -> Result<Program, String> {
+    fn program(&self, routine: &Routine, rows: &[Vec<Row>], id: &str) -> Result<Program, String> {
+        let (schema, name) = (routine.schema.as_str(), routine.name.as_str());
         let row = rows
             .first()
             .and_then(|rows| rows.first())

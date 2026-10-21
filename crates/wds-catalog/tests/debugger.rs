@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use wds_catalog::debugger::{Program, Resume, State};
+use wds_catalog::debugger::{Program, Resume, Routine, State};
 use wds_catalog::{Dialect, Row};
 use wds_jdbc::{ConnectOptions, Connection, JvmOptions, StatementResult, drivers, jvm};
 
@@ -150,16 +150,30 @@ fn program(
     name: &str,
     id: &str,
 ) -> Result<Program, String> {
+    let routine = Routine {
+        schema: schema.into(),
+        name: name.into(),
+        package: None,
+    };
+    program_of(dialect, conn, &routine, id)
+}
+
+fn program_of(
+    dialect: Dialect,
+    conn: &Connection,
+    routine: &Routine,
+    id: &str,
+) -> Result<Program, String> {
     let debugger = dialect.debugger().expect("it debugs");
     let read: Vec<Vec<Row>> = debugger
-        .reads(schema, name)
+        .reads(routine)
         .iter()
         .map(|(sql, params)| {
             let params: Vec<&str> = params.iter().map(String::as_str).collect();
             rows(conn, sql, &params)
         })
         .collect();
-    debugger.program(schema, name, &read, id)
+    debugger.program(routine, &read, id)
 }
 
 /// What the run gave: its results, and the error it ended with.
@@ -524,8 +538,13 @@ fn postgres_steps_continues_and_stops() {
     conn.execute(POSTGRES_SAMPLE, None).unwrap();
     let name = "wds_debug_sample(IN p_code character, OUT p_count integer)";
     let debugger = dialect.debugger().unwrap();
+    let routine = Routine {
+        schema: "hydro".into(),
+        name: name.into(),
+        package: None,
+    };
     let read: Vec<Vec<Row>> = debugger
-        .reads("hydro", name)
+        .reads(&routine)
         .iter()
         .map(|(sql, params)| {
             let params: Vec<&str> = params.iter().map(String::as_str).collect();
@@ -777,6 +796,38 @@ fn oracle_instruments_every_routine() {
             let _ = conn.execute(sql, None);
         }
     }
+    // And every member of its packages.
+    let members = rows(
+        &conn,
+        "select object_name, procedure_name, nvl(overload, '') from all_procedures where owner = 'HYDRO' and object_type = 'PACKAGE' and procedure_name is not null and object_name not like 'WDS%' order by 1, 2",
+        &[],
+    );
+    assert!(members.len() >= 5, "{members:?}");
+    for (ix, member) in members.iter().enumerate() {
+        let text = |ix: usize| member[ix].clone().unwrap_or_default();
+        let routine = Routine {
+            schema: "HYDRO".into(),
+            name: text(1),
+            package: Some((text(0), text(2))),
+        };
+        let label = format!("{}.{}", text(0), text(1));
+        let program = match program_of(dialect, &conn, &routine, &format!("m{ix}")) {
+            Ok(program) => program,
+            Err(err) => {
+                failed.push(format!("{label}: {err}"));
+                continue;
+            }
+        };
+        for sql in &program.setup {
+            if let Err(err) = conn.execute(sql, None) {
+                failed.push(format!("{label}: {err}"));
+                break;
+            }
+        }
+        for sql in &program.cleanup {
+            let _ = conn.execute(sql, None);
+        }
+    }
     assert!(failed.is_empty(), "{failed:#?}");
 
     // A pipelined function runs as a table.
@@ -794,4 +845,97 @@ fn oracle_instruments_every_routine() {
         _ => None,
     });
     assert_eq!(table.expect("its rows").rows[0][0].as_deref(), Some("744"));
+}
+
+const ORACLE_PACKAGE: &str = "create or replace package hydro.wds_debug_pkg is
+  g_calls number := 0;
+  procedure bump(p_by in number, p_total out number);
+  function twice(p_n number) return number;
+end wds_debug_pkg;";
+
+/// Line 1 is the body's header; its member `bump` calls `twice`.
+const ORACLE_PACKAGE_BODY: &str = "create or replace package body hydro.wds_debug_pkg is
+  g_last number;
+  function twice(p_n number) return number is
+  begin
+    return p_n * 2;
+  end twice;
+  procedure bump(p_by in number, p_total out number) is
+    v number;
+  begin
+    v := twice(p_by);
+    g_calls := g_calls + 1;
+    g_last := v;
+    p_total := wds_debug_pkg.g_calls + v;
+  end bump;
+begin
+  g_calls := 10;
+end wds_debug_pkg;";
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn oracle_debugs_a_package_member() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dialect = Dialect::Oracle;
+    let conn = connect(dialect);
+    conn.execute(ORACLE_PACKAGE, None).unwrap();
+    conn.execute(ORACLE_PACKAGE_BODY, None).unwrap();
+    let member = |name: &str| Routine {
+        schema: "HYDRO".into(),
+        name: name.into(),
+        package: Some(("WDS_DEBUG_PKG".into(), String::new())),
+    };
+    let program = program_of(dialect, &conn, &member("BUMP"), "k1").unwrap();
+    assert!(
+        program
+            .source
+            .starts_with("CREATE OR REPLACE package body wds_debug_pkg is\n"),
+        "{}",
+        program.source
+    );
+    let (states, run) = debug(
+        dialect,
+        &program,
+        vec![Some("5".into()), None],
+        vec![],
+        |_| Resume::Step,
+    );
+    assert_eq!(
+        lines(&states),
+        [16, 10, 5, 11, 12, 13],
+        "the package starts, then steps into twice: {:?}",
+        run.error
+    );
+    let last = states.last().unwrap();
+    assert_eq!(variable(last, "G_CALLS"), Some("11"));
+    assert_eq!(variable(last, "G_LAST"), Some("10"));
+    assert_eq!(variable(last, "V"), Some("10"));
+    let table = run.results.iter().find_map(|r| match r {
+        StatementResult::Rows(table) => Some(table),
+        _ => None,
+    });
+    assert_eq!(
+        table.expect("the OUT parameter").rows[0][0].as_deref(),
+        Some("21"),
+        "it names itself, and reads the copy's"
+    );
+
+    let program = program_of(dialect, &conn, &member("TWICE"), "k2").unwrap();
+    let (states, run) = debug(dialect, &program, vec![Some("21".into())], vec![5], |_| {
+        Resume::Continue
+    });
+    assert_eq!(lines(&states), [16, 5], "{:?}", run.error);
+    let result = run.results.iter().find_map(|r| match r {
+        StatementResult::Rows(table) => Some(table),
+        _ => None,
+    });
+    assert_eq!(result.unwrap().rows[0][0].as_deref(), Some("42"));
+    let left = rows(
+        &conn,
+        "select object_name from all_objects where owner = 'HYDRO' and object_name like 'WDS\\_DEBUG\\_K%' escape '\\'",
+        &[],
+    );
+    assert!(left.is_empty(), "{left:?}");
+    conn.execute("drop package hydro.wds_debug_pkg", None)
+        .unwrap();
 }

@@ -7,6 +7,15 @@
 use crate::scripts::Reads;
 use crate::{Folder, Row};
 
+/// What is debugged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Routine {
+    pub schema: String,
+    pub name: String,
+    /// Of a package member: the package, and the overload, empty for none.
+    pub package: Option<(String, String)>,
+}
+
 /// A parameter of the procedure being debugged.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parameter {
@@ -119,12 +128,15 @@ pub trait Debugger: Sync {
     fn debugs(&self, folder: Folder) -> bool {
         folder == Folder::Procedures
     }
+    /// Whether it debugs the functions and procedures of packages.
+    fn debugs_members(&self) -> bool {
+        false
+    }
     fn follow(&self) -> Follow {
         Follow::Polled
     }
-    /// What [`Self::program`] and [`Self::requirements`] read. Takes the
-    /// schema and the routine.
-    fn reads(&self, schema: &str, name: &str) -> Reads;
+    /// What [`Self::program`] and [`Self::requirements`] read.
+    fn reads(&self, routine: &Routine) -> Reads;
     /// What the server lacks, met or not, from [`Self::reads`]; empty when
     /// it needs nothing.
     fn requirements(&self, _rows: &[Vec<Row>]) -> Vec<Requirement> {
@@ -132,13 +144,7 @@ pub trait Debugger: Sync {
     }
     /// The debug program, its helpers named with `id`. `Err` says why the
     /// procedure cannot be debugged.
-    fn program(
-        &self,
-        schema: &str,
-        name: &str,
-        rows: &[Vec<Row>],
-        id: &str,
-    ) -> Result<Program, String>;
+    fn program(&self, routine: &Routine, rows: &[Vec<Row>], id: &str) -> Result<Program, String>;
     /// The statements that call the debug copy with the parameters' values,
     /// each SQL as typed; `None` gives its default, else NULL. A trigger's
     /// routine has one value: the statement that fires it. When

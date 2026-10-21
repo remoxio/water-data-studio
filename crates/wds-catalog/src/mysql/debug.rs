@@ -9,7 +9,7 @@
 use super::MySql;
 use super::ddl::quote_ident;
 use crate::Row;
-use crate::debugger::{Debugger, Parameter, Program, Resume, State, json_object};
+use crate::debugger::{Debugger, Parameter, Program, Resume, Routine, State, json_object};
 use crate::scripts::Reads;
 use crate::tree::text;
 
@@ -29,18 +29,14 @@ and ordinal_position > 0
 order by ordinal_position";
 
 impl Debugger for MySql {
-    fn reads(&self, schema: &str, name: &str) -> Reads {
+    fn reads(&self, routine: &Routine) -> Reads {
+        let (schema, name) = (&routine.schema, &routine.name);
         let pair = vec![schema.to_owned(), name.to_owned()];
         vec![(DEFINITION, pair.clone()), (PARAMETERS, pair)]
     }
 
-    fn program(
-        &self,
-        schema: &str,
-        name: &str,
-        rows: &[Vec<Row>],
-        id: &str,
-    ) -> Result<Program, String> {
+    fn program(&self, routine: &Routine, rows: &[Vec<Row>], id: &str) -> Result<Program, String> {
+        let (schema, name) = (routine.schema.as_str(), routine.name.as_str());
         let row = rows
             .first()
             .and_then(|rows| rows.first())
