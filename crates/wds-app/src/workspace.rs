@@ -88,6 +88,8 @@ pub struct Workspace {
     area_split: Entity<ResizableState>,
     /// The side panel beside the areas.
     side_split: Entity<ResizableState>,
+    /// Whether the side panel was shown when last drawn.
+    side_shown: bool,
     _side_split: Subscription,
     side: Option<SidePanel>,
     /// The panel "Restore/Hide All Panels" brings back.
@@ -172,6 +174,7 @@ impl Workspace {
             areas: vec![area],
             area_split: cx.new(|_| ResizableState::default()),
             side_split,
+            side_shown: true,
             _side_split: side_resized,
             registry,
             side: Some(SidePanel::Servers),
@@ -187,6 +190,18 @@ impl Workspace {
     fn keep_side_width(&mut self, cx: &mut Context<Self>) {
         self.side_split
             .update(cx, |split, cx| split.reset_panel(1, cx));
+    }
+
+    /// The areas take the room the side panel leaves or takes back: one
+    /// fills it, several share it evenly anew. Scaled to the new room, they
+    /// keep the width they had while it changed.
+    fn refit_areas(&mut self, cx: &mut Context<Self>) {
+        if self.areas.len() == 1 && !self.area_split.read(cx).sizes().is_empty() {
+            self.area_split
+                .update(cx, |split, cx| split.reset_panel(0, cx));
+        } else {
+            self.area_split = cx.new(|_| ResizableState::default());
+        }
     }
 
     fn new_area(cx: &mut Context<Self>) -> Area {
@@ -2231,6 +2246,10 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.side.is_some() != self.side_shown {
+            self.side_shown = self.side.is_some();
+            self.refit_areas(cx);
+        }
         let theme = cx.theme();
         let registered = self.registry.read(cx).servers().len();
         let side = self.side;
