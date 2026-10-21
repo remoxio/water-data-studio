@@ -739,3 +739,59 @@ end;",
     conn.execute("drop function hydro.wds_debug_twice", None)
         .unwrap();
 }
+
+/// Every routine of the sample schema makes a debug copy that compiles.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn oracle_instruments_every_routine() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dialect = Dialect::Oracle;
+    let conn = connect(dialect);
+    let routines = rows(
+        &conn,
+        "select object_name from all_objects where owner = 'HYDRO' and object_type in ('PROCEDURE', 'FUNCTION') and object_name not like 'WDS%' order by 1",
+        &[],
+    );
+    assert!(routines.len() >= 8, "{routines:?}");
+    let mut failed = Vec::new();
+    for (ix, routine) in routines.iter().enumerate() {
+        let name = routine[0].clone().unwrap();
+        let program = match program(dialect, &conn, "HYDRO", &name, &format!("e{ix}")) {
+            Ok(program) => program,
+            Err(err) if name == "SPREAD" => {
+                assert!(err.contains("no body of its own"), "{err}");
+                continue;
+            }
+            Err(err) => {
+                failed.push(format!("{name}: {err}"));
+                continue;
+            }
+        };
+        for sql in &program.setup {
+            if let Err(err) = conn.execute(sql, None) {
+                failed.push(format!("{name}: {err}"));
+                break;
+            }
+        }
+        for sql in &program.cleanup {
+            let _ = conn.execute(sql, None);
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+
+    // A pipelined function runs as a table.
+    let program = program(dialect, &conn, "HYDRO", "STATION_STATS", "p1").unwrap();
+    let values = vec![
+        Some("'DU001'".to_owned()),
+        Some("timestamp '2026-08-01 00:00:00'".to_owned()),
+        Some("timestamp '2026-09-01 00:00:00'".to_owned()),
+    ];
+    let (states, run) = debug(dialect, &program, values, vec![11], |_| Resume::Continue);
+    assert_eq!(lines(&states), [4, 11], "{:?}", run.error);
+    assert_eq!(variable(&states[0], "P_CODE"), Some("DU001"));
+    let table = run.results.iter().find_map(|r| match r {
+        StatementResult::Rows(table) => Some(table),
+        _ => None,
+    });
+    assert_eq!(table.expect("its rows").rows[0][0].as_deref(), Some("744"));
+}

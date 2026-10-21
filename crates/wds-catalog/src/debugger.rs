@@ -36,11 +36,13 @@ pub struct Program {
     pub copy: String,
     /// What the helpers' names end with, unique to the run.
     pub id: String,
-    /// What the server's own debugger knows the routine by; empty for a
-    /// debug copy.
+    /// What the server's own debugger knows the routine by; for a debug
+    /// copy, what its calls name besides it, if anything.
     pub object: String,
     /// Where the server's debugger is, as its calls are qualified: "public.".
     pub api: String,
+    /// A function's result, as the dialect's call takes it.
+    pub returns: Option<String>,
     /// A trigger's routine runs when a statement fires it: one to start
     /// from, edited in place of the parameters.
     pub fires: Option<String>,

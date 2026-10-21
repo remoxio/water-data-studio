@@ -25,10 +25,12 @@ const SOURCE: &str = "\
 select text from all_source where owner = ? and name = ? and type in ('PROCEDURE', 'FUNCTION')
 order by line";
 
-/// (name, type, in/out, position, "Y" with a default): the result first, at
-/// position 0, for a function. Takes the owner and the routine.
+/// (name, type, in/out, position, "Y" with a default, the type's owner and
+/// name when it has one): the result first, at position 0, for a function.
+/// Takes the owner and the routine.
 const ARGUMENTS: &str = "\
-select argument_name, data_type, in_out, position, defaulted from all_arguments
+select argument_name, data_type, in_out, position, defaulted, type_owner, type_name
+from all_arguments
 where owner = ? and object_name = ? and package_name is null and data_level = 0
 order by position";
 
@@ -156,7 +158,17 @@ impl Debugger for Oracle {
         let mut parameters = Vec::new();
         let mut result = None;
         for row in rows.get(1).into_iter().flatten() {
-            let (argument, data_type, mode) = (text(row, 0), text(row, 1), text(row, 2));
+            let (argument, mut data_type, mode) = (text(row, 0), text(row, 1), text(row, 2));
+            let type_name = text(row, 6);
+            if !type_name.is_empty() {
+                data_type =
+                    if matches!(data_type.as_str(), "TABLE" | "VARRAY") && argument.is_empty() {
+                        // Called as a table, pipelined or not.
+                        "TABLE".into()
+                    } else {
+                        format!("{}.{type_name}", text(row, 5))
+                    };
+            }
             if text(row, 3) == "0" && argument.is_empty() {
                 result = Some(data_type);
                 continue;
@@ -280,7 +292,8 @@ end;"
             copy,
             id,
             object: helper,
-            api: result.unwrap_or_default(),
+            api: String::new(),
+            returns: result,
             fires: None,
         })
     }
@@ -301,10 +314,9 @@ end;"
                     variable_type(&parameter.data_type)
                 ));
                 arguments.push(format!("{name} => {variable}"));
-                outs.push((
-                    parameter.name.clone(),
-                    variable_value(&variable, &parameter.data_type),
-                ));
+                if let Some(value) = variable_value(&variable, &parameter.data_type) {
+                    outs.push((parameter.name.clone(), value));
+                }
             } else if let Some(value) = value {
                 arguments.push(format!("{name} => {value}"));
             } else if !parameter.has_default {
@@ -316,12 +328,16 @@ end;"
         } else {
             format!("({})", arguments.join(", "))
         };
-        let call = if program.api.is_empty() {
-            format!("{}{list};", program.copy)
-        } else {
-            declare.push(format!("r {};", variable_type(&program.api)));
-            outs.insert(0, ("RETURN".into(), variable_value("r", &program.api)));
-            format!("r := {}{list};", program.copy)
+        let call = match program.returns.as_deref() {
+            None => format!("{}{list};", program.copy),
+            Some("TABLE") => return vec![format!("select * from table({}{list})", program.copy)],
+            Some(returns) => {
+                declare.push(format!("r {};", variable_type(returns)));
+                if let Some(value) = variable_value("r", returns) {
+                    outs.insert(0, ("RETURN".into(), value));
+                }
+                format!("r := {}{list};", program.copy)
+            }
         };
         let json = outs
             .iter()
@@ -415,27 +431,57 @@ fn breakpoint_list(lines: &[usize]) -> String {
 /// A variable that takes a parameter or result of this type.
 fn variable_type(data_type: &str) -> String {
     match data_type {
-        "VARCHAR2" | "NVARCHAR2" | "CHAR" | "NCHAR" | "VARCHAR" | "RAW" | "LONG" => {
+        "VARCHAR2" | "NVARCHAR2" | "CHAR" | "NCHAR" | "VARCHAR" | "RAW" => {
             format!("{data_type}(32767)")
-                .replace("CHAR(32767)", "CHAR(2000)")
-                .replace("NCHAR(2000)", "NCHAR(1000)")
         }
         "PL/SQL BOOLEAN" => "boolean".into(),
         "PL/SQL PLS INTEGER" | "PL/SQL BINARY INTEGER" => "pls_integer".into(),
+        "REF CURSOR" => "sys_refcursor".into(),
+        // A type of its own, as owner.name.
+        named if named.contains('.') => named
+            .split('.')
+            .map(quote_ident)
+            .collect::<Vec<_>>()
+            .join("."),
         other => other.to_lowercase(),
     }
 }
 
-/// An expression of a variable of this type as text, for JSON.
-fn variable_value(variable: &str, data_type: &str) -> String {
-    match data_type {
+/// An expression of a variable of this type as text, for JSON; `None` for
+/// what has no text, such as a collection or a cursor.
+fn variable_value(variable: &str, data_type: &str) -> Option<String> {
+    Some(match data_type {
         "PL/SQL BOOLEAN" | "BOOLEAN" => {
             format!("case when {variable} then 'TRUE' when not {variable} then 'FALSE' end")
         }
         "CLOB" | "NCLOB" => format!("dbms_lob.substr({variable}, 4000, 1)"),
-        "RAW" | "BLOB" => format!("rawtohex({variable})"),
-        _ => format!("to_char({variable})"),
-    }
+        "RAW" => format!("rawtohex({variable})"),
+        "BLOB" => format!("rawtohex(dbms_lob.substr({variable}, 2000, 1))"),
+        "VARCHAR2"
+        | "NVARCHAR2"
+        | "CHAR"
+        | "NCHAR"
+        | "VARCHAR"
+        | "LONG"
+        | "NUMBER"
+        | "FLOAT"
+        | "INTEGER"
+        | "BINARY_FLOAT"
+        | "BINARY_DOUBLE"
+        | "DATE"
+        | "ROWID"
+        | "UROWID"
+        | "PL/SQL PLS INTEGER"
+        | "PL/SQL BINARY INTEGER"
+        | "BINARY_INTEGER"
+        | "PLS_INTEGER" => {
+            format!("to_char({variable})")
+        }
+        t if t.starts_with("TIMESTAMP") || t.starts_with("INTERVAL") => {
+            format!("to_char({variable})")
+        }
+        _ => return None,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -698,13 +744,19 @@ fn instrument(
         }
     }
     // To IS or AS, past RETURN, AUTHID and the like.
-    while let Some(t) = walker.peek() {
+    loop {
+        let Some(t) = walker.peek() else {
+            return Err("It has no PL/SQL body to debug.".into());
+        };
         walker.at += 1;
         if t.is("IS") || t.is("AS") {
             break;
         }
         if t.is("LANGUAGE") || t.is("EXTERNAL") {
             return Err("Only PL/SQL can be debugged.".into());
+        }
+        if t.is("USING") {
+            return Err("A type's methods compute it: it has no body of its own to debug.".into());
         }
     }
     let declare_at = walker
@@ -1129,6 +1181,7 @@ end wds_debug_sample;
             id: "X".into(),
             object: "\"SYSTEM\".\"WDS_H_X\"".into(),
             api: String::new(),
+            returns: None,
             fires: None,
         };
         let calls = Oracle.call(&program, &[Some("'ZZ999'".into()), None], true);

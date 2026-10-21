@@ -280,6 +280,7 @@ impl Debugger for Postgres {
             id: id.to_owned(),
             object: oid,
             api,
+            returns: None,
             fires,
         })
     }
