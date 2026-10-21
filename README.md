@@ -171,6 +171,9 @@ cargo test -p wds-jdbc --test samples -- --ignored   # the waterdata samples (te
 cargo test -p wds-catalog --test postgres -- --ignored --nocapture   # the PostgreSQL tree, scripts, forms
 cargo test -p wds-catalog --test mssql -- --ignored --nocapture      # the same for SQL Server
 cargo test -p wds-catalog --test mysql -- --ignored --nocapture      # MySQL and MariaDB
+cargo test -p wds-catalog --test oracle -- --ignored --nocapture     # Oracle
+cargo test -p wds-catalog --test debugger -- --ignored --nocapture   # the debugger on each server
+cargo test -p wds-catalog --test sqlite -- --ignored --nocapture     # SQLite, on a copy of testenv/sqlite/waterdata.db
 ```
 
 `testenv/` creates a libvirt VM running PostgreSQL, MySQL, MariaDB, SQL Server,
