@@ -15,7 +15,9 @@ pub mod completion;
 pub mod ddl;
 mod debug;
 mod forms;
+mod routine;
 mod scripting;
+mod sequence;
 mod table;
 
 pub struct Oracle;

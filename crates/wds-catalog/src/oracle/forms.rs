@@ -3,10 +3,10 @@
 //! are made NORMAL or BITMAP; Alter renames one or moves it. The database
 //! forms are still to come, so [`Forms::has_form`] keeps them from opening.
 
-use super::{Oracle, ddl, table};
+use super::{Oracle, ddl, routine, sequence, table};
 use crate::forms::{
-    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, TABLE_PLACEHOLDER,
-    TableFeatures, TriggerDef, TypeModifiers, ViewDef,
+    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, RoutineDef, SequenceDef,
+    SequenceFeatures, TABLE_PLACEHOLDER, TableFeatures, TriggerDef, TypeModifiers, ViewDef,
 };
 use crate::index::{IndexColumn, IndexDef};
 use crate::scripts::Reads;
@@ -688,6 +688,94 @@ impl Forms for Oracle {
         quote: Quote,
     ) -> String {
         format!("DROP TRIGGER {}", ddl::qualified(schema, name, quote))
+    }
+
+    fn new_routine_source(&self, folder: Folder) -> Option<&'static str> {
+        matches!(folder, Folder::Procedures | Folder::Functions)
+            .then(|| routine::new_source(folder))
+    }
+
+    fn routine_reads(&self, schema: &str, name: &str) -> Reads {
+        routine::reads(schema, name, GRANTS)
+    }
+
+    fn routine_def(
+        &self,
+        folder: Folder,
+        schema: &str,
+        name: &str,
+        rows: &[Vec<Row>],
+        quote: Quote,
+    ) -> Result<RoutineDef, String> {
+        let grants = grant_list(rows.get(1).map_or(&[], Vec::as_slice), &ROUTINE_PRIVILEGES);
+        routine::def(
+            folder,
+            schema,
+            name,
+            rows,
+            grants,
+            &ROUTINE_PRIVILEGES,
+            quote,
+        )
+    }
+
+    fn create_routine(
+        &self,
+        folder: Folder,
+        schema: &str,
+        name: &str,
+        source: &str,
+        quote: Quote,
+    ) -> Vec<String> {
+        routine::create(folder, schema, name, source, quote)
+    }
+
+    fn alter_routine(&self, old: &RoutineDef, new: &RoutineDef, quote: Quote) -> Vec<String> {
+        let (mut statements, renamed) = routine::alter(old, new, quote);
+        let granted: &[Grant] = if renamed { &[] } else { &old.grants };
+        let object = ddl::qualified(&old.schema, &new.name, quote);
+        statements.extend(alter_grants(&object, granted, &new.grants, quote));
+        statements
+    }
+
+    fn has_sequences(&self) -> bool {
+        true
+    }
+
+    fn sequence_features(&self) -> SequenceFeatures {
+        sequence::FEATURES
+    }
+
+    fn sequence_reads(&self, schema: &str, name: &str) -> Reads {
+        sequence::reads(schema, name, GRANTS)
+    }
+
+    fn sequence_def(&self, schema: &str, name: &str, rows: &[Vec<Row>]) -> Option<SequenceDef> {
+        let grants = grant_list(rows.get(1).map_or(&[], Vec::as_slice), &SEQUENCE_PRIVILEGES);
+        sequence::def(schema, name, rows, grants)
+    }
+
+    fn create_sequence(&self, def: &SequenceDef, quote: Quote) -> Vec<String> {
+        let object = ddl::qualified(&def.schema, &def.name, quote);
+        let mut statements = vec![sequence::create(def, quote)];
+        statements.extend(alter_grants(&object, &[], &def.grants, quote));
+        statements
+    }
+
+    fn alter_sequence(
+        &self,
+        old: &SequenceDef,
+        new: &SequenceDef,
+        quote: Quote,
+    ) -> Result<Vec<String>, String> {
+        let mut statements = sequence::alter(old, new, quote)?;
+        let object = ddl::qualified(&old.schema, &old.name, quote);
+        statements.extend(alter_grants(&object, &old.grants, &new.grants, quote));
+        Ok(statements)
+    }
+
+    fn drop_sequence(&self, schema: &str, name: &str, quote: Quote) -> String {
+        format!("DROP SEQUENCE {}", ddl::qualified(schema, name, quote))
     }
 
     fn drop_routine(&self, folder: Folder, schema: &str, name: &str, quote: Quote) -> String {

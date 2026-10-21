@@ -1199,3 +1199,127 @@ fn reads_makes_and_alters_tables() {
         conn.execute(sql, None).unwrap();
     }
 }
+
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn makes_and_alters_routines_and_sequences() {
+    use wds_catalog::forms::{RoutineDef, SequenceDef};
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect();
+    let forms = ORACLE.forms();
+    for sql in [
+        "drop procedure hydro.wds_form_proc",
+        "drop procedure hydro.wds_form_proc2",
+        "drop sequence hydro.wds_form_seq",
+    ] {
+        let _ = conn.execute(sql, None);
+    }
+    let source = forms.new_routine_source(Folder::Procedures).unwrap();
+    run(
+        &conn,
+        &forms.create_routine(
+            Folder::Procedures,
+            HYDRO,
+            "WDS_FORM_PROC",
+            source,
+            Quote::Needed,
+        ),
+    );
+    let def = |name: &str| -> RoutineDef {
+        forms
+            .routine_def(
+                Folder::Procedures,
+                HYDRO,
+                name,
+                &read_all(&conn, &forms.routine_reads(HYDRO, name)),
+                Quote::Needed,
+            )
+            .unwrap()
+    };
+    let old = def("WDS_FORM_PROC");
+    assert!(
+        old.source
+            .starts_with("CREATE OR REPLACE PROCEDURE HYDRO.WDS_FORM_PROC"),
+        "{}",
+        old.source
+    );
+    // What does not compile is told.
+    let broken = RoutineDef {
+        source: old.source.replace("NULL;", "no_such_thing;"),
+        ..old.clone()
+    };
+    let statements = forms.alter_routine(&old, &broken, Quote::Needed);
+    conn.execute(&statements[0], None).unwrap();
+    let error = conn.execute(&statements[1], None).unwrap_err().to_string();
+    assert!(
+        error.contains("does not compile") && error.contains("NO_SUCH_THING"),
+        "{error}"
+    );
+    let renamed = RoutineDef {
+        name: "WDS_FORM_PROC2".into(),
+        ..old.clone()
+    };
+    run(
+        &conn,
+        &forms.alter_routine(&def("WDS_FORM_PROC"), &renamed, Quote::Needed),
+    );
+    let status = rows(
+        &conn,
+        "select object_name, status from all_objects where owner = 'HYDRO' and object_name like 'WDS\\_FORM\\_PROC%' escape '\\'",
+        &[],
+    );
+    assert_eq!(
+        status,
+        [vec![
+            Some("WDS_FORM_PROC2".to_owned()),
+            Some("VALID".to_owned())
+        ]]
+    );
+
+    let new = SequenceDef {
+        schema: HYDRO.into(),
+        name: "WDS_FORM_SEQ".into(),
+        start: "10".into(),
+        increment: "5".into(),
+        cache: "20".into(),
+        ..SequenceDef::default()
+    };
+    run(&conn, &forms.create_sequence(&new, Quote::Needed));
+    let read = |name: &str| {
+        forms
+            .sequence_def(
+                HYDRO,
+                name,
+                &read_all(&conn, &forms.sequence_reads(HYDRO, name)),
+            )
+            .unwrap()
+    };
+    let old = read("WDS_FORM_SEQ");
+    assert_eq!((old.increment.as_str(), old.cache.as_str()), ("5", "20"));
+    let altered = SequenceDef {
+        cache: "0".into(),
+        cycle: true,
+        maximum: "1000".into(),
+        restart: "500".into(),
+        ..old.clone()
+    };
+    run(
+        &conn,
+        &forms.alter_sequence(&old, &altered, Quote::Needed).unwrap(),
+    );
+    let again = read("WDS_FORM_SEQ");
+    assert!(
+        again.cycle && again.cache == "0" && again.maximum == "1000",
+        "{again:?}"
+    );
+    assert_eq!(
+        rows(&conn, "select hydro.wds_form_seq.nextval from dual", &[])[0][0].as_deref(),
+        Some("500")
+    );
+    for sql in [
+        "drop procedure hydro.wds_form_proc2",
+        "drop sequence hydro.wds_form_seq",
+    ] {
+        conn.execute(sql, None).unwrap();
+    }
+}
