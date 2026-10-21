@@ -1,6 +1,6 @@
--- Test users for Query Analyzer as: the same names, password and rights on
--- every server (see testenv/README.md). Runs after waterdata.sql; again on
--- its own, it sets them anew.
+-- Test users for Query Analyzer as: the same names, passwords (the name and
+-- "_2026") and rights on every server (see testenv/README.md). Runs after
+-- waterdata.sql; again on its own, it sets them anew.
 
 use master;
 go
@@ -14,7 +14,7 @@ while @@fetch_status = 0
 begin
     set @sql = case when suser_id(@name) is null then N'create' else N'alter' end
         + N' login ' + quotename(@name)
-        + N' with password = N''Wds_Test_2026'', check_policy = off';
+        + N' with password = N''' + @name + N'_2026'', check_policy = off';
     exec (@sql);
     -- wds_noaccess has no user in waterdata, so it starts in master.
     set @sql = N'alter login ' + quotename(@name) + N' with default_database = '

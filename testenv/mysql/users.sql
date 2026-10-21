@@ -1,16 +1,16 @@
--- Test users for Query Analyzer as: the same names, password and rights on
--- every server (see testenv/README.md). MariaDB runs this one too. Runs
--- after waterdata.sql; again on its own, it sets them anew.
+-- Test users for Query Analyzer as: the same names, passwords (the name and
+-- "_2026") and rights on every server (see testenv/README.md). MariaDB runs
+-- this one too. Runs after waterdata.sql; again on its own, it sets them anew.
 
 drop user if exists wds_reader, wds_writer, wds_developer, wds_executor, wds_stations,
     wds_noaccess, wds_dba;
-create user wds_reader identified by 'Wds_Test_2026';
-create user wds_writer identified by 'Wds_Test_2026';
-create user wds_developer identified by 'Wds_Test_2026';
-create user wds_executor identified by 'Wds_Test_2026';
-create user wds_stations identified by 'Wds_Test_2026';
-create user wds_noaccess identified by 'Wds_Test_2026';
-create user wds_dba identified by 'Wds_Test_2026';
+create user wds_reader identified by 'wds_reader_2026';
+create user wds_writer identified by 'wds_writer_2026';
+create user wds_developer identified by 'wds_developer_2026';
+create user wds_executor identified by 'wds_executor_2026';
+create user wds_stations identified by 'wds_stations_2026';
+create user wds_noaccess identified by 'wds_noaccess_2026';
+create user wds_dba identified by 'wds_dba_2026';
 
 -- Reads every table and view.
 grant select, show view on waterdata.* to wds_reader;

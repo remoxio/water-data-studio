@@ -1,6 +1,6 @@
--- Test users for Query Analyzer as: the same names, password and rights on
--- every server (see testenv/README.md). Runs after waterdata.sql; again on
--- its own, it sets them anew.
+-- Test users for Query Analyzer as: the same names, passwords (the name and
+-- "_2026") and rights on every server (see testenv/README.md). Runs after
+-- waterdata.sql; again on its own, it sets them anew.
 
 do $$
 declare
@@ -9,9 +9,9 @@ begin
     foreach name in array array['wds_reader', 'wds_writer', 'wds_developer', 'wds_executor',
                                 'wds_stations', 'wds_noaccess', 'wds_dba'] loop
         if exists (select from pg_roles where rolname = name) then
-            execute format('alter role %I login password %L', name, 'Wds_Test_2026');
+            execute format('alter role %I login password %L', name, name || '_2026');
         else
-            execute format('create role %I login password %L', name, 'Wds_Test_2026');
+            execute format('create role %I login password %L', name, name || '_2026');
         end if;
     end loop;
 end $$;

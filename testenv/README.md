@@ -121,8 +121,9 @@ server they are:
 ### Test users
 
 For Query Analyzer as and the forms with limited rights, PostgreSQL, SQL
-Server, MySQL and MariaDB have the same seven users, each with the password
-`Wds_Test_2026`, with these rights in `waterdata` (schema `hydro`).
+Server, MySQL and MariaDB have the same seven users, each with its name and
+`_2026` as password (`wds_reader_2026`), with these rights in `waterdata`
+(schema `hydro`).
 `<server>/users.sql` makes them (MariaDB runs MySQL's), and loading the
 sample runs it again.
 
