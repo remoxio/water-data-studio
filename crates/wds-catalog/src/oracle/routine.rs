@@ -34,11 +34,11 @@ fn named(source: &str, name: &str) -> Option<String> {
     let rest = source.trim_start();
     let (kind, rest) = rest.split_once(char::is_whitespace)?;
     let rest = rest.trim_start();
-    let end = if rest.starts_with('"') {
-        rest[1..].find('"').map(|n| n + 2)?
-    } else {
-        rest.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '#' | '.')))
-            .unwrap_or(rest.len())
+    let end = match rest.strip_prefix('"') {
+        Some(quoted) => quoted.find('"').map(|n| n + 2)?,
+        None => rest
+            .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '#' | '.')))
+            .unwrap_or(rest.len()),
     };
     Some(format!("{kind} {name}{}", &rest[end..]))
 }
