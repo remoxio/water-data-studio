@@ -33,6 +33,9 @@ type OkHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) -> bool + 'static
 type CancelHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) -> bool + 'static>;
 type CloseHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
+/// WDS patch: how tall the band with the title is.
+const TITLE_BAND_HEIGHT: f32 = 40.;
+
 /// WDS patch: where a dialog moved by its title is, kept across frames.
 #[derive(Default)]
 struct DialogMove {
@@ -780,22 +783,32 @@ impl RenderOnce for Dialog {
                                         .pb(paddings.bottom)
                                         .gap(paddings.top.max(px(8.)))
                                         .refine_style(&self.style)
+                                        // WDS patch: the title's band is at the top.
+                                        .when(has_title, |this| this.pt_0())
                                         .px_0()
                                         .occlude()
                                         .w(width)
                                         .when_some(self.props.max_width, |this, w| this.max_w(w))
                                         .max_h(max_height)
-                                        // WDS patch: the title's strip moves the dialog.
-                                        .when(has_title, |this| {
+                                        // WDS patch: the title is in a band, which
+                                        // shows where the dialog is moved by.
+                                        .when_some(self.title, |this, title| {
                                             let moving = moving.clone();
+                                            let theme = cx.theme();
                                             this.child(
                                                 div()
                                                     .id("dialog-move")
-                                                    .absolute()
-                                                    .top_0()
-                                                    .left_0()
-                                                    .right_0()
-                                                    .h(paddings.top + px(24.))
+                                                    .flex_none()
+                                                    .h(px(TITLE_BAND_HEIGHT))
+                                                    .flex()
+                                                    .items_center()
+                                                    .pl(paddings.left)
+                                                    .pr(paddings.right + px(28.))
+                                                    .bg(theme.muted)
+                                                    .border_b_1()
+                                                    .border_color(theme.border)
+                                                    .rounded_t(theme.radius_lg - px(1.))
+                                                    .child(DialogTitle::new().child(title))
                                                     .on_mouse_down(
                                                         MouseButton::Left,
                                                         move |event: &MouseDownEvent, window, _| {
@@ -822,14 +835,6 @@ impl RenderOnce for Dialog {
                                                             .pl(paddings.left)
                                                             .pr(paddings.right)
                                                             .child(header),
-                                                    )
-                                                })
-                                                .when_some(self.title, |this, title| {
-                                                    this.child(
-                                                        DialogTitle::new()
-                                                            .pl(paddings.left)
-                                                            .pr(paddings.right)
-                                                            .child(title),
                                                     )
                                                 })
                                                 .when_some(self.content_builder, |this, builder| {
@@ -865,7 +870,12 @@ impl RenderOnce for Dialog {
                                             )
                                         })
                                         .children(self.props.close_button.then(|| {
-                                            let top = (paddings.top - px(10.)).max(px(8.));
+                                            // WDS patch: in the middle of the title's band.
+                                            let top = if has_title {
+                                                px((TITLE_BAND_HEIGHT - 24.) / 2.)
+                                            } else {
+                                                (paddings.top - px(10.)).max(px(8.))
+                                            };
                                             let right = (paddings.right - px(10.)).max(px(8.));
 
                                             gpui_base::DialogClose::new()
