@@ -29,6 +29,7 @@ pub struct Message {
     text: SharedString,
     buttons: &'static [&'static str],
     default: usize,
+    over: Option<Bounds<Pixels>>,
 }
 
 impl Message {
@@ -60,6 +61,7 @@ impl Message {
             text: text.into(),
             buttons,
             default: 0,
+            over: None,
         }
     }
 
@@ -67,6 +69,12 @@ impl Message {
     pub fn buttons(mut self, buttons: &'static [&'static str], default: usize) -> Self {
         self.buttons = buttons;
         self.default = default;
+        self
+    }
+
+    /// Opens centred over `bounds`, the part of the window it is about.
+    pub fn over(mut self, bounds: Option<Bounds<Pixels>>) -> Self {
+        self.over = bounds;
         self
     }
 
@@ -89,6 +97,7 @@ impl Message {
         };
         let title = self.title.clone();
         let default = self.default;
+        let over = self.over;
         let view = cx.new(|_| MessageBox {
             message: self,
             answer: answer.clone(),
@@ -97,17 +106,20 @@ impl Message {
             let on_ok = answer.clone();
             let on_close = answer.clone();
             let free = window.viewport_size().height - px(height);
-            dialog
+            let dialog = dialog
                 .title(title.clone())
                 .width(px(width))
-                .margin_top((free / 2.).max(px(16.)))
-                .overlay_closable(false)
-                .child(view.clone())
-                .on_ok(move |_, window, cx| {
-                    finish(&on_ok, Some(default), window, cx);
-                    true
-                })
-                .on_close(move |_, window, cx| finish(&on_close, None, window, cx))
+                .overlay_closable(false);
+            match over {
+                Some(bounds) => dialog.center_over(bounds),
+                None => dialog.margin_top((free / 2.).max(px(16.))),
+            }
+            .child(view.clone())
+            .on_ok(move |_, window, cx| {
+                finish(&on_ok, Some(default), window, cx);
+                true
+            })
+            .on_close(move |_, window, cx| finish(&on_close, None, window, cx))
         });
     }
 }

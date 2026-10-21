@@ -9,6 +9,7 @@ a notice, and every change is marked `WDS patch`.
 
 | File | Change |
 |---|---|
+| `src/dialog/dialog.rs` | a dialog moves by dragging its title; `Dialog::center_over` opens it centred over part of the window (the work area a message is about) |
 | `src/highlighter/mod.rs`, `src/highlighter/input_adapter.rs` | `input_highlighter_factory` is public, so the app can wrap the editor's tree-sitter highlighter (WDS highlights `GO`-separated batches) |
 | `src/input/popovers/completion_menu.rs` | the completion menu is as wide as `CompletionMenuOptions::max_width`; sized to its first measured item, it stayed too narrow for later items |
 | `src/menu/app_menu_bar.rs` | menu-bar menus may be as tall as the window minus 48 px (upstream: half the window, at most 450 px, then scrolling) |
@@ -16,7 +17,7 @@ a notice, and every change is marked `WDS patch`.
 | `src/tree.rs` | `Tree::context_menu` builders get the menu's `Context<PopupMenu>` instead of `Context<TreeState>`, so tree menus can have submenus; the row renderer's `selected` is not overridden, so the app can show several selected rows |
 | `src/root.rs` | notifications paint above dialogs (deferred, priority 90) |
 | `src/tab/tab_bar.rs` | the segmented tab bar's indicator uses the theme's `tab_active` colour instead of the background, so the app can tint the active tab |
-| `src/table/data_table.rs` | `DataTable::column_lines` draws lines between columns; shift and an arrow extends a range of cells |
+| `src/table/data_table.rs` | `DataTable::column_lines` draws lines between columns; shift and an arrow extends a range of cells; no focus ring, the selected cell shows where the keys go |
 | `src/table/state.rs` | in cell selection, the row header shows row numbers, and the selected cell's row number and column header are highlighted; the selected cell gets a background instead of an overlay, which hid the text under an opaque `table_active`; a range of cells is selected by dragging or a shift click (`selected_range`, `set_selected_range`), and right-clicking outside it selects that cell; a right-clicked cell gets its row's context menu, whose actions go to the table; column lines |
 
 ### Upgrading GPUI Kit

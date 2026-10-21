@@ -1,9 +1,10 @@
 // Modified for Water Data Studio (Apache-2.0, section 4b): optional lines
-// between columns; shift and an arrow extends a range of cells. Changes are
-// marked "WDS patch".
+// between columns; shift and an arrow extends a range of cells; no focus
+// ring. Changes are marked "WDS patch".
 
+// WDS patch: no focus ring, so no `ThemeStyled`.
 use crate::{
-    ActiveTheme, Sizable, Size, ThemeStyled as _,
+    ActiveTheme, Sizable, Size,
     actions::{
         Cancel, SelectDown, SelectFirst, SelectLast, SelectNextColumn, SelectPageDown,
         SelectPageUp, SelectPrevColumn, SelectUp,
@@ -208,12 +209,8 @@ where
                     .border_1()
                     .border_color(cx.theme().border)
             })
+            // WDS patch: no focus ring; the selected cell or row shows where
+            // the keys go.
             .child(self.state)
-            // Clicking a row focuses the table too, so only keyboard focus
-            // shows it, as CSS `:focus-visible` does.
-            .when(
-                focus_handle.is_focused(window) && window.last_input_was_keyboard(),
-                |this| this.focus_ring_style(window, cx),
-            )
     }
 }

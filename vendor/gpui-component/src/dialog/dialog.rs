@@ -1,13 +1,18 @@
+// Modified for Water Data Studio (Apache-2.0, section 4b): a dialog moves by
+// its title, and can open centred over a part of the window. Changes are
+// marked "WDS patch".
+
 use super::entrance::{DialogEntrance, EntranceSurface};
 use crate::root::WindowState;
 use gpui_base::TestSupportExt as _;
-use std::{rc::Rc, sync::LazyLock, time::Duration};
+use std::{cell::Cell, rc::Rc, sync::LazyLock, time::Duration};
 
 use gpui::{
-    Action, Anchor, Animation, AnimationExt as _, AnyElement, App, BoxShadow, ClickEvent, Edges,
-    FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
-    SharedString, StyleRefinement, Styled, Window, WindowControlArea, anchored, div, hsla, point,
-    prelude::FluentBuilder, px,
+    Action, Anchor, Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, ClickEvent,
+    DispatchPhase, Edges, FocusHandle, Hsla, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, RenderOnce,
+    SharedString, StyleRefinement, Styled, Window, WindowControlArea, anchored, canvas, div, hsla,
+    point, prelude::FluentBuilder, px,
 };
 use gpui_base::{ElementExt as _, TextSelectionScopeId};
 use rust_i18n::t;
@@ -27,6 +32,17 @@ pub use gpui_base::actions::{Cancel, Confirm};
 type OkHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) -> bool + 'static>;
 type CancelHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) -> bool + 'static>;
 type CloseHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// WDS patch: where a dialog moved by its title is, kept across frames.
+#[derive(Default)]
+struct DialogMove {
+    /// The top left corner it was moved to.
+    origin: Cell<Option<Point<Pixels>>>,
+    /// The top left corner it was last laid out at.
+    laid_out: Cell<Point<Pixels>>,
+    /// Where the mouse holds it, from its top left corner, while it moves.
+    grab: Cell<Option<Point<Pixels>>>,
+}
 
 /// Overwrite `slot` only when `value` was explicitly set.
 fn merge_field<T>(slot: &mut Option<T>, value: Option<T>) {
@@ -205,6 +221,8 @@ pub(crate) struct DialogProps {
     width: Pixels,
     max_width: Option<Pixels>,
     margin_top: Option<Pixels>,
+    // WDS patch: where the dialog opens centred.
+    center_over: Option<Bounds<Pixels>>,
     close_button: bool,
 
     overlay: bool,
@@ -218,6 +236,7 @@ impl Default for DialogProps {
     fn default() -> Self {
         Self {
             margin_top: None,
+            center_over: None,
             width: px(448.),
             max_width: None,
             overlay: true,
@@ -475,6 +494,13 @@ impl Dialog {
         self
     }
 
+    /// WDS patch: opens the dialog centred over `bounds`, in window
+    /// coordinates, instead of at `margin_top`.
+    pub fn center_over(mut self, bounds: Bounds<Pixels>) -> Self {
+        self.props.center_over = Some(bounds);
+        self
+    }
+
     /// Sets the width of the dialog, defaults to 448px.
     ///
     /// The dialog is never wider than the viewport minus a margin on each side.
@@ -598,6 +624,13 @@ impl RenderOnce for Dialog {
 
         let layer_ix = self.layer_ix;
         let selection_scope = self.selection_scope;
+        // WDS patch: where the dialog was moved to.
+        let moving = window
+            .use_keyed_state(("dialog-move", layer_ix), cx, |_, _| {
+                Rc::new(DialogMove::default())
+            })
+            .read(cx)
+            .clone();
         let on_close = self.button_props.close_handler();
         let on_ok = self.button_props.ok_handler();
         let on_cancel = self.button_props.cancel_handler();
@@ -631,6 +664,23 @@ impl RenderOnce for Dialog {
 
         let base_size = window.text_style().font_size;
         let rem_size = window.rem_size();
+
+        // WDS patch: moved, the dialog stays where it was put; else centred
+        // over `center_over`, else at `margin_top`.
+        let placed = moving.origin.get().is_some() || self.props.center_over.is_some();
+        let (anchor, position) = match (moving.origin.get(), self.props.center_over) {
+            (Some(origin), _) => (Anchor::TopLeft, origin),
+            (None, Some(over)) => (
+                Anchor::LeftCenter,
+                point(over.center().x - width / 2., over.center().y),
+            ),
+            (None, None) => (
+                Anchor::TopLeft,
+                point(window_paddings.left + x, window_paddings.top + y),
+            ),
+        };
+        let laid_out = moving.clone();
+        let has_title = self.title.is_some();
 
         let mut paddings = Edges::all(px(16.));
         if let Some(pl) = self.style.padding.left {
@@ -708,9 +758,12 @@ impl RenderOnce for Dialog {
                             })
                             .popup(
                                 gpui_base::Positioner::corner(
-                                    Anchor::TopLeft,
-                                    point(window_paddings.left + x, window_paddings.top + y),
+                                    // WDS patch: see `moving`.
+                                    anchor, position,
                                 )
+                                .on_position(move |resolved| {
+                                    laid_out.laid_out.set(resolved.bounds.origin)
+                                })
                                 .margin(margin)
                                 .child(
                                     v_flex()
@@ -731,6 +784,32 @@ impl RenderOnce for Dialog {
                                         .w(width)
                                         .when_some(self.props.max_width, |this, w| this.max_w(w))
                                         .max_h(max_height)
+                                        // WDS patch: the title's strip moves the dialog.
+                                        .when(has_title, |this| {
+                                            let moving = moving.clone();
+                                            this.child(
+                                                div()
+                                                    .id("dialog-move")
+                                                    .absolute()
+                                                    .top_0()
+                                                    .left_0()
+                                                    .right_0()
+                                                    .h(paddings.top + px(24.))
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        move |event: &MouseDownEvent, window, _| {
+                                                            moving.grab.set(Some(
+                                                                event.position
+                                                                    - moving.laid_out.get(),
+                                                            ));
+                                                            window.refresh();
+                                                        },
+                                                    ),
+                                            )
+                                        })
+                                        .when(moving.grab.get().is_some(), |this| {
+                                            this.child(move_listener(moving.clone()))
+                                        })
                                         .child(
                                             v_flex()
                                                 .flex_1()
@@ -841,7 +920,8 @@ impl RenderOnce for Dialog {
                                         }),
                                 )
                                 .map(|positioner| {
-                                    if animated && entrance == DialogEntrance::SlideDown {
+                                    if animated && entrance == DialogEntrance::SlideDown && !placed
+                                    {
                                         positioner
                                             .with_animation(
                                                 "slide-down",
@@ -874,6 +954,38 @@ impl RenderOnce for Dialog {
             )
             .into_any_element()
     }
+}
+
+/// WDS patch: follows the mouse anywhere in the window while the dialog is
+/// held by its title.
+fn move_listener(moving: Rc<DialogMove>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            let follow = moving.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                match (follow.grab.get(), event.pressed_button) {
+                    (Some(grab), Some(MouseButton::Left)) => {
+                        follow.origin.set(Some(event.position - grab));
+                        window.refresh();
+                    }
+                    _ => follow.grab.set(None),
+                }
+            });
+            let release = moving.clone();
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _| {
+                if phase == DispatchPhase::Capture {
+                    release.grab.set(None);
+                    window.refresh();
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
 }
 
 #[cfg(test)]
