@@ -10,7 +10,10 @@ name: wds
 
 services:
   postgres:
-    image: postgres:18
+    build: ./postgres
+    image: wds-postgres:18
+    # Loads pldebugger into every session, as logins that are not superusers need.
+    command: ["postgres", "-c", "shared_preload_libraries=plugin_debugger"]
     environment:
       POSTGRES_PASSWORD: ${WDS_PASSWORD}
     ports: ["5432:5432"]

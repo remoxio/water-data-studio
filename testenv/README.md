@@ -33,7 +33,7 @@ shows progress; `docker compose logs -f db2` shows details.
 
 | Database | Image | Port | JDBC URL (host = 192.168.122.60) | User | Driver jar | Status |
 |---|---|---|---|---|---|---|
-| PostgreSQL 18 | `postgres:18` | 5432 | `jdbc:postgresql://host:5432/postgres` | `postgres` | postgresql.jar | ✅ |
+| PostgreSQL 18 | `postgres:18` with pldebugger | 5432 | `jdbc:postgresql://host:5432/postgres` | `postgres` | postgresql.jar | ✅ |
 | MySQL 8.4 | `mysql:8.4` | 3306 | `jdbc:mysql://host:3306/wds` | `root` | mysql-connector-j.jar | ✅ |
 | MariaDB 11.8 | `mariadb:11.8` | 3307 | `jdbc:mariadb://host:3307/wds` | `root` | mariadb-java-client.jar | ✅ |
 | SQL Server 2022 | `mcr.microsoft.com/mssql/server:2022-latest` | 1433 | `jdbc:sqlserver://host:1433;encrypt=true;trustServerCertificate=true` | `sa` | mssql-jdbc.jar, jtds.jar | ✅ |
