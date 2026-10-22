@@ -87,9 +87,8 @@ fn phase(sql: &str) -> Phase {
         || (starts(&["ALTER", "SEQUENCE"]) && upper.contains("OWNED BY"))
     {
         Phase::Linked
-    } else if words.first().is_some_and(|w| w == "CREATE") && trigger_created(&words) {
-        Phase::Trigger
-    } else if starts(&["ALTER", "TRIGGER"])
+    } else if (words.first().is_some_and(|w| w == "CREATE") && trigger_created(&words))
+        || starts(&["ALTER", "TRIGGER"])
         || starts(&["ENABLE", "TRIGGER"])
         || starts(&["DISABLE", "TRIGGER"])
         || (starts(&["ALTER", "TABLE"]) && has("TRIGGER"))
