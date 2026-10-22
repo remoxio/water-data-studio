@@ -115,13 +115,8 @@ impl Forms for Sqlite {
         Vec::new()
     }
 
-    fn database_pages(&self, registered: &str, _database: &str) -> DatabaseReads {
-        DatabaseReads {
-            pages: &[],
-            run_in: registered.to_owned(),
-            reads: Vec::new(),
-            local: Vec::new(),
-        }
+    fn database_pages(&self, registered: &str, database: &str) -> DatabaseReads {
+        super::database::pages(registered, database)
     }
 
     fn create_database(&self, database: &NewDatabase, quote: Quote) -> String {

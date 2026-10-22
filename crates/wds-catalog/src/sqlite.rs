@@ -9,6 +9,7 @@ use crate::tree::{Catalog, Layout, Parts};
 use crate::{Folder, Node, TablePart};
 
 pub mod completion;
+mod database;
 pub mod ddl;
 mod forms;
 mod scripting;

@@ -12,9 +12,16 @@ use crate::Quote;
 use crate::table::{ColumnDef, ConstraintDef, ConstraintKind, TableDef};
 
 /// One row: the statement that made the table. Takes the database and the
-/// table.
+/// table. SQLite's own schema table, and other databases' tables, have none
+/// kept: one is made of their columns.
 pub const TABLE: &str = "\
-select sql from sqlite_schema where ?1 = 'main' and type = 'table' and name = ?2";
+select sql from sqlite_schema where ?1 = 'main' and type = 'table' and name = ?2
+union all
+select 'CREATE TABLE \"' || replace(?2, '\"', '\"\"') || '\" (' || cols || ')' from (
+  select group_concat('\"' || replace(name, '\"', '\"\"') || '\" ' || type, ', ') as cols
+  from pragma_table_xinfo(?2, ?1))
+where cols is not null
+  and not exists (select 1 from sqlite_schema where ?1 = 'main' and type = 'table' and name = ?2)";
 
 /// The statements of the table's indexes and triggers. Takes the database
 /// and the table.

@@ -647,3 +647,39 @@ fn makes_a_table_again() {
     drop(conn);
     let _ = std::fs::remove_file(file);
 }
+
+/// Database Properties: each page's read gives the values its page shows.
+#[test]
+#[ignore = "needs testenv/sqlite/waterdata.db, see testenv/README.md"]
+fn database_properties_fill_their_pages() {
+    let file = sample("properties");
+    let conn = connect(&file);
+    let properties = SQLITE.forms().database_pages("", MAIN);
+    assert_eq!(properties.pages.len(), properties.reads.len());
+    for (page, (sql, params)) in properties.pages.iter().zip(&properties.reads) {
+        let params: Vec<&str> = params.iter().map(String::as_str).collect();
+        let found = rows(&conn, sql, &params);
+        assert!(!found.is_empty(), "{}", page.title);
+        for row in &found {
+            assert_eq!(row.len(), page.content.columns(), "{}", page.title);
+        }
+        println!("{}: {:?}", page.title, found.first());
+    }
+    let largest = rows(&conn, properties.reads[2].0, &[MAIN]);
+    assert_eq!(text_of(&largest[0], 0), "measurements");
+    drop(conn);
+    let _ = std::fs::remove_file(file);
+}
+
+/// SQLite's own schema table keeps no statement: its columns make one.
+#[test]
+#[ignore = "needs testenv/sqlite/waterdata.db, see testenv/README.md"]
+fn reads_sqlite_schema() {
+    let file = sample("schema");
+    let conn = connect(&file);
+    let def = table_def(&conn, "sqlite_schema");
+    let columns: Vec<&str> = def.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(columns, ["type", "name", "tbl_name", "rootpage", "sql"]);
+    drop(conn);
+    let _ = std::fs::remove_file(file);
+}

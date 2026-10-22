@@ -578,13 +578,14 @@ fn database_menu(
         .menu_icon(
             "Database Properties",
             AppIcon::SlidersHorizontal,
-            form(
-                target,
-                Folder::Schemas,
-                "Database",
-                "Database Properties",
-                DatabaseProperties,
-            ),
+            if target
+                .dialect()
+                .is_none_or(|d| !d.forms().database_pages("", "").pages.is_empty())
+            {
+                Box::new(DatabaseProperties)
+            } else {
+                pending("Database", "Database Properties")
+            },
         );
     let menu = tools(menu, target, window, cx);
     refresh(queries(menu).separator())
