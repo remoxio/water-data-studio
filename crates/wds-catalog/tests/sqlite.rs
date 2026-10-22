@@ -5,6 +5,8 @@
 //!
 //!     cargo test -p wds-catalog --test sqlite -- --ignored --nocapture
 
+mod common;
+
 use std::path::PathBuf;
 
 use wds_catalog::scripts::{ScriptOptions, Scripted, Verb};
@@ -210,6 +212,7 @@ fn scripts_every_object_and_makes_them_again() {
             for &verb in SQLITE.scripts().scripted(Some(f)) {
                 match script(&conn, &object, verb) {
                     Ok(statements) => {
+                        common::says_what_it_does(verb, &statements);
                         if verb == Verb::Create && f != Folder::SystemTables {
                             made.push((f, statements));
                         }

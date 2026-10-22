@@ -440,8 +440,8 @@ pub fn alter(maria: bool, old: &RoutineDef, new: &RoutineDef, quote: Quote) -> V
     statements
 }
 
-/// Script Object of a procedure or function, from the rows of [`reads`].
-/// ALTER makes it again, with MySQL's grants.
+/// Script Object of a procedure, function or package, from the rows of
+/// [`reads`]. MariaDB alone has CREATE OR REPLACE.
 pub fn script(
     maria: bool,
     folder: Folder,
@@ -464,15 +464,7 @@ pub fn script(
         Verb::Drop => vec![drop],
         Verb::Grant => alter_grants(&object, &[], &def.grants),
         Verb::Revoke => alter_grants(&object, &def.grants, &[]),
-        Verb::Alter if maria => made.iter().map(|sql| replacing(sql)).collect(),
-        Verb::Alter => {
-            let mut statements = vec![
-                format!("DROP {} IF EXISTS {routine}", keyword(folder)),
-                def.source,
-            ];
-            statements.extend(alter_grants(&object, &[], &def.grants));
-            statements
-        }
+        Verb::CreateOrReplace => made.iter().map(|sql| replacing(sql)).collect(),
         _ if o.drop_first => std::iter::once(drop).chain(made).collect(),
         _ => made,
     })

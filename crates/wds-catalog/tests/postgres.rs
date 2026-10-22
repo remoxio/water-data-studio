@@ -3,6 +3,8 @@
 //!
 //!     cargo test -p wds-catalog --test postgres -- --ignored --nocapture
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::env;
 
@@ -1446,7 +1448,7 @@ fn database_properties_fill_their_pages() {
 #[test]
 #[ignore = "needs the test VM, see testenv/README.md"]
 fn scripts_triggers_and_rules() {
-    use wds_catalog::scripts::{ScriptOptions, Scripted, Verb};
+    use wds_catalog::scripts::{ScriptOptions, Scripted};
     let conn = connect("waterdata");
     let scripts = DIALECT.scripts();
     let o = ScriptOptions {
@@ -1482,7 +1484,7 @@ fn scripts_triggers_and_rules() {
                 name: name.clone(),
                 table: table.clone(),
             };
-            for verb in [Verb::Create, Verb::Alter, Verb::Drop] {
+            for &verb in scripts.scripted(Some(folder)) {
                 let rows: Vec<Vec<wds_catalog::Row>> = scripts
                     .reads(&object, verb, &o)
                     .iter()
@@ -1494,6 +1496,7 @@ fn scripts_triggers_and_rules() {
                 let statements = scripts
                     .script(&object, verb, &rows, &o)
                     .unwrap_or_else(|err| panic!("{object:?} {verb:?}: {err}"));
+                common::says_what_it_does(verb, &statements);
                 run(&conn, &statements);
                 scripted += 1;
             }
@@ -1945,6 +1948,7 @@ fn scripts_types_and_domains() {
                     Err(err) => panic!("{name} {verb:?}: {err}"),
                 };
                 println!("{name} {verb:?}: {statements:?}");
+                common::says_what_it_does(verb, &statements);
                 match (name.as_str(), verb) {
                     // With PUBLIC's default USAGE, written out by the grant.
                     ("alert_level", Verb::Grant) => assert!(
@@ -2273,6 +2277,7 @@ fn scripts_operators_and_aggregates() {
                     .script(&object, verb, &rows, &o)
                     .unwrap_or_else(|err| panic!("{schema}.{name} {verb:?}: {err}"));
                 println!("{name} {verb:?}: {statements:?}");
+                common::says_what_it_does(verb, &statements);
                 match (name.as_str(), verb) {
                     ("spread(numeric)", Verb::Grant) => assert!(
                         statements.contains(
@@ -2368,6 +2373,7 @@ fn scripts_procedures_and_functions() {
                 let statements = scripts
                     .script(&object, verb, &rows, &o)
                     .unwrap_or_else(|err| panic!("{schema}.{name} {verb:?}: {err}"));
+                common::says_what_it_does(verb, &statements);
                 let first = statements[0].as_str();
                 match verb {
                     Verb::Create => assert!(
@@ -2670,6 +2676,7 @@ fn scripts_sequences_and_system_views() {
     for &verb in scripts.scripted(Some(Folder::Sequences)) {
         let statements = script(Folder::Sequences, "hydro", "alert_number_seq", verb);
         println!("{verb:?}: {statements:?}");
+        common::says_what_it_does(verb, &statements);
         match verb {
             Verb::Create => {
                 let copy: Vec<String> = statements

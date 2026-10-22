@@ -25,15 +25,17 @@ impl Scripts for MySql {
                 &[Create, CreateOrReplace, Alter, Drop],
                 PRIVILEGES,
             ],
-            Some(Folder::Procedures | Folder::Functions | Folder::Packages) => {
-                &[&[Create, Alter, Drop], PRIVILEGES]
+            // MySQL replaces no routine or trigger, MariaDB does.
+            Some(Folder::Procedures | Folder::Functions | Folder::Packages) if self.maria => {
+                &[&[Create, CreateOrReplace, Drop], PRIVILEGES]
             }
+            Some(Folder::Procedures | Folder::Functions) => &[&[Create, Drop], PRIVILEGES],
             Some(Folder::Sequences) => &[&[Create, Alter, Drop], PRIVILEGES],
             Some(Folder::Events) => &[&[Create, Alter, Drop]],
             Some(Folder::Indexes) => &[&[Create, Alter, Drop]],
             Some(Folder::Constraints) => &[&[Create, Drop]],
-            Some(Folder::Triggers) => &[&[Create, Alter, Drop]],
-            Some(Folder::Tablespaces) => &[&[Create, Drop]],
+            Some(Folder::Triggers) if self.maria => &[&[Create, CreateOrReplace, Drop]],
+            Some(Folder::Triggers | Folder::Tablespaces) => &[&[Create, Drop]],
             Some(Folder::Processes) => &[&[Drop]],
             _ => &[],
         }
@@ -41,8 +43,11 @@ impl Scripts for MySql {
 
     fn scripted(&self, folder: Option<Folder>) -> &'static [Verb] {
         match folder {
-            None | Some(Folder::Constraints | Folder::Tablespaces) => &[Create, Drop],
-            Some(Folder::Indexes | Folder::Triggers) => &[Create, Alter, Drop],
+            Some(Folder::Triggers) if self.maria => &[Create, CreateOrReplace, Drop],
+            None | Some(Folder::Constraints | Folder::Tablespaces | Folder::Triggers) => {
+                &[Create, Drop]
+            }
+            Some(Folder::Indexes) => &[Create, Alter, Drop],
             Some(Folder::Processes) => &[Drop],
             Some(Folder::Tables) => &[
                 SelectAll, Select, Insert, Update, Delete, Create, CreateFull, Alter, Drop, Grant,
@@ -59,8 +64,10 @@ impl Scripts for MySql {
                 Revoke,
             ],
             Some(Folder::Sequences) if self.maria => &[Create, Alter, Drop, Grant, Revoke],
-            Some(Folder::Procedures | Folder::Functions) => &[Create, Alter, Drop, Grant, Revoke],
-            Some(Folder::Packages) if self.maria => &[Create, Alter, Drop, Grant, Revoke],
+            Some(Folder::Procedures | Folder::Functions | Folder::Packages) if self.maria => {
+                &[Create, CreateOrReplace, Drop, Grant, Revoke]
+            }
+            Some(Folder::Procedures | Folder::Functions) => &[Create, Drop, Grant, Revoke],
             Some(Folder::Events) => &[Create, Alter, Drop],
             _ => &[],
         }
@@ -205,7 +212,7 @@ impl Scripts for MySql {
                 }
             },
             Some(Folder::Processes) => vec![format!("KILL {}", process_id(name)?)],
-            Some(Folder::Triggers) => trigger::table_script(self.maria, object, verb, rows, o)?,
+            Some(Folder::Triggers) => trigger::table_script(object, verb, rows, o)?,
             Some(Folder::Sequences) => sequence::script(schema, name, verb, rows, o)?,
             Some(Folder::Events) => event::script(schema, name, verb, rows, o)?,
             Some(folder @ (Folder::Procedures | Folder::Functions | Folder::Packages)) => {

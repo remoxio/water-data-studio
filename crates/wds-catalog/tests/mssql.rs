@@ -3,6 +3,8 @@
 //!
 //!     cargo test -p wds-catalog --test mssql -- --ignored --nocapture
 
+mod common;
+
 use std::env;
 
 use wds_catalog::{Child, Dialect, Expand, Folder, Kind, Node};
@@ -432,6 +434,7 @@ fn scripts_every_object() {
                 let statements = scripts
                     .script(&object, verb, &rows, &o)
                     .unwrap_or_else(|err| panic!("{object:?} {verb:?}: {err}"));
+                common::says_what_it_does(verb, &statements);
                 if verb != wds_catalog::scripts::Verb::Grant
                     && verb != wds_catalog::scripts::Verb::Revoke
                 {
@@ -1968,6 +1971,7 @@ fn scripts_sequences_and_system_views() {
     for &verb in scripts.scripted(Some(Folder::Sequences)) {
         let statements = script(Folder::Sequences, "hydro", "alert_number_seq", verb);
         println!("{verb:?}: {statements:?}");
+        common::says_what_it_does(verb, &statements);
         match verb {
             Verb::Create => {
                 let copy: Vec<String> = statements
@@ -2564,6 +2568,7 @@ fn datatypes_through_the_forms() {
             .collect();
         let statements = scripts.script(&object, verb, &rows, &o).unwrap();
         println!("{verb:?}: {statements:?}");
+        common::says_what_it_does(verb, &statements);
         assert!(!statements.is_empty() || verb == wds_catalog::scripts::Verb::Grant);
     }
     run(
@@ -2647,6 +2652,7 @@ fn synonyms_through_the_forms() {
         let rows = read(&scripts.reads(&object, verb, &o));
         let statements = scripts.script(&object, verb, &rows, &o).unwrap();
         println!("{verb:?}: {statements:?}");
+        common::says_what_it_does(verb, &statements);
         assert!(!statements.is_empty());
     }
     run(&conn, &[forms.drop_synonym("hydro", "wds_gauges", quote)]);

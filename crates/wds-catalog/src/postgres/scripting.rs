@@ -40,7 +40,8 @@ impl Scripts for Postgres {
             Some(Folder::Defaults) => &[&[Create, Drop]],
             Some(Folder::Indexes) => &[&[Create, CreateFull, Drop]],
             Some(Folder::Constraints) => &[&[Create, Drop]],
-            Some(Folder::Triggers | Folder::Operators | Folder::Rules) => &[DDL],
+            Some(Folder::Triggers | Folder::Rules) => &[&[Create, CreateOrReplace, Drop]],
+            Some(Folder::Operators) => &[DDL],
             Some(
                 Folder::Packages
                 | Folder::Events
@@ -97,7 +98,7 @@ impl Scripts for Postgres {
             Some(Folder::Views) => &[Select, Create, CreateOrReplace, Drop, Grant, Revoke],
             Some(Folder::MaterializedViews) => &[SelectAll, Select, Create, Drop, Grant, Revoke],
             Some(Folder::Indexes) => &[Create, CreateFull, Drop],
-            Some(Folder::Triggers | Folder::Rules) => &[Create, Alter, Drop],
+            Some(Folder::Triggers | Folder::Rules) => &[Create, CreateOrReplace, Drop],
             Some(Folder::Datatypes | Folder::Domains | Folder::Aggregates) => {
                 &[Create, Alter, Drop, Grant, Revoke]
             }
@@ -259,9 +260,9 @@ fn trigger_kind(folder: Folder) -> Kind {
     }
 }
 
-/// A table's trigger or rule. ALTER replaces it where it is: CREATE OR
-/// REPLACE TRIGGER needs PostgreSQL 14. A constraint trigger is written as
-/// PostgreSQL writes it, and altered by dropping it first.
+/// A table's trigger or rule; CREATE OR REPLACE TRIGGER needs PostgreSQL
+/// 14. A constraint trigger is written as PostgreSQL writes it, and has no
+/// CREATE OR REPLACE.
 fn trigger_script(
     kind: Kind,
     object: &Scripted,
@@ -297,8 +298,15 @@ fn trigger_script(
         }
     };
     Ok(match verb {
-        Alter if replaceable => vec![create.replacen("CREATE", "CREATE OR REPLACE", 1)],
-        Alter => vec![drop, create],
+        CreateOrReplace if replaceable => {
+            vec![create.replacen("CREATE", "CREATE OR REPLACE", 1)]
+        }
+        CreateOrReplace => {
+            return Err(format!(
+                "PostgreSQL replaces no constraint trigger: script CREATE of {name} \
+                 with Script DROP on CREATE."
+            ));
+        }
         _ if o.drop_first => vec![drop, create],
         _ => vec![create],
     })

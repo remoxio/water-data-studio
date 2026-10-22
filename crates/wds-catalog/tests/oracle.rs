@@ -4,6 +4,8 @@
 //!
 //!     cargo test -p wds-catalog --test oracle -- --ignored --nocapture
 
+mod common;
+
 use std::env;
 
 use wds_catalog::scripts::{ScriptOptions, Scripted, Verb};
@@ -323,6 +325,7 @@ fn scripts_every_object() {
                         Err(err) if err.contains("domain") => continue,
                         done => done.unwrap_or_else(|err| panic!("{object:?} {verb:?}: {err}")),
                     };
+                    common::says_what_it_does(verb, &statements);
                     if !matches!(verb, Verb::Grant | Verb::Revoke) {
                         assert!(!statements.is_empty(), "{object:?} {verb:?}");
                     }

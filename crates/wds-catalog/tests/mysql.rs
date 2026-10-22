@@ -4,6 +4,8 @@
 //!
 //!     cargo test -p wds-catalog --test mysql -- --ignored --nocapture
 
+mod common;
+
 use std::env;
 
 use wds_catalog::scripts::ScriptOptions;
@@ -375,6 +377,7 @@ fn scripts_every_object() {
                     let statements = scripts
                         .script(&object, verb, &rows, &o)
                         .unwrap_or_else(|err| panic!("{object:?} {verb:?}: {err}"));
+                    common::says_what_it_does(verb, &statements);
                     if !matches!(verb, Verb::Grant | Verb::Revoke) {
                         assert!(!statements.is_empty(), "{object:?} {verb:?}");
                     }
@@ -1134,11 +1137,16 @@ fn scripts_triggers() {
                 "{create}"
             );
             run(&conn, &[create]);
-            let alter = script(&copy, Verb::Alter);
-            println!("{}", alter.join(";\n"));
-            run(&conn, &alter);
+            if scripts
+                .scripted(Some(Folder::Triggers))
+                .contains(&Verb::CreateOrReplace)
+            {
+                let replace = script(&copy, Verb::CreateOrReplace);
+                common::says_what_it_does(Verb::CreateOrReplace, &replace);
+                run(&conn, &replace);
+            }
             run(&conn, &script(&copy, Verb::Drop));
-            scripted += 3;
+            scripted += 2;
         }
         assert!(scripted >= 8, "{dialect:?}: {scripted} scripts");
     }
@@ -1300,6 +1308,7 @@ fn scripts_sequences() {
             .script(&object, verb, &rows, &o)
             .unwrap_or_else(|err| panic!("{verb:?}: {err}"));
         println!("{verb:?}: {statements:?}");
+        common::says_what_it_does(verb, &statements);
         match verb {
             Verb::Create => {
                 let copy: Vec<String> = statements
@@ -1437,7 +1446,8 @@ fn routines_through_the_forms() {
                     .script(&object, verb, &rows, &o)
                     .unwrap_or_else(|err| panic!("{verb:?}: {err}"));
                 println!("{dialect:?} {verb:?}: {statements:?}");
-                if matches!(verb, Verb::Alter | Verb::Revoke | Verb::Grant) {
+                common::says_what_it_does(verb, &statements);
+                if matches!(verb, Verb::CreateOrReplace | Verb::Revoke | Verb::Grant) {
                     run(&conn, &statements);
                 }
                 if verb == Verb::Alter {
@@ -1575,6 +1585,7 @@ fn events_through_the_forms() {
             let rows = read_all(&conn, &scripts.reads(&object, verb, &o));
             let statements = scripts.script(&object, verb, &rows, &o).unwrap();
             println!("{verb:?}: {statements:?}");
+            common::says_what_it_does(verb, &statements);
             if verb == wds_catalog::scripts::Verb::Alter {
                 run(&conn, &statements);
             }
@@ -1694,7 +1705,8 @@ fn mariadb_packages_through_the_forms() {
         let rows = read_all(&conn, &scripts.reads(&object, verb, &o));
         let statements = scripts.script(&object, verb, &rows, &o).unwrap();
         println!("{verb:?}: {statements:?}");
-        if matches!(verb, Verb::Alter | Verb::Revoke | Verb::Grant) {
+        common::says_what_it_does(verb, &statements);
+        if matches!(verb, Verb::CreateOrReplace | Verb::Revoke | Verb::Grant) {
             run(&conn, &statements);
         }
         if verb == Verb::Create {
