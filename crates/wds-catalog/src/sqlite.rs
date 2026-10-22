@@ -217,6 +217,20 @@ const DEPENDS_ON: &str = concat!(
 order by label"
 );
 
+/// For the Schema Script Generator: what views read, and the foreign keys.
+/// Only `main`'s views are listed; no parameters.
+pub(crate) const DEPENDENCIES: &str = concat!(
+    "select 'main', v.name, 'main', t.name, '' from sqlite_schema v, pragma_table_list t
+where v.type = 'view' and t.schema = 'main' and t.type in ('table', 'view')
+  and t.name <> v.name and ",
+    names!("v.sql", "t.name"),
+    "
+union all
+select t.schema, t.name, t.schema, f.\"table\", ''
+from pragma_table_list t join pragma_foreign_key_list(t.name, t.schema) f
+where t.schema = 'main'"
+);
+
 /// What uses the table: its indexes and triggers, other tables' foreign
 /// keys and the views that name it, as [`DEPENDS_ON`] lists them.
 const REFERENCED_BY: &str = concat!(

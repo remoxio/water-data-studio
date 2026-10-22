@@ -124,6 +124,10 @@ impl Scripts for Sqlite {
             }
         }
     }
+
+    fn dependency_reads(&self, _database: &str, _schema: Option<&str>) -> Reads {
+        vec![(super::DEPENDENCIES, Vec::new())]
+    }
 }
 
 struct Column {

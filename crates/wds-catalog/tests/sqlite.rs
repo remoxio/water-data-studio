@@ -683,3 +683,82 @@ fn reads_sqlite_schema() {
     drop(conn);
     let _ = std::fs::remove_file(file);
 }
+
+/// Schema Script Generator: every object of the sample, scripted in its
+/// order, runs in an empty file.
+#[test]
+#[ignore = "needs testenv/sqlite/waterdata.db, see testenv/README.md"]
+fn schema_script_runs_in_an_empty_file() {
+    use wds_catalog::schema_script::{self, Settings};
+    let file = sample("generate");
+    let conn = connect(&file);
+    let mut objects = Vec::new();
+    for f in schema_script::folders(SQLITE) {
+        for child in children(&conn, &folder(f)) {
+            if let Node::Object {
+                schema,
+                name,
+                table,
+                ..
+            } = child.node
+            {
+                objects.push(Scripted {
+                    folder: Some(f),
+                    schema,
+                    name,
+                    table,
+                });
+            }
+        }
+    }
+    let o = options();
+    let plan = schema_script::plan(SQLITE, &objects, &Settings::default(), &o, MAIN, None);
+    let read: Vec<Vec<Row>> = plan
+        .reads
+        .iter()
+        .map(|(sql, params)| {
+            let params: Vec<&str> = params.iter().map(String::as_str).collect();
+            rows(&conn, sql, &params)
+        })
+        .collect();
+    let statements = plan.statements(SQLITE, &o, &read);
+    println!("{}", wds_catalog::script(&statements, ""));
+
+    let empty = std::env::temp_dir().join(format!("wds-sqlite-{}-empty.db", std::process::id()));
+    let _ = std::fs::remove_file(&empty);
+    let target = connect(&empty);
+    let failed: Vec<String> = statements
+        .iter()
+        .flat_map(|sql| wds_catalog::sqlite::ddl::statements(sql))
+        .filter_map(|sql| {
+            target.execute(&sql, None).err().map(|err| {
+                format!(
+                    "{sql}\n  => {}",
+                    err.to_string().lines().next().unwrap_or("")
+                )
+            })
+        })
+        .collect();
+    let made = |conn: &Connection| {
+        rows(
+            conn,
+            "select type || ' ' || name from sqlite_schema where name not like 'sqlite\\_%' escape '\\' order by 1",
+            &[],
+        )
+        .into_iter()
+        .map(|row| text_of(&row, 0))
+        .collect::<Vec<_>>()
+    };
+    let (source, made_there) = (made(&conn), made(&target));
+    drop(target);
+    drop(conn);
+    let _ = std::fs::remove_file(&empty);
+    let _ = std::fs::remove_file(file);
+    assert!(
+        failed.is_empty(),
+        "{} failed:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+    assert_eq!(source, made_there);
+}
