@@ -3375,3 +3375,127 @@ fn schema_script_runs_in_an_empty_database() {
     );
     assert_eq!(source, made_there);
 }
+
+/// A server script of a server role, a login in it, the database it owns,
+/// a backup device and an operator drops them and makes them again, with
+/// the membership and the owner; the server's own are not listed.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn server_script_drops_and_makes_again() {
+    use wds_catalog::scripts::{ScriptOptions, Scripted};
+    use wds_catalog::server_script::{self, Settings};
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect("master");
+    let cleanup = [
+        "IF DB_ID('wds_server_db') IS NOT NULL BEGIN \
+         ALTER DATABASE wds_server_db SET SINGLE_USER WITH ROLLBACK IMMEDIATE; \
+         DROP DATABASE wds_server_db END"
+            .to_owned(),
+        "IF SUSER_ID('wds_server_login') IS NOT NULL DROP LOGIN wds_server_login".to_owned(),
+        "IF SUSER_ID('wds_server_role') IS NOT NULL DROP SERVER ROLE wds_server_role".to_owned(),
+        "IF EXISTS (SELECT 1 FROM sys.backup_devices WHERE name = 'wds_server_device') \
+         EXEC sp_dropdevice 'wds_server_device'"
+            .to_owned(),
+        "IF EXISTS (SELECT 1 FROM msdb.dbo.sysoperators WHERE name = 'wds_server_operator') \
+         EXEC msdb.dbo.sp_delete_operator @name = 'wds_server_operator'"
+            .to_owned(),
+    ];
+    run(&conn, &cleanup);
+    run(
+        &conn,
+        &[
+            "CREATE SERVER ROLE wds_server_role".to_owned(),
+            "CREATE LOGIN wds_server_login WITH PASSWORD = 'Wds_Test_2026', CHECK_POLICY = OFF"
+                .to_owned(),
+            "ALTER SERVER ROLE wds_server_role ADD MEMBER wds_server_login".to_owned(),
+            "CREATE DATABASE wds_server_db".to_owned(),
+            "ALTER AUTHORIZATION ON DATABASE::wds_server_db TO wds_server_login".to_owned(),
+            "ALTER DATABASE wds_server_db SET RECOVERY SIMPLE".to_owned(),
+            "EXEC sp_addumpdevice 'disk', 'wds_server_device', '/var/opt/mssql/data/wds_server_device.bak'"
+                .to_owned(),
+            "EXEC msdb.dbo.sp_add_operator @name = 'wds_server_operator', \
+             @email_address = 'operator@example.com'"
+                .to_owned(),
+        ],
+    );
+    let mut objects = Vec::new();
+    for kind in server_script::kinds(DIALECT) {
+        for row in rows(&conn, kind.list, &[]) {
+            let name = row[1].clone().unwrap_or_default();
+            assert!(
+                ![
+                    "sa", "public", "sysadmin", "master", "msdb", "tempdb", "model"
+                ]
+                .contains(&name.as_str())
+                    && !name.starts_with("NT ")
+                    && !name.starts_with("BUILTIN"),
+                "{name} comes with the server"
+            );
+            if name.starts_with("wds_server_") {
+                objects.push(Scripted {
+                    folder: Some(kind.folder),
+                    schema: String::new(),
+                    name,
+                    table: String::new(),
+                });
+            }
+        }
+    }
+    assert_eq!(objects.len(), 5, "{objects:?}");
+    let o = ScriptOptions {
+        quote: wds_catalog::Quote::Needed,
+        qualify: true,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: false,
+        grants: true,
+        format_select: false,
+    };
+    let settings = Settings {
+        create: true,
+        drop: true,
+        grants: true,
+    };
+    let plan = server_script::plan(DIALECT, &objects, &settings, &o);
+    let read: Vec<Vec<wds_catalog::Row>> = plan
+        .reads
+        .iter()
+        .map(|(sql, params)| {
+            let params: Vec<&str> = params.iter().map(String::as_str).collect();
+            rows(&conn, sql, &params)
+        })
+        .collect();
+    let statements = plan.statements(DIALECT, &objects, &settings, &o, &read);
+    println!("{}", wds_catalog::script(&statements, "GO"));
+    // The script's own login password, and no one left in the database.
+    run(&conn, &cleanup[..1]);
+    let statements: Vec<String> = statements
+        .iter()
+        .filter(|sql| !sql.starts_with("DROP DATABASE"))
+        .map(|sql| sql.replace("<password>", "Wds_Test_2026"))
+        .collect();
+    run(&conn, &statements);
+    let made = rows(
+        &conn,
+        "select suser_sname(d.owner_sid), d.recovery_model_desc,
+           (select r.name from sys.server_role_members m
+            join sys.server_principals r on r.principal_id = m.role_principal_id
+            join sys.server_principals l on l.principal_id = m.member_principal_id
+            where l.name = 'wds_server_login'),
+           (select count(*) from sys.backup_devices where name = 'wds_server_device'),
+           (select count(*) from msdb.dbo.sysoperators where name = 'wds_server_operator')
+         from sys.databases d where d.name = 'wds_server_db'",
+        &[],
+    );
+    assert_eq!(
+        made,
+        vec![vec![
+            Some("wds_server_login".into()),
+            Some("SIMPLE".into()),
+            Some("wds_server_role".into()),
+            Some("1".into()),
+            Some("1".into()),
+        ]]
+    );
+    run(&conn, &cleanup);
+}

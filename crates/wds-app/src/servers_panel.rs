@@ -1601,6 +1601,7 @@ fn object_icon(folder: Folder) -> AppIcon {
         Folder::Processes => AppIcon::Cpu,
         Folder::Users | Folder::Roles => AppIcon::Shield,
         Folder::Schemas | Folder::SystemSchemas => AppIcon::Schema,
+        Folder::Databases => AppIcon::Database,
         Folder::DatabaseLinks => AppIcon::LayersLinked,
         Folder::Datafiles => AppIcon::FileCog,
         Folder::Directories => AppIcon::Files,

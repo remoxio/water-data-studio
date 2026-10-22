@@ -17,6 +17,7 @@ pub mod oracle;
 pub mod postgres;
 pub mod schema_script;
 pub mod scripts;
+pub mod server_script;
 pub mod sqlite;
 pub mod table;
 pub mod tree;
@@ -492,6 +493,8 @@ pub enum Folder {
     RemoteServers,
     ServerAudits,
     ServerAuditSpecifications,
+    /// The server's databases, as the Server Script Generator scripts them.
+    Databases,
 }
 
 impl Folder {
@@ -529,6 +532,7 @@ impl Folder {
             Folder::Users => "Users",
             Folder::Roles => "Roles",
             Folder::Schemas => "Schemas",
+            Folder::Databases => "Databases",
             Folder::SystemSchemas => "System Schemas",
             Folder::Datafiles => "Datafiles",
             Folder::Directories => "Directories",
@@ -593,6 +597,7 @@ impl Folder {
             Folder::Users => "User",
             Folder::Roles => "Role",
             Folder::Schemas => "Schema",
+            Folder::Databases => "Database",
             Folder::SystemSchemas => "System Schema",
             Folder::Datafiles => "Datafile",
             Folder::Directories => "Directory",

@@ -1984,3 +1984,101 @@ fn the_owner_reads_its_grants() {
     );
     assert_eq!(owner, administrator);
 }
+
+/// A server script of a profile, a tablespace, a directory, a role and a
+/// user of them all drops them and makes them again, with the user's role,
+/// privileges, profile and quota; what Oracle maintains is not listed.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn server_script_drops_and_makes_again() {
+    use wds_catalog::server_script::{self, Settings};
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect();
+    let file = "/opt/oracle/oradata/FREE/FREEPDB1/wds_server01.dbf";
+    let cleanup = [
+        "begin execute immediate 'drop user wds_server_user cascade'; exception when others then null; end;"
+            .to_owned(),
+        "begin execute immediate 'drop role wds_server_role'; exception when others then null; end;"
+            .to_owned(),
+        "begin execute immediate 'drop directory wds_server_files'; exception when others then null; end;"
+            .to_owned(),
+        "begin execute immediate 'drop tablespace wds_server_data including contents and datafiles'; \
+         exception when others then null; end;"
+            .to_owned(),
+        "begin execute immediate 'drop profile wds_server_profile'; exception when others then null; end;"
+            .to_owned(),
+    ];
+    run(&conn, &cleanup);
+    run(
+        &conn,
+        &[
+            "create profile wds_server_profile limit sessions_per_user 4".to_owned(),
+            format!("create tablespace wds_server_data datafile '{file}' size 10m"),
+            "create directory wds_server_files as '/tmp/wds_server'".to_owned(),
+            "create role wds_server_role".to_owned(),
+            "grant create session to wds_server_role".to_owned(),
+            "create user wds_server_user identified by \"Wds_Test_2026\" \
+             default tablespace wds_server_data quota 1m on wds_server_data profile wds_server_profile"
+                .to_owned(),
+            "grant wds_server_role to wds_server_user".to_owned(),
+            "grant create table to wds_server_user".to_owned(),
+        ],
+    );
+    let mut objects = Vec::new();
+    for kind in server_script::kinds(ORACLE) {
+        for row in rows(&conn, kind.list, &[]) {
+            let name = row[1].clone().unwrap_or_default();
+            assert!(
+                !["SYS", "SYSTEM", "DBA", "DEFAULT", "SYSAUX", "DATA_PUMP_DIR"]
+                    .contains(&name.as_str()),
+                "{name} comes with the server"
+            );
+            if name.starts_with("WDS_SERVER_") {
+                objects.push(Scripted {
+                    folder: Some(kind.folder),
+                    schema: String::new(),
+                    name,
+                    table: String::new(),
+                });
+            }
+        }
+    }
+    assert_eq!(objects.len(), 5, "{objects:?}");
+    let o = options(true);
+    let settings = Settings {
+        create: true,
+        drop: true,
+        grants: true,
+    };
+    let plan = server_script::plan(ORACLE, &objects, &settings, &o);
+    let read = read_all(&conn, &plan.reads);
+    let statements = plan.statements(ORACLE, &objects, &settings, &o, &read);
+    println!("{}", wds_catalog::script(&statements, "/"));
+    let statements: Vec<String> = statements
+        .iter()
+        .map(|sql| sql.replace("<password>", "Wds_Test_2026"))
+        .collect();
+    run(&conn, &statements);
+    let made = rows(
+        &conn,
+        "select u.profile, u.default_tablespace,
+           (select granted_role from dba_role_privs where grantee = u.username),
+           (select privilege from dba_sys_privs where grantee = u.username),
+           (select to_char(max_bytes) from dba_ts_quotas where username = u.username),
+           (select directory_path from dba_directories where directory_name = 'WDS_SERVER_FILES')
+         from dba_users u where u.username = 'WDS_SERVER_USER'",
+        &[],
+    );
+    assert_eq!(
+        made,
+        vec![vec![
+            Some("WDS_SERVER_PROFILE".into()),
+            Some("WDS_SERVER_DATA".into()),
+            Some("WDS_SERVER_ROLE".into()),
+            Some("CREATE TABLE".into()),
+            Some("1048576".into()),
+            Some("/tmp/wds_server".into()),
+        ]]
+    );
+    run(&conn, &cleanup);
+}

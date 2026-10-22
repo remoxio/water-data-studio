@@ -3,6 +3,7 @@
 //! Databases, Storage (MySQL's general tablespaces), Management and Security
 //! (accounts and roles).
 
+use crate::server_script::ServerKind;
 use crate::tree::{Catalog, Layout, Parts};
 use crate::{Folder, Node, TablePart};
 
@@ -523,3 +524,84 @@ mod tests {
         );
     }
 }
+
+/// The accounts every server has.
+macro_rules! not_system {
+    ($u:literal) => {
+        concat!(
+            $u,
+            ".user not in ('mysql.sys', 'mysql.session', 'mysql.infoschema', 'mariadb.sys')\n",
+            "  and not (",
+            $u,
+            ".user in ('root', 'mysql') and ",
+            $u,
+            ".host = 'localhost')"
+        )
+    };
+}
+
+const SERVER_DATABASES: &str = "\
+select '', schema_name from information_schema.schemata
+where schema_name not in ('mysql', 'sys', 'information_schema', 'performance_schema')
+order by 2";
+
+/// Databases, then roles, then users; the system schemas and accounts are
+/// left out.
+pub(crate) const MYSQL_SERVER_KINDS: &[ServerKind] = &[
+    ServerKind {
+        folder: Folder::Databases,
+        label: "Databases",
+        singular: "Database",
+        list: SERVER_DATABASES,
+        drop: None,
+    },
+    ServerKind {
+        folder: Folder::Roles,
+        label: "Roles",
+        singular: "Role",
+        list: concat!(
+            "select '', concat(u.user, '@', u.host) from mysql.user u\nwhere ",
+            is_role!("u"),
+            "\n  and ",
+            not_system!("u"),
+            "\norder by 2"
+        ),
+        drop: None,
+    },
+    ServerKind {
+        folder: Folder::Users,
+        label: "Users",
+        singular: "User",
+        list: concat!(
+            "select '', concat(u.user, '@', u.host) from mysql.user u\nwhere not ",
+            is_role!("u"),
+            "\n  and ",
+            not_system!("u"),
+            "\norder by 2"
+        ),
+        drop: None,
+    },
+];
+
+pub(crate) const MARIADB_SERVER_KINDS: &[ServerKind] = &[
+    MYSQL_SERVER_KINDS[0],
+    ServerKind {
+        folder: Folder::Roles,
+        label: "Roles",
+        singular: "Role",
+        list: "select '', user from mysql.user where is_role = 'Y' order by 2",
+        drop: None,
+    },
+    ServerKind {
+        folder: Folder::Users,
+        label: "Users",
+        singular: "User",
+        list: concat!(
+            "select '', concat(u.user, '@', u.host) from mysql.user u\n",
+            "where u.is_role = 'N' and ",
+            not_system!("u"),
+            "\norder by 2"
+        ),
+        drop: None,
+    },
+];

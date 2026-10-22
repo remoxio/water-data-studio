@@ -3162,3 +3162,93 @@ fn schema_script_runs_in_an_empty_database() {
     );
     assert_eq!(source, made_there);
 }
+
+/// A server script of a role, a user in it and the database it owns drops
+/// them and makes them again, with the membership and the owner; the
+/// server's own objects are not listed.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn server_script_drops_and_makes_again() {
+    use wds_catalog::scripts::{ScriptOptions, Scripted};
+    use wds_catalog::server_script::{self, Settings};
+    let admin = connect("postgres");
+    let cleanup = [
+        "DROP DATABASE IF EXISTS wds_server_db WITH (FORCE)".to_owned(),
+        "DROP ROLE IF EXISTS wds_server_user".to_owned(),
+        "DROP ROLE IF EXISTS wds_server_role".to_owned(),
+    ];
+    run(&admin, &cleanup);
+    run(
+        &admin,
+        &[
+            "CREATE ROLE wds_server_role".to_owned(),
+            "CREATE USER wds_server_user PASSWORD 'x' CONNECTION LIMIT 3".to_owned(),
+            "GRANT wds_server_role TO wds_server_user".to_owned(),
+            "CREATE DATABASE wds_server_db OWNER wds_server_user".to_owned(),
+            "GRANT CONNECT ON DATABASE wds_server_db TO wds_server_role".to_owned(),
+        ],
+    );
+    let mut objects = Vec::new();
+    for kind in server_script::kinds(DIALECT) {
+        for row in rows(&admin, kind.list, &[]) {
+            let name = row[1].clone().unwrap_or_default();
+            assert!(
+                !name.starts_with("pg_")
+                    && !["postgres", "template0", "template1"].contains(&name.as_str()),
+                "{name} comes with the server"
+            );
+            if name.starts_with("wds_server_") {
+                objects.push(Scripted {
+                    folder: Some(kind.folder),
+                    schema: String::new(),
+                    name,
+                    table: String::new(),
+                });
+            }
+        }
+    }
+    assert_eq!(objects.len(), 3, "{objects:?}");
+    let o = ScriptOptions {
+        quote: wds_catalog::Quote::Needed,
+        qualify: true,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: false,
+        grants: true,
+        format_select: false,
+    };
+    let settings = Settings {
+        create: true,
+        drop: true,
+        grants: true,
+    };
+    let plan = server_script::plan(DIALECT, &objects, &settings, &o);
+    let read: Vec<Vec<wds_catalog::Row>> = plan
+        .reads
+        .iter()
+        .map(|(sql, params)| {
+            let params: Vec<&str> = params.iter().map(String::as_str).collect();
+            rows(&admin, sql, &params)
+        })
+        .collect();
+    let statements = plan.statements(DIALECT, &objects, &settings, &o, &read);
+    run(&admin, &statements);
+    let made = rows(
+        &admin,
+        "select pg_get_userbyid(d.datdba), u.rolconnlimit::text,
+           (select string_agg(r.rolname, ',') from pg_auth_members m
+            join pg_roles r on r.oid = m.roleid where m.member = u.oid)
+         from pg_database d, pg_roles u
+         where d.datname = 'wds_server_db' and u.rolname = 'wds_server_user'",
+        &[],
+    );
+    assert_eq!(
+        made,
+        vec![vec![
+            Some("wds_server_user".into()),
+            Some("3".into()),
+            Some("wds_server_role".into()),
+        ]]
+    );
+    run(&admin, &cleanup);
+}

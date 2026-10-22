@@ -3,6 +3,7 @@
 
 use super::{DATA_COLUMNS, Oracle, ddl};
 use crate::scripts::{Command, Reads, ScriptOptions, Scripted, Scripts, Verb};
+use crate::server_script::ServerKind;
 use crate::tree::text;
 use crate::{Folder, Quote, Row};
 
@@ -267,6 +268,10 @@ impl Scripts for Oracle {
             statements.extend(Grants::of(rows_of(Read::Grants)).granted(&own(name), o.quote));
         }
         Ok(statements)
+    }
+
+    fn server_kinds(&self) -> &'static [ServerKind] {
+        SERVER_KINDS
     }
 
     fn dependency_reads(&self, _database: &str, schema: Option<&str>) -> Reads {
@@ -1205,3 +1210,57 @@ mod tests {
         );
     }
 }
+
+/// The profiles, tablespaces and directories users name come first; what
+/// Oracle maintains, and the tablespaces every database has, are left out.
+const SERVER_KINDS: &[ServerKind] = &[
+    ServerKind {
+        folder: Folder::Profiles,
+        label: "Profiles",
+        singular: "Profile",
+        list: "\
+select distinct null, profile from dba_profiles
+where profile <> 'DEFAULT' and profile not like 'ORA\\_%' escape '\\'
+order by 2",
+        drop: None,
+    },
+    ServerKind {
+        folder: Folder::Tablespaces,
+        label: "Tablespaces",
+        singular: "Tablespace",
+        list: "\
+select null, tablespace_name from dba_tablespaces
+where contents <> 'UNDO' and tablespace_name not in ('SYSTEM', 'SYSAUX', 'TEMP', 'USERS')
+order by 2",
+        drop: Some(|name, quote| {
+            format!(
+                "DROP TABLESPACE {} INCLUDING CONTENTS AND DATAFILES",
+                ddl::name(name, quote)
+            )
+        }),
+    },
+    ServerKind {
+        folder: Folder::Directories,
+        label: "Directories",
+        singular: "Directory",
+        list: "\
+select null, object_name from dba_objects
+where object_type = 'DIRECTORY' and oracle_maintained = 'N'
+order by 2",
+        drop: None,
+    },
+    ServerKind {
+        folder: Folder::Roles,
+        label: "Roles",
+        singular: "Role",
+        list: "select null, role from dba_roles where oracle_maintained = 'N' order by 2",
+        drop: None,
+    },
+    ServerKind {
+        folder: Folder::Users,
+        label: "Users",
+        singular: "User",
+        list: "select null, username from dba_users where oracle_maintained = 'N' order by 2",
+        drop: None,
+    },
+];

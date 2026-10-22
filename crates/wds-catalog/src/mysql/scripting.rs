@@ -5,6 +5,7 @@ use super::{MySql, ddl, event, routine, sequence, table, trigger};
 use crate::Folder;
 use crate::Row;
 use crate::scripts::{ColumnPrivilege, Reads, ScriptOptions, Scripted, Scripts, Verb};
+use crate::server_script::ServerKind;
 use crate::tree::text;
 
 use Verb::*;
@@ -220,6 +221,14 @@ impl Scripts for MySql {
             }
             Some(folder) => self.relation_script(*folder, verb, schema, name, rows, o)?,
         })
+    }
+
+    fn server_kinds(&self) -> &'static [ServerKind] {
+        if self.maria {
+            super::MARIADB_SERVER_KINDS
+        } else {
+            super::MYSQL_SERVER_KINDS
+        }
     }
 
     fn dependency_reads(&self, database: &str, schema: Option<&str>) -> Reads {

@@ -1811,3 +1811,98 @@ fn schema_script_runs_in_an_empty_database() {
         assert_eq!(source, made_there, "{dialect:?}");
     }
 }
+
+/// A server script of a role, a user in it and a database they have
+/// privileges on drops them and makes them again, with the membership, the
+/// privileges and the character set; the server's own are not listed.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn server_script_drops_and_makes_again() {
+    use wds_catalog::scripts::Scripted;
+    use wds_catalog::server_script::{self, Settings};
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    for dialect in DIALECTS {
+        let conn = connect(dialect, "mysql");
+        let role = match dialect {
+            Dialect::MariaDb => "wds_server_role",
+            _ => "'wds_server_role'@'%'",
+        };
+        let cleanup = vec![
+            "DROP DATABASE IF EXISTS wds_server_db".to_owned(),
+            "DROP USER IF EXISTS 'wds_server_user'@'%'".to_owned(),
+            format!("DROP ROLE IF EXISTS {role}"),
+        ];
+        run(&conn, &cleanup);
+        run(
+            &conn,
+            &[
+                format!("CREATE ROLE {role}"),
+                "CREATE USER 'wds_server_user'@'%' IDENTIFIED BY 'x'".to_owned(),
+                format!("GRANT {role} TO 'wds_server_user'@'%'"),
+                "CREATE DATABASE wds_server_db CHARACTER SET latin1".to_owned(),
+                format!("GRANT SELECT ON wds_server_db.* TO {role}"),
+                "GRANT INSERT ON wds_server_db.* TO 'wds_server_user'@'%'".to_owned(),
+            ],
+        );
+        let mut objects = Vec::new();
+        for kind in server_script::kinds(dialect) {
+            for row in rows(&conn, kind.list, &[]) {
+                let name = row[1].clone().unwrap_or_default();
+                assert!(
+                    ![
+                        "mysql",
+                        "sys",
+                        "root@localhost",
+                        "mysql.sys@localhost",
+                        "mariadb.sys@localhost"
+                    ]
+                    .contains(&name.as_str()),
+                    "{name} comes with the server"
+                );
+                if name.starts_with("wds_server_") {
+                    objects.push(Scripted {
+                        folder: Some(kind.folder),
+                        schema: String::new(),
+                        name,
+                        table: String::new(),
+                    });
+                }
+            }
+        }
+        assert_eq!(objects.len(), 3, "{dialect:?}: {objects:?}");
+        let o = options(true);
+        let settings = Settings {
+            create: true,
+            drop: true,
+            grants: true,
+        };
+        let plan = server_script::plan(dialect, &objects, &settings, &o);
+        let read = read_all(&conn, &plan.reads);
+        let statements = plan.statements(dialect, &objects, &settings, &o, &read);
+        println!("{dialect:?}:\n{}", wds_catalog::script(&statements, ";"));
+        run(&conn, &statements);
+        let made = rows(
+            &conn,
+            "select s.default_character_set_name, d.insert_priv from information_schema.schemata s
+             join mysql.db d on d.db = s.schema_name and d.user = 'wds_server_user'
+             where s.schema_name = 'wds_server_db'",
+            &[],
+        );
+        assert_eq!(
+            made,
+            vec![vec![Some("latin1".into()), Some("Y".into())]],
+            "{dialect:?}"
+        );
+        let member = match dialect {
+            Dialect::MariaDb => {
+                "select role from mysql.roles_mapping where user = 'wds_server_user' and host = '%'"
+            }
+            _ => "select from_user from mysql.role_edges where to_user = 'wds_server_user'",
+        };
+        assert_eq!(
+            rows(&conn, member, &[]),
+            vec![vec![Some("wds_server_role".into())]]
+        );
+        run(&conn, &cleanup);
+    }
+}

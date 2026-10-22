@@ -154,6 +154,11 @@ pub trait Scripts: Sync {
     fn generator_first(&self) -> &'static [Folder] {
         &[]
     }
+    /// The Server Script Generator's kinds of the server's own objects, in
+    /// the order they are made; none where the server has none.
+    fn server_kinds(&self) -> &'static [crate::server_script::ServerKind] {
+        &[]
+    }
 }
 
 /// One grantee's privilege on one column.

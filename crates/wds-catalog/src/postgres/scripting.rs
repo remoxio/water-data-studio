@@ -6,6 +6,7 @@ use super::{
 };
 use crate::Row;
 use crate::scripts::{ColumnPrivilege, Reads, ScriptOptions, Scripted, Scripts, Verb};
+use crate::server_script::ServerKind;
 use crate::{Folder, Kind};
 
 use Verb::*;
@@ -47,6 +48,7 @@ impl Scripts for Postgres {
                 | Folder::Events
                 | Folder::Users
                 | Folder::Roles
+                | Folder::Databases
                 | Folder::Schemas
                 | Folder::SystemSchemas
                 | Folder::DatabaseLinks
@@ -262,6 +264,10 @@ impl Scripts for Postgres {
 
     /// SQL functions are checked as they are made; what they read may come
     /// after them, as pg_dump has it too.
+    fn server_kinds(&self) -> &'static [ServerKind] {
+        SERVER_KINDS
+    }
+
     fn generator_preamble(&self) -> &'static [&'static str] {
         &["SET check_function_bodies = false"]
     }
@@ -511,3 +517,41 @@ fn relation_script(
         Execute | ExecuteBind => Vec::new(),
     }
 }
+
+/// Roles first, as they own the tablespaces and databases; the built-in
+/// roles, the bootstrap superuser and the databases and tablespaces every
+/// server has are left out.
+const SERVER_KINDS: &[ServerKind] = &[
+    ServerKind {
+        folder: Folder::Roles,
+        label: "Roles",
+        singular: "Role",
+        list: "select '', rolname from pg_roles where not rolcanlogin and rolname !~ '^pg_' order by 2",
+        drop: None,
+    },
+    ServerKind {
+        folder: Folder::Users,
+        label: "Users",
+        singular: "User",
+        list: "select '', rolname from pg_roles where rolcanlogin and oid <> 10 order by 2",
+        drop: None,
+    },
+    ServerKind {
+        folder: Folder::Tablespaces,
+        label: "Tablespaces",
+        singular: "Tablespace",
+        list: "\
+select '', spcname from pg_tablespace where spcname not in ('pg_default', 'pg_global')
+order by 2",
+        drop: None,
+    },
+    ServerKind {
+        folder: Folder::Databases,
+        label: "Databases",
+        singular: "Database",
+        list: "\
+select '', datname from pg_database where datname not in ('postgres', 'template0', 'template1')
+order by 2",
+        drop: None,
+    },
+];

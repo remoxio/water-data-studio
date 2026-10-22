@@ -586,24 +586,29 @@ pub mod alter {
 
     pub const SETTINGS: &[Setting] = &[
         Setting {
+            key: "owner",
+            label: "Owner:",
+            kind: SettingKind::Choice(0),
+        },
+        Setting {
             key: "recovery",
             label: "Recovery Model:",
-            kind: SettingKind::Choice(0),
+            kind: SettingKind::Choice(1),
         },
         Setting {
             key: "compatibility",
             label: "Compatibility Level:",
-            kind: SettingKind::Choice(1),
+            kind: SettingKind::Choice(2),
         },
         Setting {
             key: "page_verify",
             label: "Page Verify:",
-            kind: SettingKind::Choice(2),
+            kind: SettingKind::Choice(3),
         },
         Setting {
             key: "user_access",
             label: "Restrict Access:",
-            kind: SettingKind::Choice(3),
+            kind: SettingKind::Choice(4),
         },
         Setting {
             key: "read_only",
@@ -632,6 +637,10 @@ pub mod alter {
         },
     ];
 
+    const LOGINS: &str = "\
+select name from sys.server_principals
+where type in ('S', 'U', 'G') and name not like '##%'
+order by name";
     const RECOVERY: &str = "select v from (values ('FULL'), ('BULK_LOGGED'), ('SIMPLE')) t(v)";
     const LEVELS: &str = "\
 select v from (values ('100'), ('110'), ('120'), ('130'), ('140'), ('150'), ('160'), ('170')) t(v)";
@@ -641,7 +650,8 @@ select v from (values ('100'), ('110'), ('120'), ('130'), ('140'), ('150'), ('16
         "select v from (values ('MULTI_USER'), ('RESTRICTED_USER'), ('SINGLE_USER')) t(v)";
 
     const VALUES: &str = "\
-select recovery_model_desc, cast(compatibility_level as varchar(10)), page_verify_option_desc,
+select suser_sname(owner_sid), recovery_model_desc, cast(compatibility_level as varchar(10)),
+  page_verify_option_desc,
   user_access_desc, case when is_read_only = 1 then '1' else '' end,
   case when is_auto_close_on = 1 then '1' else '' end,
   case when is_auto_shrink_on = 1 then '1' else '' end,
@@ -650,7 +660,7 @@ select recovery_model_desc, cast(compatibility_level as varchar(10)), page_verif
 from sys.databases where name = ?";
 
     pub fn reads(database: &str) -> Reads {
-        let mut reads: Reads = [RECOVERY, LEVELS, PAGE_VERIFY, USER_ACCESS]
+        let mut reads: Reads = [LOGINS, RECOVERY, LEVELS, PAGE_VERIFY, USER_ACCESS]
             .map(|sql| (sql, Vec::new()))
             .into();
         reads.push((VALUES, vec![database.to_owned()]));
@@ -670,10 +680,17 @@ from sys.databases where name = ?";
             .filter_map(|(key, value)| {
                 let clause = match key {
                     // A list's default leaves it as it is.
-                    "recovery" | "compatibility" | "page_verify" | "user_access"
+                    "owner" | "recovery" | "compatibility" | "page_verify" | "user_access"
                         if value.is_empty() =>
                     {
                         return None;
+                    }
+                    "owner" => {
+                        return Some(format!(
+                            "ALTER AUTHORIZATION ON DATABASE::{} TO {}",
+                            ddl::name(database, quote),
+                            ddl::name(value, quote)
+                        ));
                     }
                     "recovery" => format!("RECOVERY {value}"),
                     "compatibility" => format!("COMPATIBILITY_LEVEL = {value}"),

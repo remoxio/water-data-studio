@@ -233,6 +233,7 @@ impl Catalog for Postgres {
             | Folder::Processes
             | Folder::Users
             | Folder::Roles
+            | Folder::Databases
             | Folder::Schemas
             | Folder::SystemSchemas
             | Folder::DatabaseLinks

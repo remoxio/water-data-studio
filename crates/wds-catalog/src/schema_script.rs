@@ -130,7 +130,7 @@ fn trigger_created(words: &[String]) -> bool {
 }
 
 /// The statement after its comments.
-fn leading(sql: &str) -> &str {
+pub(crate) fn leading(sql: &str) -> &str {
     let mut rest = sql.trim_start();
     loop {
         if let Some(line) = rest.strip_prefix("--") {

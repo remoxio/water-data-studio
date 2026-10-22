@@ -6,6 +6,7 @@ use super::{
 use crate::Folder;
 use crate::Row;
 use crate::scripts::{ColumnPrivilege, Command, Reads, ScriptOptions, Scripted, Scripts, Verb};
+use crate::server_script::ServerKind;
 use crate::tree::text;
 
 use Verb::*;
@@ -49,6 +50,7 @@ impl Scripts for SqlServer {
                 | Folder::Tablespaces
                 | Folder::Users
                 | Folder::Roles
+                | Folder::Databases
                 | Folder::Assemblies
                 | Folder::XmlSchemaCollections
                 | Folder::AsymmetricKeys
@@ -238,6 +240,10 @@ impl Scripts for SqlServer {
     }
 
     /// Defaults and rules are bound to the types and columns made after them.
+    fn server_kinds(&self) -> &'static [ServerKind] {
+        SERVER_KINDS
+    }
+
     fn generator_first(&self) -> &'static [Folder] {
         &[Folder::Defaults, Folder::Rules]
     }
@@ -422,3 +428,106 @@ fn relation_script(
         Execute | ExecuteBind => Vec::new(),
     })
 }
+
+/// What others name comes first: the server roles and logins before the
+/// databases they own, the audits before their specifications, the
+/// operators and jobs before the alerts that notify them and run them.
+/// What the server comes with is left out: sa, the fixed roles, the
+/// Windows' own logins, the system databases, the server itself.
+const SERVER_KINDS: &[ServerKind] = &[
+    ServerKind {
+        folder: Folder::BackupDevices,
+        label: "Backup Devices",
+        singular: "Backup Device",
+        list: "select '', name from sys.backup_devices order by 2",
+        drop: None,
+    },
+    ServerKind {
+        folder: Folder::Roles,
+        label: "Server Roles",
+        singular: "Server Role",
+        list: "\
+select '', name from sys.server_principals
+where type = 'R' and is_fixed_role = 0 and principal_id > 10 and name not like '##%'
+order by 2",
+        drop: None,
+    },
+    ServerKind {
+        folder: Folder::Users,
+        label: "Logins",
+        singular: "Login",
+        list: "\
+select '', name from sys.server_principals
+where type in ('S', 'U', 'G', 'E', 'X', 'C', 'K') and principal_id > 1
+  and name not like '##%' and name not like 'BUILTIN\\%'
+  and name not like 'NT AUTHORITY\\%' and name not like 'NT SERVICE\\%'
+order by 2",
+        drop: None,
+    },
+    ServerKind {
+        folder: Folder::Databases,
+        label: "Databases",
+        singular: "Database",
+        list: "\
+select '', name from sys.databases where database_id > 4 and source_database_id is null
+order by 2",
+        drop: None,
+    },
+    ServerKind {
+        folder: Folder::ServerAudits,
+        label: "Server Audits",
+        singular: "Server Audit",
+        list: "select '', name from sys.server_audits order by 2",
+        drop: None,
+    },
+    ServerKind {
+        folder: Folder::ServerAuditSpecifications,
+        label: "Server Audit Specifications",
+        singular: "Server Audit Specification",
+        list: "select '', name from sys.server_audit_specifications order by 2",
+        drop: None,
+    },
+    ServerKind {
+        folder: Folder::LinkedServers,
+        label: "Linked Servers",
+        singular: "Linked Server",
+        list: "select '', name from sys.servers where is_linked = 1 order by 2",
+        drop: None,
+    },
+    ServerKind {
+        folder: Folder::RemoteServers,
+        label: "Remote Servers",
+        singular: "Remote Server",
+        list: "select '', name from sys.servers where is_linked = 0 and server_id <> 0 order by 2",
+        drop: None,
+    },
+    ServerKind {
+        folder: Folder::ServerTriggers,
+        label: "Server Triggers",
+        singular: "Server Trigger",
+        list: "select '', name from sys.server_triggers order by 2",
+        drop: None,
+    },
+    ServerKind {
+        folder: Folder::AgentOperators,
+        label: "Operators",
+        singular: "Operator",
+        list: "select '', name from msdb.dbo.sysoperators order by 2",
+        drop: None,
+    },
+    ServerKind {
+        folder: Folder::Jobs,
+        label: "Jobs",
+        singular: "Job",
+        list: "\
+select '', name from msdb.dbo.sysjobs where name <> 'syspolicy_purge_history' order by 2",
+        drop: None,
+    },
+    ServerKind {
+        folder: Folder::AgentAlerts,
+        label: "Alerts",
+        singular: "Alert",
+        list: "select '', name from msdb.dbo.sysalerts order by 2",
+        drop: None,
+    },
+];
