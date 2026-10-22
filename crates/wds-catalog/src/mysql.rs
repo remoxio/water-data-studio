@@ -12,6 +12,7 @@ pub mod completion;
 mod database;
 pub mod ddl;
 mod debug;
+mod event;
 mod forms;
 mod routine;
 pub mod script;

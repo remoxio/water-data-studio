@@ -1459,16 +1459,38 @@ fn alters_databases() {
     for dialect in DIALECTS {
         let forms = dialect.forms();
         let conn = connect(dialect, "mysql");
-        run(&conn, &[format!("drop database if exists {DB}"), format!("create database {DB} character set latin1")]);
+        run(
+            &conn,
+            &[
+                format!("drop database if exists {DB}"),
+                format!("create database {DB} character set latin1"),
+            ],
+        );
         let settings = forms.database_settings();
-        let load = || wds_catalog::forms::setting_values(settings, &read_all(&conn, &forms.database_setting_reads(DB)));
+        let load = || {
+            wds_catalog::forms::setting_values(
+                settings,
+                &read_all(&conn, &forms.database_setting_reads(DB)),
+            )
+        };
         let old = load();
         assert_eq!(old.get("charset").map(String::as_str), Some("latin1"));
         let mut new = old.clone();
         new.insert("charset".into(), "utf8mb4".into());
         new.insert("collation".into(), "utf8mb4_bin".into());
-        let extra = if dialect == Dialect::MariaDb { "comment" } else { "read_only" };
-        new.insert(extra.into(), if extra == "comment" { "Gauges".into() } else { "1".into() });
+        let extra = if dialect == Dialect::MariaDb {
+            "comment"
+        } else {
+            "read_only"
+        };
+        new.insert(
+            extra.into(),
+            if extra == "comment" {
+                "Gauges".into()
+            } else {
+                "1".into()
+            },
+        );
         let statements = forms.alter_database(DB, &old, &new, quote);
         println!("{dialect:?} {statements:?}");
         run(&conn, &statements);
@@ -1477,5 +1499,74 @@ fn alters_databases() {
             run(&conn, &[format!("alter database {DB} read only = 0")]);
         }
         run(&conn, &[format!("drop database {DB}")]);
+    }
+}
+
+/// The sample events read back and made again as copies; an event made,
+/// renamed, rescheduled, disabled, scripted and dropped.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn events_through_the_forms() {
+    use wds_catalog::forms::EventDef;
+    use wds_catalog::scripts::Scripted;
+    const DB: &str = "wds_event_test";
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let quote = Quote::Needed;
+    for dialect in DIALECTS {
+        let forms = dialect.forms();
+        let conn = connect(dialect, "waterdata");
+        let load = |db: &str, name: &str| forms.event_def(db, name, &read_all(&conn, &forms.event_reads(db, name)));
+        run(&conn, &[format!("drop database if exists {DB}"), forms.create_schema(DB, quote)]);
+        for name in ["purge_station_audit", "refresh_daily_summary_nightly"] {
+            let sample = load("waterdata", name).expect("sample event");
+            println!("{dialect:?} {sample:?}");
+            let copy = EventDef {
+                schema: DB.into(),
+                status: "DISABLE".into(),
+                ..sample.clone()
+            };
+            run(&conn, &forms.create_event(&copy, quote));
+            assert_eq!(load(DB, name).expect("copy"), copy);
+        }
+        let def = EventDef {
+            schema: DB.into(),
+            name: "wds_tick".into(),
+            schedule: "EVERY 1 HOUR STARTS '2030-01-01 00:00:00'".into(),
+            status: "DISABLE".into(),
+            comment: "Ticks".into(),
+            body: "do sleep(0)".into(),
+            ..EventDef::default()
+        };
+        run(&conn, &forms.create_event(&def, quote));
+        assert_eq!(load(DB, "wds_tick").expect("made"), def);
+        let changed = EventDef {
+            name: "wds_tock".into(),
+            schedule: "AT '2031-06-01 12:00:00'".into(),
+            preserve: true,
+            comment: "Tocks".into(),
+            ..def.clone()
+        };
+        let statements = forms.alter_event(&def, &changed, quote);
+        println!("{statements:?}");
+        run(&conn, &statements);
+        assert!(load(DB, "wds_tick").is_none());
+        assert_eq!(load(DB, "wds_tock").expect("altered"), changed);
+        let scripts = dialect.scripts();
+        let object = Scripted {
+            folder: Some(Folder::Events),
+            schema: DB.into(),
+            name: "wds_tock".into(),
+            table: String::new(),
+        };
+        let o = options(false);
+        for &verb in scripts.scripted(Some(Folder::Events)) {
+            let rows = read_all(&conn, &scripts.reads(&object, verb, &o));
+            let statements = scripts.script(&object, verb, &rows, &o).unwrap();
+            println!("{verb:?}: {statements:?}");
+            if verb == wds_catalog::scripts::Verb::Alter {
+                run(&conn, &statements);
+            }
+        }
+        run(&conn, &[forms.drop_event(DB, "wds_tock", quote), forms.drop_schema(DB, quote)]);
     }
 }

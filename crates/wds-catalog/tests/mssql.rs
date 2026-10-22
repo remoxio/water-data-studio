@@ -2802,7 +2802,13 @@ fn alters_databases() {
     let quote = wds_catalog::Quote::Needed;
     let forms = DIALECT.forms();
     let conn = connect("master");
-    run(&conn, &[format!("drop database if exists {DB}"), format!("create database {DB}")]);
+    run(
+        &conn,
+        &[
+            format!("drop database if exists {DB}"),
+            format!("create database {DB}"),
+        ],
+    );
     let settings = forms.database_settings();
     let load = || {
         let rows: Vec<Vec<wds_catalog::Row>> = forms

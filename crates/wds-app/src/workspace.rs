@@ -30,6 +30,7 @@ use crate::database_properties;
 use crate::datatype_form::{self, DatatypeTarget};
 use crate::desktop_entry;
 use crate::domain_form::{self, DomainTarget};
+use crate::event_form::{self, EventTarget};
 use crate::icons::AppIcon;
 use crate::index_form::{self, IndexForm};
 use crate::login_dialog::{self, Login};
@@ -76,6 +77,7 @@ use crate::tree_menu::{
     SynonymProperties, TableProperties, TablespaceProperties, Target, TriggerProperties,
     ViewProperties,
 };
+use crate::tree_menu::{AlterEvent, CreateEvent, DropEvent, EventProperties};
 use crate::trigger_form::{self, TriggerTarget};
 use crate::view_form::{self, ViewForm};
 use crate::work_area::{self, Document, WorkArea};
@@ -1406,6 +1408,42 @@ impl Workspace {
     fn drop_bound(&mut self, _: &DropBound, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(target) = self.selected_bound(cx) {
             bound_form::drop(target, self.servers.downgrade(), window, cx);
+        }
+    }
+
+    fn selected_event(&self, cx: &App) -> Option<EventTarget> {
+        EventTarget::of(self.servers.read(cx).selected_target(cx)?)
+    }
+
+    fn create_event(&mut self, _: &CreateEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_event(cx) {
+            let servers = self.servers.clone();
+            event_form::create(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn alter_event(&mut self, _: &AlterEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_event(cx) {
+            let servers = self.servers.clone();
+            event_form::alter(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn event_properties(
+        &mut self,
+        _: &EventProperties,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self.selected_event(cx) {
+            let servers = self.servers.clone();
+            event_form::properties(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn drop_event(&mut self, _: &DropEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_event(cx) {
+            event_form::drop(target, self.servers.downgrade(), window, cx);
         }
     }
 
@@ -2998,6 +3036,10 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::alter_bound))
             .on_action(cx.listener(Self::bound_properties))
             .on_action(cx.listener(Self::drop_bound))
+            .on_action(cx.listener(Self::create_event))
+            .on_action(cx.listener(Self::alter_event))
+            .on_action(cx.listener(Self::event_properties))
+            .on_action(cx.listener(Self::drop_event))
             .on_action(cx.listener(Self::create_synonym))
             .on_action(cx.listener(Self::alter_synonym))
             .on_action(cx.listener(Self::synonym_properties))

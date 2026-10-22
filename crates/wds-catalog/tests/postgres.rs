@@ -3029,5 +3029,11 @@ fn alters_databases() {
     println!("{statements:?}");
     run(&conn, &statements);
     assert_eq!(load(), new);
-    run(&conn, &[format!("alter database {DB} is_template false"), format!("drop database {DB}")]);
+    run(
+        &conn,
+        &[
+            format!("alter database {DB} is_template false"),
+            format!("drop database {DB}"),
+        ],
+    );
 }

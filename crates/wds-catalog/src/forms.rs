@@ -144,6 +144,23 @@ pub fn setting_values(
         .collect()
 }
 
+/// A scheduled event (MySQL, MariaDB) as its form edits it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct EventDef {
+    pub schema: String,
+    pub name: String,
+    /// What follows ON SCHEDULE: `EVERY 1 DAY STARTS '…'`, `AT '…'`.
+    pub schedule: String,
+    /// Kept after its last run.
+    pub preserve: bool,
+    /// One of [`EVENT_STATUSES`].
+    pub status: String,
+    pub comment: String,
+    pub body: String,
+}
+
+pub const EVENT_STATUSES: [&str; 3] = ["ENABLE", "DISABLE", "DISABLE ON SLAVE"];
+
 /// A tablespace as its form edits it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TablespaceDef {
@@ -730,6 +747,26 @@ pub trait Forms: Sync {
     /// them; none where the forms make no synonyms.
     fn synonym_parts(&self) -> &'static [&'static str] {
         &[]
+    }
+    /// Whether the forms make scheduled events.
+    fn has_events(&self) -> bool {
+        false
+    }
+    /// What [`Self::event_def`] reads.
+    fn event_reads(&self, _schema: &str, _name: &str) -> Reads {
+        Vec::new()
+    }
+    fn event_def(&self, _schema: &str, _name: &str, _rows: &[Vec<Row>]) -> Option<EventDef> {
+        None
+    }
+    fn create_event(&self, _def: &EventDef, _quote: Quote) -> Vec<String> {
+        Vec::new()
+    }
+    fn alter_event(&self, _old: &EventDef, _new: &EventDef, _quote: Quote) -> Vec<String> {
+        Vec::new()
+    }
+    fn drop_event(&self, _schema: &str, _name: &str, _quote: Quote) -> String {
+        String::new()
     }
     /// Whether the forms make tablespaces.
     fn has_tablespace_form(&self) -> bool {

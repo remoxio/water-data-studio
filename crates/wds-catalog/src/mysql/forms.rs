@@ -2,10 +2,10 @@
 
 use super::script::{self, ViewSource};
 use super::table::{self, COLUMN_PRIVILEGES, VIEW_PRIVILEGES};
-use super::{MySql, alter, database, ddl, routine, sequence, trigger};
+use super::{MySql, alter, database, ddl, event, routine, sequence, trigger};
 use crate::forms::{
-    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, RoutineDef, SequenceDef,
-    SequenceFeatures, TableFeatures, TriggerDef, TypeLists, TypeModifiers, ViewDef,
+    DatabaseFeatures, DatabaseReads, EventDef, Forms, IndexFeatures, NewDatabase, RoutineDef,
+    SequenceDef, SequenceFeatures, TableFeatures, TriggerDef, TypeLists, TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
@@ -494,6 +494,30 @@ impl Forms for MySql {
 
     fn drop_trigger(&self, _: Kind, _: &str, _: &str, name: &str, quote: Quote) -> String {
         trigger::drop(name, quote)
+    }
+
+    fn has_events(&self) -> bool {
+        true
+    }
+
+    fn event_reads(&self, schema: &str, name: &str) -> Reads {
+        event::reads(schema, name)
+    }
+
+    fn event_def(&self, schema: &str, name: &str, rows: &[Vec<Row>]) -> Option<EventDef> {
+        event::def(schema, name, rows)
+    }
+
+    fn create_event(&self, def: &EventDef, quote: Quote) -> Vec<String> {
+        event::create(def, quote)
+    }
+
+    fn alter_event(&self, old: &EventDef, new: &EventDef, quote: Quote) -> Vec<String> {
+        event::alter(old, new, quote)
+    }
+
+    fn drop_event(&self, schema: &str, name: &str, quote: Quote) -> String {
+        event::drop(schema, name, quote)
     }
 
     /// A comment is one of the source's characteristics.

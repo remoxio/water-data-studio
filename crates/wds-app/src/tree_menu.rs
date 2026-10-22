@@ -83,6 +83,10 @@ actions!(
         DropBound,
         BoundProperties,
         AlterDatabase,
+        CreateEvent,
+        AlterEvent,
+        DropEvent,
+        EventProperties,
         CreateTablespace,
         AlterTablespace,
         DropTablespace,
@@ -311,6 +315,10 @@ fn has_datatypes(target: &Target) -> bool {
 
 fn has_sequences(target: &Target) -> bool {
     target.dialect().is_some_and(|d| d.forms().has_sequences())
+}
+
+fn has_events(target: &Target) -> bool {
+    target.dialect().is_some_and(|d| d.forms().has_events())
 }
 
 fn has_tablespace_form(target: &Target) -> bool {
@@ -617,6 +625,7 @@ fn folder_menu(
             Folder::Operators if has_operators(target) => Box::new(CreateOperator),
             Folder::Sequences if has_sequences(target) => Box::new(CreateSequence),
             Folder::Synonyms if has_synonyms(target) => Box::new(CreateSynonym),
+            Folder::Events if has_events(target) => Box::new(CreateEvent),
             Folder::Defaults | Folder::Rules if has_bound(target) => Box::new(CreateBound),
             Folder::Aggregates if has_aggregates(target) => Box::new(CreateAggregate),
             _ => pending(folder.label(), create.clone()),
@@ -665,6 +674,8 @@ fn object_menu(
                 (Folder::Sequences, "Drop") if has_sequences(target) => Box::new(DropSequence),
                 (Folder::Synonyms, "Alter") if has_synonyms(target) => Box::new(AlterSynonym),
                 (Folder::Synonyms, "Drop") if has_synonyms(target) => Box::new(DropSynonym),
+                (Folder::Events, "Alter") if has_events(target) => Box::new(AlterEvent),
+                (Folder::Events, "Drop") if has_events(target) => Box::new(DropEvent),
                 (Folder::Defaults | Folder::Rules, "Alter") if has_bound(target) => {
                     Box::new(AlterBound)
                 }
@@ -790,6 +801,7 @@ fn object_menu(
         Folder::Synonyms if has_synonyms(target) => {
             Some((label.clone(), Box::new(SynonymProperties)))
         }
+        Folder::Events if has_events(target) => Some((label.clone(), Box::new(EventProperties))),
         Folder::Defaults | Folder::Rules if has_bound(target) => {
             Some((label.clone(), Box::new(BoundProperties)))
         }
