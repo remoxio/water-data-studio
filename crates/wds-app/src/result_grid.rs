@@ -1,6 +1,9 @@
-//! One result set in a DataTable. The table numbers the rows.
+//! One result set in a DataTable. The table numbers the rows; a filter
+//! shows those with a value that has its text.
 
-use gpui_kit::component::input::Copy;
+use std::path::Path;
+
+use gpui_kit::component::input::{Copy, SelectAll};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::table::{Column, TableDelegate, TableSelection, TableState};
 use gpui_kit::component::{ActiveTheme, h_flex};
@@ -8,6 +11,7 @@ use gpui_kit::*;
 use wds_jdbc::ResultTable;
 
 use crate::icons::AppIcon;
+use crate::menus::{CopyWithHeaders, ExportCsv, ExportXlsx};
 
 const NUMERIC: &[&str] = &[
     "int2",
@@ -25,11 +29,39 @@ const NUMERIC: &[&str] = &[
 
 pub struct ResultGrid {
     table: ResultTable,
+    /// The rows the filter lets through, by their place in the table.
+    shown: Vec<usize>,
 }
 
 impl ResultGrid {
     pub fn new(table: ResultTable) -> Self {
-        Self { table }
+        let shown = (0..table.rows.len()).collect();
+        Self { table, shown }
+    }
+
+    /// Shows the rows with a value containing `filter`, any case; all for
+    /// an empty one.
+    pub fn set_filter(&mut self, filter: &str) {
+        let filter = filter.trim().to_lowercase();
+        self.shown = (0..self.table.rows.len())
+            .filter(|row| {
+                filter.is_empty()
+                    || (0..self.table.columns.len()).any(|col| {
+                        self.value(*row, col)
+                            .is_some_and(|value| value.to_lowercase().contains(&filter))
+                    })
+            })
+            .collect();
+    }
+
+    /// The rows shown, and all of them.
+    pub fn counts(&self) -> (usize, usize) {
+        (self.shown.len(), self.table.rows.len())
+    }
+
+    /// A shown row's value.
+    fn shown_value(&self, row: usize, col: usize) -> Option<&str> {
+        self.value(*self.shown.get(row)?, col)
     }
 
     fn value(&self, row: usize, col: usize) -> Option<&str> {
@@ -42,8 +74,13 @@ impl ResultGrid {
         })
     }
 
+    /// By the JDBC type, as every driver gives it, or PostgreSQL's name.
     fn numeric(&self, col: usize) -> bool {
-        NUMERIC.contains(&self.table.columns[col].type_name.as_str())
+        let column = &self.table.columns[col];
+        // TINYINT, SMALLINT, INTEGER, BIGINT, FLOAT, REAL, DOUBLE, NUMERIC,
+        // DECIMAL.
+        matches!(column.sql_type, -6 | 5 | 4 | -5 | 6 | 7 | 8 | 2 | 3)
+            || NUMERIC.contains(&column.type_name.as_str())
     }
 
     /// Wide enough for the header and the first rows.
@@ -61,8 +98,9 @@ impl ResultGrid {
     }
 }
 
-/// The selected cells, a row or a column as tab-separated lines.
-pub fn selected_text(grid: &TableState<ResultGrid>, cx: &App) -> Option<String> {
+/// The selected cells, a row or a column as tab-separated lines; the
+/// column names first with `headers`.
+pub fn selected_text(grid: &TableState<ResultGrid>, headers: bool, cx: &App) -> Option<String> {
     let delegate = grid.delegate();
     let (rows, cols) = match grid.selection() {
         TableSelection::Row(row) => (row..row + 1, 0..delegate.columns_count(cx)),
@@ -70,15 +108,77 @@ pub fn selected_text(grid: &TableState<ResultGrid>, cx: &App) -> Option<String> 
         TableSelection::Cell(..) => grid.selected_range()?,
         TableSelection::None => return None,
     };
-    let lines: Vec<String> = rows
-        .map(|row| {
+    let names = headers.then(|| {
+        cols.clone()
+            .map(|col| delegate.table.columns[col].name.clone())
+            .collect::<Vec<_>>()
+            .join("\t")
+    });
+    let lines: Vec<String> = names
+        .into_iter()
+        .chain(rows.map(|row| {
             cols.clone()
                 .map(|col| delegate.cell_text(row, col, cx))
                 .collect::<Vec<_>>()
                 .join("\t")
-        })
+        }))
         .collect();
     Some(lines.join("\n"))
+}
+
+/// The rows shown as CSV: the column names, then the rows; a value with a
+/// comma, a quote or a line break quoted, an empty one for NULL.
+pub fn csv(grid: &ResultGrid) -> String {
+    let field = |value: &str| {
+        if value.contains([',', '"', '\n', '\r']) {
+            format!("\"{}\"", value.replace('"', "\"\""))
+        } else {
+            value.to_owned()
+        }
+    };
+    let columns = 0..grid.table.columns.len();
+    let header: Vec<String> = grid.table.columns.iter().map(|c| field(&c.name)).collect();
+    let mut text = header.join(",");
+    text.push_str("\r\n");
+    for row in 0..grid.shown.len() {
+        let values: Vec<String> = columns
+            .clone()
+            .map(|col| field(grid.shown_value(row, col).unwrap_or_default()))
+            .collect();
+        text.push_str(&values.join(","));
+        text.push_str("\r\n");
+    }
+    text
+}
+
+/// The rows shown as an Excel workbook at `path`: the column names in bold,
+/// numbers of numeric columns as numbers, NULL as an empty cell.
+pub fn write_xlsx(grid: &ResultGrid, path: &Path) -> Result<(), String> {
+    use rust_xlsxwriter::{Format, Workbook};
+    let mut workbook = Workbook::new();
+    let sheet = workbook.add_worksheet();
+    let bold = Format::new().set_bold();
+    let failed = |err: rust_xlsxwriter::XlsxError| err.to_string();
+    for (col, column) in grid.table.columns.iter().enumerate() {
+        sheet
+            .write_string_with_format(0, col as u16, &column.name, &bold)
+            .map_err(failed)?;
+    }
+    for row in 0..grid.shown.len() {
+        for col in 0..grid.table.columns.len() {
+            let Some(value) = grid.shown_value(row, col) else {
+                continue;
+            };
+            let (at_row, at_col) = (row as u32 + 1, col as u16);
+            match value.parse::<f64>() {
+                Ok(number) if grid.numeric(col) => sheet.write_number(at_row, at_col, number),
+                _ => sheet.write_string(at_row, at_col, value),
+            }
+            .map_err(failed)?;
+        }
+    }
+    sheet.set_freeze_panes(1, 0).map_err(failed)?;
+    workbook.save(path).map_err(failed)
 }
 
 /// Selects every cell.
@@ -95,8 +195,17 @@ impl TableDelegate for ResultGrid {
         self.table.columns.len()
     }
 
+    /// No rows: the header alone, not GPUI Kit's picture of an empty tray.
+    fn render_empty(
+        &mut self,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        div()
+    }
+
     fn rows_count(&self, _: &App) -> usize {
-        self.table.rows.len()
+        self.shown.len()
     }
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
@@ -124,7 +233,7 @@ impl TableDelegate for ResultGrid {
         } else {
             cell
         };
-        match self.value(row_ix, col_ix) {
+        match self.shown_value(row_ix, col_ix) {
             Some(value) => cell.text_ellipsis().child(value.replace('\n', " ")),
             None => cell.text_color(muted).child("NULL"),
         }
@@ -138,9 +247,60 @@ impl TableDelegate for ResultGrid {
         _: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
         menu.menu_with_icon("Copy", AppIcon::Copy, Box::new(Copy))
+            .menu("Copy with Headers", Box::new(CopyWithHeaders))
+            .menu_with_icon("Select All", AppIcon::SelectAll, Box::new(SelectAll))
+            .separator()
+            .menu_with_icon("Export to CSV…", AppIcon::FileTypeCsv, Box::new(ExportCsv))
+            .menu_with_icon(
+                "Export to Excel…",
+                AppIcon::FileSpreadsheet,
+                Box::new(ExportXlsx),
+            )
     }
 
     fn cell_text(&self, row_ix: usize, col_ix: usize, _: &App) -> String {
-        self.value(row_ix, col_ix).unwrap_or_default().to_owned()
+        self.shown_value(row_ix, col_ix)
+            .unwrap_or_default()
+            .to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use wds_jdbc::{Column, ResultTable};
+
+    use super::{ResultGrid, csv};
+
+    fn grid() -> ResultGrid {
+        let column = |name: &str| Column {
+            name: name.into(),
+            ..Column::default()
+        };
+        ResultGrid::new(ResultTable {
+            columns: vec![column("name"), column("note")],
+            rows: vec![
+                vec![Some("Duna".into()), Some("long, \"blue\"".into())],
+                vec![Some("Tisza".into()), None],
+            ],
+            truncated: false,
+        })
+    }
+
+    #[test]
+    fn csv_quotes_what_needs_it() {
+        assert_eq!(
+            csv(&grid()),
+            "name,note\r\nDuna,\"long, \"\"blue\"\"\"\r\nTisza,\r\n"
+        );
+    }
+
+    #[test]
+    fn the_filter_keeps_rows_with_its_text() {
+        let mut grid = grid();
+        grid.set_filter("BLUE");
+        assert_eq!(grid.counts(), (1, 2));
+        assert_eq!(csv(&grid), "name,note\r\nDuna,\"long, \"\"blue\"\"\"\r\n");
+        grid.set_filter(" ");
+        assert_eq!(grid.counts(), (2, 2));
     }
 }

@@ -48,7 +48,7 @@ pub(crate) fn spatial(result_set: &str, type_name: &str) -> Option<Spatial> {
 
 /// The WKT of hex EWKB.
 pub(crate) fn hex_wkt(hex: &str) -> Option<String> {
-    if hex.len() % 2 != 0 {
+    if !hex.len().is_multiple_of(2) {
         return None;
     }
     let bytes = (0..hex.len())

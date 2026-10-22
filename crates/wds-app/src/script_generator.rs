@@ -9,8 +9,8 @@ use std::future::Future;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::animation::ease_in_out_cubic;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::progress::Progress as Bar;
@@ -1237,18 +1237,14 @@ impl GeneratorDialog {
         let forward = step_index(self.step) >= step_index(self.moved_from);
         let side = if forward { 1. } else { -1. };
         let moved = self.moves > 0;
-        div()
-            .relative()
-            .size_full()
-            .child(page)
-            .with_animation(
-                ("step-page", self.moves),
-                Animation::new(Duration::from_millis(220)).with_easing(ease_in_out_cubic),
-                move |page, delta| match moved {
-                    true => page.opacity(delta).left(px(side * 32. * (1. - delta))),
-                    false => page,
-                },
-            )
+        div().relative().size_full().child(page).with_animation(
+            ("step-page", self.moves),
+            Animation::new(Duration::from_millis(220)).with_easing(ease_in_out_cubic),
+            move |page, delta| match moved {
+                true => page.opacity(delta).left(px(side * 32. * (1. - delta))),
+                false => page,
+            },
+        )
     }
 
     fn render_server(&self, cx: &mut Context<Self>) -> impl IntoElement {

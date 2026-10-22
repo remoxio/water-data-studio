@@ -1,13 +1,15 @@
 //! Query Analyzer: toolbars, an SQL editor, and the results of a run.
 
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
 
-use gpui_kit::component::button::{Button, Toggle, ToggleVariants};
+use gpui_kit::component::button::{Button, ButtonVariants, Toggle, ToggleVariants};
 use gpui_kit::component::input::{
-    Copy, Cut, Editor, EditorState, InputEvent, InputState, NumberInput, Paste, Position, Redo,
-    Replace, Search, SelectAll, Undo,
+    Copy, Cut, Editor, EditorState, Input, InputEvent, InputState, NumberInput, Paste, Position,
+    Redo, Replace, Search, SelectAll, Undo,
 };
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -15,7 +17,7 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::{DataTable, TableDelegate, TableState};
 use gpui_kit::component::toolbar::Toolbar;
 use gpui_kit::component::{
-    ActiveTheme, Icon, IndexPath, Sizable, h_flex, resizable_panel, v_flex, v_resizable,
+    ActiveTheme, Icon, IndexPath, Sizable, WindowExt, h_flex, resizable_panel, v_flex, v_resizable,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -23,10 +25,13 @@ use wds_catalog::{Dialect, ServerOutput};
 use wds_jdbc::{Connection, ResultTable, StatementResult};
 
 use crate::completion::{Location, SqlCompletions};
+use crate::grid::tool_button;
 use crate::icons::AppIcon;
 use crate::menus::{
-    Execute, Pending, RefreshAutoSchema, ToLowerCase, ToUpperCase, ToggleAutoComplete,
+    CopyWithHeaders, Execute, ExportCsv, ExportXlsx, Pending, RefreshAutoSchema, ToLowerCase,
+    ToUpperCase, ToggleAutoComplete,
 };
+use crate::message::Message;
 use crate::options::{self, Options};
 use crate::output_text::{self, OutputText};
 use crate::result_grid::{self, ResultGrid};
@@ -262,6 +267,13 @@ enum Outcome {
     },
 }
 
+/// The selected cells as text, onto the clipboard.
+fn copy(grid: &Entity<TableState<ResultGrid>>, headers: bool, cx: &mut App) {
+    if let Some(text) = result_grid::selected_text(grid.read(cx), headers, cx) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+}
+
 /// What runs once the databases are listed.
 type Then = Box<dyn FnOnce(&mut QueryWindow, &mut Window, &mut Context<QueryWindow>)>;
 
@@ -283,8 +295,22 @@ fn own_database(dialect: Option<Dialect>) -> &'static str {
 }
 
 struct ResultView {
-    summary: SharedString,
+    /// What follows the record count: `(more available) [Time: 12ms]`.
+    timing: String,
     grid: Entity<TableState<ResultGrid>>,
+    /// Shows the rows with a value that has its text.
+    filter: Entity<InputState>,
+    _filtering: Subscription,
+}
+
+impl ResultView {
+    fn summary(&self, cx: &App) -> String {
+        let (shown, total) = self.grid.read(cx).delegate().counts();
+        match shown == total {
+            true => format!("{total} record(s){}", self.timing),
+            false => format!("{shown} of {total} record(s){}", self.timing),
+        }
+    }
 }
 
 pub struct QueryWindow {
@@ -309,6 +335,8 @@ pub struct QueryWindow {
     messages: Vec<(String, bool)>,
     /// Results as text instead of grids, all in one page with the messages.
     as_text: bool,
+    /// Where a result was exported last.
+    export_folder: Option<PathBuf>,
     messages_text: OutputText,
     results_text: OutputText,
     /// Results (0) or Messages (1).
@@ -404,6 +432,7 @@ impl QueryWindow {
             results: Vec::new(),
             messages: Vec::new(),
             as_text: false,
+            export_folder: None,
             messages_text: OutputText::new(window, cx),
             results_text: OutputText::new(window, cx),
             result_tab: 0,
@@ -613,9 +642,24 @@ impl QueryWindow {
                     let grid = cx.new(|cx| {
                         TableState::new(ResultGrid::new(table), window, cx).cell_selectable(true)
                     });
+                    let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
+                    let filtered = grid.clone();
+                    let filtering = cx.subscribe(&filter, move |_, filter, event, cx| {
+                        if let InputEvent::Change = event {
+                            let text = filter.read(cx).value().to_string();
+                            filtered.update(cx, |grid, cx| {
+                                grid.clear_selection(cx);
+                                grid.delegate_mut().set_filter(&text);
+                                grid.refresh(cx);
+                            });
+                            cx.notify();
+                        }
+                    });
                     self.results.push(ResultView {
-                        summary: format!("{count} record(s){more} [Time: {millis}ms]").into(),
+                        timing: format!("{more} [Time: {millis}ms]"),
                         grid,
+                        filter,
+                        _filtering: filtering,
                     });
                 }
                 Outcome::Count { count, millis } => {
@@ -710,7 +754,7 @@ impl QueryWindow {
         let theme = cx.theme();
         let alone = self.results.len() == 1;
         let row = gpui_kit::component::Size::Small.table_row_height();
-        let grids = self.results.iter().map(|result| {
+        let grids = self.results.iter().enumerate().map(|(ix, result)| {
             let rows = result
                 .grid
                 .read(cx)
@@ -734,20 +778,27 @@ impl QueryWindow {
                 })
                 .on_action({
                     let grid = result.grid.clone();
-                    move |_: &Copy, _, cx| {
-                        if let Some(text) = result_grid::selected_text(grid.read(cx), cx) {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text));
-                        }
-                    }
+                    move |_: &Copy, _, cx| copy(&grid, false, cx)
+                })
+                .on_action({
+                    let grid = result.grid.clone();
+                    move |_: &CopyWithHeaders, _, cx| copy(&grid, true, cx)
                 })
                 .on_action({
                     let grid = result.grid.clone();
                     move |_: &SelectAll, _, cx| grid.update(cx, result_grid::select_all)
                 })
+                .on_action(cx.listener(move |this, _: &ExportCsv, window, cx| {
+                    this.export(ix, false, window, cx)
+                }))
+                .on_action(cx.listener(move |this, _: &ExportXlsx, window, cx| {
+                    this.export(ix, true, window, cx)
+                }))
                 .child(
-                    div()
+                    h_flex()
                         .px_2()
                         .py_1()
+                        .gap_2()
                         .text_sm()
                         .text_color(theme.muted_foreground)
                         .when(!alone, |summary| {
@@ -756,7 +807,30 @@ impl QueryWindow {
                                 .border_b_1()
                                 .border_color(theme.border)
                         })
-                        .child(result.summary.clone()),
+                        .child(div().flex_1().child(result.summary(cx)))
+                        .child(
+                            div()
+                                .w(px(200.))
+                                .child(Input::new(&result.filter).xsmall().cleanable(true)),
+                        )
+                        .child(
+                            tool_button(("export-csv", ix), AppIcon::FileTypeCsv, "")
+                                .ghost()
+                                .xsmall()
+                                .tooltip("Export to CSV…")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.export(ix, false, window, cx)
+                                })),
+                        )
+                        .child(
+                            tool_button(("export-xlsx", ix), AppIcon::FileSpreadsheet, "")
+                                .ghost()
+                                .xsmall()
+                                .tooltip("Export to Excel…")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.export(ix, true, window, cx)
+                                })),
+                        ),
                 )
                 .child(if alone {
                     grid.into_any_element()
@@ -781,6 +855,58 @@ impl QueryWindow {
                 .overflow_y_scrollbar()
                 .into_any_element()
         }
+    }
+
+    /// Saves result `ix`'s rows as shown, as CSV or an Excel workbook.
+    fn export(&mut self, ix: usize, excel: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(result) = self.results.get(ix) else {
+            return;
+        };
+        let grid = result.grid.clone();
+        let extension = if excel { "xlsx" } else { "csv" };
+        let name = match self.results.len() {
+            1 => format!("result.{extension}"),
+            _ => format!("result-{}.{extension}", ix + 1),
+        };
+        let folder = self
+            .export_folder
+            .clone()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let picked = cx.prompt_for_new_path(&folder, Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match picked.await {
+                Ok(Ok(Some(path))) => path,
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(err)) => {
+                    let text = format!("The save dialog did not open: {err}");
+                    let _ = this.update_in(cx, |_, window, cx| {
+                        Message::error("Export", text).show(window, cx)
+                    });
+                    return;
+                }
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.export_folder = path.parent().map(Path::to_path_buf);
+                let grid = grid.read(cx).delegate();
+                let written = if excel {
+                    result_grid::write_xlsx(grid, &path)
+                } else {
+                    std::fs::write(&path, result_grid::csv(grid)).map_err(|err| err.to_string())
+                };
+                match written {
+                    Ok(()) => {
+                        let text = format!("Saved to {}", path.display());
+                        window.push_notification(Notification::info(text), cx);
+                    }
+                    Err(err) => {
+                        let text = format!("{} could not be saved: {err}", path.display());
+                        Message::error("Export", text).show(window, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// At the caret; the caret and the top of the view go to the script's

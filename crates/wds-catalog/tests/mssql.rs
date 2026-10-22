@@ -3532,7 +3532,11 @@ fn a_failing_statement_leaves_the_batch_running() {
 #[ignore = "needs the test VM, see testenv/README.md"]
 fn spatial_values_read_as_wkt() {
     let conn = connect("waterdata");
-    let location = rows(&conn, "select location from hydro.stations where code = 'DU001'", &[]);
+    let location = rows(
+        &conn,
+        "select location from hydro.stations where code = 'DU001'",
+        &[],
+    );
     let text = location[0][0].clone().unwrap_or_default();
     assert!(text.starts_with("POINT(19."), "{text}");
 }

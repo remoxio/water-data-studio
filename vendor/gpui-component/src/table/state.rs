@@ -274,6 +274,8 @@ pub struct TableState<D: TableDelegate> {
     cell_anchor: Option<(usize, usize)>,
     /// WDS patch: the cell a left button press began on, while it is down.
     drag_start: Option<(usize, usize)>,
+    /// WDS patch: the column header clicked last, which Shift extends from.
+    col_anchor: Option<usize>,
 
     /// The column index that is being resized.
     resizing_col: Option<usize>,
@@ -312,6 +314,7 @@ where
             selected_cell: None,
             cell_anchor: None,
             drag_start: None,
+            col_anchor: None,
             resizing_col: None,
             col_drag_gap: None,
             bounds: Bounds::default(),
@@ -931,7 +934,7 @@ where
         }
     }
 
-    fn on_col_head_click(&mut self, col_ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_col_head_click(&mut self, col_ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if !self.col_selectable {
             return;
         }
@@ -944,6 +947,14 @@ where
             return;
         }
 
+        // WDS patch: Shift selects the columns from the one clicked before,
+        // every row of them.
+        let rows = self.delegate.rows_count(cx);
+        if let Some(anchor) = self.col_anchor.filter(|_| window.modifiers().shift && rows > 0) {
+            self.set_selected_range((0, anchor), (rows - 1, col_ix), cx);
+            return;
+        }
+        self.col_anchor = Some(col_ix);
         self.set_selected_col(col_ix, cx)
     }
 
@@ -1775,6 +1786,17 @@ where
                         table.set_selected_row(row_ix, cx);
                     }))
                 })
+            })
+            // WDS patch: the corner above the numbers selects every cell.
+            .when(is_head, |this| {
+                this.cursor_pointer()
+                    .on_click(cx.listener(|table, _, _window, cx| {
+                        let rows = table.delegate.rows_count(cx);
+                        let cols = table.delegate.columns_count(cx);
+                        if rows > 0 && cols > 0 {
+                            table.set_selected_range((0, 0), (rows - 1, cols - 1), cx);
+                        }
+                    }))
             })
     }
 

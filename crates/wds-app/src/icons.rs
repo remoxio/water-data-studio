@@ -66,6 +66,8 @@ icons! {
     FileCog => "tabler/file-settings.svg",
     FileDown => "tabler/file-download.svg",
     FileExport => "tabler/file-export.svg",
+    FileSpreadsheet => "tabler/file-spreadsheet.svg",
+    FileTypeCsv => "tabler/file-type-csv.svg",
     FileInput => "tabler/file-import.svg",
     FileOutput => "tabler/file-export.svg",
     FilePen => "tabler/file-pencil.svg",

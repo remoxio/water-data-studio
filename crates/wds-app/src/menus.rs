@@ -46,6 +46,9 @@ actions!(
         DataCompare,
         SchemaScriptGenerator,
         ServerScriptGenerator,
+        CopyWithHeaders,
+        ExportCsv,
+        ExportXlsx,
         ImportFromAds,
         CloseWindow,
         Quit,
@@ -547,6 +550,7 @@ pub fn init(cx: &mut App) {
     )]);
     cx.bind_keys([
         KeyBinding::new("secondary-c", Copy, Some("DataTable")),
+        KeyBinding::new("secondary-shift-c", CopyWithHeaders, Some("DataTable")),
         KeyBinding::new("secondary-a", SelectAll, Some("DataTable")),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
