@@ -1097,7 +1097,7 @@ fn tools(
             .menu_icon(
                 "Schema Script Generator",
                 AppIcon::FileCode,
-                pending("Tools", "Schema Script Generator"),
+                Box::new(crate::menus::SchemaScriptGenerator),
             )
             .menu_icon(
                 "Server Script Generator",

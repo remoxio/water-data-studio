@@ -144,7 +144,12 @@ File › Options › Scripting; Table Properties shows the Alter Table form read
 only. An index's menu (under its schema, its table or a table's Referenced
 By) creates, alters (name, tablespace, comment), drops and shows indexes, and
 writes their CREATE, CREATE (Full) and DROP scripts. Tables, views and other
-objects listed as a table's dependencies expand and have their own menus. A
+objects listed as a table's dependencies expand and have their own menus.
+Tools › Schema Script Generator scripts the objects of a database or schema
+chosen in a few steps, in an order that runs: what an object needs comes
+first, foreign keys follow the tables and triggers come last, and the DROPs,
+when asked for, go first in reverse. The script opens in a tab, which opens
+the steps again, generates again and saves to a file. A
 server's menu connects, disconnects, reconnects, clones and unregisters it,
 and shows what the server and its driver report (Server Support
 Information). Forms and query windows open as

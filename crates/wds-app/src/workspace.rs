@@ -38,9 +38,9 @@ use crate::login_dialog::{self, Login};
 use crate::menus::{
     About, CloseTab, CloseWindow, Connect, DataCompare, Disconnect, Execute, ImportFromAds,
     NextTab, Pending, PreviousTab, QueryAnalyzer, QueryAnalyzerAs, Reconnect, RegisterServer,
-    RegisterServerClone, RestorePanelLayout, ServerProperties, ServerSupportInformation,
-    ShowOptions, ToggleAllPanels, ToggleFilePanel, ToggleProjectPanel, ToggleServerPanel,
-    UnregisterServer,
+    RegisterServerClone, RestorePanelLayout, SchemaScriptGenerator, ServerProperties,
+    ServerSupportInformation, ShowOptions, ToggleAllPanels, ToggleFilePanel, ToggleProjectPanel,
+    ToggleServerPanel, UnregisterServer,
 };
 use crate::message::{Message, SQL_FAILED};
 use crate::name_dialog;
@@ -53,6 +53,7 @@ use crate::register_dialog::{self, Opening};
 use crate::registry::ServerRegistry;
 use crate::routine_form::{self, RoutineTarget};
 use crate::schema_forms;
+use crate::script_generator;
 use crate::sequence_form::{self, SequenceTarget};
 use crate::server_info;
 use crate::servers::Registration;
@@ -117,6 +118,7 @@ pub struct Workspace {
     last_side: SidePanel,
     /// What the last Data Compare compared, for the next one.
     pub(crate) last_compare: Option<data_compare::Settings>,
+    last_script: Option<script_generator::Settings>,
     /// Where Script Object to File last saved.
     last_script_folder: Option<PathBuf>,
     /// Re-applies the desktop's look when it switches between light and dark.
@@ -203,6 +205,7 @@ impl Workspace {
             side: Some(SidePanel::Servers),
             last_side: SidePanel::Servers,
             last_compare: None,
+            last_script: None,
             last_script_folder: None,
             _appearance: appearance,
             _options: options,
@@ -2470,6 +2473,61 @@ impl Workspace {
         data_compare::open(services, settings, None, window, cx);
     }
 
+    /// Tools › Schema Script Generator, for the database or schema chosen in
+    /// the tree, else as it was last.
+    fn schema_script_generator(
+        &mut self,
+        _: &SchemaScriptGenerator,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self.servers.read(cx).selected_target(cx);
+        let place = target.and_then(|t| match t.node {
+            Node::Database { db } => Some((t.server, db, None)),
+            Node::Schema { db, schema }
+            | Node::Folder { db, schema, .. }
+            | Node::Object { db, schema, .. } => Some((t.server, db, Some(schema))),
+            _ => None,
+        });
+        let dialect = |server: &str, cx: &App| {
+            self.registry
+                .read(cx)
+                .find(server)
+                .and_then(|reg| crate::servers::dialect(&reg.server_type))
+        };
+        let settings = match (place, self.last_script.clone()) {
+            (Some((server, db, schema)), last) => {
+                let found = dialect(&server, cx);
+                let mut settings = script_generator::Settings::new(server, db, schema, found, cx);
+                if let Some(last) = last {
+                    settings.folders = last.folders;
+                    settings.create = last.create;
+                    settings.drop = last.drop;
+                    settings.conditional_drop = last.conditional_drop;
+                    settings.full_tables = last.full_tables;
+                    settings.grants = last.grants;
+                    settings.qualify = last.qualify;
+                    settings.header = last.header;
+                }
+                settings
+            }
+            (None, Some(last)) => last,
+            (None, None) => {
+                script_generator::Settings::new(String::new(), String::new(), None, None, cx)
+            }
+        };
+        let services = data_compare::Services {
+            servers: self.servers.downgrade(),
+            workspace: cx.entity().downgrade(),
+            registry: self.registry.clone(),
+        };
+        script_generator::open(services, settings, None, window, cx);
+    }
+
+    pub(crate) fn remember_script(&mut self, settings: script_generator::Settings) {
+        self.last_script = Some(settings);
+    }
+
     pub(crate) fn open_query(
         &mut self,
         server: &str,
@@ -2889,7 +2947,7 @@ impl Workspace {
     /// Asks with the platform's dialog where to save `script`, named after
     /// `name`, and saves it there; it opens in the server's script folder,
     /// else where the last one was saved.
-    fn save_script(
+    pub(crate) fn save_script(
         &mut self,
         server: &str,
         name: &str,
@@ -3061,6 +3119,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::drop_database))
             .on_action(cx.listener(Self::database_properties))
             .on_action(cx.listener(Self::data_compare))
+            .on_action(cx.listener(Self::schema_script_generator))
             .on_action(cx.listener(Self::drop_schema))
             .on_action(cx.listener(Self::schema_properties))
             .on_action(cx.listener(Self::script_object))
@@ -3243,7 +3302,7 @@ impl Render for Workspace {
 }
 
 /// File › Options › Scripting, for PostgreSQL.
-fn script_options(options: &Options, dialect: Dialect) -> ScriptOptions {
+pub(crate) fn script_options(options: &Options, dialect: Dialect) -> ScriptOptions {
     ScriptOptions {
         quote: options.quote(dialect),
         qualify: options.qualify(dialect),

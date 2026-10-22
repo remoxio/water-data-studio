@@ -31,19 +31,16 @@ impl Default for Settings {
     }
 }
 
-/// The folders whose objects the generator scripts, in the order it
-/// creates them.
+/// The folders whose objects the generator scripts, in the tree's order.
 pub fn folders(dialect: Dialect) -> Vec<Folder> {
-    let catalog = dialect.catalog();
     let scripts = dialect.scripts();
-    let mut folders: Vec<Folder> = catalog
+    dialect
+        .catalog()
         .folders()
         .iter()
         .copied()
         .filter(|f| !f.is_system() && scripts.scripted(Some(*f)).contains(&Verb::Create))
-        .collect();
-    folders.sort_by_key(|f| rank(dialect, *f));
-    folders
+        .collect()
 }
 
 /// Where a kind of object goes among the others.

@@ -42,6 +42,8 @@ mod registry;
 mod result_grid;
 mod routine_form;
 mod schema_forms;
+mod script_generator;
+mod script_generator_view;
 mod secret;
 mod sequence_form;
 mod server_info;

@@ -1,0 +1,184 @@
+//! The Schema Script Generator's tab: the script, the steps opened again
+//! to change it, Generate Again, and Save As.
+
+use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::*;
+
+use crate::data_compare::Services;
+use crate::grid::tool_button;
+use crate::icons::AppIcon;
+use crate::message::Message;
+use crate::script_generator::{self as setup, Settings};
+use crate::sql_highlighter;
+use crate::work_area::{Document, DocumentEvent};
+
+pub struct ScriptView {
+    services: Services,
+    settings: Settings,
+    editor: Entity<EditorState>,
+    generating: bool,
+    focus: FocusHandle,
+}
+
+impl ScriptView {
+    pub fn new(
+        services: Services,
+        settings: Settings,
+        script: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let editor = cx.new(|cx| {
+            let mut editor = EditorState::new(window, cx).language("sql");
+            sql_highlighter::install(&mut editor, None, cx);
+            editor.set_value(script.to_owned(), window, cx);
+            editor
+        });
+        Self {
+            services,
+            settings,
+            editor,
+            generating: false,
+            focus: cx.focus_handle(),
+        }
+    }
+
+    pub fn set_script(
+        &mut self,
+        settings: Settings,
+        script: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings = settings;
+        self.editor
+            .update(cx, |editor, cx| editor.set_value(script, window, cx));
+        cx.notify();
+    }
+
+    fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        setup::open(
+            self.services.clone(),
+            self.settings.clone(),
+            Some(cx.entity().downgrade()),
+            window,
+            cx,
+        );
+    }
+
+    fn generate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.generating {
+            return;
+        }
+        self.generating = true;
+        cx.notify();
+        let settings = self.settings.clone();
+        let done = setup::generate(&self.services, settings.clone(), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = done.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.generating = false;
+                match result {
+                    Ok(script) => this.set_script(settings, script, window, cx),
+                    Err(err) => Message::error("Schema Script Generator", err).show(window, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let script = self.editor.read(cx).value().to_string();
+        let name = match &self.settings.schema {
+            Some(schema) => format!("{}.{schema}", self.settings.database),
+            None => self.settings.database.clone(),
+        };
+        let server = self.settings.server.clone();
+        let _ = self.services.workspace.update(cx, |workspace, cx| {
+            workspace.save_script(&server, &name, script, window, cx)
+        });
+    }
+
+    /// The script in a Query Analyzer of its database, to run.
+    fn open_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let script = self.editor.read(cx).value().to_string();
+        let (server, database) = (self.settings.server.clone(), self.settings.database.clone());
+        let schema = self.settings.schema.clone();
+        let _ = self.services.workspace.update(cx, |workspace, cx| {
+            workspace.open_query(&server, database, schema, &script, window, cx)
+        });
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .flex_wrap()
+            .gap_1()
+            .px_1()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                tool_button("edit", AppIcon::SlidersHorizontal, "Change")
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
+            )
+            .child(
+                tool_button("generate", AppIcon::RefreshCw, "Generate Again")
+                    .ghost()
+                    .small()
+                    .loading(self.generating)
+                    .on_click(cx.listener(|this, _, window, cx| this.generate(window, cx))),
+            )
+            .child(
+                tool_button("save", AppIcon::Save, "Save As")
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+            )
+            .child(
+                tool_button("query", AppIcon::SquareTerminal, "Open in Query Analyzer")
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|this, _, window, cx| this.open_query(window, cx))),
+            )
+    }
+}
+
+impl EventEmitter<DocumentEvent> for ScriptView {}
+
+impl Focusable for ScriptView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Document for ScriptView {
+    fn title(&self, _: &App) -> SharedString {
+        format!("Script: {}", self.settings.label()).into()
+    }
+
+    fn server(&self) -> Option<&str> {
+        Some(&self.settings.server)
+    }
+}
+
+impl Render for ScriptView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .overflow_hidden()
+            .track_focus(&self.focus)
+            .child(self.render_toolbar(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(Editor::new(&self.editor).size_full()),
+            )
+    }
+}
