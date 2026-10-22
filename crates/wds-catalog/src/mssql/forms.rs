@@ -118,6 +118,24 @@ impl Forms for SqlServer {
         format!("CREATE DATABASE {}", ddl::name(&database.name, quote))
     }
 
+    fn database_settings(&self) -> &'static [crate::accounts::Setting] {
+        database::alter::SETTINGS
+    }
+
+    fn database_setting_reads(&self, database: &str) -> Reads {
+        database::alter::reads(database)
+    }
+
+    fn alter_database(
+        &self,
+        database: &str,
+        old: &std::collections::BTreeMap<String, String>,
+        new: &std::collections::BTreeMap<String, String>,
+        quote: Quote,
+    ) -> Vec<String> {
+        database::alter::statements(database, old, new, quote)
+    }
+
     fn drop_database(&self, database: &str, quote: Quote) -> String {
         ddl::drop_database(database, quote)
     }

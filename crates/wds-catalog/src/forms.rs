@@ -3,6 +3,8 @@
 //! triggers and rules, and column permissions. A dialect's [`Forms`] supplies the queries, the
 //! statements and which fields apply.
 
+use std::collections::BTreeMap;
+
 use crate::index::IndexDef;
 use crate::scripts::Reads;
 use crate::table::{ColumnGrant, ConstraintKind, Privilege, TableDef};
@@ -106,6 +108,40 @@ pub struct BoundDef {
     /// The columns bound to it themselves, not through their type:
     /// (schema, table, column).
     pub columns: Vec<(String, String, String)>,
+}
+
+/// Alter Database's settings whose values differ: (key, new value, empty
+/// for none or off).
+pub fn changed_settings<'a>(
+    settings: &[crate::accounts::Setting],
+    old: &BTreeMap<String, String>,
+    new: &'a BTreeMap<String, String>,
+) -> Vec<(&'static str, &'a str)> {
+    let value = |map: &BTreeMap<String, String>, key: &str| {
+        map.get(key).map_or(String::new(), |v| v.trim().to_owned())
+    };
+    settings
+        .iter()
+        .filter(|s| value(old, s.key) != value(new, s.key))
+        .map(|s| (s.key, new.get(s.key).map_or("", |v| v.trim())))
+        .collect()
+}
+
+/// Alter Database's values from the last of its reads, in the settings'
+/// order; a check is "1" when on.
+pub fn setting_values(
+    settings: &[crate::accounts::Setting],
+    rows: &[Vec<Row>],
+) -> BTreeMap<String, String> {
+    let Some(row) = rows.last().and_then(|rows| rows.first()) else {
+        return BTreeMap::new();
+    };
+    settings
+        .iter()
+        .enumerate()
+        .map(|(ix, s)| (s.key.to_owned(), crate::tree::text(row, ix)))
+        .filter(|(_, v)| !v.is_empty())
+        .collect()
 }
 
 /// A tablespace as its form edits it.
@@ -464,6 +500,26 @@ pub trait Forms: Sync {
     /// server is registered with.
     fn database_pages(&self, registered: &str, database: &str) -> DatabaseReads;
     fn create_database(&self, database: &NewDatabase, quote: Quote) -> String;
+    /// What Alter Database changes; none where it has no form.
+    fn database_settings(&self) -> &'static [crate::accounts::Setting] {
+        &[]
+    }
+    /// The lists the settings pick from, by their place, then one row of
+    /// `database`'s values in the settings' order.
+    fn database_setting_reads(&self, _database: &str) -> Reads {
+        Vec::new()
+    }
+    /// Each statement runs on its own, outside a transaction, in
+    /// [`Self::other_database`].
+    fn alter_database(
+        &self,
+        _database: &str,
+        _old: &BTreeMap<String, String>,
+        _new: &BTreeMap<String, String>,
+        _quote: Quote,
+    ) -> Vec<String> {
+        Vec::new()
+    }
     fn drop_database(&self, database: &str, quote: Quote) -> String;
 
     fn create_schema(&self, schema: &str, quote: Quote) -> String;

@@ -152,6 +152,28 @@ impl Forms for MySql {
         )
     }
 
+    fn database_settings(&self) -> &'static [crate::accounts::Setting] {
+        if self.maria {
+            database::alter::MARIADB
+        } else {
+            database::alter::MYSQL
+        }
+    }
+
+    fn database_setting_reads(&self, database: &str) -> Reads {
+        database::alter::reads(self.maria, database)
+    }
+
+    fn alter_database(
+        &self,
+        database: &str,
+        old: &std::collections::BTreeMap<String, String>,
+        new: &std::collections::BTreeMap<String, String>,
+        quote: Quote,
+    ) -> Vec<String> {
+        database::alter::statements(self.maria, database, old, new, quote)
+    }
+
     fn drop_database(&self, database: &str, quote: Quote) -> String {
         ddl::drop_database(database, quote)
     }

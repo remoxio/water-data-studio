@@ -82,6 +82,7 @@ actions!(
         AlterBound,
         DropBound,
         BoundProperties,
+        AlterDatabase,
         CreateTablespace,
         AlterTablespace,
         DropTablespace,
@@ -507,6 +508,12 @@ fn database_menu(
             menu.menu_icon("Create Schema", AppIcon::Plus, Box::new(CreateSchema))
                 .separator()
         })
+        .when(
+            target
+                .dialect()
+                .is_some_and(|d| !d.forms().database_settings().is_empty()),
+            |menu| menu.menu_icon("Alter Database", AppIcon::Pencil, Box::new(AlterDatabase)),
+        )
         .menu_icon("Drop Database", AppIcon::Trash, Box::new(DropDatabase))
         .separator()
         .menu_icon(

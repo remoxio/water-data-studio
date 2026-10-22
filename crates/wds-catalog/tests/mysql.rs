@@ -1447,3 +1447,35 @@ fn routines_through_the_forms() {
         run(&conn, &[forms.drop_schema(DB, quote)]);
     }
 }
+
+/// A test database's character set, collation and MySQL's read only or
+/// MariaDB's comment changed by Alter Database.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn alters_databases() {
+    const DB: &str = "wds_alter_db";
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let quote = Quote::Needed;
+    for dialect in DIALECTS {
+        let forms = dialect.forms();
+        let conn = connect(dialect, "mysql");
+        run(&conn, &[format!("drop database if exists {DB}"), format!("create database {DB} character set latin1")]);
+        let settings = forms.database_settings();
+        let load = || wds_catalog::forms::setting_values(settings, &read_all(&conn, &forms.database_setting_reads(DB)));
+        let old = load();
+        assert_eq!(old.get("charset").map(String::as_str), Some("latin1"));
+        let mut new = old.clone();
+        new.insert("charset".into(), "utf8mb4".into());
+        new.insert("collation".into(), "utf8mb4_bin".into());
+        let extra = if dialect == Dialect::MariaDb { "comment" } else { "read_only" };
+        new.insert(extra.into(), if extra == "comment" { "Gauges".into() } else { "1".into() });
+        let statements = forms.alter_database(DB, &old, &new, quote);
+        println!("{dialect:?} {statements:?}");
+        run(&conn, &statements);
+        assert_eq!(load(), new);
+        if dialect == Dialect::MySql {
+            run(&conn, &[format!("alter database {DB} read only = 0")]);
+        }
+        run(&conn, &[format!("drop database {DB}")]);
+    }
+}

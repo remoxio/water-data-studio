@@ -21,6 +21,7 @@ use crate::account_form::{self, AccountForm, Place as AccountPlace};
 use crate::ads_import;
 use crate::ads_import_dialog;
 use crate::aggregate_form::{self, AggregateTarget};
+use crate::alter_database_form::AlterDatabaseForm;
 use crate::appearance;
 use crate::bound_form::{self, BoundTarget};
 use crate::data_compare;
@@ -60,12 +61,12 @@ use crate::synonym_form::{self, SynonymTarget};
 use crate::table_form::{Lists, TableForm};
 use crate::tablespace_form::{self, TablespaceTarget};
 use crate::tree_menu::{
-    AggregateProperties, AlterAccount, AlterAggregate, AlterBound, AlterDatatype, AlterDomain,
-    AlterIndex, AlterOperator, AlterRoutine, AlterRule, AlterSequence, AlterSynonym, AlterTable,
-    AlterTablespace, AlterTrigger, AlterView, BoundProperties, CreateAggregate, CreateBound,
-    CreateDatabase, CreateDatatype, CreateDomain, CreateIndex, CreateOperator, CreateRole,
-    CreateRoutine, CreateRule, CreateSchema, CreateSequence, CreateSynonym, CreateTable,
-    CreateTablespace, CreateTrigger, CreateUser, CreateView, DatabaseProperties,
+    AggregateProperties, AlterAccount, AlterAggregate, AlterBound, AlterDatabase, AlterDatatype,
+    AlterDomain, AlterIndex, AlterOperator, AlterRoutine, AlterRule, AlterSequence, AlterSynonym,
+    AlterTable, AlterTablespace, AlterTrigger, AlterView, BoundProperties, CreateAggregate,
+    CreateBound, CreateDatabase, CreateDatatype, CreateDomain, CreateIndex, CreateOperator,
+    CreateRole, CreateRoutine, CreateRule, CreateSchema, CreateSequence, CreateSynonym,
+    CreateTable, CreateTablespace, CreateTrigger, CreateUser, CreateView, DatabaseProperties,
     DatatypeProperties, DebugProcedure, DeleteServerGroup, DomainProperties, DropAccount,
     DropAggregate, DropBound, DropConstraint, DropDatabase, DropDatatype, DropDomain, DropIndex,
     DropOperator, DropRoutine, DropRule, DropSchema, DropSequence, DropSynonym, DropTable,
@@ -821,6 +822,48 @@ impl Workspace {
                             rows,
                             window,
                             cx,
+                        )
+                    });
+                    let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
+                });
+            })
+            .detach();
+    }
+
+    /// Reads the settings from the registered database, then opens the
+    /// form; its statements run in another than the one altered.
+    fn alter_database(&mut self, _: &AlterDatabase, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+            return;
+        };
+        let Some(dialect) = target.dialect() else {
+            return;
+        };
+        let (server, Node::Database { db }) = (target.server, target.node) else {
+            return;
+        };
+        let Some(reg) = self.registry.read(cx).find(&server).cloned() else {
+            return;
+        };
+        let forms = dialect.forms();
+        let reads = forms.database_setting_reads(&db);
+        let run_in = forms.other_database(&reg.database, &db);
+        let done = self.servers.update(cx, |servers, _| {
+            servers.query_all(&server, &reg.database, reads)
+        });
+        let servers = self.servers.downgrade();
+        let work_area = self.work_area().downgrade();
+        window
+            .spawn(cx, async move |cx| {
+                let result = done.await;
+                let _ = cx.update(|window, cx| {
+                    let rows = match result {
+                        Ok(rows) => rows,
+                        Err(err) => return Message::error("Alter Database", err).show(window, cx),
+                    };
+                    let form = cx.new(|cx| {
+                        AlterDatabaseForm::new(
+                            servers, dialect, server, db, run_in, rows, window, cx,
                         )
                     });
                     let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
@@ -2946,6 +2989,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::alter_domain))
             .on_action(cx.listener(Self::drop_domain))
             .on_action(cx.listener(Self::create_sequence))
+            .on_action(cx.listener(Self::alter_database))
             .on_action(cx.listener(Self::create_tablespace))
             .on_action(cx.listener(Self::alter_tablespace))
             .on_action(cx.listener(Self::tablespace_properties))

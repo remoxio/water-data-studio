@@ -2791,3 +2791,40 @@ fn defaults_and_rules_through_the_forms() {
         ],
     );
 }
+
+/// A test database's recovery model and switches changed by Alter
+/// Database.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn alters_databases() {
+    const DB: &str = "wds_alter_db";
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let quote = wds_catalog::Quote::Needed;
+    let forms = DIALECT.forms();
+    let conn = connect("master");
+    run(&conn, &[format!("drop database if exists {DB}"), format!("create database {DB}")]);
+    let settings = forms.database_settings();
+    let load = || {
+        let rows: Vec<Vec<wds_catalog::Row>> = forms
+            .database_setting_reads(DB)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        wds_catalog::forms::setting_values(settings, &rows)
+    };
+    let old = load();
+    println!("{old:?}");
+    let mut new = old.clone();
+    new.insert("recovery".into(), "SIMPLE".into());
+    new.insert("compatibility".into(), "150".into());
+    new.insert("auto_close".into(), "1".into());
+    new.remove("auto_update_statistics");
+    let statements = forms.alter_database(DB, &old, &new, quote);
+    println!("{statements:?}");
+    run(&conn, &statements);
+    assert_eq!(load(), new);
+    run(&conn, &[format!("drop database {DB}")]);
+}

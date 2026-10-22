@@ -212,3 +212,100 @@ pub fn pages(registered: &str, database: &str) -> DatabaseReads {
         reads: shared.into_iter().chain(own).collect(),
     }
 }
+
+pub mod alter {
+    //! Alter Database: owner, tablespace, connection limit, whether it takes
+    //! connections and is a template. Run from another database, each on
+    //! its own: a database is moved to a tablespace outside a transaction.
+
+    use std::collections::BTreeMap;
+
+    use super::super::ddl;
+    use crate::Quote;
+    use crate::accounts::{Setting, SettingKind};
+    use crate::forms::changed_settings;
+    use crate::scripts::Reads;
+
+    pub const SETTINGS: &[Setting] = &[
+        Setting {
+            key: "owner",
+            label: "Owner:",
+            kind: SettingKind::Choice(0),
+        },
+        Setting {
+            key: "tablespace",
+            label: "Tablespace:",
+            kind: SettingKind::Choice(1),
+        },
+        Setting {
+            key: "connection_limit",
+            label: "Connection Limit:",
+            kind: SettingKind::Text("No limit"),
+        },
+        Setting {
+            key: "allow_connections",
+            label: "Allow Connections",
+            kind: SettingKind::Check,
+        },
+        Setting {
+            key: "is_template",
+            label: "Template",
+            kind: SettingKind::Check,
+        },
+    ];
+
+    const ROLES: &str = "select rolname from pg_catalog.pg_roles order by 1";
+    const TABLESPACES: &str = "select spcname from pg_catalog.pg_tablespace order by 1";
+    const VALUES: &str = "\
+select pg_catalog.pg_get_userbyid(d.datdba), t.spcname,
+  case when d.datconnlimit < 0 then '' else d.datconnlimit::text end,
+  case when d.datallowconn then '1' else '' end, case when d.datistemplate then '1' else '' end
+from pg_catalog.pg_database d
+join pg_catalog.pg_tablespace t on t.oid = d.dattablespace
+where d.datname = ?";
+
+    pub fn reads(database: &str) -> Reads {
+        vec![
+            (ROLES, Vec::new()),
+            (TABLESPACES, Vec::new()),
+            (VALUES, vec![database.to_owned()]),
+        ]
+    }
+
+    pub fn statements(
+        database: &str,
+        old: &BTreeMap<String, String>,
+        new: &BTreeMap<String, String>,
+        quote: Quote,
+    ) -> Vec<String> {
+        let db = ddl::name(database, quote);
+        let flag = |value: &str| value == "1";
+        changed_settings(SETTINGS, old, new)
+            .into_iter()
+            .filter_map(|(key, value)| {
+                Some(match key {
+                    "owner" if !value.is_empty() => {
+                        format!("ALTER DATABASE {db} OWNER TO {}", ddl::name(value, quote))
+                    }
+                    "tablespace" if !value.is_empty() => {
+                        format!(
+                            "ALTER DATABASE {db} SET TABLESPACE {}",
+                            ddl::name(value, quote)
+                        )
+                    }
+                    "connection_limit" => format!(
+                        "ALTER DATABASE {db} WITH CONNECTION LIMIT {}",
+                        if value.is_empty() { "-1" } else { value }
+                    ),
+                    "allow_connections" => {
+                        format!("ALTER DATABASE {db} WITH ALLOW_CONNECTIONS {}", flag(value))
+                    }
+                    "is_template" => {
+                        format!("ALTER DATABASE {db} WITH IS_TEMPLATE {}", flag(value))
+                    }
+                    _ => return None,
+                })
+            })
+            .collect()
+    }
+}

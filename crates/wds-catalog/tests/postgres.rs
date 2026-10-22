@@ -2995,3 +2995,39 @@ fn tablespaces_through_the_forms() {
     run(&conn, &[forms.drop_tablespace("wds_quick", quote)]);
     assert!(load("wds_quick").is_none());
 }
+
+/// A test database's owner, connection limit and template flag changed by
+/// Alter Database.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn alters_databases() {
+    const DB: &str = "wds_alter_db";
+    let conn = connect("postgres");
+    let forms = DIALECT.forms();
+    let quote = Quote::Needed;
+    run(&conn, &[format!("drop database if exists {DB}")]);
+    run(&conn, &[format!("create database {DB}")]);
+    let settings = forms.database_settings();
+    let load = || {
+        let rows: Vec<Vec<wds_catalog::Row>> = forms
+            .database_setting_reads(DB)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        wds_catalog::forms::setting_values(settings, &rows)
+    };
+    let old = load();
+    println!("{old:?}");
+    let mut new = old.clone();
+    new.insert("owner".into(), "analyst".into());
+    new.insert("connection_limit".into(), "7".into());
+    new.insert("is_template".into(), "1".into());
+    let statements = forms.alter_database(DB, &old, &new, quote);
+    println!("{statements:?}");
+    run(&conn, &statements);
+    assert_eq!(load(), new);
+    run(&conn, &[format!("alter database {DB} is_template false"), format!("drop database {DB}")]);
+}

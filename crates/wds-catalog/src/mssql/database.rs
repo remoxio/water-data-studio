@@ -569,3 +569,126 @@ pub fn pages(database: &str) -> DatabaseReads {
         local: Vec::new(),
     }
 }
+
+pub mod alter {
+    //! Alter Database: recovery, compatibility, page verification, who may
+    //! connect, and the switches. Each runs on its own, as ALTER DATABASE
+    //! runs in no transaction; those that need the database alone do not
+    //! wait for it.
+
+    use std::collections::BTreeMap;
+
+    use super::super::ddl;
+    use crate::Quote;
+    use crate::accounts::{Setting, SettingKind};
+    use crate::forms::changed_settings;
+    use crate::scripts::Reads;
+
+    pub const SETTINGS: &[Setting] = &[
+        Setting {
+            key: "recovery",
+            label: "Recovery Model:",
+            kind: SettingKind::Choice(0),
+        },
+        Setting {
+            key: "compatibility",
+            label: "Compatibility Level:",
+            kind: SettingKind::Choice(1),
+        },
+        Setting {
+            key: "page_verify",
+            label: "Page Verify:",
+            kind: SettingKind::Choice(2),
+        },
+        Setting {
+            key: "user_access",
+            label: "Restrict Access:",
+            kind: SettingKind::Choice(3),
+        },
+        Setting {
+            key: "read_only",
+            label: "Read Only",
+            kind: SettingKind::Check,
+        },
+        Setting {
+            key: "auto_close",
+            label: "Auto Close",
+            kind: SettingKind::Check,
+        },
+        Setting {
+            key: "auto_shrink",
+            label: "Auto Shrink",
+            kind: SettingKind::Check,
+        },
+        Setting {
+            key: "auto_create_statistics",
+            label: "Auto Create Statistics",
+            kind: SettingKind::Check,
+        },
+        Setting {
+            key: "auto_update_statistics",
+            label: "Auto Update Statistics",
+            kind: SettingKind::Check,
+        },
+    ];
+
+    const RECOVERY: &str = "select v from (values ('FULL'), ('BULK_LOGGED'), ('SIMPLE')) t(v)";
+    const LEVELS: &str = "\
+select v from (values ('100'), ('110'), ('120'), ('130'), ('140'), ('150'), ('160'), ('170')) t(v)";
+    const PAGE_VERIFY: &str =
+        "select v from (values ('CHECKSUM'), ('TORN_PAGE_DETECTION'), ('NONE')) t(v)";
+    const USER_ACCESS: &str =
+        "select v from (values ('MULTI_USER'), ('RESTRICTED_USER'), ('SINGLE_USER')) t(v)";
+
+    const VALUES: &str = "\
+select recovery_model_desc, cast(compatibility_level as varchar(10)), page_verify_option_desc,
+  user_access_desc, case when is_read_only = 1 then '1' else '' end,
+  case when is_auto_close_on = 1 then '1' else '' end,
+  case when is_auto_shrink_on = 1 then '1' else '' end,
+  case when is_auto_create_stats_on = 1 then '1' else '' end,
+  case when is_auto_update_stats_on = 1 then '1' else '' end
+from sys.databases where name = ?";
+
+    pub fn reads(database: &str) -> Reads {
+        let mut reads: Reads = [RECOVERY, LEVELS, PAGE_VERIFY, USER_ACCESS]
+            .map(|sql| (sql, Vec::new()))
+            .into();
+        reads.push((VALUES, vec![database.to_owned()]));
+        reads
+    }
+
+    pub fn statements(
+        database: &str,
+        old: &BTreeMap<String, String>,
+        new: &BTreeMap<String, String>,
+        quote: Quote,
+    ) -> Vec<String> {
+        let set = format!("ALTER DATABASE {} SET", ddl::name(database, quote));
+        let on = |value: &str| if value == "1" { "ON" } else { "OFF" };
+        changed_settings(SETTINGS, old, new)
+            .into_iter()
+            .filter_map(|(key, value)| {
+                let clause = match key {
+                    // A list's default leaves it as it is.
+                    "recovery" | "compatibility" | "page_verify" | "user_access"
+                        if value.is_empty() =>
+                    {
+                        return None;
+                    }
+                    "recovery" => format!("RECOVERY {value}"),
+                    "compatibility" => format!("COMPATIBILITY_LEVEL = {value}"),
+                    "page_verify" => format!("PAGE_VERIFY {value}"),
+                    "user_access" => format!("{value} WITH NO_WAIT"),
+                    "read_only" if value == "1" => "READ_ONLY WITH NO_WAIT".into(),
+                    "read_only" => "READ_WRITE WITH NO_WAIT".into(),
+                    "auto_close" => format!("AUTO_CLOSE {}", on(value)),
+                    "auto_shrink" => format!("AUTO_SHRINK {}", on(value)),
+                    "auto_create_statistics" => format!("AUTO_CREATE_STATISTICS {}", on(value)),
+                    "auto_update_statistics" => format!("AUTO_UPDATE_STATISTICS {}", on(value)),
+                    _ => return None,
+                };
+                Some(format!("{set} {clause}"))
+            })
+            .collect()
+    }
+}
