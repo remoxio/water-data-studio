@@ -39,8 +39,8 @@ use crate::menus::{
     About, CloseTab, CloseWindow, Connect, DataCompare, Disconnect, Execute, ImportFromAds,
     NextTab, Pending, PreviousTab, QueryAnalyzer, QueryAnalyzerAs, Reconnect, RegisterServer,
     RegisterServerClone, RestorePanelLayout, SchemaScriptGenerator, ServerProperties,
-    ServerSupportInformation, ShowOptions, ToggleAllPanels, ToggleFilePanel, ToggleProjectPanel,
-    ToggleServerPanel, UnregisterServer,
+    ServerScriptGenerator, ServerSupportInformation, ShowOptions, ToggleAllPanels, ToggleFilePanel,
+    ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
 };
 use crate::message::{Message, SQL_FAILED};
 use crate::name_dialog;
@@ -119,6 +119,7 @@ pub struct Workspace {
     /// What the last Data Compare compared, for the next one.
     pub(crate) last_compare: Option<data_compare::Settings>,
     last_script: Option<script_generator::Settings>,
+    last_server_script: Option<script_generator::Settings>,
     /// Where Script Object to File last saved.
     last_script_folder: Option<PathBuf>,
     /// Re-applies the desktop's look when it switches between light and dark.
@@ -206,6 +207,7 @@ impl Workspace {
             last_side: SidePanel::Servers,
             last_compare: None,
             last_script: None,
+            last_server_script: None,
             last_script_folder: None,
             _appearance: appearance,
             _options: options,
@@ -2529,8 +2531,64 @@ impl Workspace {
         script_generator::open(services, settings, chosen, None, window, cx);
     }
 
+    /// Tools › Server Script Generator, at the objects of the server chosen
+    /// in the tree with the kind of the node chosen in it, or that one
+    /// object; else as it was last.
+    fn server_script_generator(
+        &mut self,
+        _: &ServerScriptGenerator,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use script_generator::Settings;
+        let target = self.servers.read(cx).selected_target(cx);
+        let dialect = |server: &str, cx: &App| {
+            self.registry
+                .read(cx)
+                .find(server)
+                .and_then(|reg| crate::servers::dialect(&reg.server_type))
+                .filter(|d| !wds_catalog::server_script::kinds(*d).is_empty())
+        };
+        let found = target.as_ref().and_then(|t| dialect(&t.server, cx));
+        let settings = match (target, self.last_server_script.clone()) {
+            (Some(target), last) if found.is_some() => {
+                let mut settings = Settings::of_server(target.server.clone(), found, cx);
+                if let Some(last) = last {
+                    settings.create = last.create;
+                    settings.drop = last.drop;
+                    settings.grants = last.grants;
+                    settings.header = last.header;
+                }
+                let (folder, name) = server_object(&target.node);
+                let offered = |f: &Folder| {
+                    found.is_some_and(|d| wds_catalog::server_script::kind(d, *f).is_some())
+                };
+                if let Some(folder) = folder.filter(offered) {
+                    settings.folders = vec![folder];
+                    settings.only = name.map(|name| (folder, name));
+                }
+                settings
+            }
+            (_, Some(last)) => Settings {
+                folders: Vec::new(),
+                excluded: Default::default(),
+                ..last
+            },
+            (_, None) => Settings::of_server(String::new(), None, cx),
+        };
+        let services = data_compare::Services {
+            servers: self.servers.downgrade(),
+            workspace: cx.entity().downgrade(),
+            registry: self.registry.clone(),
+        };
+        script_generator::open(services, settings, found.is_some(), None, window, cx);
+    }
+
     pub(crate) fn remember_script(&mut self, settings: script_generator::Settings) {
-        self.last_script = Some(settings);
+        match settings.generator {
+            script_generator::Generator::Schema => self.last_script = Some(settings),
+            script_generator::Generator::Server => self.last_server_script = Some(settings),
+        }
     }
 
     pub(crate) fn open_query(
@@ -3129,6 +3187,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::database_properties))
             .on_action(cx.listener(Self::data_compare))
             .on_action(cx.listener(Self::schema_script_generator))
+            .on_action(cx.listener(Self::server_script_generator))
             .on_action(cx.listener(Self::drop_schema))
             .on_action(cx.listener(Self::schema_properties))
             .on_action(cx.listener(Self::script_object))
@@ -3367,6 +3426,28 @@ fn script_file_name(name: &str) -> String {
         .collect();
     let name = name.trim_matches(['.', ' ']);
     format!("{}.sql", if name.is_empty() { "script" } else { name })
+}
+
+/// The kind of the server's own objects a tree node is of, or lists, and
+/// the object when it is one.
+fn server_object(node: &Node) -> (Option<Folder>, Option<String>) {
+    match node {
+        Node::Databases => (Some(Folder::Databases), None),
+        Node::Database { db } => (Some(Folder::Databases), Some(db.clone())),
+        Node::Roles { logins, .. } => (Some(account_folder(*logins)), None),
+        Node::Role { name, login, .. } => (Some(account_folder(*login)), Some(name.clone())),
+        Node::Tablespaces => (Some(Folder::Tablespaces), None),
+        Node::Tablespace { name } => (Some(Folder::Tablespaces), Some(name.clone())),
+        Node::Folder { folder, .. } if folder.is_server_level() => (Some(*folder), None),
+        Node::Object { folder, name, .. } if folder.is_server_level() => {
+            (Some(*folder), Some(name.clone()))
+        }
+        _ => (None, None),
+    }
+}
+
+fn account_folder(logins: bool) -> Folder {
+    if logins { Folder::Users } else { Folder::Roles }
 }
 
 fn scripted(node: &Node) -> Option<(String, Scripted)> {

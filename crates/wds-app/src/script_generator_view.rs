@@ -12,7 +12,7 @@ use crate::data_compare::Services;
 use crate::grid::tool_button;
 use crate::icons::AppIcon;
 use crate::message::Message;
-use crate::script_generator::{self as setup, Progress, Settings};
+use crate::script_generator::{self as setup, Generator, Progress, Settings};
 use crate::sql_highlighter;
 use crate::work_area::{Document, DocumentEvent};
 
@@ -111,6 +111,7 @@ impl ScriptView {
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let script = self.editor.read(cx).value().to_string();
         let name = match &self.settings.schema {
+            _ if self.settings.generator == Generator::Server => self.settings.server.clone(),
             Some(schema) => format!("{}.{schema}", self.settings.database),
             None => self.settings.database.clone(),
         };
@@ -127,7 +128,17 @@ impl ScriptView {
     /// The script in a Query Analyzer of its database, to run.
     fn open_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let script = self.editor.read(cx).value().to_string();
-        let (server, database) = (self.settings.server.clone(), self.settings.database.clone());
+        let server = self.settings.server.clone();
+        let database = match self.settings.generator {
+            Generator::Server => self
+                .services
+                .registry
+                .read(cx)
+                .find(&server)
+                .map(|reg| reg.database.clone())
+                .unwrap_or_default(),
+            Generator::Schema => self.settings.database.clone(),
+        };
         let schema = self.settings.schema.clone();
         let _ = self.services.workspace.update(cx, |workspace, cx| {
             workspace.open_query(&server, database, schema, &script, window, cx)

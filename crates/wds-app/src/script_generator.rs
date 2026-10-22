@@ -1,6 +1,7 @@
-//! Tools › Schema Script Generator: steps that choose a database's objects
-//! and how they are scripted. The script opens in a tab of its own, which
-//! opens the steps again to change them and script anew.
+//! Tools › Schema Script Generator and Server Script Generator: steps that
+//! choose a database's objects, or the server's own, and how they are
+//! scripted. The script opens in a tab of its own, which opens the steps
+//! again to change them and script anew.
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -20,10 +21,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use wds_catalog::schema_script;
-use wds_catalog::scripts::Scripted;
+use wds_catalog::scripts::{Reads, Scripted};
 use wds_catalog::tree::Layout;
 use wds_catalog::{Dialect, Expand, Folder, Node};
+use wds_catalog::{Row, schema_script, server_script};
 
 use crate::data_compare::Services;
 use crate::grid::{Cell, EditGrid, GridState, tool_button};
@@ -36,7 +37,6 @@ use crate::server_tree::{Picked, ServerTree};
 use crate::servers_panel::LoginAs;
 use crate::table_form::{Choice, choice, picked};
 
-const TITLE: &str = "Schema Script Generator";
 const WIDTH: f32 = 960.;
 const BODY_HEIGHT: f32 = 630.;
 /// How far a step's card points onwards.
@@ -56,6 +56,9 @@ pub struct Progress {
 
 type Report = Rc<dyn Fn(Progress, &mut AsyncApp)>;
 
+/// The statements, from the rows of the reads.
+type Write = Box<dyn FnOnce(&[Vec<Row>]) -> Vec<String>>;
+
 fn report(report: &Report, doing: impl Into<String>, percent: f32, cx: &mut AsyncApp) {
     let doing = doing.into();
     report(Progress { doing, percent }, cx);
@@ -64,9 +67,17 @@ fn report(report: &Report, doing: impl Into<String>, percent: f32, cx: &mut Asyn
 /// An object as the generator keeps it out: its folder, schema and name.
 pub type Key = (Folder, String, String);
 
+/// What the steps script: a database's objects, or the server's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Generator {
+    Schema,
+    Server,
+}
+
 /// What a script is of and holds.
 #[derive(Clone)]
 pub struct Settings {
+    pub generator: Generator,
     pub server: String,
     pub database: String,
     /// `None`: every schema.
@@ -83,6 +94,9 @@ pub struct Settings {
     pub header: bool,
     /// Another login than the server's own.
     pub login: Option<LoginAs>,
+    /// The one object of its kind checked when the steps open, the rest of
+    /// the kind left out.
+    pub only: Option<(Folder, String)>,
 }
 
 impl Settings {
@@ -96,6 +110,7 @@ impl Settings {
     ) -> Self {
         let defaults = dialect.map(|d| crate::workspace::script_options(cx.global::<Options>(), d));
         Self {
+            generator: Generator::Schema,
             server,
             database,
             schema,
@@ -109,11 +124,32 @@ impl Settings {
             qualify: true,
             header: true,
             login: None,
+            only: None,
         }
     }
 
-    /// `server › database › schema` for titles.
+    /// The server's own objects of `server`.
+    pub fn of_server(server: String, dialect: Option<Dialect>, cx: &App) -> Self {
+        Self {
+            generator: Generator::Server,
+            grants: true,
+            ..Self::new(server, String::new(), None, dialect, cx)
+        }
+    }
+
+    pub fn title(&self) -> &'static str {
+        match self.generator {
+            Generator::Schema => "Schema Script Generator",
+            Generator::Server => "Server Script Generator",
+        }
+    }
+
+    /// `server › database › schema` for titles; the server alone for its
+    /// own objects.
     pub fn label(&self) -> String {
+        if self.generator == Generator::Server {
+            return self.server.clone();
+        }
         match &self.schema {
             Some(schema) if schema != &self.database => {
                 format!("{} › {} › {schema}", self.server, self.database)
@@ -134,7 +170,11 @@ fn list<F: Fn(usize, usize, &mut AsyncApp) + 'static>(
     cx: &mut App,
 ) -> impl Future<Output = Result<Vec<Scripted>, String>> + use<F> {
     let servers = services.servers.clone();
-    let (server, database) = (settings.server.clone(), settings.database.clone());
+    let generator = settings.generator;
+    let (server, database) = (
+        settings.server.clone(),
+        source_database(services, settings, cx),
+    );
     let (chosen, login) = (settings.schema.clone(), settings.login.clone());
     let mut cx = cx.to_async();
     async move {
@@ -145,6 +185,25 @@ fn list<F: Fn(usize, usize, &mut AsyncApp) + 'static>(
                 })
                 .map_err(|_| "The window was closed.".to_owned())
         };
+        if generator == Generator::Server {
+            let mut objects = Vec::new();
+            for (ix, &folder) in folders.iter().enumerate() {
+                listing(ix, folders.len(), &mut cx);
+                let Some(kind) = server_script::kind(dialect, folder) else {
+                    continue;
+                };
+                let rows = run(database.clone(), kind.list, Vec::new(), &mut cx)?.await?;
+                let text =
+                    |row: &Row, ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
+                objects.extend(rows[0].iter().map(|row| Scripted {
+                    folder: Some(folder),
+                    schema: text(row, 0),
+                    name: text(row, 1),
+                    table: String::new(),
+                }));
+            }
+            return Ok(objects);
+        }
         let schemas = match (dialect.layout(), &chosen) {
             (Layout::DatabaseIsSchema, _) => vec![database.clone()],
             (Layout::Folders, _) => vec![dialect.completion().default_schema.to_owned()],
@@ -220,6 +279,7 @@ pub fn generate<F: Fn(Progress, &mut AsyncApp) + 'static>(
 ) -> impl Future<Output = Result<String, String>> + use<F> {
     let progress: Report = Rc::new(progress);
     let dialect = services.dialect(&settings.server, cx);
+    let database = source_database(services, &settings, cx);
     let options = cx.global::<Options>().clone();
     let servers = services.servers.clone();
     let listing = {
@@ -255,40 +315,83 @@ pub fn generate<F: Fn(Progress, &mut AsyncApp) + 'static>(
             grants: settings.grants,
             ..crate::workspace::script_options(&options, dialect)
         };
-        let generate = schema_script::Settings {
-            create: settings.create,
-            drop: settings.drop,
-            full_tables: settings.full_tables,
+        let (reads, write): (Reads, Write) = match settings.generator {
+            Generator::Schema => {
+                let generate = schema_script::Settings {
+                    create: settings.create,
+                    drop: settings.drop,
+                    full_tables: settings.full_tables,
+                };
+                let schema = match dialect.layout() {
+                    Layout::DatabaseIsSchema => Some(settings.database.as_str()),
+                    _ => settings.schema.as_deref(),
+                };
+                let plan = schema_script::plan(dialect, &objects, &generate, &o, &database, schema);
+                let o = o.clone();
+                (
+                    plan.reads.clone(),
+                    Box::new(move |rows| plan.statements(dialect, &o, rows)),
+                )
+            }
+            Generator::Server => {
+                let generate = server_script::Settings {
+                    create: settings.create,
+                    drop: settings.drop,
+                    grants: settings.grants,
+                };
+                let plan = server_script::plan(dialect, &objects, &generate, &o);
+                let (o, objects) = (o.clone(), objects.clone());
+                (
+                    plan.reads.clone(),
+                    Box::new(move |rows| plan.statements(dialect, &objects, &generate, &o, rows)),
+                )
+            }
         };
-        let schema = match dialect.layout() {
-            Layout::DatabaseIsSchema => Some(settings.database.as_str()),
-            _ => settings.schema.as_deref(),
-        };
-        let plan =
-            schema_script::plan(dialect, &objects, &generate, &o, &settings.database, schema);
         let doing = format!("Reading the definitions of {} objects…", objects.len());
-        let total = plan.reads.len().max(1) as f32;
-        let mut rows = Vec::with_capacity(plan.reads.len());
-        for reads in plan.reads.chunks(READS_AT_ONCE) {
+        let total = reads.len().max(1) as f32;
+        let mut rows = Vec::with_capacity(reads.len());
+        for reads in reads.chunks(READS_AT_ONCE) {
             let percent = 20. + 75. * rows.len() as f32 / total;
             report(&progress, doing.as_str(), percent, &mut cx);
             rows.extend(
                 servers
                     .update(&mut cx, |servers, _| {
                         let (server, login) = (&settings.server, settings.login.as_ref());
-                        servers.query_all_as(server, &settings.database, login, reads.to_vec())
+                        servers.query_all_as(server, &database, login, reads.to_vec())
                     })
                     .map_err(|_| "The window was closed.".to_owned())?
                     .await?,
             );
         }
         report(&progress, "Ordering and writing the script…", 95., &mut cx);
-        let statements = plan.statements(dialect, &o, &rows);
+        let statements = write(&rows);
         let mut text = String::new();
         if settings.header {
-            text.push_str(&format!("-- Schema script of {}\n", settings.label()));
-            let kinds: Vec<&str> = settings.folders.iter().map(|f| f.label()).collect();
+            let (of, kinds): (&str, Vec<&str>) = match settings.generator {
+                Generator::Schema => (
+                    "Schema",
+                    settings.folders.iter().map(|f| f.label()).collect(),
+                ),
+                Generator::Server => (
+                    "Server",
+                    settings
+                        .folders
+                        .iter()
+                        .filter_map(|f| server_script::kind(dialect, *f).map(|k| k.label))
+                        .collect(),
+                ),
+            };
+            text.push_str(&format!("-- {of} script of {}\n", settings.label()));
             text.push_str(&format!("-- {}\n", kinds.join(", ")));
+            if statements
+                .iter()
+                .any(|sql| sql.contains(server_script::PASSWORD))
+            {
+                text.push_str(&format!(
+                    "-- Users log in with {}: replace it before running.\n",
+                    server_script::PASSWORD
+                ));
+            }
             text.push_str(&format!(
                 "-- Made by Water Data Studio on {}\n\n",
                 chrono::Local::now().format("%Y-%m-%d %H:%M")
@@ -299,6 +402,20 @@ pub fn generate<F: Fn(Progress, &mut AsyncApp) + 'static>(
             &options.separator(dialect),
         ));
         Ok(text)
+    }
+}
+
+/// The database the steps read in: the one chosen, or for the server's own
+/// objects the one the server is registered with.
+fn source_database(services: &Services, settings: &Settings, cx: &App) -> String {
+    match settings.generator {
+        Generator::Schema => settings.database.clone(),
+        Generator::Server => services
+            .registry
+            .read(cx)
+            .find(&settings.server)
+            .map(|reg| reg.database.clone())
+            .unwrap_or_default(),
     }
 }
 
@@ -380,12 +497,13 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let title = settings.title();
     let view = cx.new(|cx| GeneratorDialog::new(services, settings, chosen, into, window, cx));
     window.open_dialog(cx, move |dialog, window, cx| {
         let free = window.viewport_size().height - px(BODY_HEIGHT + 80.);
         let busy = view.read(cx).progress.is_some();
         dialog
-            .title(TITLE)
+            .title(title)
             .width(px(WIDTH))
             .margin_top((free / 2.).max(px(16.)))
             .overlay_closable(false)
@@ -440,6 +558,8 @@ struct GeneratorDialog {
     settings: Settings,
     /// While a script is generated: how far it is.
     progress: Option<Progress>,
+    /// See [`Settings::only`]; applied once the objects are read.
+    only: Option<(Folder, String)>,
     into: Option<WeakEntity<ScriptView>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -447,20 +567,22 @@ struct GeneratorDialog {
 impl GeneratorDialog {
     fn new(
         services: Services,
-        settings: Settings,
+        mut settings: Settings,
         chosen: bool,
         into: Option<WeakEntity<ScriptView>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let servers = cx.new(|cx| {
-            ServerTree::new(
-                services.registry.clone(),
-                |reg| crate::servers::dialect(&reg.server_type).is_some(),
-                &settings.server,
-                cx,
-            )
-        });
+        let offered: fn(&crate::servers::Registration) -> bool = match settings.generator {
+            Generator::Schema => |reg| crate::servers::dialect(&reg.server_type).is_some(),
+            Generator::Server => |reg| {
+                crate::servers::dialect(&reg.server_type)
+                    .is_some_and(|d| !server_script::kinds(d).is_empty())
+            },
+        };
+        let servers =
+            cx.new(|cx| ServerTree::new(services.registry.clone(), offered, &settings.server, cx));
+        let only = settings.only.take();
         let one = |name: &str| -> Vec<SharedString> {
             (!name.is_empty())
                 .then(|| name.to_owned().into())
@@ -543,6 +665,7 @@ impl GeneratorDialog {
             grid: cx.new(GridState::new),
             settings,
             progress: None,
+            only,
             into,
             _subscriptions: subscriptions,
         };
@@ -577,15 +700,40 @@ impl GeneratorDialog {
             return Vec::new();
         };
         let wanted = &self.settings.folders;
-        schema_script::folders(dialect)
+        let folders = match self.settings.generator {
+            Generator::Schema => schema_script::folders(dialect),
+            Generator::Server => server_script::kinds(dialect)
+                .iter()
+                .map(|k| k.folder)
+                .collect(),
+        };
+        folders
             .into_iter()
             .map(|f| (f, wanted.contains(&f)))
             .collect()
     }
 
+    fn server_objects(&self) -> bool {
+        self.settings.generator == Generator::Server
+    }
+
+    /// The kind as the steps list it, and one of it.
+    fn kind_labels(&self, folder: Folder, cx: &App) -> (&'static str, &'static str) {
+        let kind = self
+            .dialect(cx)
+            .filter(|_| self.server_objects())
+            .and_then(|d| server_script::kind(d, folder));
+        match kind {
+            Some(kind) => (kind.label, kind.singular),
+            None => (folder.label(), folder.singular()),
+        }
+    }
+
     fn has_schemas(&self, cx: &App) -> bool {
-        self.dialect(cx)
-            .is_some_and(|d| d.layout() != Layout::DatabaseIsSchema)
+        !self.server_objects()
+            && self
+                .dialect(cx)
+                .is_some_and(|d| d.layout() != Layout::DatabaseIsSchema)
     }
 
     /// Logs in to the server when needed, then lists its databases.
@@ -604,6 +752,11 @@ impl GeneratorDialog {
 
     fn read_databases(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (server, login) = (self.server.clone(), self.login_as(cx));
+        // The server's own objects are read in its registered database.
+        if self.server_objects() {
+            self.databases_for = Some((server, login));
+            return self.list_objects(window, cx);
+        }
         let current = picked(&self.database, cx);
         let default = self
             .services
@@ -628,7 +781,7 @@ impl GeneratorDialog {
                             this.step = Step::Server;
                             cx.notify();
                         }
-                        return Message::error(TITLE, err).show(window, cx);
+                        return Message::error(this.settings.title(), err).show(window, cx);
                     }
                 };
                 this.databases_for = Some((server, login));
@@ -715,7 +868,11 @@ impl GeneratorDialog {
         }
         Settings {
             server: self.server.clone(),
-            database: picked(&self.database, cx),
+            database: if self.server_objects() {
+                String::new()
+            } else {
+                picked(&self.database, cx)
+            },
             schema: (self.has_schemas(cx) && schema != ALL_SCHEMAS && !schema.is_empty())
                 .then_some(schema),
             folders: self
@@ -739,7 +896,7 @@ impl GeneratorDialog {
             settings.schema.clone(),
             settings.login.clone(),
         );
-        if settings.database.is_empty()
+        if (settings.database.is_empty() && !self.server_objects())
             || self.listed_for.as_ref() == Some(&source)
             || self.listing.is_some()
         {
@@ -766,10 +923,16 @@ impl GeneratorDialog {
                 this.listing = None;
                 match result {
                     Ok(objects) => {
+                        let only = this.only.take();
                         this.listed = objects
                             .into_iter()
                             .map(|object| Listed {
-                                checked: !this.excluded.contains(&key(&object)),
+                                checked: match &only {
+                                    Some((folder, name)) if object.folder == Some(*folder) => {
+                                        &object.name == name
+                                    }
+                                    _ => !this.excluded.contains(&key(&object)),
+                                },
                                 object,
                             })
                             .collect();
@@ -777,7 +940,14 @@ impl GeneratorDialog {
                         // The source may have changed meanwhile.
                         this.list_objects(window, cx);
                     }
-                    Err(err) => Message::error(TITLE, err).show(window, cx),
+                    Err(err) => {
+                        // A login of the steps' own is fixed on the first.
+                        if this.another && this.settings.generator == Generator::Server {
+                            this.step = Step::Server;
+                            this.databases_for = None;
+                        }
+                        Message::error(this.settings.title(), err).show(window, cx)
+                    }
                 }
                 cx.notify();
             });
@@ -787,18 +957,22 @@ impl GeneratorDialog {
 
     fn go(&mut self, mut step: Step, window: &mut Window, cx: &mut Context<Self>) {
         if step != Step::Server && self.dialect(cx).is_none() {
-            return Message::warning(TITLE, "Choose the server first.").show(window, cx);
+            return Message::warning(self.settings.title(), "Choose the server first.")
+                .show(window, cx);
         }
         let login = self.login_as(cx);
         if step != Step::Server && login.as_ref().is_some_and(|l| l.login.is_empty()) {
-            return Message::warning(TITLE, "Enter the login name first.").show(window, cx);
+            return Message::warning(self.settings.title(), "Enter the login name first.")
+                .show(window, cx);
         }
         if step != Step::Server && self.databases_for != Some((self.server.clone(), login)) {
             self.load_databases(window, cx);
             step = Step::Objects;
         }
-        if step == Step::Options && picked(&self.database, cx).is_empty() {
-            return Message::warning(TITLE, "Choose the database first.").show(window, cx);
+        if step == Step::Options && !self.server_objects() && picked(&self.database, cx).is_empty()
+        {
+            return Message::warning(self.settings.title(), "Choose the database first.")
+                .show(window, cx);
         }
         if step != Step::Server {
             self.list_objects(window, cx);
@@ -841,13 +1015,13 @@ impl GeneratorDialog {
             return;
         }
         let settings = self.read_settings(cx);
-        if settings.server.is_empty() || settings.database.is_empty() {
+        if settings.server.is_empty() || (settings.database.is_empty() && !self.server_objects()) {
             let text = "Choose the server and database first.";
-            return Message::warning(TITLE, text).show(window, cx);
+            return Message::warning(self.settings.title(), text).show(window, cx);
         }
         if settings.folders.is_empty() || !(settings.create || settings.drop) {
             let text = "Choose what to script: a kind of object, and CREATE or DROP.";
-            return Message::warning(TITLE, text).show(window, cx);
+            return Message::warning(self.settings.title(), text).show(window, cx);
         }
         self.progress = Some(Progress {
             doing: "Starting…".into(),
@@ -877,7 +1051,7 @@ impl GeneratorDialog {
                             .update(cx, |workspace, _| workspace.remember_script(last));
                         show(services, settings, script, into, window, cx);
                     }
-                    Err(err) => Message::error(TITLE, err).show(window, cx),
+                    Err(err) => Message::error(this.settings.title(), err).show(window, cx),
                 }
             });
         })
@@ -1106,9 +1280,19 @@ impl GeneratorDialog {
 
     fn render_objects(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
-        let types = self.folders.iter().enumerate().map(|(ix, (folder, on))| {
+        let labels: Vec<(&str, &str)> = self
+            .folders
+            .iter()
+            .map(|(folder, _)| self.kind_labels(*folder, cx))
+            .collect();
+        let singular = |folder: Option<Folder>| {
+            folder
+                .and_then(|f| self.folders.iter().position(|(k, _)| *k == f))
+                .map_or("", |ix| labels[ix].1)
+        };
+        let types = self.folders.iter().enumerate().map(|(ix, (_, on))| {
             Checkbox::new(("type", ix))
-                .label(folder.label())
+                .label(labels[ix].0)
                 .checked(*on)
                 .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                     this.folders[ix].1 = *checked;
@@ -1134,7 +1318,7 @@ impl GeneratorDialog {
                             });
                         },
                     ),
-                    Cell::text(row.object.folder.map_or("", |f| f.singular())),
+                    Cell::text(singular(row.object.folder)),
                 ];
                 if schemas {
                     cells.push(Cell::text(row.object.schema.clone()));
@@ -1244,16 +1428,18 @@ impl GeneratorDialog {
                     })
                     .child(grid.flex_1()),
             );
+        let source = !self.server_objects();
         v_flex()
             .size_full()
             .gap_2()
-            .child(section("Source", cx))
-            .child(
-                h_flex()
-                    .gap_4()
-                    .child(pick("Database:", &self.database))
-                    .when(schemas, |row| row.child(pick("Schema:", &self.schema))),
-            )
+            .when(source, |step| {
+                step.child(section("Source", cx)).child(
+                    h_flex()
+                        .gap_4()
+                        .child(pick("Database:", &self.database))
+                        .when(schemas, |row| row.child(pick("Schema:", &self.schema))),
+                )
+            })
             .child(columns)
     }
 
@@ -1269,6 +1455,34 @@ impl GeneratorDialog {
                     }))
             };
         let s = &self.settings;
+        if self.server_objects() {
+            return v_flex()
+                .gap_2()
+                .child(section("Statements", cx))
+                .child(option("create", "CREATE the objects", s.create, |s, on| {
+                    s.create = on
+                }))
+                .child(option(
+                    "drop",
+                    "DROP them first, in the reverse order",
+                    s.drop,
+                    |s, on| s.drop = on,
+                ))
+                .child(section("Contents", cx))
+                .child(option(
+                    "grants",
+                    "The grants and role memberships of users and roles",
+                    s.grants,
+                    |s, on| s.grants = on,
+                ))
+                .child(option(
+                    "header",
+                    "A comment at the top saying what it is",
+                    s.header,
+                    |s, on| s.header = on,
+                ))
+                .into_any_element();
+        }
         v_flex()
             .gap_2()
             .child(section("Statements", cx))
@@ -1317,6 +1531,7 @@ impl GeneratorDialog {
                 s.header,
                 |s, on| s.header = on,
             ))
+            .into_any_element()
     }
 }
 

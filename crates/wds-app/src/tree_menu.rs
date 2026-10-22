@@ -1102,7 +1102,7 @@ fn tools(
             .menu_icon(
                 "Server Script Generator",
                 AppIcon::ScrollText,
-                pending("Tools", "Server Script Generator"),
+                Box::new(crate::menus::ServerScriptGenerator),
             )
             .menu_icon(
                 "ER Diagram Generator",
