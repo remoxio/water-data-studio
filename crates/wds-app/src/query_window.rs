@@ -32,7 +32,7 @@ use crate::completion::{Location, SqlCompletions};
 use crate::icons::AppIcon;
 use crate::menus::{
     CopyWithHeaders, Execute, Pending, QUERY_WINDOW, RefreshAutoSchema, ResultsGrid, ResultsHidden,
-    ResultsText, ToLowerCase, ToUpperCase, ToggleAutoComplete,
+    ResultsText, ResultsToggle, ToLowerCase, ToUpperCase, ToggleAutoComplete,
 };
 use crate::message::Message;
 use crate::options::{self, Options};
@@ -397,6 +397,8 @@ pub struct QueryWindow {
     messages: Vec<(String, bool)>,
     /// Results as text instead of grids, all in one page with the messages.
     output: Output,
+    /// Grid or Text, as last shown: what showing the hidden results shows.
+    shown: Output,
     /// How tall the results are when shown; every window starts as the
     /// last was left.
     results_height: f32,
@@ -506,6 +508,7 @@ impl QueryWindow {
             results: Vec::new(),
             messages: Vec::new(),
             output: Output::Grid,
+            shown: Output::Grid,
             results_height: cx
                 .global::<Options>()
                 .number(RESULTS_HEIGHT)
@@ -937,8 +940,20 @@ impl QueryWindow {
                 .detach();
             }
         }
+        if !hide {
+            self.shown = output;
+        }
         self.output = output;
         cx.notify();
+    }
+
+    /// Hides the results, or shows them as they were last shown.
+    fn toggle_output(&mut self, cx: &mut Context<Self>) {
+        let output = match self.output {
+            Output::Hidden => self.shown,
+            _ => Output::Hidden,
+        };
+        self.show_output(output, cx);
     }
 
     /// The results' height for the pointer at `y` over a split of `bounds`,
@@ -1453,6 +1468,7 @@ impl Render for QueryWindow {
             .on_action(
                 cx.listener(|this, _: &ResultsText, _, cx| this.show_output(Output::Text, cx)),
             )
+            .on_action(cx.listener(|this, _: &ResultsToggle, _, cx| this.toggle_output(cx)))
             .on_action(cx.listener(Self::execute))
             .on_action(
                 cx.listener(|this, _: &ToLowerCase, window, cx| {

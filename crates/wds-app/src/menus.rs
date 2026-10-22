@@ -53,6 +53,7 @@ actions!(
         ResultsHidden,
         ResultsGrid,
         ResultsText,
+        ResultsToggle,
         ImportFromAds,
         CloseWindow,
         Quit,
@@ -351,6 +352,13 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                         b.bind("Hidden", "secondary-h", ResultsHidden, Some(QUERY_WINDOW)),
                         b.bind("Grid", "secondary-g", ResultsGrid, Some(QUERY_WINDOW)),
                         b.bind("Text", "secondary-t", ResultsText, Some(QUERY_WINDOW)),
+                        MenuItem::separator(),
+                        b.bind(
+                            "Show or Hide",
+                            "secondary-r",
+                            ResultsToggle,
+                            Some(QUERY_WINDOW),
+                        ),
                     ]
                 }),
                 b.pending("Execute Current", "secondary-enter"),
@@ -572,6 +580,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-h", ResultsHidden, Some("QueryWindow > Input")),
         KeyBinding::new("secondary-g", ResultsGrid, Some("QueryWindow > Input")),
         KeyBinding::new("secondary-t", ResultsText, Some("QueryWindow > Input")),
+        KeyBinding::new("secondary-r", ResultsToggle, Some("QueryWindow > Input")),
         KeyBinding::new("secondary-a", SelectAll, Some("DataTable")),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
