@@ -346,9 +346,10 @@ fn has_aggregates(target: &Target) -> bool {
     target.dialect().is_some_and(|d| d.forms().has_aggregates())
 }
 
-/// Whether the forms make packages (Oracle's).
-fn has_packages(target: &Target) -> bool {
-    target.dialect().is_some_and(|d| d.forms().has_packages())
+/// Whether the routine forms make the objects of `folder` with a body
+/// (Oracle's packages and types).
+fn has_body(target: &Target, folder: Folder) -> bool {
+    target.dialect().is_some_and(|d| d.forms().has_body(folder))
 }
 
 /// Whether the forms make procedures and functions.
@@ -625,7 +626,9 @@ fn folder_menu(
             Folder::Procedures | Folder::Functions if has_routines(target) => {
                 Box::new(CreateRoutine)
             }
-            Folder::Packages if has_packages(target) => Box::new(CreateRoutine),
+            Folder::Packages | Folder::Datatypes if has_body(target, folder) => {
+                Box::new(CreateRoutine)
+            }
             Folder::Datatypes if has_datatypes(target) => Box::new(CreateDatatype),
             Folder::Domains if has_domains(target) => Box::new(CreateDomain),
             Folder::Operators if has_operators(target) => Box::new(CreateOperator),
@@ -663,7 +666,7 @@ fn object_menu(
             let views = matches!(folder, Folder::Views | Folder::MaterializedViews);
             let routines = matches!(folder, Folder::Procedures | Folder::Functions)
                 && has_routines(target)
-                || folder == Folder::Packages && has_packages(target);
+                || has_body(target, folder);
             let action: Box<dyn Action> = match (folder, verb) {
                 (Folder::Tables, "Alter") => {
                     form(target, Folder::Tables, owner, &label, AlterTable)
@@ -792,7 +795,7 @@ fn object_menu(
         Folder::Procedures | Folder::Functions if has_routines(target) => {
             Some((label.clone(), Box::new(RoutineProperties)))
         }
-        Folder::Packages if has_packages(target) => {
+        Folder::Packages | Folder::Datatypes if has_body(target, folder) => {
             Some((label.clone(), Box::new(RoutineProperties)))
         }
         Folder::SystemFunctions

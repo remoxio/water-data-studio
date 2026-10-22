@@ -682,18 +682,20 @@ pub trait Forms: Sync {
     fn new_routine_source(&self, _folder: Folder) -> Option<&'static str> {
         None
     }
-    /// Whether the forms make packages, with the routine forms.
-    fn has_packages(&self) -> bool {
+    /// Whether the objects of `folder` have a specification and a body,
+    /// which the routine forms make (Oracle's packages and types).
+    fn has_body(&self, _folder: Folder) -> bool {
         false
     }
-    /// What a new package's body says after its name.
-    fn new_package_body(&self) -> &'static str {
+    /// What a new one's body says after its name; empty for none.
+    fn new_body(&self, _folder: Folder) -> &'static str {
         ""
     }
-    /// A new package: its specification and body (`spec`, `body`) as they
-    /// follow its name; an empty body makes none.
-    fn create_package(
+    /// A new one with a body: its specification and body (`spec`, `body`)
+    /// as they follow its name; an empty body makes none.
+    fn create_with_body(
         &self,
+        _folder: Folder,
         _schema: &str,
         _name: &str,
         _spec: &str,
@@ -991,6 +993,7 @@ pub trait Forms: Sync {
         match folder {
             Folder::Functions => "FUNCTION",
             Folder::Packages => "PACKAGE",
+            Folder::Datatypes => "TYPE",
             _ => "PROCEDURE",
         }
     }

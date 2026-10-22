@@ -727,28 +727,33 @@ impl Forms for Oracle {
     fn new_routine_source(&self, folder: Folder) -> Option<&'static str> {
         matches!(
             folder,
-            Folder::Procedures | Folder::Functions | Folder::Packages
+            Folder::Procedures | Folder::Functions | Folder::Packages | Folder::Datatypes
         )
         .then(|| routine::new_source(folder))
     }
 
-    fn has_packages(&self) -> bool {
-        true
+    fn has_body(&self, folder: Folder) -> bool {
+        matches!(folder, Folder::Packages | Folder::Datatypes)
     }
 
-    fn new_package_body(&self) -> &'static str {
-        routine::NEW_PACKAGE_BODY
+    fn new_body(&self, folder: Folder) -> &'static str {
+        if folder == Folder::Packages {
+            routine::NEW_PACKAGE_BODY
+        } else {
+            ""
+        }
     }
 
-    fn create_package(
+    fn create_with_body(
         &self,
+        folder: Folder,
         schema: &str,
         name: &str,
         spec: &str,
         body: &str,
         quote: Quote,
     ) -> Vec<String> {
-        routine::create_package(schema, name, spec, body, quote)
+        routine::create_with_body(folder, schema, name, spec, body, quote)
     }
 
     fn routine_reads(&self, schema: &str, name: &str) -> Reads {

@@ -1,7 +1,7 @@
-//! Oracle's procedures, functions and packages as their form edits them:
-//! the CREATE OR REPLACE that makes them, named with their schema, which
-//! Oracle leaves out of the source it keeps; a package's specification and
-//! body apart. A source that does not compile is still made, so each is
+//! Oracle's procedures, functions, packages and types as their form edits
+//! them: the CREATE OR REPLACE that makes them, named with their schema,
+//! which Oracle leaves out of the source it keeps; a package's or type's
+//! specification and body apart. A source that does not compile is still made, so each is
 //! checked after and its errors told.
 
 use super::ddl;
@@ -14,7 +14,7 @@ use crate::{Folder, Quote, Row};
 /// (type, text) of each line. Takes the schema and the routine.
 const SOURCE: &str = "\
 select type, text from all_source where owner = ? and name = ?
-  and type in ('PROCEDURE', 'FUNCTION', 'PACKAGE', 'PACKAGE BODY')
+  and type in ('PROCEDURE', 'FUNCTION', 'PACKAGE', 'PACKAGE BODY', 'TYPE', 'TYPE BODY')
 order by type, line";
 
 pub const NEW_PACKAGE_BODY: &str = "AS\n  PROCEDURE run IS\n  BEGIN\n    NULL;\n  END run;\nEND;";
@@ -22,6 +22,7 @@ pub const NEW_PACKAGE_BODY: &str = "AS\n  PROCEDURE run IS\n  BEGIN\n    NULL;\n
 pub fn new_source(folder: Folder) -> &'static str {
     match folder {
         Folder::Packages => "AS\n  PROCEDURE run;\nEND;",
+        Folder::Datatypes => "AS OBJECT (\n  value NUMBER\n);",
         Folder::Functions => {
             "(p_value IN NUMBER)\nRETURN NUMBER\nIS\nBEGIN\n  RETURN p_value;\nEND;"
         }
@@ -38,10 +39,11 @@ pub fn reads(schema: &str, name: &str, grants: &'static str) -> Reads {
 fn named(source: &str, name: &str) -> Option<String> {
     let rest = source.trim_start();
     let (first, after) = rest.split_once(char::is_whitespace)?;
-    // PACKAGE BODY
+    // PACKAGE BODY, TYPE BODY
     let (kind, rest) = match after.trim_start().split_once(char::is_whitespace) {
         Some((body, rest))
-            if first.eq_ignore_ascii_case("package") && body.eq_ignore_ascii_case("body") =>
+            if (first.eq_ignore_ascii_case("package") || first.eq_ignore_ascii_case("type"))
+                && body.eq_ignore_ascii_case("body") =>
         {
             (format!("{first} {body}"), rest)
         }
@@ -94,11 +96,17 @@ pub fn def(
             .map(|named| format!("CREATE OR REPLACE {}", named.trim_end()))
             .ok_or_else(|| format!("The source of {schema}.{name} cannot be read."))
     };
-    let body = match source_of(rows, "PACKAGE BODY") {
-        body if folder != Folder::Packages || body.trim().is_empty() => String::new(),
+    let body_kind = format!("{} BODY", keyword(folder));
+    let body = match source_of(rows, &body_kind) {
+        body if !matches!(folder, Folder::Packages | Folder::Datatypes)
+            || body.trim().is_empty() =>
+        {
+            String::new()
+        }
         body if wrapped(&body) => {
             return Err(format!(
-                "The package body of {schema}.{name} is wrapped: its source is hidden."
+                "The {} body of {schema}.{name} is wrapped: its source is hidden.",
+                noun.to_lowercase()
             ));
         }
         body => statement(&body)?,
@@ -119,6 +127,7 @@ fn keyword(folder: Folder) -> &'static str {
     match folder {
         Folder::Functions => "FUNCTION",
         Folder::Packages => "PACKAGE",
+        Folder::Datatypes => "TYPE",
         _ => "PROCEDURE",
     }
 }
@@ -153,7 +162,8 @@ pub fn create(folder: Folder, schema: &str, name: &str, source: &str, quote: Quo
     ]
 }
 
-pub fn create_package(
+pub fn create_with_body(
+    folder: Folder,
     schema: &str,
     name: &str,
     spec: &str,
@@ -161,12 +171,13 @@ pub fn create_package(
     quote: Quote,
 ) -> Vec<String> {
     let qualified = ddl::qualified(schema, name, quote);
+    let kind = keyword(folder);
     let mut statements = vec![
-        format!("CREATE PACKAGE {qualified} {}", spec.trim()),
+        format!("CREATE {kind} {qualified} {}", spec.trim()),
         check(schema, name),
     ];
     if !body.trim().is_empty() {
-        statements.push(format!("CREATE PACKAGE BODY {qualified} {}", body.trim()));
+        statements.push(format!("CREATE {kind} BODY {qualified} {}", body.trim()));
         statements.push(check(schema, name));
     }
     statements
@@ -174,8 +185,8 @@ pub fn create_package(
 
 /// A renamed routine is made under its new name and the old one dropped:
 /// Oracle renames none.
-/// Whether `source`, CREATE OR REPLACE …, makes a package.
-fn is_package(source: &str) -> bool {
+/// What `source`, CREATE OR REPLACE …, makes: PACKAGE, TYPE, PROCEDURE…
+fn kind_of(source: &str) -> String {
     source
         .split_whitespace()
         .map(str::to_uppercase)
@@ -185,7 +196,7 @@ fn is_package(source: &str) -> bool {
                 "CREATE" | "OR" | "REPLACE" | "EDITIONABLE" | "NONEDITIONABLE"
             )
         })
-        .is_some_and(|word| word == "PACKAGE")
+        .unwrap_or_default()
 }
 
 pub fn alter(old: &RoutineDef, new: &RoutineDef, quote: Quote) -> (Vec<String>, bool) {
@@ -211,21 +222,20 @@ pub fn alter(old: &RoutineDef, new: &RoutineDef, quote: Quote) -> (Vec<String>, 
         statements.push(made(&new.source));
         statements.push(check(&old.schema, &new.name));
     }
-    let package = is_package(&old.source);
+    let kind = kind_of(&old.source);
+    let package = matches!(kind.as_str(), "PACKAGE" | "TYPE");
     if package && !new.body.trim().is_empty() && (renamed || old.body.trim() != new.body.trim()) {
         statements.push(made(&new.body));
         statements.push(check(&old.schema, &new.name));
     }
     if package && new.body.trim().is_empty() && !old.body.trim().is_empty() && !renamed {
-        statements.push(format!("DROP PACKAGE BODY {qualified}"));
+        statements.push(format!("DROP {kind} BODY {qualified}"));
     }
     if renamed {
-        let kind = if package {
-            "PACKAGE"
-        } else if old.procedure {
-            "PROCEDURE"
-        } else {
-            "FUNCTION"
+        let kind = match kind.as_str() {
+            "PACKAGE" | "TYPE" => kind.as_str(),
+            _ if old.procedure => "PROCEDURE",
+            _ => "FUNCTION",
         };
         statements.push(format!(
             "DROP {kind} {}",

@@ -1400,16 +1400,27 @@ fn packages_through_the_forms() {
         forms.routine_def(Folder::Packages, HYDRO, name, &rows, quote)
     };
     let sample = load("HYDRO_CTX_PKG").expect("sample package");
-    assert!(sample.source.starts_with("CREATE OR REPLACE package HYDRO.HYDRO_CTX_PKG"));
-    assert!(sample.body.starts_with("CREATE OR REPLACE package body HYDRO.HYDRO_CTX_PKG"));
+    assert!(
+        sample
+            .source
+            .starts_with("CREATE OR REPLACE package HYDRO.HYDRO_CTX_PKG")
+    );
+    assert!(
+        sample
+            .body
+            .starts_with("CREATE OR REPLACE package body HYDRO.HYDRO_CTX_PKG")
+    );
     for name in ["WDS_DESK", "WDS_COUNTER"] {
         if load(name).is_ok() {
-            run(&conn, &[forms.drop_routine(Folder::Packages, HYDRO, name, quote)]);
+            run(
+                &conn,
+                &[forms.drop_routine(Folder::Packages, HYDRO, name, quote)],
+            );
         }
     }
     let spec = "AS\n  FUNCTION next RETURN NUMBER;\nEND;";
     let body = "AS\n  n NUMBER := 0;\n  FUNCTION next RETURN NUMBER IS\n  BEGIN\n    n := n + 1;\n    RETURN n;\n  END next;\nEND;";
-    let statements = forms.create_package(HYDRO, "WDS_DESK", spec, body, quote);
+    let statements = forms.create_with_body(Folder::Packages, HYDRO, "WDS_DESK", spec, body, quote);
     println!("{statements:?}");
     run(&conn, &statements);
     let made = load("WDS_DESK").expect("made");
@@ -1422,7 +1433,11 @@ fn packages_through_the_forms() {
         ..made.clone()
     };
     let statements = forms.alter_routine(&made, &broken, quote);
-    assert!(statements.iter().any(|sql| conn.execute(sql, None).is_err()));
+    assert!(
+        statements
+            .iter()
+            .any(|sql| conn.execute(sql, None).is_err())
+    );
     let renamed = RoutineDef {
         name: "WDS_COUNTER".into(),
         ..made.clone()
@@ -1433,5 +1448,67 @@ fn packages_through_the_forms() {
     assert!(load("WDS_DESK").is_err());
     let next = rows(&conn, "select HYDRO.WDS_COUNTER.next from dual", &[]);
     assert_eq!(next[0][0].as_deref(), Some("1"));
-    run(&conn, &[forms.drop_routine(Folder::Packages, HYDRO, "WDS_COUNTER", quote)]);
+    run(
+        &conn,
+        &[forms.drop_routine(Folder::Packages, HYDRO, "WDS_COUNTER", quote)],
+    );
+}
+
+/// An object type with a method made with its body, the body changed and
+/// the type dropped through the forms.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn types_through_the_forms() {
+    use wds_catalog::forms::RoutineDef;
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect();
+    let forms = ORACLE.forms();
+    let quote = Quote::Needed;
+    assert!(forms.has_body(Folder::Datatypes));
+    let load = |name: &str| -> Result<RoutineDef, String> {
+        let rows = read_all(&conn, &forms.routine_reads(HYDRO, name));
+        forms.routine_def(Folder::Datatypes, HYDRO, name, &rows, quote)
+    };
+    if load("WDS_READING_T").is_ok() {
+        run(
+            &conn,
+            &[forms.drop_routine(Folder::Datatypes, HYDRO, "WDS_READING_T", quote)],
+        );
+    }
+    let spec = "AS OBJECT (\n  level_cm NUMBER,\n  MEMBER FUNCTION metres RETURN NUMBER\n);";
+    let body = "AS\n  MEMBER FUNCTION metres RETURN NUMBER IS\n  BEGIN\n    RETURN level_cm / 100;\n  END;\nEND;";
+    let statements =
+        forms.create_with_body(Folder::Datatypes, HYDRO, "WDS_READING_T", spec, body, quote);
+    run(&conn, &statements);
+    let made = load("WDS_READING_T").expect("made");
+    println!("{made:?}");
+    assert!(
+        made.source
+            .starts_with("CREATE OR REPLACE TYPE HYDRO.WDS_READING_T")
+    );
+    assert!(made.body.contains("level_cm / 100"));
+    let metres = rows(
+        &conn,
+        "select HYDRO.WDS_READING_T(250).metres() from dual",
+        &[],
+    );
+    assert_eq!(metres[0][0].as_deref(), Some("2.5"));
+    let changed = RoutineDef {
+        body: made.body.replace("level_cm / 100", "level_cm / 10"),
+        ..made.clone()
+    };
+    let statements = forms.alter_routine(&made, &changed, quote);
+    println!("{statements:?}");
+    run(&conn, &statements);
+    let metres = rows(
+        &conn,
+        "select HYDRO.WDS_READING_T(250).metres() from dual",
+        &[],
+    );
+    assert_eq!(metres[0][0].as_deref(), Some("25"));
+    run(
+        &conn,
+        &[forms.drop_routine(Folder::Datatypes, HYDRO, "WDS_READING_T", quote)],
+    );
+    assert!(load("WDS_READING_T").is_err());
 }
