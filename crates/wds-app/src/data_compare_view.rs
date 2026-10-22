@@ -89,6 +89,15 @@ impl TableDelegate for RowsGrid {
         self.outcome.comparison.columns.len() + 1
     }
 
+    /// No rows: the header alone, not GPUI Kit's picture of an empty tray.
+    fn render_empty(
+        &mut self,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        div()
+    }
+
     fn rows_count(&self, _: &App) -> usize {
         self.shown.len()
     }

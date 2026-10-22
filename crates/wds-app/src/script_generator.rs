@@ -7,8 +7,10 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::future::Future;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::animation::ease_in_out_cubic;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::progress::Progress as Bar;
@@ -435,6 +437,10 @@ fn roles(services: &Services, server: &str, cx: &App) -> Vec<SharedString> {
         .collect()
 }
 
+fn step_index(step: Step) -> usize {
+    STEPS.iter().position(|(s, _)| *s == step).unwrap_or(0)
+}
+
 /// What a step is for, and its picture.
 fn about(step: Step) -> (&'static str, AppIcon) {
     match step {
@@ -560,6 +566,10 @@ struct GeneratorDialog {
     progress: Option<Progress>,
     /// See [`Settings::only`]; applied once the objects are read.
     only: Option<(Folder, String)>,
+    /// The step left last, and how many moves there were: each move
+    /// slides the highlight over and the page in.
+    moved_from: Step,
+    moves: usize,
     into: Option<WeakEntity<ScriptView>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -666,6 +676,8 @@ impl GeneratorDialog {
             settings,
             progress: None,
             only,
+            moved_from: Step::Server,
+            moves: 0,
             into,
             _subscriptions: subscriptions,
         };
@@ -977,6 +989,10 @@ impl GeneratorDialog {
         if step != Step::Server {
             self.list_objects(window, cx);
         }
+        if step != self.step {
+            self.moved_from = self.step;
+            self.moves += 1;
+        }
         self.step = step;
         cx.notify();
     }
@@ -1069,7 +1085,28 @@ impl GeneratorDialog {
         let (secondary, border) = (theme.secondary, theme.border);
         let (muted, radius) = (theme.muted_foreground, theme.radius_lg);
         let bar = |color: Hsla| div().flex_1().h(px(3.)).bg(color);
-        h_flex()
+        // The current card's highlight, sliding from the step left.
+        let (from, to) = (step_index(self.moved_from) as f32, current as f32);
+        let share = 1. / STEPS.len() as f32;
+        let highlight = div()
+            .absolute()
+            .top(px(20.))
+            .h(px(100.))
+            .w(relative(share))
+            .left(relative(to * share))
+            .child(arrow_panel(
+                current > 0,
+                Some(primary.opacity(0.12)),
+                Some(primary.opacity(0.7)),
+            ))
+            .with_animation(
+                ("step-highlight", self.moves),
+                Animation::new(Duration::from_millis(250)).with_easing(ease_in_out_cubic),
+                move |highlight, delta| {
+                    highlight.left(relative((from + (to - from) * delta) * share))
+                },
+            );
+        let steps = h_flex()
             .w_full()
             .items_start()
             .children(STEPS.iter().enumerate().map(|(ix, (step, title))| {
@@ -1141,8 +1178,8 @@ impl GeneratorDialog {
                     }));
                 let (fill, edge) = match state {
                     Ordering::Less => (Some(secondary.opacity(0.7)), None),
-                    Ordering::Equal => (Some(primary.opacity(0.12)), Some(primary.opacity(0.7))),
-                    Ordering::Greater => (None, None),
+                    // Drawn by the highlight.
+                    Ordering::Equal | Ordering::Greater => (None, None),
                 };
                 let card = div()
                     .relative()
@@ -1191,7 +1228,27 @@ impl GeneratorDialog {
                             cx.listener(move |this, _, window, cx| this.go(step, window, cx)),
                         )
                     })
-            }))
+            }));
+        div().relative().w_full().child(highlight).child(steps)
+    }
+
+    /// The step's page, coming in from the side it was moved to.
+    fn sliding(&self, page: AnyElement) -> impl IntoElement {
+        let forward = step_index(self.step) >= step_index(self.moved_from);
+        let side = if forward { 1. } else { -1. };
+        let moved = self.moves > 0;
+        div()
+            .relative()
+            .size_full()
+            .child(page)
+            .with_animation(
+                ("step-page", self.moves),
+                Animation::new(Duration::from_millis(220)).with_easing(ease_in_out_cubic),
+                move |page, delta| match moved {
+                    true => page.opacity(delta).left(px(side * 32. * (1. - delta))),
+                    false => page,
+                },
+            )
     }
 
     fn render_server(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1574,7 +1631,7 @@ impl Render for GeneratorDialog {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(body)
+                    .child(self.sliding(body))
                     // Nothing changes while the script is made.
                     .when(busy, |body| {
                         body.child(div().id("busy").absolute().inset_0().occlude())

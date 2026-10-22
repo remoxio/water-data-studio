@@ -1906,3 +1906,16 @@ fn server_script_drops_and_makes_again() {
         run(&conn, &cleanup);
     }
 }
+
+/// A spatial value reads as WKT, longitude first.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn spatial_values_read_as_wkt() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    for dialect in DIALECTS {
+        let conn = connect(dialect, "waterdata");
+        let location = rows(&conn, "select location from stations where code = 'DU001'", &[]);
+        let text = location[0][0].clone().unwrap_or_default();
+        assert!(text.starts_with("POINT(19."), "{dialect:?}: {text}");
+    }
+}

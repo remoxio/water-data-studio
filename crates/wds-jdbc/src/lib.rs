@@ -21,6 +21,7 @@ mod error;
 mod java;
 pub mod jdbc;
 pub mod jvm;
+mod spatial;
 
 pub use error::{Error, Result};
 pub use jdbc::{

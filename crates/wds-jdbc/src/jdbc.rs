@@ -13,12 +13,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use jni::objects::{Global, JObject, JObjectArray, JValue};
+use jni::objects::{Global, JByteArray, JObject, JObjectArray, JValue};
 use jni::{Env, JavaVM, jni_sig, jni_str};
 
 use crate::drivers;
 use crate::error::{Error, Result};
 use crate::java::{call_string, call_string_at, take_exception, to_rust_string, with_env};
+use crate::spatial::{self, Spatial};
 
 #[derive(Debug, Clone, Default)]
 pub struct ConnectOptions {
@@ -104,6 +105,13 @@ type DriverKey = (String, Vec<PathBuf>);
 const WATCH: Duration = Duration::from_millis(50);
 /// The errors of one batch read before the rest of it is given up.
 const MAX_ERRORS: usize = 256;
+/// The drivers, by their classes' packages, whose batches run on after a
+/// statement fails, the server's way: SQL Server's and Sybase's.
+const READS_ON: [&str; 3] = [
+    "com.microsoft.sqlserver.",
+    "com.sybase.",
+    "net.sourceforge.jtds.",
+];
 
 /// Loaded `java.sql.Driver` instances, keyed by driver class and jars.
 static DRIVERS: Mutex<BTreeMap<DriverKey, Arc<Global<JObject<'static>>>>> =
@@ -686,7 +694,11 @@ fn run_statement(
         .map_err(Error::from);
 
     // Standard JDBC loop over all results: result sets and update counts.
-    // A statement's error is one of them where the driver reads on past it.
+    // A statement's error is one of them where the server runs the rest of
+    // the batch, and its driver reads on past it.
+    let class = env.get_object_class(stmt)?;
+    let driver = call_string(env, &class, jni_str!("getName"))?.unwrap_or_default();
+    let reads_on = multiple && READS_ON.iter().any(|prefix| driver.starts_with(prefix));
     let mut results = Vec::new();
     let (mut first_error, mut errors) = (None, 0);
     loop {
@@ -694,7 +706,7 @@ fn run_statement(
             Ok(is_result_set) => is_result_set,
             Err(err) => {
                 let err = take_exception(env, err);
-                if !multiple {
+                if !reads_on {
                     return Err(err);
                 }
                 let message = err.to_string();
@@ -807,6 +819,76 @@ fn warnings(env: &mut Env, stmt: &JObject) -> Result<Vec<String>> {
     Ok(messages)
 }
 
+fn read_string(env: &mut Env, rs: &JObject, i: i32) -> Result<Option<String>> {
+    let value = env
+        .call_method(
+            rs,
+            jni_str!("getString"),
+            jni_sig!("(I)Ljava/lang/String;"),
+            &[JValue::Int(i)],
+        )?
+        .l()?;
+    Ok(to_rust_string(env, value)?)
+}
+
+/// A spatial value as WKT; as the driver gives it where it cannot be read.
+fn read_spatial(env: &mut Env, rs: &JObject, i: i32, kind: Spatial) -> Result<Option<String>> {
+    match kind {
+        Spatial::SridWkb => {
+            let value = env
+                .call_method(
+                    rs,
+                    jni_str!("getBytes"),
+                    jni_sig!("(I)[B"),
+                    &[JValue::Int(i)],
+                )?
+                .l()?;
+            if value.is_null() {
+                return Ok(None);
+            }
+            let array = JByteArray::cast_local(env, value)?;
+            let bytes = env.convert_byte_array(&array)?;
+            let hex = || bytes.iter().map(|b| format!("{b:02X}")).collect::<String>();
+            Ok(Some(
+                bytes
+                    .get(4..)
+                    .and_then(spatial::wkt)
+                    .unwrap_or_else(|| format!("0x{}", hex())),
+            ))
+        }
+        Spatial::HexEwkb => {
+            let text = read_string(env, rs, i)?;
+            Ok(text.map(|text| spatial::hex_wkt(&text).unwrap_or(text)))
+        }
+        Spatial::SqlServer { geography } => {
+            let value = if geography {
+                env.call_method(
+                    rs,
+                    jni_str!("getGeography"),
+                    jni_sig!("(I)Lcom/microsoft/sqlserver/jdbc/Geography;"),
+                    &[JValue::Int(i)],
+                )
+            } else {
+                env.call_method(
+                    rs,
+                    jni_str!("getGeometry"),
+                    jni_sig!("(I)Lcom/microsoft/sqlserver/jdbc/Geometry;"),
+                    &[JValue::Int(i)],
+                )
+            }
+            .and_then(|value| value.l());
+            match value {
+                Ok(value) if value.is_null() => Ok(None),
+                Ok(value) => call_string(env, &value, jni_str!("STAsText")),
+                Err(_) => {
+                    env.exception_clear();
+                    read_string(env, rs, i)
+                }
+            }
+        }
+    }
+}
+
 fn read_result_set(env: &mut Env, rs: &JObject, max_rows: Option<usize>) -> Result<ResultTable> {
     let md = env
         .call_method(
@@ -845,6 +927,13 @@ fn read_result_set(env: &mut Env, rs: &JObject, max_rows: Option<usize>) -> Resu
         });
     }
 
+    let class = env.get_object_class(rs)?;
+    let driver = call_string(env, &class, jni_str!("getName"))?.unwrap_or_default();
+    let spatial: Vec<Option<Spatial>> = columns
+        .iter()
+        .map(|column| spatial::spatial(&driver, &column.type_name))
+        .collect();
+
     let mut rows = Vec::new();
     let mut truncated = false;
     while env
@@ -859,16 +948,9 @@ fn read_result_set(env: &mut Env, rs: &JObject, max_rows: Option<usize>) -> Resu
         let row =
             env.with_local_frame(columns.len() + 8, |env| -> Result<Vec<Option<String>>> {
                 (1..=column_count)
-                    .map(|i| {
-                        let value = env
-                            .call_method(
-                                rs,
-                                jni_str!("getString"),
-                                jni_sig!("(I)Ljava/lang/String;"),
-                                &[JValue::Int(i)],
-                            )?
-                            .l()?;
-                        Ok(to_rust_string(env, value)?)
+                    .map(|i| match spatial[(i - 1) as usize] {
+                        Some(kind) => read_spatial(env, rs, i, kind),
+                        None => read_string(env, rs, i),
                     })
                     .collect()
             })?;
