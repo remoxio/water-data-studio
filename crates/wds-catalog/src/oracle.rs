@@ -14,6 +14,7 @@ mod accounts;
 pub mod completion;
 pub mod ddl;
 mod debug;
+mod fields;
 mod forms;
 mod routine;
 mod scripting;

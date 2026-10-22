@@ -1512,3 +1512,113 @@ fn types_through_the_forms() {
     );
     assert!(load("WDS_READING_T").is_err());
 }
+
+/// A directory, a profile and a scheduler job made and altered through the
+/// form of fields; the sample job read back.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn objects_of_fields() {
+    use std::collections::BTreeMap;
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect();
+    let forms = ORACLE.forms();
+    let quote = Quote::Needed;
+    let load = |folder: Folder, schema: &str, name: &str| {
+        let rows = read_all(&conn, &forms.field_reads(folder, schema, Some(name)));
+        wds_catalog::forms::setting_values(forms.fields(folder), &rows)
+    };
+    let map = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    };
+    for sql in [
+        "DROP DIRECTORY WDS_EXPORTS",
+        "DROP PROFILE WDS_GAUGE CASCADE",
+        "BEGIN dbms_scheduler.drop_job('HYDRO.WDS_TICK'); END;",
+    ] {
+        let _ = conn.execute(sql, None);
+    }
+
+    let dir = map(&[("path", "/tmp/wds_exports")]);
+    run(
+        &conn,
+        &forms.create_with_fields(Folder::Directories, "", "WDS_EXPORTS", &dir, quote),
+    );
+    assert_eq!(load(Folder::Directories, "", "WDS_EXPORTS"), dir);
+    let moved = map(&[("path", "/tmp/wds_exports2")]);
+    run(
+        &conn,
+        &forms.alter_with_fields(
+            Folder::Directories,
+            "",
+            "WDS_EXPORTS",
+            "WDS_EXPORTS",
+            &dir,
+            &moved,
+            quote,
+        ),
+    );
+    assert_eq!(load(Folder::Directories, "", "WDS_EXPORTS"), moved);
+    run(&conn, &["DROP DIRECTORY WDS_EXPORTS".into()]);
+
+    let profile = map(&[("SESSIONS_PER_USER", "3"), ("FAILED_LOGIN_ATTEMPTS", "5")]);
+    run(
+        &conn,
+        &forms.create_with_fields(Folder::Profiles, "", "WDS_GAUGE", &profile, quote),
+    );
+    assert_eq!(load(Folder::Profiles, "", "WDS_GAUGE"), profile);
+    let changed = map(&[("SESSIONS_PER_USER", "4"), ("IDLE_TIME", "30")]);
+    let statements = forms.alter_with_fields(
+        Folder::Profiles,
+        "",
+        "WDS_GAUGE",
+        "WDS_GAUGE",
+        &profile,
+        &changed,
+        quote,
+    );
+    println!("{statements:?}");
+    run(&conn, &statements);
+    assert_eq!(load(Folder::Profiles, "", "WDS_GAUGE"), changed);
+    run(&conn, &["DROP PROFILE WDS_GAUGE CASCADE".into()]);
+
+    let sample = load(Folder::Jobs, HYDRO, "NIGHTLY_JOB");
+    println!("{sample:?}");
+    assert!(sample.contains_key("job_action"));
+    let job = map(&[
+        ("job_type", "PLSQL_BLOCK"),
+        ("job_action", "BEGIN NULL; END;"),
+        ("start_date", "2030-01-01 02:00:00 +00:00"),
+        ("repeat_interval", "FREQ=DAILY;BYHOUR=2"),
+        ("comments", "Ticks"),
+    ]);
+    let statements = forms.create_with_fields(Folder::Jobs, HYDRO, "WDS_TICK", &job, quote);
+    println!("{statements:?}");
+    run(&conn, &statements);
+    assert_eq!(load(Folder::Jobs, HYDRO, "WDS_TICK"), job);
+    let changed = map(&[
+        ("job_type", "PLSQL_BLOCK"),
+        ("job_action", "BEGIN dbms_lock.sleep(0); END;"),
+        ("start_date", "2030-01-01 02:00:00 +00:00"),
+        ("enabled", "1"),
+        ("comments", "Tocks"),
+    ]);
+    let statements = forms.alter_with_fields(
+        Folder::Jobs,
+        HYDRO,
+        "WDS_TICK",
+        "WDS_TICK",
+        &job,
+        &changed,
+        quote,
+    );
+    println!("{statements:?}");
+    run(&conn, &statements);
+    assert_eq!(load(Folder::Jobs, HYDRO, "WDS_TICK"), changed);
+    run(
+        &conn,
+        &["BEGIN dbms_scheduler.drop_job('HYDRO.WDS_TICK'); END;".into()],
+    );
+}

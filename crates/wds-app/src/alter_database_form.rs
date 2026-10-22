@@ -81,6 +81,10 @@ impl AlterDatabaseForm {
                     SettingKind::Choice(ix) => {
                         let mut items = vec![SharedString::from(UNCHANGED)];
                         items.extend(list(ix));
+                        // One the list lacks stays as it is.
+                        if !value.is_empty() && !items.iter().any(|i| i.as_ref() == value) {
+                            items.push(value.clone().into());
+                        }
                         let current = if value.is_empty() { UNCHANGED } else { &value };
                         State::Choice(choice(&items, current, window, cx))
                     }

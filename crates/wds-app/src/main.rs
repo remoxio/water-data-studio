@@ -21,6 +21,7 @@ mod debugger_window;
 mod desktop_entry;
 mod domain_form;
 mod event_form;
+mod fields_form;
 mod grid;
 mod icons;
 mod index_form;

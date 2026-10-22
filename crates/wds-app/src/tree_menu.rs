@@ -83,6 +83,9 @@ actions!(
         DropBound,
         BoundProperties,
         AlterDatabase,
+        CreateWithFields,
+        AlterWithFields,
+        FieldsProperties,
         CreateEvent,
         AlterEvent,
         DropEvent,
@@ -315,6 +318,24 @@ fn has_datatypes(target: &Target) -> bool {
 
 fn has_sequences(target: &Target) -> bool {
     target.dialect().is_some_and(|d| d.forms().has_sequences())
+}
+
+/// Whether a form of fields makes the objects of `folder` (Oracle's
+/// directories, profiles and jobs).
+fn has_fields(target: &Target, folder: Folder) -> bool {
+    target
+        .dialect()
+        .is_some_and(|d| !d.forms().fields(folder).is_empty())
+}
+
+/// Whether the dialect drops the objects of `folder` with a command.
+fn drops_by_command(target: &Target, folder: Folder) -> bool {
+    target.dialect().is_some_and(|d| {
+        d.scripts()
+            .commands(folder)
+            .iter()
+            .any(|c| c.label == "Drop")
+    })
 }
 
 fn has_events(target: &Target) -> bool {
@@ -598,7 +619,8 @@ fn folder_menu(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     // Database triggers are only scripted.
-    let menu = if folder.is_read_only() || folder == Folder::DatabaseTriggers {
+    let fields = has_fields(target, folder);
+    let menu = if folder.is_read_only() && !fields || folder == Folder::DatabaseTriggers {
         menu
     } else {
         let create = format!("Create {}", folder.singular());
@@ -635,6 +657,7 @@ fn folder_menu(
             Folder::Sequences if has_sequences(target) => Box::new(CreateSequence),
             Folder::Synonyms if has_synonyms(target) => Box::new(CreateSynonym),
             Folder::Events if has_events(target) => Box::new(CreateEvent),
+            _ if fields => Box::new(CreateWithFields),
             Folder::Defaults | Folder::Rules if has_bound(target) => Box::new(CreateBound),
             Folder::Aggregates if has_aggregates(target) => Box::new(CreateAggregate),
             _ => pending(folder.label(), create.clone()),
@@ -655,12 +678,16 @@ fn object_menu(
     let owner = folder.singular();
     let mut menu = menu;
     // Create is on the folder.
-    if !folder.is_read_only() {
+    let fields = has_fields(target, folder);
+    if !folder.is_read_only() || fields {
         // A materialized view cannot be replaced, so it has no Alter.
         let alters = folder != Folder::MaterializedViews;
+        // Where a command drops them, it is listed with the commands.
+        let drops = !drops_by_command(target, folder);
         for (verb, icon) in [("Alter", AppIcon::Pencil), ("Drop", AppIcon::Trash)]
             .into_iter()
             .filter(|(verb, _)| alters || *verb != "Alter")
+            .filter(|(verb, _)| drops || *verb != "Drop")
         {
             let label = format!("{verb} {owner}");
             let views = matches!(folder, Folder::Views | Folder::MaterializedViews);
@@ -675,6 +702,7 @@ fn object_menu(
                 (_, "Alter") if views => form(target, Folder::Views, owner, &label, AlterView),
                 (_, "Drop") if views => Box::new(DropView),
                 (_, "Alter") if routines => Box::new(AlterRoutine),
+                (_, "Alter") if fields => Box::new(AlterWithFields),
                 (_, "Drop") if routines => Box::new(DropRoutine),
                 (Folder::Domains, "Alter") if has_domains(target) => Box::new(AlterDomain),
                 (Folder::Domains, "Drop") if has_domains(target) => Box::new(DropDomain),
@@ -822,6 +850,7 @@ fn object_menu(
         Folder::Datatypes if has_datatypes(target) => {
             Some((label.clone(), Box::new(DatatypeProperties)))
         }
+        _ if has_fields(target, folder) => Some((label.clone(), Box::new(FieldsProperties))),
         folder if folder.is_read_only() => None,
         _ => Some((label.clone(), pending(owner, label))),
     };

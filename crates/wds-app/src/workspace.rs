@@ -31,6 +31,7 @@ use crate::datatype_form::{self, DatatypeTarget};
 use crate::desktop_entry;
 use crate::domain_form::{self, DomainTarget};
 use crate::event_form::{self, EventTarget};
+use crate::fields_form::{self, FieldsTarget};
 use crate::icons::AppIcon;
 use crate::index_form::{self, IndexForm};
 use crate::login_dialog::{self, Login};
@@ -78,6 +79,7 @@ use crate::tree_menu::{
     ViewProperties,
 };
 use crate::tree_menu::{AlterEvent, CreateEvent, DropEvent, EventProperties};
+use crate::tree_menu::{AlterWithFields, CreateWithFields, FieldsProperties};
 use crate::trigger_form::{self, TriggerTarget};
 use crate::view_form::{self, ViewForm};
 use crate::work_area::{self, Document, WorkArea};
@@ -1408,6 +1410,84 @@ impl Workspace {
     fn drop_bound(&mut self, _: &DropBound, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(target) = self.selected_bound(cx) {
             bound_form::drop(target, self.servers.downgrade(), window, cx);
+        }
+    }
+
+    /// The selected object, or folder, that a form of fields makes; a
+    /// server's folders work in the registered database.
+    fn selected_fields(&self, cx: &App) -> Option<FieldsTarget> {
+        let target = self.servers.read(cx).selected_target(cx)?;
+        let dialect = target.dialect()?;
+        let (db, schema, folder, name) = match target.node {
+            Node::Object {
+                db,
+                schema,
+                folder,
+                name,
+                ..
+            } => (db, schema, folder, Some(name)),
+            Node::Folder { db, schema, folder } => (db, schema, folder, None),
+            _ => return None,
+        };
+        if dialect.forms().fields(folder).is_empty() {
+            return None;
+        }
+        let db = if db.is_empty() {
+            self.registry
+                .read(cx)
+                .find(&target.server)?
+                .database
+                .clone()
+        } else {
+            db
+        };
+        Some(FieldsTarget {
+            server: target.server,
+            dialect,
+            db,
+            folder,
+            schema,
+            name,
+        })
+    }
+
+    fn create_with_fields(
+        &mut self,
+        _: &CreateWithFields,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self.selected_fields(cx) {
+            let target = FieldsTarget {
+                name: None,
+                ..target
+            };
+            let servers = self.servers.clone();
+            fields_form::open(target, servers, &self.work_area(), false, window, cx);
+        }
+    }
+
+    fn alter_with_fields(
+        &mut self,
+        _: &AlterWithFields,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self.selected_fields(cx).filter(|t| t.name.is_some()) {
+            let servers = self.servers.clone();
+            fields_form::open(target, servers, &self.work_area(), false, window, cx);
+        }
+    }
+
+    fn fields_properties(
+        &mut self,
+        _: &FieldsProperties,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self.selected_fields(cx).filter(|t| t.name.is_some()) {
+            let servers = self.servers.clone();
+            fields_form::open(target, servers, &self.work_area(), true, window, cx);
         }
     }
 
@@ -3036,6 +3116,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::alter_bound))
             .on_action(cx.listener(Self::bound_properties))
             .on_action(cx.listener(Self::drop_bound))
+            .on_action(cx.listener(Self::create_with_fields))
+            .on_action(cx.listener(Self::alter_with_fields))
+            .on_action(cx.listener(Self::fields_properties))
             .on_action(cx.listener(Self::create_event))
             .on_action(cx.listener(Self::alter_event))
             .on_action(cx.listener(Self::event_properties))

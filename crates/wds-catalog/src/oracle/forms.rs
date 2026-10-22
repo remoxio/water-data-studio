@@ -3,7 +3,7 @@
 //! are made NORMAL or BITMAP; Alter renames one or moves it. The database
 //! forms are still to come, so [`Forms::has_form`] keeps them from opening.
 
-use super::{Oracle, ddl, routine, sequence, synonym, table};
+use super::{Oracle, ddl, fields, routine, sequence, synonym, table};
 use crate::forms::{
     DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, RoutineDef, SequenceDef,
     SequenceFeatures, SynonymDef, TABLE_PLACEHOLDER, TableFeatures, TriggerDef, TypeModifiers,
@@ -201,6 +201,38 @@ impl Forms for Oracle {
     /// Oracle's routines have none.
     fn routine_comments(&self) -> bool {
         false
+    }
+
+    fn fields(&self, folder: Folder) -> &'static [crate::accounts::Setting] {
+        fields::fields(folder)
+    }
+
+    fn field_reads(&self, folder: Folder, schema: &str, name: Option<&str>) -> Reads {
+        fields::reads(folder, schema, name)
+    }
+
+    fn create_with_fields(
+        &self,
+        folder: Folder,
+        schema: &str,
+        name: &str,
+        values: &std::collections::BTreeMap<String, String>,
+        quote: Quote,
+    ) -> Vec<String> {
+        fields::create(folder, schema, name, values, quote)
+    }
+
+    fn alter_with_fields(
+        &self,
+        folder: Folder,
+        schema: &str,
+        _old_name: &str,
+        name: &str,
+        old: &std::collections::BTreeMap<String, String>,
+        new: &std::collections::BTreeMap<String, String>,
+        quote: Quote,
+    ) -> Vec<String> {
+        fields::alter(folder, schema, name, old, new, quote)
     }
 
     fn synonym_parts(&self) -> &'static [&'static str] {

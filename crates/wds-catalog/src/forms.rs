@@ -772,6 +772,44 @@ pub trait Forms: Sync {
     fn synonym_parts(&self) -> &'static [&'static str] {
         &[]
     }
+    /// The fields of the objects of `folder` that a form of fields makes;
+    /// none where none does.
+    fn fields(&self, _folder: Folder) -> &'static [crate::accounts::Setting] {
+        &[]
+    }
+    /// Whether Alter renames them.
+    fn renames_with_fields(&self, _folder: Folder) -> bool {
+        false
+    }
+    /// The lists the fields pick from, by their place, then for an object
+    /// (`name`) one row of its values in the fields' order; a check is "1"
+    /// when on.
+    fn field_reads(&self, _folder: Folder, _schema: &str, _name: Option<&str>) -> Reads {
+        Vec::new()
+    }
+    fn create_with_fields(
+        &self,
+        _folder: Folder,
+        _schema: &str,
+        _name: &str,
+        _values: &BTreeMap<String, String>,
+        _quote: Quote,
+    ) -> Vec<String> {
+        Vec::new()
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn alter_with_fields(
+        &self,
+        _folder: Folder,
+        _schema: &str,
+        _old_name: &str,
+        _name: &str,
+        _old: &BTreeMap<String, String>,
+        _new: &BTreeMap<String, String>,
+        _quote: Quote,
+    ) -> Vec<String> {
+        Vec::new()
+    }
     /// Whether the forms make scheduled events.
     fn has_events(&self) -> bool {
         false
