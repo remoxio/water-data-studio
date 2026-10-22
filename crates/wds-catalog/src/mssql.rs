@@ -20,6 +20,7 @@ pub mod script;
 mod scripting;
 mod sequence;
 mod server;
+mod synonym;
 pub mod table;
 mod trigger;
 

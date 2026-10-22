@@ -18,6 +18,7 @@ mod forms;
 mod routine;
 mod scripting;
 mod sequence;
+mod synonym;
 mod table;
 
 pub struct Oracle;

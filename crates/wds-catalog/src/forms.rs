@@ -81,6 +81,18 @@ pub struct SequenceFeatures {
     pub caches_none: bool,
 }
 
+/// A synonym as its form edits it: the object it stands for, by the parts
+/// [`Forms::synonym_parts`] names.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SynonymDef {
+    pub schema: String,
+    pub name: String,
+    /// Oracle's, for every schema.
+    pub public: bool,
+    pub target: Vec<String>,
+    pub grants: Vec<crate::table::Grant>,
+}
+
 /// A domain (PostgreSQL) as its form edits it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DomainDef {
@@ -627,6 +639,31 @@ pub trait Forms: Sync {
         Ok(Vec::new())
     }
     fn drop_sequence(&self, _schema: &str, _name: &str, _quote: Quote) -> String {
+        String::new()
+    }
+    /// The parts of the name a synonym stands for, as its form labels
+    /// them; none where the forms make no synonyms.
+    fn synonym_parts(&self) -> &'static [&'static str] {
+        &[]
+    }
+    /// Whether a synonym can be public (Oracle).
+    fn public_synonyms(&self) -> bool {
+        false
+    }
+    /// What [`Self::synonym_def`] reads.
+    fn synonym_reads(&self, _schema: &str, _name: &str) -> Reads {
+        Vec::new()
+    }
+    fn synonym_def(&self, _schema: &str, _name: &str, _rows: &[Vec<Row>]) -> Option<SynonymDef> {
+        None
+    }
+    fn create_synonym(&self, _def: &SynonymDef, _quote: Quote) -> Vec<String> {
+        Vec::new()
+    }
+    fn alter_synonym(&self, _old: &SynonymDef, _new: &SynonymDef, _quote: Quote) -> Vec<String> {
+        Vec::new()
+    }
+    fn drop_synonym(&self, _schema: &str, _name: &str, _quote: Quote) -> String {
         String::new()
     }
     /// Whether the forms make domains.

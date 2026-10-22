@@ -1323,3 +1323,64 @@ fn makes_and_alters_routines_and_sequences() {
         conn.execute(sql, None).unwrap();
     }
 }
+
+/// A private and a public synonym made, pointed elsewhere, renamed and
+/// dropped through the forms.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn synonyms_through_the_forms() {
+    use wds_catalog::forms::SynonymDef;
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect();
+    let forms = ORACLE.forms();
+    let quote = Quote::Needed;
+    let load = |schema: &str, name: &str| {
+        forms.synonym_def(
+            schema,
+            name,
+            &read_all(&conn, &forms.synonym_reads(schema, name)),
+        )
+    };
+    for (schema, name) in [
+        (HYDRO, "WDS_READINGS"),
+        (HYDRO, "WDS_GAUGES"),
+        ("PUBLIC", "WDS_PUBLIC_RIVERS"),
+    ] {
+        if load(schema, name).is_some() {
+            run(&conn, &[forms.drop_synonym(schema, name, quote)]);
+        }
+    }
+    let def = SynonymDef {
+        schema: HYDRO.into(),
+        name: "WDS_READINGS".into(),
+        target: vec![HYDRO.into(), "MEASUREMENTS".into(), String::new()],
+        ..SynonymDef::default()
+    };
+    run(&conn, &forms.create_synonym(&def, quote));
+    assert_eq!(load(HYDRO, "WDS_READINGS").expect("made"), def);
+    let moved = SynonymDef {
+        name: "WDS_GAUGES".into(),
+        target: vec![HYDRO.into(), "STATIONS".into(), String::new()],
+        ..def.clone()
+    };
+    run(&conn, &forms.alter_synonym(&def, &moved, quote));
+    assert!(load(HYDRO, "WDS_READINGS").is_none());
+    assert_eq!(load(HYDRO, "WDS_GAUGES").expect("renamed"), moved);
+    let public = SynonymDef {
+        schema: "PUBLIC".into(),
+        name: "WDS_PUBLIC_RIVERS".into(),
+        public: true,
+        target: vec![HYDRO.into(), "RIVERS".into(), String::new()],
+        ..SynonymDef::default()
+    };
+    run(&conn, &forms.create_synonym(&public, quote));
+    assert_eq!(load("PUBLIC", "WDS_PUBLIC_RIVERS").expect("public"), public);
+    run(
+        &conn,
+        &[
+            forms.drop_synonym(HYDRO, "WDS_GAUGES", quote),
+            forms.drop_synonym("PUBLIC", "WDS_PUBLIC_RIVERS", quote),
+        ],
+    );
+    assert!(load("PUBLIC", "WDS_PUBLIC_RIVERS").is_none());
+}

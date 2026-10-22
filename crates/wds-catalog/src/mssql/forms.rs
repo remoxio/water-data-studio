@@ -1,11 +1,13 @@
 //! The object forms for SQL Server.
 
 use super::table::{self, TABLE_PRIVILEGES};
-use super::{SqlServer, alter, database, datatype, ddl, routine, script, sequence, trigger};
+use super::{
+    SqlServer, alter, database, datatype, ddl, routine, script, sequence, synonym, trigger,
+};
 use crate::forms::{
     DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, RoutineDef, SequenceDef,
-    SequenceFeatures, SyntaxCheck, TableFeatures, TriggerDef, TypeDef, TypeKind, TypeLists,
-    TypeModifiers, ViewDef,
+    SequenceFeatures, SynonymDef, SyntaxCheck, TableFeatures, TriggerDef, TypeDef, TypeKind,
+    TypeLists, TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
@@ -379,6 +381,30 @@ impl Forms for SqlServer {
         format!("DROP TABLE {}", ddl::qualified(schema, name, quote))
     }
 
+    fn synonym_parts(&self) -> &'static [&'static str] {
+        synonym::PARTS
+    }
+
+    fn synonym_reads(&self, schema: &str, name: &str) -> Reads {
+        synonym::reads(schema, name)
+    }
+
+    fn synonym_def(&self, schema: &str, name: &str, rows: &[Vec<Row>]) -> Option<SynonymDef> {
+        synonym::def(schema, name, rows)
+    }
+
+    fn create_synonym(&self, def: &SynonymDef, quote: Quote) -> Vec<String> {
+        synonym::create(def, quote)
+    }
+
+    fn alter_synonym(&self, old: &SynonymDef, new: &SynonymDef, quote: Quote) -> Vec<String> {
+        synonym::alter(old, new, quote)
+    }
+
+    fn drop_synonym(&self, schema: &str, name: &str, quote: Quote) -> String {
+        synonym::drop(schema, name, quote)
+    }
+
     fn has_datatypes(&self) -> bool {
         true
     }
@@ -540,6 +566,7 @@ impl Forms for SqlServer {
         match folder {
             Folder::Sequences => &sequence::PRIVILEGES,
             Folder::Datatypes => &datatype::PRIVILEGES,
+            Folder::Synonyms => &synonym::PRIVILEGES,
             _ => &TABLE_PRIVILEGES,
         }
     }

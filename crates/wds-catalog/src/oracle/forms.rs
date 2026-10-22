@@ -3,10 +3,11 @@
 //! are made NORMAL or BITMAP; Alter renames one or moves it. The database
 //! forms are still to come, so [`Forms::has_form`] keeps them from opening.
 
-use super::{Oracle, ddl, routine, sequence, table};
+use super::{Oracle, ddl, routine, sequence, synonym, table};
 use crate::forms::{
     DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, RoutineDef, SequenceDef,
-    SequenceFeatures, TABLE_PLACEHOLDER, TableFeatures, TriggerDef, TypeModifiers, ViewDef,
+    SequenceFeatures, SynonymDef, TABLE_PLACEHOLDER, TableFeatures, TriggerDef, TypeModifiers,
+    ViewDef,
 };
 use crate::index::{IndexColumn, IndexDef};
 use crate::scripts::Reads;
@@ -200,6 +201,34 @@ impl Forms for Oracle {
     /// Oracle's routines have none.
     fn routine_comments(&self) -> bool {
         false
+    }
+
+    fn synonym_parts(&self) -> &'static [&'static str] {
+        synonym::PARTS
+    }
+
+    fn public_synonyms(&self) -> bool {
+        true
+    }
+
+    fn synonym_reads(&self, schema: &str, name: &str) -> Reads {
+        synonym::reads(schema, name)
+    }
+
+    fn synonym_def(&self, schema: &str, name: &str, rows: &[Vec<Row>]) -> Option<SynonymDef> {
+        synonym::def(schema, name, rows)
+    }
+
+    fn create_synonym(&self, def: &SynonymDef, quote: Quote) -> Vec<String> {
+        synonym::create(def, quote)
+    }
+
+    fn alter_synonym(&self, old: &SynonymDef, new: &SynonymDef, quote: Quote) -> Vec<String> {
+        synonym::alter(old, new, quote)
+    }
+
+    fn drop_synonym(&self, schema: &str, name: &str, quote: Quote) -> String {
+        synonym::drop(schema, name, quote)
     }
 
     fn has_form(&self, kind: Folder) -> bool {
@@ -798,6 +827,8 @@ impl Forms for Oracle {
                 &ROUTINE_PRIVILEGES
             }
             Folder::Sequences => &SEQUENCE_PRIVILEGES,
+            // Granted on what it stands for.
+            Folder::Synonyms => &[],
             _ => &TABLE_PRIVILEGES,
         }
     }

@@ -55,19 +55,21 @@ use crate::servers::Registration;
 use crate::servers_panel::ServersPanel;
 use crate::servers_panel::error_text;
 use crate::session::{self, Session};
+use crate::synonym_form::{self, SynonymTarget};
 use crate::table_form::{Lists, TableForm};
 use crate::tree_menu::{
     AggregateProperties, AlterAccount, AlterAggregate, AlterDatatype, AlterDomain, AlterIndex,
-    AlterOperator, AlterRoutine, AlterRule, AlterSequence, AlterTable, AlterTrigger, AlterView,
-    CreateAggregate, CreateDatabase, CreateDatatype, CreateDomain, CreateIndex, CreateOperator,
-    CreateRole, CreateRoutine, CreateRule, CreateSchema, CreateSequence, CreateTable,
-    CreateTrigger, CreateUser, CreateView, DatabaseProperties, DatatypeProperties, DebugProcedure,
-    DeleteServerGroup, DomainProperties, DropAccount, DropAggregate, DropConstraint, DropDatabase,
-    DropDatatype, DropDomain, DropIndex, DropOperator, DropRoutine, DropRule, DropSchema,
-    DropSequence, DropTable, DropTrigger, DropView, IndexProperties, MoveToServerGroup,
-    NewServerGroup, OperatorProperties, RenameServerGroup, RoutineProperties, RuleProperties,
-    RunCommand, SchemaProperties, ScriptObject, ScriptTo, ScriptingOptions, SelectTopRows,
-    SequenceProperties, TableProperties, Target, TriggerProperties, ViewProperties,
+    AlterOperator, AlterRoutine, AlterRule, AlterSequence, AlterSynonym, AlterTable, AlterTrigger,
+    AlterView, CreateAggregate, CreateDatabase, CreateDatatype, CreateDomain, CreateIndex,
+    CreateOperator, CreateRole, CreateRoutine, CreateRule, CreateSchema, CreateSequence,
+    CreateSynonym, CreateTable, CreateTrigger, CreateUser, CreateView, DatabaseProperties,
+    DatatypeProperties, DebugProcedure, DeleteServerGroup, DomainProperties, DropAccount,
+    DropAggregate, DropConstraint, DropDatabase, DropDatatype, DropDomain, DropIndex, DropOperator,
+    DropRoutine, DropRule, DropSchema, DropSequence, DropSynonym, DropTable, DropTrigger, DropView,
+    IndexProperties, MoveToServerGroup, NewServerGroup, OperatorProperties, RenameServerGroup,
+    RoutineProperties, RuleProperties, RunCommand, SchemaProperties, ScriptObject, ScriptTo,
+    ScriptingOptions, SelectTopRows, SequenceProperties, SynonymProperties, TableProperties,
+    Target, TriggerProperties, ViewProperties,
 };
 use crate::trigger_form::{self, TriggerTarget};
 use crate::view_form::{self, ViewForm};
@@ -1250,6 +1252,42 @@ impl Workspace {
     fn drop_sequence(&mut self, _: &DropSequence, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(target) = self.selected_sequence(cx) {
             sequence_form::drop(target, self.servers.downgrade(), window, cx);
+        }
+    }
+
+    fn selected_synonym(&self, cx: &App) -> Option<SynonymTarget> {
+        SynonymTarget::of(self.servers.read(cx).selected_target(cx)?)
+    }
+
+    fn create_synonym(&mut self, _: &CreateSynonym, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_synonym(cx) {
+            let servers = self.servers.clone();
+            synonym_form::create(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn alter_synonym(&mut self, _: &AlterSynonym, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_synonym(cx) {
+            let servers = self.servers.clone();
+            synonym_form::alter(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn synonym_properties(
+        &mut self,
+        _: &SynonymProperties,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self.selected_synonym(cx) {
+            let servers = self.servers.clone();
+            synonym_form::properties(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn drop_synonym(&mut self, _: &DropSynonym, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_synonym(cx) {
+            synonym_form::drop(target, self.servers.downgrade(), window, cx);
         }
     }
 
@@ -2797,6 +2835,10 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::alter_domain))
             .on_action(cx.listener(Self::drop_domain))
             .on_action(cx.listener(Self::create_sequence))
+            .on_action(cx.listener(Self::create_synonym))
+            .on_action(cx.listener(Self::alter_synonym))
+            .on_action(cx.listener(Self::synonym_properties))
+            .on_action(cx.listener(Self::drop_synonym))
             .on_action(cx.listener(Self::alter_sequence))
             .on_action(cx.listener(Self::drop_sequence))
             .on_action(cx.listener(Self::create_operator))

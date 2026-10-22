@@ -74,6 +74,10 @@ actions!(
         CreateSequence,
         AlterSequence,
         DropSequence,
+        CreateSynonym,
+        AlterSynonym,
+        DropSynonym,
+        SynonymProperties,
         NewServerGroup,
         RenameServerGroup,
         DeleteServerGroup,
@@ -272,6 +276,12 @@ fn has_datatypes(target: &Target) -> bool {
 
 fn has_sequences(target: &Target) -> bool {
     target.dialect().is_some_and(|d| d.forms().has_sequences())
+}
+
+fn has_synonyms(target: &Target) -> bool {
+    target
+        .dialect()
+        .is_some_and(|d| !d.forms().synonym_parts().is_empty())
 }
 
 fn has_operators(target: &Target) -> bool {
@@ -554,6 +564,7 @@ fn folder_menu(
             Folder::Domains if has_domains(target) => Box::new(CreateDomain),
             Folder::Operators if has_operators(target) => Box::new(CreateOperator),
             Folder::Sequences if has_sequences(target) => Box::new(CreateSequence),
+            Folder::Synonyms if has_synonyms(target) => Box::new(CreateSynonym),
             Folder::Aggregates if has_aggregates(target) => Box::new(CreateAggregate),
             _ => pending(folder.label(), create.clone()),
         };
@@ -599,6 +610,8 @@ fn object_menu(
                 (Folder::Datatypes, "Drop") if has_datatypes(target) => Box::new(DropDatatype),
                 (Folder::Sequences, "Alter") if has_sequences(target) => Box::new(AlterSequence),
                 (Folder::Sequences, "Drop") if has_sequences(target) => Box::new(DropSequence),
+                (Folder::Synonyms, "Alter") if has_synonyms(target) => Box::new(AlterSynonym),
+                (Folder::Synonyms, "Drop") if has_synonyms(target) => Box::new(DropSynonym),
                 (Folder::Operators, "Alter") if has_operators(target) => Box::new(AlterOperator),
                 (Folder::Operators, "Drop") if has_operators(target) => Box::new(DropOperator),
                 (Folder::Aggregates, "Alter") if has_aggregates(target) => Box::new(AlterAggregate),
@@ -714,6 +727,9 @@ fn object_menu(
         }
         Folder::Sequences if has_sequences(target) => {
             Some((label.clone(), Box::new(SequenceProperties)))
+        }
+        Folder::Synonyms if has_synonyms(target) => {
+            Some((label.clone(), Box::new(SynonymProperties)))
         }
         Folder::Domains if has_domains(target) => Some((label.clone(), Box::new(DomainProperties))),
         Folder::Datatypes if has_datatypes(target) => {

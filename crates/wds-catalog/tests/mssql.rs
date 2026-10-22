@@ -2572,3 +2572,83 @@ fn datatypes_through_the_forms() {
     );
     assert!(load("wds_gauge_code").is_none());
 }
+
+/// A synonym made, granted, pointed elsewhere, scripted and dropped.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn synonyms_through_the_forms() {
+    use wds_catalog::forms::SynonymDef;
+    use wds_catalog::table::{Grant, Privilege};
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let quote = wds_catalog::Quote::Needed;
+    let forms = DIALECT.forms();
+    let conn = connect("waterdata");
+    let read = |reads: &[(&'static str, Vec<String>)]| -> Vec<Vec<wds_catalog::Row>> {
+        reads
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect()
+    };
+    let load =
+        |name: &str| forms.synonym_def("hydro", name, &read(&forms.synonym_reads("hydro", name)));
+    run(&conn, &["drop synonym if exists hydro.wds_gauges".into()]);
+    let sample = load("readings").expect("sample synonym");
+    assert_eq!(sample.target, ["", "", "hydro", "measurements"]);
+    let def = SynonymDef {
+        schema: "hydro".into(),
+        name: "wds_gauges".into(),
+        target: vec![
+            String::new(),
+            "waterdata".into(),
+            "hydro".into(),
+            "stations".into(),
+        ],
+        grants: vec![Grant {
+            grantee: "hydro_readers".into(),
+            privileges: [(Privilege::Select, false)].into(),
+        }],
+        ..SynonymDef::default()
+    };
+    let statements = forms.create_synonym(&def, quote);
+    println!("{statements:?}");
+    run(&conn, &statements);
+    assert_eq!(load("wds_gauges").expect("made"), def);
+    let moved = SynonymDef {
+        target: vec![
+            String::new(),
+            String::new(),
+            "hydro".into(),
+            "rivers".into(),
+        ],
+        ..def.clone()
+    };
+    run(&conn, &forms.alter_synonym(&def, &moved, quote));
+    assert_eq!(load("wds_gauges").expect("moved"), moved);
+    let scripts = DIALECT.scripts();
+    let object = wds_catalog::scripts::Scripted {
+        folder: Some(Folder::Synonyms),
+        schema: "hydro".into(),
+        name: "wds_gauges".into(),
+        table: String::new(),
+    };
+    let o = wds_catalog::scripts::ScriptOptions {
+        quote,
+        qualify: true,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: false,
+        grants: false,
+        format_select: false,
+    };
+    for &verb in scripts.scripted(Some(Folder::Synonyms)) {
+        let rows = read(&scripts.reads(&object, verb, &o));
+        let statements = scripts.script(&object, verb, &rows, &o).unwrap();
+        println!("{verb:?}: {statements:?}");
+        assert!(!statements.is_empty());
+    }
+    run(&conn, &[forms.drop_synonym("hydro", "wds_gauges", quote)]);
+    assert!(load("wds_gauges").is_none());
+}
