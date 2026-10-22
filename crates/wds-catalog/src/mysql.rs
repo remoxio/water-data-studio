@@ -111,10 +111,6 @@ impl Catalog for MySql {
         if self.maria { NONE } else { TABLESPACES }
     }
 
-    fn roles_label(&self, _: bool, logins: bool) -> &'static str {
-        if logins { "Users" } else { "Roles" }
-    }
-
     fn role_members(&self, roles: bool) -> Option<&'static str> {
         Some(match (self.maria, roles) {
             (false, true) => MYSQL_ROLE_MEMBERS,

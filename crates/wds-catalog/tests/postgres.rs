@@ -77,7 +77,7 @@ fn walks_the_postgres_server() {
     println!("postgres: {:?}", labels(&db_children));
     assert_eq!(
         &labels(&db_children)[db_children.len() - 2..],
-        ["Groups", "Users"]
+        ["Roles", "Users"]
     );
 
     for schema in db_children

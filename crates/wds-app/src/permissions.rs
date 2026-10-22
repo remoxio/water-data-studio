@@ -190,11 +190,11 @@ impl GrantsEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let grantee_type = choice(&["Users".into(), "Groups".into()], "Users", window, cx);
+        let grantee_type = choice(&["Users".into(), "Roles".into()], "Users", window, cx);
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let subscriptions = [
             cx.subscribe(&grantee_type, |this, select, _: &SelectEvent<_>, cx| {
-                this.users = select.read(cx).selected_value().map(|v| v.as_ref()) != Some("Groups");
+                this.users = select.read(cx).selected_value().map(|v| v.as_ref()) != Some("Roles");
                 this.grid.update(cx, |grid, cx| grid.clear(cx));
                 cx.notify();
             }),
@@ -309,7 +309,7 @@ impl Render for GrantsEditor {
         });
         let mut grid = EditGrid::new("grantees", &self.grid)
             .column("", 28.)
-            .column(if self.users { "User" } else { "Group" }, 180.);
+            .column(if self.users { "User" } else { "Role" }, 180.);
         for privilege in self.privileges {
             grid = grid.column(privilege.label(), privilege_width(*privilege));
         }

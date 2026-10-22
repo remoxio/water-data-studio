@@ -117,10 +117,6 @@ impl Catalog for Oracle {
         if logins { USERS } else { ROLES }
     }
 
-    fn roles_label(&self, _: bool, logins: bool) -> &'static str {
-        if logins { "Users" } else { "Roles" }
-    }
-
     fn tablespaces(&self) -> &'static str {
         TABLESPACES
     }

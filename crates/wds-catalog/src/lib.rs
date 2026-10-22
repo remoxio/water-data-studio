@@ -91,7 +91,7 @@ pub enum Node {
         /// The table of an index or constraint; empty for other objects.
         table: String,
     },
-    /// Login roles ("Users") or roles without login ("Groups"), under a
+    /// Login roles ("Users") or roles without login ("Roles"), under a
     /// database or, without one, under the server's Security node.
     Roles {
         db: Option<String>,
@@ -348,7 +348,7 @@ impl Node {
                 }
             }
             Node::Roles { logins: true, .. } => "Users".into(),
-            Node::Roles { logins: false, .. } => "Groups".into(),
+            Node::Roles { logins: false, .. } => "Roles".into(),
             Node::Members { roles: true, .. } => "Role Members".into(),
             Node::Members { roles: false, .. } => "User Members".into(),
             Node::Role { name, .. } | Node::Tablespace { name } => name.clone(),

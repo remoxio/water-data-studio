@@ -61,7 +61,7 @@ pub trait Catalog: Sync {
     }
     /// What the role folders are called, in a database or on the server.
     fn roles_label(&self, _in_database: bool, logins: bool) -> &'static str {
-        if logins { "Users" } else { "Groups" }
+        if logins { "Users" } else { "Roles" }
     }
     /// The roles (`roles`) or users a role is granted to; takes the role.
     /// `None` when roles list no members.
