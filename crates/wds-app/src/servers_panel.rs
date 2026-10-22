@@ -444,6 +444,39 @@ impl ServersPanel {
         }
     }
 
+    /// Into `group` ("" for the root), the groups dropped on it, with all
+    /// they hold.
+    fn move_groups(
+        &mut self,
+        groups: &[SharedString],
+        group: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if groups.is_empty() {
+            return;
+        }
+        let moved = self.registry.update(cx, |registry, cx| {
+            // A group dragged with one of its own goes as a whole.
+            let moving: Vec<&SharedString> = groups
+                .iter()
+                .filter(|g| {
+                    !groups
+                        .iter()
+                        .any(|other| g.starts_with(&format!("{other}/")))
+                })
+                .collect();
+            let moved = moving
+                .iter()
+                .try_for_each(|moving| registry.move_group(moving, group));
+            cx.notify();
+            moved
+        });
+        if let Err(err) = moved {
+            Message::error("Move to Server Group", err).show(window, cx);
+        }
+    }
+
     /// The selected server group's path; "" for the root.
     pub fn selected_group(&self, cx: &App) -> Option<String> {
         let item = self.tree.read(cx).selected_item()?;
@@ -1640,11 +1673,17 @@ impl Render for ServersPanel {
             .filter_map(|id| looks.get(id)?.text.clone())
             .collect::<Vec<_>>()
             .join(", ");
+        // The root stays where it is.
+        let moved_group = |look: &Look| look.group.clone().filter(|g| !g.is_empty());
         let dragged = DraggedObjects {
             text: dragged.into(),
             servers: selected
                 .iter()
                 .filter_map(|id| looks.get(id)?.server.clone())
+                .collect(),
+            groups: selected
+                .iter()
+                .filter_map(|id| moved_group(looks.get(id)?))
                 .collect(),
         };
         let selected: Rc<HashSet<SharedString>> = Rc::new(selected.into_iter().collect());
@@ -1676,6 +1715,7 @@ impl Render for ServersPanel {
                             DraggedObjects {
                                 text,
                                 servers: look.server.clone().into_iter().collect(),
+                                groups: moved_group(&look).into_iter().collect(),
                             }
                         }
                     });
@@ -1684,7 +1724,8 @@ impl Render for ServersPanel {
                         Rc::new(
                             move |drag: &DraggedObjects, window: &mut Window, cx: &mut App| {
                                 let _ = panel.update(cx, |this, cx| {
-                                    this.move_servers(&drag.servers, &group, window, cx)
+                                    this.move_servers(&drag.servers, &group, window, cx);
+                                    this.move_groups(&drag.groups, &group, window, cx);
                                 });
                             },
                         ) as OnDrop

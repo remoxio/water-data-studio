@@ -29,6 +29,15 @@ pub struct DraggedObjects {
     pub text: SharedString,
     /// The servers among them, which a server group takes.
     pub servers: Vec<SharedString>,
+    /// The server groups among them, which another group takes.
+    pub groups: Vec<SharedString>,
+}
+
+impl DraggedObjects {
+    /// Whether a server group takes any of them.
+    fn moves(&self) -> bool {
+        !self.servers.is_empty() || !self.groups.is_empty()
+    }
 }
 
 impl Render for DraggedObjects {
@@ -102,17 +111,17 @@ pub fn tree_row(
         .on_mouse_up(MouseButton::Left, move |_, window, cx| {
             on_release(Click::Release, window, cx)
         })
-        // Takes dragged servers, as a server group does.
+        // Takes dragged servers and server groups, as a server group does.
         .when_some(on_drop, |row, on_drop| {
             row.drag_over::<DraggedObjects>(|style, drag, _, cx| {
-                if drag.servers.is_empty() {
-                    style
-                } else {
+                if drag.moves() {
                     style.bg(cx.theme().drop_target)
+                } else {
+                    style
                 }
             })
             .on_drop(move |drag: &DraggedObjects, window, cx| {
-                if !drag.servers.is_empty() {
+                if drag.moves() {
                     on_drop(drag, window, cx)
                 }
             })

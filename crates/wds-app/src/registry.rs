@@ -245,17 +245,33 @@ impl ServerRegistry {
     /// Renames the group, with all it holds.
     pub fn rename_group(&mut self, group: &str, name: &str) -> Result<(), String> {
         let parent = group.rsplit_once('/').map_or("", |(parent, _)| parent);
-        let renamed = join(parent, &group_name(name)?);
+        self.relocate_group(group, join(parent, &group_name(name)?))
+    }
+
+    /// Moves the group into `parent` ("" for none), with all it holds.
+    pub fn move_group(&mut self, group: &str, parent: &str) -> Result<(), String> {
+        if parent == group || parent.starts_with(&format!("{group}/")) {
+            return Err(format!(
+                "The server group \"{group}\" cannot go into itself or a group of its own."
+            ));
+        }
+        let name = group.rsplit('/').next().unwrap_or(group);
+        self.relocate_group(group, join(parent, name))
+    }
+
+    /// The group, its groups and their servers, from `group` to `renamed`.
+    fn relocate_group(&mut self, group: &str, renamed: String) -> Result<(), String> {
         if renamed == group {
             return Ok(());
         }
         if self.groups.iter().any(|g| g.eq_ignore_ascii_case(&renamed)) {
+            let name = renamed.rsplit('/').next().unwrap_or(&renamed);
             return Err(format!(
                 "There is a server group named \"{name}\" there already."
             ));
         }
         let (from, to) = (self.dir.join(group), self.dir.join(&renamed));
-        fs::rename(&from, &to).map_err(|e| format!("Could not rename {}: {e}", from.display()))?;
+        fs::rename(&from, &to).map_err(|e| format!("Could not move {}: {e}", from.display()))?;
         let moved = |path: &str| {
             path.strip_prefix(group)
                 .filter(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -506,6 +522,39 @@ mod tests {
         assert!(loaded.groups().is_empty());
         assert_eq!(loaded.find("VM MySQL").unwrap().group, "");
         assert!(group_name("a/b").is_err());
+        fs::remove_dir_all(&config).unwrap();
+    }
+
+    #[test]
+    fn groups_move_into_others_with_what_they_hold() {
+        let config = scratch("move-groups");
+        let mut registry = ServerRegistry::load_from(&config).unwrap();
+        registry.create_group("", "Postgre").unwrap();
+        registry.create_group("Postgre", "Old").unwrap();
+        registry.create_group("", "VM").unwrap();
+        let reg = server("VM PostgreSQL 3", "Postgre/Old");
+        registry.servers.push(reg.clone());
+        registry.write(&reg).unwrap();
+        assert!(registry.move_group("Postgre", "Postgre/Old").is_err());
+        registry.move_group("Postgre", "VM").unwrap();
+        assert_eq!(
+            registry.find("VM PostgreSQL 3").unwrap().group,
+            "VM/Postgre/Old"
+        );
+        assert!(
+            config
+                .join("connections/VM/Postgre/Old/VM PostgreSQL 3.conn")
+                .exists()
+        );
+        registry.create_group("", "Old").unwrap();
+        assert!(
+            registry.move_group("VM/Postgre/Old", "").is_err(),
+            "a group of that name"
+        );
+        registry.move_group("VM/Postgre", "").unwrap();
+        let loaded = ServerRegistry::load_from(&config).unwrap();
+        assert_eq!(loaded.groups(), ["Old", "Postgre", "Postgre/Old", "VM"]);
+        assert_eq!(loaded.find("VM PostgreSQL 3").unwrap().group, "Postgre/Old");
         fs::remove_dir_all(&config).unwrap();
     }
 
