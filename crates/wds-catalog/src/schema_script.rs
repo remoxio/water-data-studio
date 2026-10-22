@@ -42,12 +42,15 @@ pub fn folders(dialect: Dialect) -> Vec<Folder> {
         .copied()
         .filter(|f| !f.is_system() && scripts.scripted(Some(*f)).contains(&Verb::Create))
         .collect();
-    folders.sort_by_key(|f| rank(*f));
+    folders.sort_by_key(|f| rank(dialect, *f));
     folders
 }
 
 /// Where a kind of object goes among the others.
-fn rank(folder: Folder) -> u8 {
+fn rank(dialect: Dialect, folder: Folder) -> u8 {
+    if dialect.scripts().generator_first().contains(&folder) {
+        return 0;
+    }
     match folder {
         Folder::Datatypes | Folder::Domains => 0,
         Folder::Sequences => 1,
@@ -83,8 +86,13 @@ fn phase(sql: &str) -> Phase {
     let starts = |prefix: &[&str]| words.iter().zip(prefix).all(|(w, p)| w == p);
     let has = |word: &str| words.iter().any(|w| w == word);
     let upper = sql.to_ascii_uppercase();
-    if (starts(&["ALTER", "TABLE"]) && upper.contains("FOREIGN KEY"))
+    if (starts(&["ALTER", "TABLE"])
+        && (upper.contains("FOREIGN KEY") || upper.contains(" CONNECTION (")))
         || (starts(&["ALTER", "SEQUENCE"]) && upper.contains("OWNED BY"))
+        || words
+            .iter()
+            .take(2)
+            .any(|w| w == "SP_BINDEFAULT" || w == "SP_BINDRULE")
     {
         Phase::Linked
     } else if (words.first().is_some_and(|w| w == "CREATE") && trigger_created(&words))
@@ -97,6 +105,13 @@ fn phase(sql: &str) -> Phase {
     } else {
         Phase::Object
     }
+}
+
+/// A GRANT or DENY, which a full table brings even when the options leave
+/// them out.
+fn granted(sql: &str) -> bool {
+    let first = leading(sql).split_whitespace().next().unwrap_or_default();
+    first.eq_ignore_ascii_case("GRANT") || first.eq_ignore_ascii_case("DENY")
 }
 
 /// CREATE [OR REPLACE | OR ALTER] [EDITIONABLE] [CONSTRAINT] [DEFINER = …]
@@ -256,7 +271,7 @@ impl Plan {
             }
         }
         let (edges, parts) = edges(objects, &rows[self.dependencies.clone()]);
-        let order: Vec<usize> = order(objects, &edges)
+        let order: Vec<usize> = order(dialect, objects, &edges)
             .into_iter()
             .filter(|ix| !parts.contains(ix))
             .collect();
@@ -280,6 +295,9 @@ impl Plan {
         let (mut keys, mut triggers) = (Vec::new(), Vec::new());
         for &ix in &order {
             for statement in &created[ix] {
+                if !options.grants && granted(statement) {
+                    continue;
+                }
                 match phase(statement) {
                     Phase::Object => push(&mut out, statement),
                     Phase::Linked => keys.push(statement),
@@ -353,8 +371,8 @@ fn edges(objects: &[Scripted], rows: &[Vec<Row>]) -> (Vec<(usize, usize)>, BTree
 
 /// The objects in creation order: by kind, then their place in `objects`,
 /// moved after what they need. A cycle is broken where the kinds say.
-fn order(objects: &[Scripted], edges: &[(usize, usize)]) -> Vec<usize> {
-    let key = |ix: usize| (objects[ix].folder.map_or(7, rank), ix);
+fn order(dialect: Dialect, objects: &[Scripted], edges: &[(usize, usize)]) -> Vec<usize> {
+    let key = |ix: usize| (objects[ix].folder.map_or(7, |f| rank(dialect, f)), ix);
     let mut needs: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); objects.len()];
     for &(user, needed) in edges {
         needs[user].insert(needed);
@@ -409,6 +427,11 @@ mod tests {
             ("CREATE DEFINER = `root`@`%` TRIGGER tr", Phase::Trigger),
             ("-- note\nCREATE TRIGGER tr", Phase::Trigger),
             ("ALTER TRIGGER tr ENABLE", Phase::Trigger),
+            (
+                "ALTER TABLE g.e ADD CONSTRAINT c CONNECTION (g.a TO g.b)",
+                Phase::Linked,
+            ),
+            ("EXEC sp_bindefault N'd', N'[s].[t].[c]'", Phase::Linked),
             ("CREATE VIEW s.trigger_log AS SELECT 1", Phase::Object),
             ("CREATE INDEX i ON s.t (a)", Phase::Object),
         ] {
@@ -427,7 +450,7 @@ mod tests {
         ];
         // v2 reads v1; t's default calls f.
         let edges = vec![(0, 1), (2, 3)];
-        let names: Vec<&str> = order(&objects, &edges)
+        let names: Vec<&str> = order(Dialect::Postgres, &objects, &edges)
             .into_iter()
             .map(|ix| objects[ix].name.as_str())
             .collect();
@@ -437,7 +460,10 @@ mod tests {
     #[test]
     fn a_cycle_is_broken() {
         let objects = vec![object(Folder::Tables, "a"), object(Folder::Tables, "b")];
-        assert_eq!(order(&objects, &[(0, 1), (1, 0)]).len(), 2);
+        assert_eq!(
+            order(Dialect::Postgres, &objects, &[(0, 1), (1, 0)]).len(),
+            2
+        );
     }
 
     #[test]

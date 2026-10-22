@@ -289,9 +289,12 @@ where schema_name(t.schema_id) = N'{schema}';
 exec (@sql);
 set @sql = N'';
 select @sql += N'drop table ' + quotename(schema_name(schema_id)) + N'.' + quotename(name) + N';'
-from sys.tables where schema_name(schema_id) = N'{schema}';
+from sys.tables where schema_name(schema_id) = N'{schema}'
+  and name not like N'MSSQL[_]DroppedLedger%';
 exec (@sql);
-if schema_id(N'{schema}') is not null exec (N'drop schema {schema}');"
+if schema_id(N'{schema}') is not null
+  and not exists (select 1 from sys.objects where schema_id = schema_id(N'{schema}'))
+  exec (N'drop schema {schema}');"
     );
     run(conn, &[sql]);
 }
@@ -307,7 +310,13 @@ fn scripts_and_recreates_every_table() {
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let conn = connect("waterdata");
     drop_schema(&conn, COPY);
-    run(&conn, &[format!("create schema {COPY}")]);
+    // A dropped ledger table of an earlier run keeps the schema.
+    run(
+        &conn,
+        &[format!(
+            "if schema_id(N'{COPY}') is null exec (N'create schema {COPY}')"
+        )],
+    );
     let o = ScriptOptions {
         quote: Quote::Needed,
         qualify: true,
@@ -354,8 +363,11 @@ fn scripts_and_recreates_every_table() {
         }
         let statements = script::create(&def, &o, Some(&extras), &[]);
         println!("{}", wds_catalog::script(&statements, "GO"));
-        // The sample's database DDL trigger rules out memory-optimized tables.
-        if !def.storage_parameters.contains("MEMORY_OPTIMIZED") {
+        // The sample's database DDL trigger rules out memory-optimized tables;
+        // a dropped ledger table stays, and nothing removes it.
+        if !def.storage_parameters.contains("MEMORY_OPTIMIZED")
+            && !def.storage_parameters.contains("LEDGER")
+        {
             run(&conn, &statements);
         }
         for verb in [script::select(&def, &o), script::insert(&def, &o)] {
@@ -3196,4 +3208,170 @@ fn audits_and_backup_devices_of_fields() {
             "DROP SERVER AUDIT wds_audit2".into(),
         ],
     );
+}
+
+/// Schema Script Generator: every object of the sample's schema, scripted
+/// in its order, runs in an empty database. The GRANTs are left out: their
+/// users are the sample's.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn schema_script_runs_in_an_empty_database() {
+    use wds_catalog::Quote;
+    use wds_catalog::schema_script::{self, Settings};
+    use wds_catalog::scripts::{ScriptOptions, Scripted};
+    const TARGET: &str = "wds_script_test";
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect("waterdata");
+    let mut objects = Vec::new();
+    for folder in schema_script::folders(DIALECT) {
+        let node = Node::Folder {
+            db: "waterdata".into(),
+            schema: "hydro".into(),
+            folder,
+        };
+        for child in children(&conn, &node) {
+            if let Node::Object {
+                schema,
+                name,
+                table,
+                ..
+            } = child.node
+                && schema == "hydro"
+            {
+                objects.push(Scripted {
+                    folder: Some(folder),
+                    schema,
+                    name,
+                    table,
+                });
+            }
+        }
+    }
+    let o = ScriptOptions {
+        quote: Quote::Needed,
+        qualify: true,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: false,
+        grants: false,
+        format_select: false,
+    };
+    let settings = Settings::default();
+    let plan = schema_script::plan(DIALECT, &objects, &settings, &o, "waterdata", Some("hydro"));
+    let read: Vec<Vec<wds_catalog::Row>> = plan
+        .reads
+        .iter()
+        .map(|(sql, params)| {
+            let params: Vec<&str> = params.iter().map(String::as_str).collect();
+            rows(&conn, sql, &params)
+        })
+        .collect();
+    let statements = plan.statements(DIALECT, &o, &read);
+    println!("{}", wds_catalog::script(&statements, "GO"));
+
+    let master = connect("master");
+    run(
+        &master,
+        &[
+            format!(
+                "IF DB_ID('{TARGET}') IS NOT NULL BEGIN \
+             ALTER DATABASE {TARGET} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; \
+             DROP DATABASE {TARGET}; END"
+            ),
+            format!("CREATE DATABASE {TARGET}"),
+        ],
+    );
+    // What the script needs but does not make, as the sample has it: the
+    // schemas, filegroups, partition scheme and XML schema collection.
+    let one = |sql: &str| rows(&conn, sql, &[])[0][0].clone().unwrap_or_default();
+    let dir = one("select cast(serverproperty('InstanceDefaultDataPath') as nvarchar(400))");
+    let bounds: Vec<String> = rows(
+        &conn,
+        "select convert(nvarchar(40), v.value, 126) from sys.partition_range_values v \
+         join sys.partition_functions f on f.function_id = v.function_id \
+         where f.name = 'hydro_by_month' order by v.boundary_id",
+        &[],
+    )
+    .into_iter()
+    .map(|row| format!("'{}'", row[0].clone().unwrap_or_default()))
+    .collect();
+    let equipment =
+        one("select cast(xml_schema_namespace(N'hydro', N'station_equipment') as nvarchar(max))");
+    let target = connect(TARGET);
+    run(
+        &target,
+        &[
+            format!("ALTER DATABASE {TARGET} ADD FILEGROUP waterdata_archive"),
+            format!(
+                "ALTER DATABASE {TARGET} ADD FILE (name = N'{TARGET}_archive', \
+                 filename = N'{dir}{TARGET}_archive.ndf', size = 8MB) TO FILEGROUP waterdata_archive"
+            ),
+            format!("ALTER DATABASE {TARGET} ADD FILEGROUP waterdata_inmem CONTAINS MEMORY_OPTIMIZED_DATA"),
+            format!(
+                "ALTER DATABASE {TARGET} ADD FILE (name = N'{TARGET}_inmem', \
+                 filename = N'{dir}{TARGET}_inmem') TO FILEGROUP waterdata_inmem"
+            ),
+            "CREATE SCHEMA hydro".into(),
+            "CREATE SCHEMA history".into(),
+            format!(
+                "CREATE PARTITION FUNCTION hydro_by_month (datetime2(0)) \
+                 AS RANGE RIGHT FOR VALUES ({})",
+                bounds.join(", ")
+            ),
+            "CREATE PARTITION SCHEME hydro_by_month_scheme AS PARTITION hydro_by_month ALL TO ([PRIMARY])"
+                .into(),
+            format!(
+                "CREATE XML SCHEMA COLLECTION hydro.station_equipment AS N'{}'",
+                equipment.replace('\'', "''")
+            ),
+        ],
+    );
+    let failed: Vec<String> = statements
+        .iter()
+        .filter_map(|sql| {
+            target.execute(sql, None).err().map(|err| {
+                format!(
+                    "{sql}\n  => {}",
+                    err.to_string().lines().next().unwrap_or("")
+                )
+            })
+        })
+        .collect();
+    // Security policies and Service Broker queues are no folder's: they are
+    // not scripted.
+    let made = |conn: &Connection| {
+        rows(
+            conn,
+            "select o.type, o.name from sys.objects o \
+             where schema_name(o.schema_id) = 'hydro' and o.is_ms_shipped = 0 \
+             and o.type not in ('SP', 'SQ') \
+             union all select 'TYPE', t.name from sys.types t \
+             where t.is_user_defined = 1 and schema_name(t.schema_id) = 'hydro'",
+            &[],
+        )
+        .into_iter()
+        .map(|row| {
+            format!(
+                "{} {}",
+                row[0].clone().unwrap_or_default().trim(),
+                row[1].clone().unwrap_or_default()
+            )
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+    };
+    let (source, made_there) = (made(&conn), made(&target));
+    drop(target);
+    run(
+        &master,
+        &[format!(
+            "ALTER DATABASE {TARGET} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE {TARGET}"
+        )],
+    );
+    assert!(
+        failed.is_empty(),
+        "{} failed:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+    assert_eq!(source, made_there);
 }

@@ -236,7 +236,41 @@ impl Scripts for SqlServer {
             Some(folder) => relation_script(*folder, verb, schema, name, rows, o)?,
         })
     }
+
+    /// Defaults and rules are bound to the types and columns made after them.
+    fn generator_first(&self) -> &'static [Folder] {
+        &[Folder::Defaults, Folder::Rules]
+    }
+
+    fn dependency_reads(&self, _database: &str, schema: Option<&str>) -> Reads {
+        let schema = schema.unwrap_or_default().to_owned();
+        vec![(DEPENDENCIES, vec![schema.clone(), schema])]
+    }
 }
+
+/// What uses what: the expression dependencies, a default or check
+/// constraint standing for its table, and the foreign keys. Then what comes
+/// with a table: a history table, a ledger view. Takes the schema twice,
+/// empty for all of them.
+const DEPENDENCIES: &str = "\
+select distinct object_schema_name(u.object_id), u.name,
+  coalesce(d.referenced_schema_name, object_schema_name(d.referenced_id)), d.referenced_entity_name, ''
+from sys.sql_expression_dependencies d
+join sys.objects r on r.object_id = d.referencing_id
+join sys.objects u on u.object_id = case when r.type in ('D', 'C') then r.parent_object_id
+  else r.object_id end
+where d.referenced_entity_name is not null and (? = '' or object_schema_name(u.object_id) = ?)
+union
+select object_schema_name(f.parent_object_id), object_name(f.parent_object_id),
+  object_schema_name(f.referenced_object_id), object_name(f.referenced_object_id), ''
+from sys.foreign_keys f
+union
+select schema_name(h.schema_id), h.name, schema_name(t.schema_id), t.name, 'part'
+from sys.tables t join sys.tables h on h.object_id = t.history_table_id
+union
+select schema_name(v.schema_id), v.name, schema_name(t.schema_id), t.name, 'part'
+from sys.tables t join sys.views v on v.object_id = cast(json_value((select x.* from sys.tables x
+  where x.object_id = t.object_id for json path, without_array_wrapper), '$.ledger_view_id') as int)";
 
 /// The index of a primary key or unique constraint is scripted as the
 /// constraint.

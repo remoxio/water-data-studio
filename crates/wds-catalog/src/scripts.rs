@@ -150,6 +150,10 @@ pub trait Scripts: Sync {
     fn generator_preamble(&self) -> &'static [&'static str] {
         &[]
     }
+    /// Folders whose objects the generator makes first, with the types.
+    fn generator_first(&self) -> &'static [Folder] {
+        &[]
+    }
 }
 
 /// One grantee's privilege on one column.

@@ -46,7 +46,13 @@ pub const TABLE: &str = concat!(
     "  coalesce(col_name(pe.object_id, pe.start_column_id), '') as period_start,\n",
     "  coalesce(col_name(pe.object_id, pe.end_column_id), '') as period_end,\n",
     "  case when t.is_node = 1 then 'AS NODE' when t.is_edge = 1 then 'AS EDGE' else '' end as suffix,\n",
-    "  case when lds.type = 'FG' then lds.name else '' end as lob_data_space\n",
+    "  case when lds.type = 'FG' then lds.name else '' end as lob_data_space,\n",
+    // Ledger tables came with SQL Server 2022: read through JSON, the column
+    // is missing before it.
+    "  case json_value((select x.* from sys.tables x where x.object_id = t.object_id\n",
+    "      for json path, without_array_wrapper), '$.ledger_type')\n",
+    "    when '3' then 'LEDGER = ON (APPEND_ONLY = ON)' when '2' then 'LEDGER = ON' else '' end\n",
+    "    as ledger\n",
     "from sys.objects o\n",
     "left join sys.tables t on t.object_id = o.object_id\n",
     "left join sys.data_spaces lds on lds.data_space_id = t.lob_data_space_id\n",
@@ -364,6 +370,9 @@ pub fn table_def(
     }
     if !field(8).is_empty() {
         options.push(format!("DATA_COMPRESSION = {}", field(8)));
+    }
+    if !field(13).is_empty() {
+        options.push(field(13));
     }
     let elements = if field(9).is_empty() {
         Vec::new()
