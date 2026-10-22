@@ -15,6 +15,7 @@ mod database;
 mod datatype;
 pub mod ddl;
 mod debug;
+mod fields;
 mod forms;
 mod routine;
 pub mod script;

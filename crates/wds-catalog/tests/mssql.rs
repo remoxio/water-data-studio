@@ -2834,3 +2834,180 @@ fn alters_databases() {
     assert_eq!(load(), new);
     run(&conn, &[format!("drop database {DB}")]);
 }
+
+/// A linked server, an Agent operator, alert and job made and altered
+/// through the form of fields, then dropped.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn server_objects_of_fields() {
+    use std::collections::BTreeMap;
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let forms = DIALECT.forms();
+    let conn = connect("master");
+    let quote = wds_catalog::Quote::Needed;
+    let load = |folder: Folder, name: &str| {
+        let rows: Vec<Vec<wds_catalog::Row>> = forms
+            .field_reads(folder, "", Some(name))
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        wds_catalog::forms::setting_values(forms.fields(folder), &rows)
+    };
+    let map = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    };
+    // The Agent's procedures need its extended procedures, which a server
+    // without the Agent running has off: on for the test, then as found.
+    let xps = rows(
+        &conn,
+        "select cast(value_in_use as varchar(1)) from sys.configurations where name = 'Agent XPs'",
+        &[],
+    );
+    let xps_were = xps[0][0].clone().unwrap_or_default();
+    let configure = |on: &str| {
+        vec![
+            "EXEC sp_configure 'show advanced options', 1".to_owned(),
+            "RECONFIGURE".to_owned(),
+            format!("EXEC sp_configure 'Agent XPs', {on}"),
+            "RECONFIGURE".to_owned(),
+            "EXEC sp_configure 'show advanced options', 0".to_owned(),
+            "RECONFIGURE".to_owned(),
+        ]
+    };
+    run(&conn, &configure("1"));
+    for sql in [
+        "EXEC master.dbo.sp_dropserver @server = N'WDS_LINK', @droplogins = 'droplogins'",
+        "EXEC msdb.dbo.sp_delete_alert @name = N'wds_alert'",
+        "EXEC msdb.dbo.sp_delete_alert @name = N'wds_alarm'",
+        "EXEC msdb.dbo.sp_delete_operator @name = N'wds_operator'",
+        "EXEC msdb.dbo.sp_delete_job @job_name = N'wds_job'",
+        "EXEC msdb.dbo.sp_delete_job @job_name = N'wds_job2'",
+    ] {
+        let _ = conn.execute(sql, None);
+    }
+
+    let link = map(&[
+        ("provider", "MSOLEDBSQL"),
+        ("data_source", "localhost"),
+        ("rpc out", "1"),
+        ("query timeout", "30"),
+    ]);
+    let statements = forms.create_with_fields(Folder::LinkedServers, "", "WDS_LINK", &link, quote);
+    println!("{statements:?}");
+    run(&conn, &statements);
+    let made = load(Folder::LinkedServers, "WDS_LINK");
+    println!("{made:?}");
+    assert_eq!(made.get("rpc out").map(String::as_str), Some("1"));
+    assert_eq!(made.get("query timeout").map(String::as_str), Some("30"));
+    let mut changed = made.clone();
+    changed.remove("rpc out");
+    changed.insert("data access".into(), "1".into());
+    run(
+        &conn,
+        &forms.alter_with_fields(
+            Folder::LinkedServers,
+            "",
+            "WDS_LINK",
+            "WDS_LINK",
+            &made,
+            &changed,
+            quote,
+        ),
+    );
+    assert_eq!(load(Folder::LinkedServers, "WDS_LINK"), changed);
+
+    let operator = map(&[("enabled", "1"), ("email_address", "dba@example.com")]);
+    run(
+        &conn,
+        &forms.create_with_fields(Folder::AgentOperators, "", "wds_operator", &operator, quote),
+    );
+    assert_eq!(load(Folder::AgentOperators, "wds_operator"), operator);
+    let changed = map(&[("pager_address", "555-0100")]);
+    run(
+        &conn,
+        &forms.alter_with_fields(
+            Folder::AgentOperators,
+            "",
+            "wds_operator",
+            "wds_operator",
+            &operator,
+            &changed,
+            quote,
+        ),
+    );
+    assert_eq!(load(Folder::AgentOperators, "wds_operator"), changed);
+
+    let job = map(&[
+        ("enabled", "1"),
+        ("description", "Ticks"),
+        ("database_name", "waterdata"),
+        ("command", "SELECT 1"),
+    ]);
+    let statements = forms.create_with_fields(Folder::Jobs, "", "wds_job", &job, quote);
+    println!("{statements:?}");
+    run(&conn, &statements);
+    let made = load(Folder::Jobs, "wds_job");
+    println!("{made:?}");
+    assert_eq!(made.get("command").map(String::as_str), Some("SELECT 1"));
+    let mut changed = made.clone();
+    changed.insert("command".into(), "SELECT 2".into());
+    changed.remove("enabled");
+    let statements = forms.alter_with_fields(
+        Folder::Jobs,
+        "",
+        "wds_job",
+        "wds_job2",
+        &made,
+        &changed,
+        quote,
+    );
+    println!("{statements:?}");
+    run(&conn, &statements);
+    assert_eq!(load(Folder::Jobs, "wds_job2"), changed);
+
+    let alert = map(&[
+        ("enabled", "1"),
+        ("severity", "17"),
+        ("job_name", "wds_job2"),
+    ]);
+    run(
+        &conn,
+        &forms.create_with_fields(Folder::AgentAlerts, "", "wds_alert", &alert, quote),
+    );
+    assert_eq!(load(Folder::AgentAlerts, "wds_alert"), alert);
+    let changed = map(&[
+        ("severity", "18"),
+        ("delay_between_responses", "60"),
+        ("job_name", "wds_job2"),
+    ]);
+    let statements = forms.alter_with_fields(
+        Folder::AgentAlerts,
+        "",
+        "wds_alert",
+        "wds_alarm",
+        &alert,
+        &changed,
+        quote,
+    );
+    println!("{statements:?}");
+    run(&conn, &statements);
+    assert_eq!(load(Folder::AgentAlerts, "wds_alarm"), changed);
+
+    run(
+        &conn,
+        &[
+            "EXEC msdb.dbo.sp_delete_alert @name = N'wds_alarm'".into(),
+            "EXEC msdb.dbo.sp_delete_operator @name = N'wds_operator'".into(),
+            "EXEC msdb.dbo.sp_delete_job @job_name = N'wds_job2'".into(),
+            "EXEC master.dbo.sp_dropserver @server = N'WDS_LINK', @droplogins = 'droplogins'"
+                .into(),
+        ],
+    );
+    run(&conn, &configure(&xps_were));
+}

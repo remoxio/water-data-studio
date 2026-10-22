@@ -2,7 +2,8 @@
 
 use super::table::{self, TABLE_PRIVILEGES};
 use super::{
-    SqlServer, alter, bound, database, datatype, ddl, routine, script, sequence, synonym, trigger,
+    SqlServer, alter, bound, database, datatype, ddl, fields, routine, script, sequence, synonym,
+    trigger,
 };
 use crate::forms::{
     BoundDef, DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, RoutineDef,
@@ -397,6 +398,53 @@ impl Forms for SqlServer {
 
     fn drop_table(&self, schema: &str, name: &str, quote: Quote) -> String {
         format!("DROP TABLE {}", ddl::qualified(schema, name, quote))
+    }
+
+    fn fields(&self, folder: Folder) -> &'static [crate::accounts::Setting] {
+        fields::fields(folder)
+    }
+
+    fn renames_with_fields(&self, folder: Folder) -> bool {
+        matches!(
+            folder,
+            Folder::AgentOperators | Folder::AgentAlerts | Folder::Jobs
+        )
+    }
+
+    fn fixed_fields(&self, folder: Folder) -> &'static [&'static str] {
+        if folder == Folder::LinkedServers {
+            fields::LINKED_SERVER_FIXED
+        } else {
+            &[]
+        }
+    }
+
+    fn field_reads(&self, folder: Folder, _schema: &str, name: Option<&str>) -> Reads {
+        fields::reads(folder, name)
+    }
+
+    fn create_with_fields(
+        &self,
+        folder: Folder,
+        _schema: &str,
+        name: &str,
+        values: &std::collections::BTreeMap<String, String>,
+        _quote: Quote,
+    ) -> Vec<String> {
+        fields::create(folder, name, values)
+    }
+
+    fn alter_with_fields(
+        &self,
+        folder: Folder,
+        _schema: &str,
+        old_name: &str,
+        name: &str,
+        old: &std::collections::BTreeMap<String, String>,
+        new: &std::collections::BTreeMap<String, String>,
+        _quote: Quote,
+    ) -> Vec<String> {
+        fields::alter(folder, old_name, name, old, new)
     }
 
     fn has_bound(&self) -> bool {
