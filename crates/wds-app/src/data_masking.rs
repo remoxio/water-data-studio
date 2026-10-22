@@ -66,7 +66,7 @@ pub struct MaskRule {
 }
 
 impl MaskRule {
-    fn same_column(&self, other: &MaskRule) -> bool {
+    pub(crate) fn same_column(&self, other: &MaskRule) -> bool {
         let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
         same(&self.database, &other.database)
             && same(&self.schema, &other.schema)

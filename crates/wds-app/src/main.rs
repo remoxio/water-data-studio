@@ -5,6 +5,8 @@ mod account_form;
 mod ads_import;
 mod ads_import_dialog;
 mod aggregate_form;
+mod ai_panel;
+mod ai_tools;
 mod alter_database_form;
 mod appearance;
 mod bound_form;

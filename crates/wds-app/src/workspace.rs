@@ -20,6 +20,7 @@ use crate::account_form::{self, AccountForm, Place as AccountPlace};
 use crate::ads_import;
 use crate::ads_import_dialog;
 use crate::aggregate_form::{self, AggregateTarget};
+use crate::ai_panel::AiPanel;
 use crate::alter_database_form::AlterDatabaseForm;
 use crate::appearance;
 use crate::bound_form::{self, BoundTarget};
@@ -39,8 +40,8 @@ use crate::menus::{
     ErDiagramGenerator, Execute, ImportFromAds, NextTab, Pending, PreviousTab, QueryAnalyzer,
     QueryAnalyzerAs, RandomDataGenerator, Reconnect, RegisterServer, RegisterServerClone,
     RestorePanelLayout, SaveResults, SchemaScriptGenerator, ServerProperties,
-    ServerScriptGenerator, ServerSupportInformation, ShowOptions, ToggleAllPanels, ToggleFilePanel,
-    ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
+    ServerScriptGenerator, ServerSupportInformation, ShowOptions, ToggleAiPanel, ToggleAllPanels,
+    ToggleFilePanel, ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
 };
 use crate::message::{Message, SQL_FAILED};
 use crate::name_dialog;
@@ -103,6 +104,9 @@ pub struct Workspace {
     menu_bar: Entity<AppMenuBar>,
     registry: Entity<ServerRegistry>,
     servers: Entity<ServersPanel>,
+    ai: Entity<AiPanel>,
+    /// The AI Assist panel on the right.
+    ai_shown: bool,
     /// Side by side; new documents open in the active one.
     areas: Vec<Area>,
     active_area: EntityId,
@@ -193,10 +197,18 @@ impl Workspace {
             this.keep_side_width(cx)
         });
         cx.on_next_frame(window, |this, _, cx| this.keep_side_width(cx));
+        let servers = cx.new(|cx| ServersPanel::new(registry.clone(), window, cx));
+        let services = data_compare::Services {
+            servers: servers.downgrade(),
+            workspace: cx.weak_entity(),
+            registry: registry.clone(),
+        };
         Self {
             focus,
             menu_bar,
-            servers: cx.new(|cx| ServersPanel::new(registry.clone(), window, cx)),
+            servers,
+            ai: cx.new(|cx| AiPanel::new(services, window, cx)),
+            ai_shown: false,
             active_area: area.view.entity_id(),
             areas: vec![area],
             area_split: cx.new(|_| ResizableState::default()),
@@ -362,6 +374,123 @@ impl Workspace {
                     }),
             )
             .child(div().flex_1().min_h_0().min_w_0().child(view))
+    }
+
+    /// What the user has open, for the AI assistant.
+    pub(crate) fn ai_context(&self, cx: &App) -> Vec<String> {
+        let mut lines = Vec::new();
+        if let Some(target) = self.servers.read(cx).selected_target(cx) {
+            let path = match &target.node {
+                Node::Server => String::new(),
+                Node::Databases => "Databases".into(),
+                Node::Database { db } => db.clone(),
+                Node::Schema { db, schema } => format!("{db} › {schema}"),
+                Node::Folder { db, schema, folder } => {
+                    format!("{db} › {schema} › {}", folder.label())
+                }
+                Node::Object {
+                    db,
+                    schema,
+                    folder,
+                    name,
+                    table,
+                } => match table.is_empty() {
+                    true => format!("{db} › {schema} › {} {name}", folder.singular()),
+                    false => format!("{db} › {schema} › {} {name} on {table}", folder.singular()),
+                },
+                other => format!("{other:?}"),
+            };
+            lines.push(format!(
+                "Selected in the Servers panel: server \"{}\" ({}){}",
+                target.server,
+                target.server_type,
+                match path.is_empty() {
+                    true => String::new(),
+                    false => format!(" › {path}"),
+                }
+            ));
+        }
+        if let Some(query) = self.work_area().read(cx).current::<QueryWindow>() {
+            lines.extend(query.read(cx).ai_context(cx));
+        }
+        lines
+    }
+
+    fn toggle_ai_panel(&mut self, _: &ToggleAiPanel, _: &mut Window, cx: &mut Context<Self>) {
+        self.ai_shown = !self.ai_shown;
+        cx.notify();
+    }
+
+    /// The AI Assist panel under its title, on the right.
+    fn render_ai_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        v_flex()
+            .size_full()
+            .border_l_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .flex_none()
+                    .h(px(40.))
+                    .pl_3()
+                    .pr_1()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .bg(theme.muted)
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(div().flex_1().child("AI Assist"))
+                    .child(
+                        Button::new("close-ai-panel")
+                            .ghost()
+                            .icon(AppIcon::X)
+                            .tooltip("Close")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ai_shown = false;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().child(self.ai.clone()))
+    }
+
+    /// The right edge's tab, as the left edge has its panels'.
+    fn render_right_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let active = self.ai_shown;
+        v_flex()
+            .w(px(68.))
+            .flex_none()
+            .h_full()
+            .py_1()
+            .gap_1()
+            .border_l_1()
+            .border_color(theme.border)
+            .bg(theme.muted)
+            .child(
+                v_flex()
+                    .id("ai-assist-tab")
+                    .mx_1()
+                    .py_2()
+                    .gap_1()
+                    .items_center()
+                    .rounded(theme.radius)
+                    .cursor_pointer()
+                    .text_xs()
+                    .when(active, |el| el.bg(appearance::highlight(cx)))
+                    .when(!active, |el| el.text_color(theme.muted_foreground))
+                    .child(
+                        Icon::new(AppIcon::Sparkles)
+                            .large()
+                            .when(active, |icon| icon.text_color(theme.primary)),
+                    )
+                    .child("AI Assist")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.ai_shown = !this.ai_shown;
+                        cx.notify();
+                    })),
+            )
     }
 
     /// Clicking the open panel's tab hides it, as in Aqua Data Studio.
@@ -3433,6 +3562,7 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &ToggleFilePanel, _, cx| this.toggle(SidePanel::Files, cx)),
             )
+            .on_action(cx.listener(Self::toggle_ai_panel))
             .on_action(cx.listener(|this, _: &ToggleProjectPanel, _, cx| {
                 this.toggle(SidePanel::Projects, cx)
             }))
@@ -3450,33 +3580,46 @@ impl Render for Workspace {
                     .min_h_0()
                     .child(self.render_side_tabs(cx))
                     .child(
-                        h_resizable("workspace")
-                            .with_state(&self.side_split)
-                            .child(
-                                resizable_panel()
-                                    .size(px(300.))
-                                    .flex_none()
-                                    .size_range(px(180.)..Pixels::MAX)
-                                    .visible(side.is_some())
-                                    .when_some(side, |panel, side| {
-                                        panel.child(self.render_side_panel(side, cx))
-                                    }),
-                            )
-                            // A wide document scrolls inside the area, not
-                            // past the window.
-                            .child(
-                                resizable_panel().min_w_0().overflow_hidden().child(
-                                    h_resizable("work-areas")
-                                        .with_state(&self.area_split)
-                                        .children((0..self.areas.len()).map(|ix| {
-                                            resizable_panel()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .child(self.render_area(ix, cx))
-                                        })),
+                        div().flex_1().min_w_0().h_full().child(
+                            h_resizable("workspace")
+                                .with_state(&self.side_split)
+                                .child(
+                                    resizable_panel()
+                                        .size(px(300.))
+                                        .flex_none()
+                                        .size_range(px(180.)..Pixels::MAX)
+                                        .visible(side.is_some())
+                                        .when_some(side, |panel, side| {
+                                            panel.child(self.render_side_panel(side, cx))
+                                        }),
+                                )
+                                // A wide document scrolls inside the area, not
+                                // past the window.
+                                .child(
+                                    resizable_panel().min_w_0().overflow_hidden().child(
+                                        h_resizable("work-areas")
+                                            .with_state(&self.area_split)
+                                            .children((0..self.areas.len()).map(|ix| {
+                                                resizable_panel()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .child(self.render_area(ix, cx))
+                                            })),
+                                    ),
+                                )
+                                .child(
+                                    resizable_panel()
+                                        .size(px(400.))
+                                        .flex_none()
+                                        .size_range(px(280.)..Pixels::MAX)
+                                        .visible(self.ai_shown)
+                                        .when(self.ai_shown, |panel| {
+                                            panel.child(self.render_ai_panel(cx))
+                                        }),
                                 ),
-                            ),
-                    ),
+                        ),
+                    )
+                    .child(self.render_right_tabs(cx)),
             )
     }
 }

@@ -15,6 +15,8 @@ pub enum Kind {
     Number(u32),
     /// The choices, and the default.
     Choice(&'static [&'static str], &'static str),
+    /// Kept sealed, shown masked.
+    Secret,
 }
 
 pub struct Setting {
@@ -122,6 +124,10 @@ pub const SCRIPTS_MYSQL: usize = 5;
 pub const SCRIPTS_MARIADB: usize = 6;
 pub const SCRIPTS_ORACLE: usize = 7;
 pub const SCRIPTS_SQLITE: usize = 8;
+pub const AI_ASSISTANT: usize = 9;
+/// Off, or the provider the AI Assist panel talks with.
+pub const AI_PROVIDER: &str = "ai.provider";
+pub const AI_OFF: &str = "Off";
 pub const TAB_POSITION: &str = "documents.tab_position";
 /// "Follow system" follows the desktop's light or dark mode.
 pub const THEME: &str = "appearance.theme";
@@ -406,6 +412,36 @@ pub const PAGES: &[Page] = &[
             },
         ],
     },
+    Page {
+        path: ["General", "AI Assistant"],
+        settings: &[
+            Setting {
+                key: AI_PROVIDER,
+                label: "Provider",
+                kind: Kind::Choice(&[AI_OFF, "Claude (Anthropic)", "OpenAI"], AI_OFF),
+            },
+            Setting {
+                key: "ai.claude.key",
+                label: "Claude API Key",
+                kind: Kind::Secret,
+            },
+            Setting {
+                key: "ai.claude.model",
+                label: "Claude Model",
+                kind: Kind::Text("claude-opus-5-5"),
+            },
+            Setting {
+                key: "ai.openai.key",
+                label: "OpenAI API Key",
+                kind: Kind::Secret,
+            },
+            Setting {
+                key: "ai.openai.model",
+                label: "OpenAI Model",
+                kind: Kind::Text("gpt-6-astra"),
+            },
+        ],
+    },
 ];
 
 /// Values set by the user; the others are the defaults.
@@ -497,6 +533,12 @@ impl Options {
         self.0.insert(key.to_owned(), Value::Bool(true));
     }
 
+    /// A secret setting as it was entered.
+    pub fn secret(&self, key: &str) -> Option<String> {
+        let sealed = self.text(key);
+        crate::secret::open(&crate::registry::config_dir(), &sealed).filter(|text| !text.is_empty())
+    }
+
     /// Settings of WDS's own kept as one value, as a dialog's.
     pub fn kept(&self, key: &str) -> Option<&Value> {
         self.0.get(key)
@@ -520,6 +562,7 @@ fn default(key: &str) -> Value {
         Kind::Check(default) => Value::Bool(default),
         Kind::Text(default) | Kind::Choice(_, default) => Value::String(default.to_owned()),
         Kind::Number(default) => Value::from(default),
+        Kind::Secret => Value::String(String::new()),
     }
 }
 

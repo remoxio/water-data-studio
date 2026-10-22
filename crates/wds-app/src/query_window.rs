@@ -1073,6 +1073,20 @@ impl QueryWindow {
             .on_click(cx.listener(|this, ix: &usize, _, cx| this.show_output(OUTPUTS[*ix], cx)))
     }
 
+    /// Where the window is and what its editor holds, for the AI assistant.
+    pub fn ai_context(&self, cx: &App) -> Vec<String> {
+        let mut lines = vec![format!(
+            "Active Query Analyzer: server \"{}\", database \"{}\"",
+            self.server, self.database
+        )];
+        let sql = self.editor.read(cx).value();
+        if !sql.trim().is_empty() {
+            let sql: String = sql.chars().take(8000).collect();
+            lines.push(format!("Its SQL:\n{sql}"));
+        }
+        lines
+    }
+
     /// Save Results on result `ix`.
     pub fn save_results(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.results.is_empty() {

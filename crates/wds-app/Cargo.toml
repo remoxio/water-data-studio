@@ -33,6 +33,7 @@ serde_json = "1"
 tree-sitter = "0.26"
 tree-sitter-sequel = "0.3"
 wds-catalog.workspace = true
+wds-ai.workspace = true
 wds-desktop.workspace = true
 wds-jdbc.workspace = true
 rust_xlsxwriter = { version = "0.101.0", default-features = false }

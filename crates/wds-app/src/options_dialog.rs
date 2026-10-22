@@ -79,6 +79,15 @@ impl OptionsDialog {
                     });
                     choices.insert(setting.key, select);
                 }
+                Kind::Secret => {
+                    let value = options.secret(setting.key).unwrap_or_default();
+                    let input = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .masked(true)
+                            .default_value(value)
+                    });
+                    texts.insert(setting.key, input);
+                }
                 Kind::Check(_) => {}
             }
         }
@@ -197,6 +206,23 @@ impl OptionsDialog {
                     Some(choice) => Value::String((*choice).to_owned()),
                     None => continue,
                 },
+                Kind::Secret => {
+                    let text = self.texts[setting.key].read(cx).value().trim().to_owned();
+                    if Some(&text) == options.secret(setting.key).as_ref() {
+                        continue;
+                    }
+                    match text.is_empty() {
+                        true => Value::String(text),
+                        false => match crate::secret::seal(&crate::registry::config_dir(), &text) {
+                            Ok(sealed) => Value::String(sealed),
+                            Err(err) => {
+                                let text = format!("{} could not be kept: {err}", setting.label);
+                                Message::error("Options", text).show(window, cx);
+                                return false;
+                            }
+                        },
+                    }
+                }
             };
             options.set(setting.key, value);
         }
@@ -266,6 +292,11 @@ impl OptionsDialog {
                 Kind::Choice(..) => Select::new(&self.choices[setting.key])
                     .small()
                     .appearance(false)
+                    .into_any_element(),
+                Kind::Secret => Input::new(&self.texts[setting.key])
+                    .small()
+                    .appearance(false)
+                    .mask_toggle()
                     .into_any_element(),
             };
             h_flex()
