@@ -135,8 +135,10 @@ pub fn script(
     rows: &[Vec<Row>],
     o: &ScriptOptions,
 ) -> Result<Vec<String>, String> {
-    let def = def(database, name, rows)
+    let mut def = def(database, name, rows)
         .ok_or_else(|| format!("The event {database}.{name} no longer exists."))?;
+    let database = if o.qualify { database } else { "" };
+    def.schema = database.to_owned();
     let exists = if o.conditional_drop { "IF EXISTS " } else { "" };
     let drop = format!(
         "DROP EVENT {exists}{}",

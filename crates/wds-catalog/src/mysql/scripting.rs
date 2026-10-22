@@ -221,7 +221,59 @@ impl Scripts for MySql {
             Some(folder) => self.relation_script(*folder, verb, schema, name, rows, o)?,
         })
     }
+
+    fn dependency_reads(&self, database: &str, schema: Option<&str>) -> Reads {
+        let database = schema.unwrap_or(database).to_owned();
+        let sql = if self.maria {
+            MARIADB_DEPENDENCIES
+        } else {
+            MYSQL_DEPENDENCIES
+        };
+        vec![(sql, vec![database.clone(), database.clone(), database])]
+    }
 }
+
+/// What uses what: foreign keys, then what views read. Takes the database
+/// three times.
+macro_rules! dependencies {
+    ($views:literal) => {
+        concat!(
+            "select f.constraint_schema, f.table_name, f.unique_constraint_schema,
+  f.referenced_table_name, ''
+from information_schema.referential_constraints f
+where f.constraint_schema = ?
+union all
+",
+            $views
+        )
+    };
+}
+
+const MYSQL_DEPENDENCIES: &str = dependencies!(
+    "select u.view_schema, u.view_name, u.table_schema, u.table_name, ''
+from information_schema.view_table_usage u
+where u.view_schema = ?
+union all
+select u.table_schema, u.table_name, u.specific_schema, u.specific_name, ''
+from information_schema.view_routine_usage u
+where u.table_schema = ?"
+);
+
+/// MariaDB keeps no usage of views; their query names what they read
+/// quoted and qualified, a routine before its arguments.
+const MARIADB_DEPENDENCIES: &str = dependencies!(
+    "select v.table_schema, v.table_name, t.table_schema, t.table_name, ''
+from information_schema.views v
+join information_schema.tables t on v.view_definition
+  like concat('%`', replace(t.table_schema, '_', '\\_'), '`.`', replace(t.table_name, '_', '\\_'), '`%')
+where v.table_schema = ? and not (t.table_schema = v.table_schema and t.table_name = v.table_name)
+union all
+select v.table_schema, v.table_name, r.routine_schema, r.routine_name, ''
+from information_schema.views v
+join information_schema.routines r on v.view_definition
+  like concat('%`', replace(r.routine_schema, '_', '\\_'), '`.`', replace(r.routine_name, '_', '\\_'), '`(%')
+where v.table_schema = ?"
+);
 
 /// One row: (data file, engine) of a general tablespace. Takes its name.
 const TABLESPACE_FILE: &str = "\

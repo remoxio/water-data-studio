@@ -451,7 +451,17 @@ pub fn script(
     rows: &[Vec<Row>],
     o: &ScriptOptions,
 ) -> Result<Vec<String>, String> {
-    let def = def(maria, folder, database, name, rows, o.quote)?;
+    let mut def = def(maria, folder, database, name, rows, o.quote)?;
+    // Unqualified, it is made in the database the script runs in.
+    if !o.qualify {
+        let (qualified, bare) = (
+            ddl::qualified(database, name, o.quote),
+            ddl::name(name, o.quote),
+        );
+        def.source = def.source.replacen(&qualified, &bare, 1);
+        def.body = def.body.replacen(&qualified, &bare, 1);
+    }
+    let database = if o.qualify { database } else { "" };
     let routine = ddl::qualified(database, name, o.quote);
     let object = format!("{} {routine}", keyword(folder));
     let exists = if o.conditional_drop { "IF EXISTS " } else { "" };

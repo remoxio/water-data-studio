@@ -1721,3 +1721,93 @@ fn mariadb_packages_through_the_forms() {
         ],
     );
 }
+
+/// Schema Script Generator: every object of the sample database, scripted
+/// without its database's name in its order, runs in an empty one.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn schema_script_runs_in_an_empty_database() {
+    use wds_catalog::schema_script::{self, Settings};
+    use wds_catalog::scripts::Scripted;
+    const TARGET: &str = "wds_script_test";
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    for dialect in DIALECTS {
+        let conn = connect(dialect, "waterdata");
+        let mut objects = Vec::new();
+        for f in schema_script::folders(dialect) {
+            for child in children(dialect, &conn, &folder("waterdata", f)) {
+                if let Node::Object {
+                    schema,
+                    name,
+                    table,
+                    ..
+                } = child.node
+                {
+                    objects.push(Scripted {
+                        folder: Some(f),
+                        schema,
+                        name,
+                        table,
+                    });
+                }
+            }
+        }
+        let o = ScriptOptions {
+            qualify: false,
+            ..options(true)
+        };
+        let settings = Settings::default();
+        let plan = schema_script::plan(dialect, &objects, &settings, &o, "waterdata", None);
+        let read = read_all(&conn, &plan.reads);
+        let statements = plan.statements(dialect, &o, &read);
+        println!("{dialect:?}\n{}", wds_catalog::script(&statements, ""));
+
+        run(
+            &conn,
+            &[
+                format!("DROP DATABASE IF EXISTS {TARGET}"),
+                format!("CREATE DATABASE {TARGET}"),
+            ],
+        );
+        let target = connect(dialect, TARGET);
+        let failed: Vec<String> = statements
+            .iter()
+            .filter_map(|sql| {
+                target.execute(sql, None).err().map(|err| {
+                    format!(
+                        "{sql}\n  => {}",
+                        err.to_string().lines().next().unwrap_or("")
+                    )
+                })
+            })
+            .collect();
+        let made = |db: &str| {
+            rows(
+                &conn,
+                "select concat(table_type, ' ', table_name) from information_schema.tables \
+                 where table_schema = ? \
+                 union all select concat(routine_type, ' ', routine_name) \
+                 from information_schema.routines where routine_schema = ? \
+                 union all select concat('TRIGGER ', trigger_name) \
+                 from information_schema.triggers where trigger_schema = ? \
+                 union all select concat('EVENT ', event_name) \
+                 from information_schema.events where event_schema = ? \
+                 order by 1",
+                &[db, db, db, db],
+            )
+            .into_iter()
+            .map(|row| row[0].clone().unwrap_or_default())
+            .collect::<Vec<_>>()
+        };
+        let (source, made_there) = (made("waterdata"), made(TARGET));
+        drop(target);
+        run(&conn, &[format!("DROP DATABASE IF EXISTS {TARGET}")]);
+        assert!(
+            failed.is_empty(),
+            "{dialect:?}: {} failed:\n{}",
+            failed.len(),
+            failed.join("\n")
+        );
+        assert_eq!(source, made_there, "{dialect:?}");
+    }
+}
