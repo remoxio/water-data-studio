@@ -3,14 +3,16 @@
 
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Editor, EditorState};
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::component::progress::Progress as Bar;
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::data_compare::Services;
 use crate::grid::tool_button;
 use crate::icons::AppIcon;
 use crate::message::Message;
-use crate::script_generator::{self as setup, Settings};
+use crate::script_generator::{self as setup, Progress, Settings};
 use crate::sql_highlighter;
 use crate::work_area::{Document, DocumentEvent};
 
@@ -18,7 +20,8 @@ pub struct ScriptView {
     services: Services,
     settings: Settings,
     editor: Entity<EditorState>,
-    generating: bool,
+    /// While the script is generated again: how far it is.
+    progress: Option<Progress>,
     focus: FocusHandle,
 }
 
@@ -40,7 +43,7 @@ impl ScriptView {
             services,
             settings,
             editor,
-            generating: false,
+            progress: None,
             focus: cx.focus_handle(),
         }
     }
@@ -62,6 +65,7 @@ impl ScriptView {
         setup::open(
             self.services.clone(),
             self.settings.clone(),
+            true,
             Some(cx.entity().downgrade()),
             window,
             cx,
@@ -69,17 +73,27 @@ impl ScriptView {
     }
 
     fn generate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.generating {
+        if self.progress.is_some() {
             return;
         }
-        self.generating = true;
+        self.progress = Some(Progress {
+            doing: "Starting…".into(),
+            percent: 0.,
+        });
         cx.notify();
         let settings = self.settings.clone();
-        let done = setup::generate(&self.services, settings.clone(), cx);
+        let this = cx.entity().downgrade();
+        let progress = move |progress: Progress, cx: &mut AsyncApp| {
+            let _ = this.update(cx, |this, cx| {
+                this.progress = Some(progress);
+                cx.notify();
+            });
+        };
+        let done = setup::generate(&self.services, settings.clone(), progress, cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = done.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.generating = false;
+                this.progress = None;
                 match result {
                     Ok(script) => this.set_script(settings, script, window, cx),
                     Err(err) => Message::error("Schema Script Generator", err).show(window, cx),
@@ -113,6 +127,7 @@ impl ScriptView {
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let busy = self.progress.is_some();
         h_flex()
             .flex_wrap()
             .gap_1()
@@ -124,13 +139,14 @@ impl ScriptView {
                 tool_button("edit", AppIcon::SlidersHorizontal, "Change")
                     .ghost()
                     .small()
+                    .disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
             )
             .child(
                 tool_button("generate", AppIcon::RefreshCw, "Generate Again")
                     .ghost()
                     .small()
-                    .loading(self.generating)
+                    .loading(busy)
                     .on_click(cx.listener(|this, _, window, cx| this.generate(window, cx))),
             )
             .child(
@@ -145,6 +161,22 @@ impl ScriptView {
                     .small()
                     .on_click(cx.listener(|this, _, window, cx| this.open_query(window, cx))),
             )
+            .when_some(self.progress.clone(), |bar, progress| {
+                bar.child(
+                    h_flex()
+                        .gap_2()
+                        .ml_2()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(progress.doing)
+                        .child(
+                            Bar::new("generating")
+                                .small()
+                                .w(px(160.))
+                                .value(progress.percent),
+                        ),
+                )
+            })
     }
 }
 

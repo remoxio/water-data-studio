@@ -2,15 +2,21 @@
 //! and how they are scripted. The script opens in a tab of its own, which
 //! opens the steps again to change them and script anew.
 
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::future::Future;
+use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::progress::Progress as Bar;
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{Select, SelectEvent};
+use gpui_kit::component::stepper::{Stepper, StepperItem};
+use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Selectable, Sizable, WindowExt, h_flex, v_flex,
+    ActiveTheme, Disableable, Icon, Sizable, StyledExt, WindowExt, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -24,14 +30,31 @@ use crate::grid::{Cell, EditGrid, GridState, tool_button};
 use crate::icons::AppIcon;
 use crate::message::Message;
 use crate::options::Options;
-use crate::register_dialog::{field, section};
+use crate::register_dialog::section;
 use crate::script_generator_view::ScriptView;
+use crate::server_tree::{Picked, ServerTree};
 use crate::table_form::{Choice, choice, picked};
 
 const TITLE: &str = "Schema Script Generator";
 const WIDTH: f32 = 960.;
-const BODY_HEIGHT: f32 = 560.;
+const BODY_HEIGHT: f32 = 600.;
 const ALL_SCHEMAS: &str = "All schemas";
+/// Definitions read per round trip, between progress reports.
+const READS_AT_ONCE: usize = 8;
+
+/// How far a script is: what is being done, and the percent done.
+#[derive(Clone)]
+pub struct Progress {
+    pub doing: String,
+    pub percent: f32,
+}
+
+type Report = Rc<dyn Fn(Progress, &mut AsyncApp)>;
+
+fn report(report: &Report, doing: impl Into<String>, percent: f32, cx: &mut AsyncApp) {
+    let doing = doing.into();
+    report(Progress { doing, percent }, cx);
+}
 
 /// An object as the generator keeps it out: its folder, schema and name.
 pub type Key = (Folder, String, String);
@@ -92,14 +115,16 @@ impl Settings {
     }
 }
 
-/// The objects of `folders`, as the tree lists them.
-fn list(
+/// The objects of `folders`, as the tree lists them; `listing` hears of each
+/// folder read, and how many there are.
+fn list<F: Fn(usize, usize, &mut AsyncApp) + 'static>(
     services: &Services,
     settings: &Settings,
     dialect: Dialect,
     folders: Vec<Folder>,
+    listing: F,
     cx: &mut App,
-) -> impl Future<Output = Result<Vec<Scripted>, String>> + use<> {
+) -> impl Future<Output = Result<Vec<Scripted>, String>> + use<F> {
     let servers = services.servers.clone();
     let (server, database) = (settings.server.clone(), settings.database.clone());
     let chosen = settings.schema.clone();
@@ -133,39 +158,43 @@ fn list(
             }
         };
         let mut objects = Vec::new();
-        for schema in &schemas {
-            for &folder in &folders {
-                let node = Node::Folder {
-                    db: database.clone(),
-                    schema: schema.clone(),
-                    folder,
-                };
-                let Expand::Query(query) = dialect.expand(&node) else {
-                    continue;
-                };
-                let db = query.database.clone().unwrap_or_else(|| database.clone());
-                let rows = run(db, query.sql, query.params.clone(), &mut cx)?.await?;
-                for child in query.children.list(&node, &rows[0]) {
-                    if let Node::Object {
+        let total = schemas.len() * folders.len();
+        for (ix, (schema, &folder)) in schemas
+            .iter()
+            .flat_map(|schema| folders.iter().map(move |folder| (schema, folder)))
+            .enumerate()
+        {
+            listing(ix, total, &mut cx);
+            let node = Node::Folder {
+                db: database.clone(),
+                schema: schema.clone(),
+                folder,
+            };
+            let Expand::Query(query) = dialect.expand(&node) else {
+                continue;
+            };
+            let db = query.database.clone().unwrap_or_else(|| database.clone());
+            let rows = run(db, query.sql, query.params.clone(), &mut cx)?.await?;
+            for child in query.children.list(&node, &rows[0]) {
+                if let Node::Object {
+                    schema,
+                    name,
+                    table,
+                    ..
+                } = child.node
+                {
+                    // SQL Server's folders list every schema.
+                    if chosen.as_ref().is_some_and(|c| c != &schema)
+                        && dialect.layout() == Layout::Folders
+                    {
+                        continue;
+                    }
+                    objects.push(Scripted {
+                        folder: Some(folder),
                         schema,
                         name,
                         table,
-                        ..
-                    } = child.node
-                    {
-                        // SQL Server's folders list every schema.
-                        if chosen.as_ref().is_some_and(|c| c != &schema)
-                            && dialect.layout() == Layout::Folders
-                        {
-                            continue;
-                        }
-                        objects.push(Scripted {
-                            folder: Some(folder),
-                            schema,
-                            name,
-                            table,
-                        });
-                    }
+                    });
                 }
             }
         }
@@ -173,17 +202,35 @@ fn list(
     }
 }
 
-/// The script of `settings`: their objects read, ordered and scripted.
-pub fn generate(
+/// The script of `settings`: their objects read, ordered and scripted, with
+/// `progress` told how far it is.
+pub fn generate<F: Fn(Progress, &mut AsyncApp) + 'static>(
     services: &Services,
     settings: Settings,
+    progress: F,
     cx: &mut App,
-) -> impl Future<Output = Result<String, String>> + use<> {
+) -> impl Future<Output = Result<String, String>> + use<F> {
+    let progress: Report = Rc::new(progress);
     let dialect = services.dialect(&settings.server, cx);
     let options = cx.global::<Options>().clone();
     let servers = services.servers.clone();
-    let listed =
-        dialect.map(|dialect| list(services, &settings, dialect, settings.folders.clone(), cx));
+    let listing = {
+        let progress = progress.clone();
+        move |done: usize, total: usize, cx: &mut AsyncApp| {
+            let percent = 20. * done as f32 / total.max(1) as f32;
+            report(&progress, "Listing the objects…", percent, cx);
+        }
+    };
+    let listed = dialect.map(|dialect| {
+        list(
+            services,
+            &settings,
+            dialect,
+            settings.folders.clone(),
+            listing,
+            cx,
+        )
+    });
     let mut cx = cx.to_async();
     async move {
         let (Some(dialect), Some(listed)) = (dialect, listed) else {
@@ -211,12 +258,22 @@ pub fn generate(
         };
         let plan =
             schema_script::plan(dialect, &objects, &generate, &o, &settings.database, schema);
-        let rows = servers
-            .update(&mut cx, |servers, _| {
-                servers.query_all(&settings.server, &settings.database, plan.reads.clone())
-            })
-            .map_err(|_| "The window was closed.".to_owned())?
-            .await?;
+        let doing = format!("Reading the definitions of {} objects…", objects.len());
+        let total = plan.reads.len().max(1) as f32;
+        let mut rows = Vec::with_capacity(plan.reads.len());
+        for reads in plan.reads.chunks(READS_AT_ONCE) {
+            let percent = 20. + 75. * rows.len() as f32 / total;
+            report(&progress, doing.as_str(), percent, &mut cx);
+            rows.extend(
+                servers
+                    .update(&mut cx, |servers, _| {
+                        servers.query_all(&settings.server, &settings.database, reads.to_vec())
+                    })
+                    .map_err(|_| "The window was closed.".to_owned())?
+                    .await?,
+            );
+        }
+        report(&progress, "Ordering and writing the script…", 95., &mut cx);
         let statements = plan.statements(dialect, &o, &rows);
         let mut text = String::new();
         if settings.header {
@@ -244,36 +301,40 @@ fn key(object: &Scripted) -> Key {
     )
 }
 
-/// Opens the steps with `settings`; Generate shows the script in `into`, or
-/// in a new tab.
+/// Opens the steps with `settings`, at the objects when the server is
+/// `chosen`; Generate shows the script in `into`, or in a new tab.
 pub fn open(
     services: Services,
     settings: Settings,
+    chosen: bool,
     into: Option<WeakEntity<ScriptView>>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let view = cx.new(|cx| GeneratorDialog::new(services, settings, into, window, cx));
-    window.open_dialog(cx, move |dialog, window, _| {
+    let view = cx.new(|cx| GeneratorDialog::new(services, settings, chosen, into, window, cx));
+    window.open_dialog(cx, move |dialog, window, cx| {
         let free = window.viewport_size().height - px(BODY_HEIGHT + 80.);
+        let busy = view.read(cx).progress.is_some();
         dialog
             .title(TITLE)
             .width(px(WIDTH))
             .margin_top((free / 2.).max(px(16.)))
             .overlay_closable(false)
+            .close_button(!busy)
+            .keyboard(!busy)
             .child(view.clone())
     });
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Step {
-    Source,
+    Server,
     Objects,
     Options,
 }
 
 const STEPS: [(Step, &str); 3] = [
-    (Step::Source, "Source"),
+    (Step::Server, "Server"),
     (Step::Objects, "Objects"),
     (Step::Options, "Options"),
 ];
@@ -286,7 +347,8 @@ struct Listed {
 struct GeneratorDialog {
     services: Services,
     step: Step,
-    server: Choice,
+    server: String,
+    servers: Entity<ServerTree>,
     database: Choice,
     schema: Choice,
     /// The dialect's folders, and whether each is scripted.
@@ -295,11 +357,13 @@ struct GeneratorDialog {
     listed: Vec<Listed>,
     listed_for: Option<(String, String, Option<String>)>,
     excluded: HashSet<Key>,
-    listing: bool,
+    /// While the objects are read: the percent read.
+    listing: Option<f32>,
     filter: Entity<InputState>,
     grid: Entity<GridState>,
     settings: Settings,
-    generating: bool,
+    /// While a script is generated: how far it is.
+    progress: Option<Progress>,
     into: Option<WeakEntity<ScriptView>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -308,18 +372,19 @@ impl GeneratorDialog {
     fn new(
         services: Services,
         settings: Settings,
+        chosen: bool,
         into: Option<WeakEntity<ScriptView>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let servers: Vec<SharedString> = services
-            .registry
-            .read(cx)
-            .servers()
-            .iter()
-            .filter(|reg| crate::servers::dialect(&reg.server_type).is_some())
-            .map(|reg| reg.name.clone().into())
-            .collect();
+        let servers = cx.new(|cx| {
+            ServerTree::new(
+                services.registry.clone(),
+                |reg| crate::servers::dialect(&reg.server_type).is_some(),
+                &settings.server,
+                cx,
+            )
+        });
         let one = |name: &str| -> Vec<SharedString> {
             (!name.is_empty())
                 .then(|| name.to_owned().into())
@@ -330,19 +395,20 @@ impl GeneratorDialog {
             .schema
             .clone()
             .unwrap_or_else(|| ALL_SCHEMAS.into());
-        let server = choice(&servers, &settings.server, window, cx);
         let database = choice(&one(&settings.database), &settings.database, window, cx);
         let schemas = choice(&one(&schema), &schema, window, cx);
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
         let subscriptions = vec![
-            cx.subscribe_in(
-                &server,
-                window,
-                |this, _, _: &SelectEvent<Vec<SharedString>>, window, cx| {
+            cx.subscribe_in(&servers, window, |this, _, picked: &Picked, window, cx| {
+                if this.server != picked.0 {
+                    this.server = picked.0.clone();
                     this.folders = this.dialect_folders(cx);
+                    for select in [&this.database, &this.schema] {
+                        select.update(cx, |select, cx| select.set_items(vec![], window, cx));
+                    }
                     this.load_databases(window, cx);
-                },
-            ),
+                }
+            }),
             cx.subscribe_in(
                 &database,
                 window,
@@ -350,39 +416,50 @@ impl GeneratorDialog {
                     this.load_schemas(window, cx);
                 },
             ),
+            cx.subscribe_in(
+                &schemas,
+                window,
+                |this, _, _: &SelectEvent<Vec<SharedString>>, window, cx| {
+                    this.list_objects(window, cx);
+                },
+            ),
             cx.subscribe(&filter, |_, _, _: &InputEvent, cx| cx.notify()),
         ];
         let mut this = Self {
             services,
-            step: Step::Source,
-            server,
+            step: Step::Server,
+            server: settings.server.clone(),
+            servers,
             database,
             schema: schemas,
             folders: Vec::new(),
             listed: Vec::new(),
             listed_for: None,
             excluded: settings.excluded.clone(),
-            listing: false,
+            listing: None,
             filter,
             grid: cx.new(GridState::new),
             settings,
-            generating: false,
+            progress: None,
             into,
             _subscriptions: subscriptions,
         };
         this.folders = this.dialect_folders(cx);
-        if !picked(&this.server, cx).is_empty() {
-            this.load_databases(window, cx);
+        if this.dialect(cx).is_some() {
+            if chosen {
+                this.step = Step::Objects;
+            }
+            // Once shown, so a login prompt opens above the steps.
+            cx.defer_in(window, |this, window, cx| this.load_databases(window, cx));
         }
         this
     }
 
     fn dialect(&self, cx: &App) -> Option<Dialect> {
-        self.services.dialect(&picked(&self.server, cx), cx)
+        self.services.dialect(&self.server, cx)
     }
 
-    /// The dialect's folders, checked as the settings have them, all when
-    /// they name none.
+    /// The dialect's folders, checked as the settings have them.
     fn dialect_folders(&self, cx: &App) -> Vec<(Folder, bool)> {
         let Some(dialect) = self.dialect(cx) else {
             return Vec::new();
@@ -390,7 +467,7 @@ impl GeneratorDialog {
         let wanted = &self.settings.folders;
         schema_script::folders(dialect)
             .into_iter()
-            .map(|f| (f, wanted.is_empty() || wanted.contains(&f)))
+            .map(|f| (f, wanted.contains(&f)))
             .collect()
     }
 
@@ -399,8 +476,19 @@ impl GeneratorDialog {
             .is_some_and(|d| d.layout() != Layout::DatabaseIsSchema)
     }
 
+    /// Logs in to the server when needed, then lists its databases.
     fn load_databases(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let server = picked(&self.server, cx);
+        let server = self.server.clone();
+        let this = cx.entity().downgrade();
+        let _ = self.services.servers.update(cx, |servers, cx| {
+            servers.log_in(&server, window, cx, move |window, cx| {
+                let _ = this.update(cx, |this, cx| this.read_databases(window, cx));
+            })
+        });
+    }
+
+    fn read_databases(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let server = self.server.clone();
         let current = picked(&self.database, cx);
         let default = self
             .services
@@ -421,11 +509,7 @@ impl GeneratorDialog {
             let _ = this.update_in(cx, |this, window, cx| {
                 let databases = match result {
                     Ok(databases) => databases,
-                    Err(_) => {
-                        let text =
-                            format!("Log in to {server} first: expand it in the Servers panel.");
-                        return Message::warning(TITLE, text).show(window, cx);
-                    }
+                    Err(err) => return Message::error(TITLE, err).show(window, cx),
                 };
                 let items: Vec<SharedString> = databases.into_iter().map(Into::into).collect();
                 let wanted = [current, default]
@@ -445,12 +529,15 @@ impl GeneratorDialog {
     }
 
     fn load_schemas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (server, database) = (picked(&self.server, cx), picked(&self.database, cx));
+        let (server, database) = (self.server.clone(), picked(&self.database, cx));
         let Some(dialect) = self.dialect(cx) else {
             return;
         };
-        if dialect.layout() == Layout::DatabaseIsSchema || database.is_empty() {
+        if database.is_empty() {
             return cx.notify();
+        }
+        if dialect.layout() == Layout::DatabaseIsSchema {
+            return self.list_objects(window, cx);
         }
         let current = picked(&self.schema, cx);
         let Ok(done) = self.services.servers.update(cx, |servers, _| {
@@ -485,7 +572,7 @@ impl GeneratorDialog {
                     select.set_items(items, window, cx);
                     select.set_selected_value(&SharedString::from(wanted), window, cx);
                 });
-                cx.notify();
+                this.list_objects(window, cx);
             });
         })
         .detach();
@@ -504,7 +591,7 @@ impl GeneratorDialog {
             }
         }
         Settings {
-            server: picked(&self.server, cx),
+            server: self.server.clone(),
             database: picked(&self.database, cx),
             schema: (self.has_schemas(cx) && schema != ALL_SCHEMAS && !schema.is_empty())
                 .then_some(schema),
@@ -527,7 +614,10 @@ impl GeneratorDialog {
             settings.database.clone(),
             settings.schema.clone(),
         );
-        if self.listed_for.as_ref() == Some(&source) || self.listing {
+        if settings.database.is_empty()
+            || self.listed_for.as_ref() == Some(&source)
+            || self.listing.is_some()
+        {
             return;
         }
         let Some(dialect) = self.dialect(cx) else {
@@ -535,13 +625,20 @@ impl GeneratorDialog {
         };
         self.excluded = settings.excluded.clone();
         let all: Vec<Folder> = self.folders.iter().map(|(f, _)| *f).collect();
-        let done = list(&self.services, &settings, dialect, all, cx);
-        self.listing = true;
+        let this = cx.entity().downgrade();
+        let listing = move |done: usize, total: usize, cx: &mut AsyncApp| {
+            let _ = this.update(cx, |this, cx| {
+                this.listing = Some(100. * done as f32 / total.max(1) as f32);
+                cx.notify();
+            });
+        };
+        let done = list(&self.services, &settings, dialect, all, listing, cx);
+        self.listing = Some(0.);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = done.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.listing = false;
+                this.listing = None;
                 match result {
                     Ok(objects) => {
                         this.listed = objects
@@ -552,6 +649,8 @@ impl GeneratorDialog {
                             })
                             .collect();
                         this.listed_for = Some(source);
+                        // The source may have changed meanwhile.
+                        this.list_objects(window, cx);
                     }
                     Err(err) => Message::error(TITLE, err).show(window, cx),
                 }
@@ -562,12 +661,13 @@ impl GeneratorDialog {
     }
 
     fn go(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
-        if step != Step::Source {
-            let settings = self.read_settings(cx);
-            if settings.server.is_empty() || settings.database.is_empty() {
-                let text = "Choose the server and database first.";
-                return Message::warning(TITLE, text).show(window, cx);
-            }
+        if step != Step::Server && self.dialect(cx).is_none() {
+            return Message::warning(TITLE, "Choose the server first.").show(window, cx);
+        }
+        if step == Step::Options && picked(&self.database, cx).is_empty() {
+            return Message::warning(TITLE, "Choose the database first.").show(window, cx);
+        }
+        if step != Step::Server {
             self.list_objects(window, cx);
         }
         self.step = step;
@@ -604,7 +704,7 @@ impl GeneratorDialog {
     }
 
     fn generate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.generating {
+        if self.progress.is_some() {
             return;
         }
         let settings = self.read_settings(cx);
@@ -616,14 +716,24 @@ impl GeneratorDialog {
             let text = "Choose what to script: a kind of object, and CREATE or DROP.";
             return Message::warning(TITLE, text).show(window, cx);
         }
-        self.generating = true;
+        self.progress = Some(Progress {
+            doing: "Starting…".into(),
+            percent: 0.,
+        });
         cx.notify();
-        let done = generate(&self.services, settings.clone(), cx);
+        let this = cx.entity().downgrade();
+        let progress = move |progress: Progress, cx: &mut AsyncApp| {
+            let _ = this.update(cx, |this, cx| {
+                this.progress = Some(progress);
+                cx.notify();
+            });
+        };
+        let done = generate(&self.services, settings.clone(), progress, cx);
         let (services, into) = (self.services.clone(), self.into.clone());
         cx.spawn_in(window, async move |this, cx| {
             let result = done.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.generating = false;
+                this.progress = None;
                 cx.notify();
                 match result {
                     Ok(script) => {
@@ -642,40 +752,53 @@ impl GeneratorDialog {
     }
 
     fn render_steps(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        h_flex()
-            .gap_1()
-            .children(STEPS.iter().enumerate().map(|(ix, (step, title))| {
-                let current = *step == self.step;
-                let step = *step;
-                h_flex()
-                    .gap_1()
-                    .when(ix > 0, |row| {
-                        row.child(div().text_color(theme.muted_foreground).child("›"))
-                    })
+        let current = STEPS.iter().position(|(s, _)| *s == self.step).unwrap_or(0);
+        Stepper::new("steps")
+            .selected_index(current)
+            .disabled(self.progress.is_some())
+            .items(STEPS.iter().enumerate().map(|(ix, (_, title))| {
+                let state = match ix.cmp(&current) {
+                    Ordering::Less => Tag::success().child("Done"),
+                    Ordering::Equal => Tag::primary().child("Current"),
+                    Ordering::Greater => Tag::secondary().child("Pending"),
+                };
+                StepperItem::new()
+                    .when(ix < current, |item| item.icon(Icon::new(AppIcon::Check)))
                     .child(
-                        Button::new(("step", ix))
-                            .ghost()
-                            .small()
-                            .label(format!("{}. {title}", ix + 1))
-                            .selected(current)
-                            .on_click(
-                                cx.listener(move |this, _, window, cx| this.go(step, window, cx)),
-                            ),
+                        v_flex()
+                            .gap_1()
+                            .child(div().text_sm().font_medium().child(*title))
+                            .child(state.xsmall()),
                     )
             }))
+            .on_click(
+                cx.listener(|this, step: &usize, window, cx| this.go(STEPS[*step].0, window, cx)),
+            )
     }
 
-    fn render_source(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let schemas = self.has_schemas(cx);
+    fn render_server(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
         v_flex()
+            .size_full()
             .gap_2()
-            .child(section("Source", cx))
-            .child(field("Server:", Select::new(&self.server)))
-            .child(field("Database:", Select::new(&self.database)))
-            .when(schemas, |step| {
-                step.child(field("Schema:", Select::new(&self.schema)))
-            })
+            .child(section("Server", cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .border_1()
+                    .border_color(theme.border)
+                    .rounded(theme.radius)
+                    .overflow_hidden()
+                    .child(self.servers.clone()),
+            )
+    }
+
+    fn check_kinds(&mut self, on: bool, cx: &mut Context<Self>) {
+        for (_, checked) in &mut self.folders {
+            *checked = on;
+        }
+        cx.notify();
     }
 
     fn render_objects(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -749,7 +872,14 @@ impl GeneratorDialog {
                     .small()
                     .on_click(cx.listener(|this, _, _, cx| this.check_shown(|on| !on, cx))),
             );
-        h_flex()
+        let pick = |label: &'static str, select: &Choice| {
+            h_flex()
+                .w(px(440.))
+                .gap_2()
+                .child(div().text_sm().flex_none().child(label))
+                .child(div().flex_1().min_w_0().child(Select::new(select)))
+        };
+        let columns = h_flex()
             .flex_1()
             .min_h_0()
             .items_start()
@@ -757,10 +887,39 @@ impl GeneratorDialog {
             .child(
                 v_flex()
                     .w(px(220.))
+                    .h_full()
                     .flex_none()
                     .gap_2()
-                    .child(section("Kinds", cx))
-                    .children(types),
+                    .child(section("Object Types", cx))
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                tool_button("kinds-all", AppIcon::SelectAll, "All")
+                                    .ghost()
+                                    .small()
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.check_kinds(true, cx)),
+                                    ),
+                            )
+                            .child(
+                                tool_button("kinds-none", AppIcon::X, "None")
+                                    .ghost()
+                                    .small()
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.check_kinds(false, cx)),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .id("types")
+                            .flex_1()
+                            .min_h_0()
+                            .gap_2()
+                            .overflow_y_scrollbar()
+                            .children(types),
+                    ),
             )
             .child(
                 v_flex()
@@ -770,11 +929,29 @@ impl GeneratorDialog {
                     .gap_2()
                     .child(section("Objects", cx))
                     .child(Input::new(&self.filter).small())
-                    .when(self.listing, |step| {
-                        step.child(div().text_sm().child("Reading the objects…"))
+                    .when_some(self.listing, |step, percent| {
+                        step.child(
+                            v_flex()
+                                .gap_1()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Reading the objects…")
+                                .child(Bar::new("listing").small().value(percent)),
+                        )
                     })
                     .child(grid.flex_1()),
+            );
+        v_flex()
+            .size_full()
+            .gap_2()
+            .child(section("Source", cx))
+            .child(
+                h_flex()
+                    .gap_4()
+                    .child(pick("Database:", &self.database))
+                    .when(schemas, |row| row.child(pick("Schema:", &self.schema))),
             )
+            .child(columns)
     }
 
     fn render_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -863,29 +1040,48 @@ impl Render for GeneratorDialog {
         let border = cx.theme().border;
         let ix = STEPS.iter().position(|(s, _)| *s == self.step).unwrap_or(0);
         let body = match self.step {
-            Step::Source => self.render_source(cx).into_any_element(),
+            Step::Server => self.render_server(cx).into_any_element(),
             Step::Objects => self.render_objects(cx).into_any_element(),
             Step::Options => self.render_options(cx).into_any_element(),
         };
+        let busy = self.progress.is_some();
+        let muted = cx.theme().muted_foreground;
         v_flex()
             .w_full()
             .h(px(BODY_HEIGHT))
-            .gap_3()
-            .child(self.render_steps(cx))
-            .child(v_flex().flex_1().min_h_0().child(body))
+            .gap_4()
+            .child(div().px_2().pt_1().child(self.render_steps(cx)))
+            .child(
+                v_flex()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(body)
+                    // Nothing changes while the script is made.
+                    .when(busy, |body| {
+                        body.child(div().id("busy").absolute().inset_0().occlude())
+                    }),
+            )
             .child(
                 h_flex()
                     .gap_2()
                     .pt_2()
                     .border_t_1()
                     .border_color(border)
-                    .child(div().flex_1())
+                    .child(v_flex().flex_1().min_w_0().gap_1().pr_4().when_some(
+                        self.progress.clone(),
+                        |status, progress| {
+                            status
+                                .child(div().text_sm().text_color(muted).child(progress.doing))
+                                .child(Bar::new("generating").small().value(progress.percent))
+                        },
+                    ))
                     .child(
                         Button::new("back")
                             .outline()
                             .label("Back")
                             .min_w(px(80.))
-                            .disabled(ix == 0)
+                            .disabled(busy || ix == 0)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.go(STEPS[ix.saturating_sub(1)].0, window, cx)
                             })),
@@ -895,7 +1091,7 @@ impl Render for GeneratorDialog {
                             .outline()
                             .label("Next")
                             .min_w(px(80.))
-                            .disabled(ix + 1 == STEPS.len())
+                            .disabled(busy || ix + 1 == STEPS.len())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.go(STEPS[(ix + 1).min(STEPS.len() - 1)].0, window, cx)
                             })),
@@ -905,7 +1101,7 @@ impl Render for GeneratorDialog {
                             .primary()
                             .label("Generate")
                             .min_w(px(80.))
-                            .loading(self.generating)
+                            .loading(busy)
                             .on_click(cx.listener(|this, _, window, cx| this.generate(window, cx))),
                     )
                     .child(
@@ -913,6 +1109,7 @@ impl Render for GeneratorDialog {
                             .outline()
                             .label("Cancel")
                             .min_w(px(80.))
+                            .disabled(busy)
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     ),
             )

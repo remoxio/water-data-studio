@@ -2473,8 +2473,9 @@ impl Workspace {
         data_compare::open(services, settings, None, window, cx);
     }
 
-    /// Tools › Schema Script Generator, for the database or schema chosen in
-    /// the tree, else as it was last.
+    /// Tools › Schema Script Generator, at the objects of the server, database
+    /// or schema chosen in the tree, else as it was last; no kind of object is
+    /// chosen yet.
     fn schema_script_generator(
         &mut self,
         _: &SchemaScriptGenerator,
@@ -2482,13 +2483,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let target = self.servers.read(cx).selected_target(cx);
-        let place = target.and_then(|t| match t.node {
-            Node::Database { db } => Some((t.server, db, None)),
+        let place = target.map(|t| match t.node {
+            Node::Database { db } => (t.server, db, None),
             Node::Schema { db, schema }
             | Node::Folder { db, schema, .. }
-            | Node::Object { db, schema, .. } => Some((t.server, db, Some(schema))),
-            _ => None,
+            | Node::Object { db, schema, .. } => (t.server, db, Some(schema)),
+            _ => (t.server, String::new(), None),
         });
+        let chosen = place.is_some();
         let dialect = |server: &str, cx: &App| {
             self.registry
                 .read(cx)
@@ -2500,7 +2502,6 @@ impl Workspace {
                 let found = dialect(&server, cx);
                 let mut settings = script_generator::Settings::new(server, db, schema, found, cx);
                 if let Some(last) = last {
-                    settings.folders = last.folders;
                     settings.create = last.create;
                     settings.drop = last.drop;
                     settings.conditional_drop = last.conditional_drop;
@@ -2511,7 +2512,11 @@ impl Workspace {
                 }
                 settings
             }
-            (None, Some(last)) => last,
+            (None, Some(last)) => script_generator::Settings {
+                folders: Vec::new(),
+                excluded: Default::default(),
+                ..last
+            },
             (None, None) => {
                 script_generator::Settings::new(String::new(), String::new(), None, None, cx)
             }
@@ -2521,7 +2526,7 @@ impl Workspace {
             workspace: cx.entity().downgrade(),
             registry: self.registry.clone(),
         };
-        script_generator::open(services, settings, None, window, cx);
+        script_generator::open(services, settings, chosen, None, window, cx);
     }
 
     pub(crate) fn remember_script(&mut self, settings: script_generator::Settings) {

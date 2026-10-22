@@ -47,6 +47,7 @@ mod script_generator_view;
 mod secret;
 mod sequence_form;
 mod server_info;
+mod server_tree;
 mod servers;
 mod servers_panel;
 mod session;

@@ -1128,6 +1128,33 @@ impl ServersPanel {
         self.rebuild(cx);
     }
 
+    /// Asks for the login of `server` when it has none yet; `done` runs once
+    /// it has one, not when the prompt is cancelled, and never inside this
+    /// call.
+    pub fn log_in(
+        &mut self,
+        server: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) {
+        let Some(reg) = self.known.get(server).cloned() else {
+            return;
+        };
+        if self.credentials_for(&reg).is_some() {
+            return window.defer(cx, done);
+        }
+        let panel = cx.entity().downgrade();
+        let server = server.to_owned();
+        login_dialog::open(&reg, None, window, cx, move |login, window, cx| {
+            let logged_in = login.is_some();
+            let _ = panel.update(cx, |this, cx| this.logged_in(&server, login, window, cx));
+            if logged_in {
+                done(window, cx);
+            }
+        });
+    }
+
     pub fn reconnect(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.disconnect(name, cx);
         self.connect(name, window, cx);

@@ -323,7 +323,10 @@ impl DataCompareDialog {
         for which in [Which::Source, Which::Target] {
             let side = this.side(which);
             if !picked(&side.server, cx).is_empty() {
-                this.load_databases(which, window, cx);
+                // Once shown, so a login prompt opens above the dialog.
+                cx.defer_in(window, move |this, window, cx| {
+                    this.load_databases(which, window, cx)
+                });
                 if side_has_table(this.side(which)) {
                     this.load_columns(which, false, window, cx);
                 }
@@ -357,7 +360,18 @@ impl DataCompareDialog {
         }
     }
 
+    /// Logs in to the side's server when needed, then lists its databases.
     fn load_databases(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) {
+        let server = picked(&self.side(which).server, cx);
+        let this = cx.entity().downgrade();
+        let _ = self.context.servers.update(cx, |servers, cx| {
+            servers.log_in(&server, window, cx, move |window, cx| {
+                let _ = this.update(cx, |this, cx| this.read_databases(which, window, cx));
+            })
+        });
+    }
+
+    fn read_databases(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) {
         let server = picked(&self.side(which).server, cx);
         let current = picked(&self.side(which).database, cx);
         let default = self
@@ -379,11 +393,7 @@ impl DataCompareDialog {
             let _ = this.update_in(cx, |this, window, cx| {
                 let databases = match result {
                     Ok(databases) => databases,
-                    Err(_) => {
-                        let text =
-                            format!("Log in to {server} first: expand it in the Servers panel.");
-                        return Message::warning("Data Compare", text).show(window, cx);
-                    }
+                    Err(err) => return Message::error("Data Compare", err).show(window, cx),
                 };
                 let items: Vec<SharedString> = databases.into_iter().map(Into::into).collect();
                 let wanted = [current, default]
