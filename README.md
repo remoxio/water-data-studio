@@ -34,7 +34,7 @@ Java exceptions come back as `Error::Java`, carrying the cause chain and SQLStat
 |---|---|
 | `crates/wds-jdbc` | Library: JVM bootstrap, driver loading, connections, query execution |
 | `crates/wds-cli` | `wds` binary, a command-line harness for the library |
-| `crates/wds-catalog` | The server tree, scripts and object forms for each SQL dialect (PostgreSQL, SQL Server, MySQL, MariaDB); UI-free |
+| `crates/wds-catalog` | The server tree, scripts and object forms for each SQL dialect (PostgreSQL, SQL Server, MySQL, MariaDB, Oracle, SQLite); UI-free |
 | `crates/wds-desktop` | Reads the desktop's fonts, accent colour and palette (KDE, GNOME, Windows, macOS); UI-free |
 | `crates/wds-app` | `waterdatastudio`, the desktop app ([GPUI Kit](https://github.com/longbridge/gpui-kit)) |
 
@@ -116,8 +116,18 @@ a folder of objects, an object). F5 refreshes the selected node while the tree
 has focus. Ctrl and Shift click select several nodes; dragging them into a
 query window drops their names, comma separated, where they are dropped.
 The server tree, scripts, forms and auto completion work on PostgreSQL,
-SQL Server, MySQL and MariaDB; a MySQL or MariaDB database is a schema, so its
-folders sit right under it. On MySQL and MariaDB, Security lists roles with
+SQL Server, MySQL, MariaDB, Oracle and SQLite; a MySQL or MariaDB database is a
+schema, so its folders sit right under it. Create, Alter, Drop and Properties
+forms cover each server's objects where it has them: databases (Alter
+Database too), schemas, tables, views and materialized views, indexes,
+triggers and rules, sequences, synonyms, procedures and functions, Oracle's
+packages and types (a specification and a body), PostgreSQL's domains, types,
+operators and aggregates, SQL Server's user defined data types, defaults and
+rules (bound again where they were), MySQL's and MariaDB's events, users and
+roles (SQL Server's logins and server roles, and each database's users and
+roles), tablespaces and Oracle's data files, directories, profiles and
+scheduler jobs, and SQL Server's linked servers, backup devices, audits and
+audit specifications, and the Agent's operators, alerts and jobs. On MySQL and MariaDB, Security lists roles with
 their members and users; Create, Alter and Drop of roles and users edit their
 roles, server and database privileges and object permissions. Each dialect supplies its catalog queries, script verbs and
 statements, and which form fields apply (`Catalog`, `Scripts` and `Forms` in
