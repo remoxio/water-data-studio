@@ -1,6 +1,8 @@
 //! Script Object for SQL Server.
 
-use super::{SqlServer, datatype, ddl, routine, script, sequence, server, synonym, table, trigger};
+use super::{
+    SqlServer, bound, datatype, ddl, routine, script, sequence, server, synonym, table, trigger,
+};
 use crate::Folder;
 use crate::Row;
 use crate::scripts::{ColumnPrivilege, Command, Reads, ScriptOptions, Scripted, Scripts, Verb};
@@ -30,7 +32,9 @@ impl Scripts for SqlServer {
             Some(Folder::Indexes) => &[&[Create, CreateFull, Drop]],
             Some(Folder::SystemIndexes) => &[&[Create, CreateFull]],
             Some(Folder::Constraints) => &[&[Create, Drop]],
-            Some(Folder::Triggers | Folder::Rules) => &[DDL],
+            Some(Folder::Triggers) => &[DDL],
+            // Bound where they are, so made anew, not altered.
+            Some(Folder::Rules) => &[&[Create, Drop]],
             Some(Folder::DatabaseTriggers) => &[&[Create, Drop]],
             Some(
                 Folder::MaterializedViews
@@ -102,6 +106,7 @@ impl Scripts for SqlServer {
             }
             Some(Folder::SystemProcedures | Folder::SystemFunctions) => &[Create],
             Some(Folder::Datatypes | Folder::Synonyms) => &[Create, Drop, Grant, Revoke],
+            Some(Folder::Defaults | Folder::Rules) => &[Create, Drop],
             Some(Folder::Views) => &[Select, Create, Alter, Drop, Grant, Revoke],
             Some(Folder::Indexes) => &[Create, CreateFull, Drop],
             Some(Folder::SystemIndexes) => &[Create, CreateFull],
@@ -131,6 +136,9 @@ impl Scripts for SqlServer {
             Some(Folder::Sequences) => sequence::reads(schema, name),
             Some(Folder::Datatypes) => datatype::reads(schema, name),
             Some(Folder::Synonyms) => synonym::reads(schema, name),
+            Some(folder @ (Folder::Defaults | Folder::Rules)) => {
+                bound::reads(*folder, schema, name)
+            }
             Some(
                 Folder::Procedures
                 | Folder::Functions
@@ -216,6 +224,9 @@ impl Scripts for SqlServer {
             Some(Folder::Sequences) => sequence::script(schema, name, verb, rows, o)?,
             Some(Folder::Datatypes) => datatype::script(schema, name, verb, rows, o)?,
             Some(Folder::Synonyms) => synonym::script(schema, name, verb, rows, o)?,
+            Some(folder @ (Folder::Defaults | Folder::Rules)) => {
+                bound::script(*folder, schema, name, verb, rows, o)?
+            }
             Some(
                 folder @ (Folder::Procedures
                 | Folder::Functions

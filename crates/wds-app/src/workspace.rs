@@ -22,6 +22,7 @@ use crate::ads_import;
 use crate::ads_import_dialog;
 use crate::aggregate_form::{self, AggregateTarget};
 use crate::appearance;
+use crate::bound_form::{self, BoundTarget};
 use crate::data_compare;
 use crate::database_form::DatabaseForm;
 use crate::database_properties;
@@ -58,18 +59,19 @@ use crate::session::{self, Session};
 use crate::synonym_form::{self, SynonymTarget};
 use crate::table_form::{Lists, TableForm};
 use crate::tree_menu::{
-    AggregateProperties, AlterAccount, AlterAggregate, AlterDatatype, AlterDomain, AlterIndex,
-    AlterOperator, AlterRoutine, AlterRule, AlterSequence, AlterSynonym, AlterTable, AlterTrigger,
-    AlterView, CreateAggregate, CreateDatabase, CreateDatatype, CreateDomain, CreateIndex,
-    CreateOperator, CreateRole, CreateRoutine, CreateRule, CreateSchema, CreateSequence,
-    CreateSynonym, CreateTable, CreateTrigger, CreateUser, CreateView, DatabaseProperties,
-    DatatypeProperties, DebugProcedure, DeleteServerGroup, DomainProperties, DropAccount,
-    DropAggregate, DropConstraint, DropDatabase, DropDatatype, DropDomain, DropIndex, DropOperator,
-    DropRoutine, DropRule, DropSchema, DropSequence, DropSynonym, DropTable, DropTrigger, DropView,
-    IndexProperties, MoveToServerGroup, NewServerGroup, OperatorProperties, RenameServerGroup,
-    RoutineProperties, RuleProperties, RunCommand, SchemaProperties, ScriptObject, ScriptTo,
-    ScriptingOptions, SelectTopRows, SequenceProperties, SynonymProperties, TableProperties,
-    Target, TriggerProperties, ViewProperties,
+    AggregateProperties, AlterAccount, AlterAggregate, AlterBound, AlterDatatype, AlterDomain,
+    AlterIndex, AlterOperator, AlterRoutine, AlterRule, AlterSequence, AlterSynonym, AlterTable,
+    AlterTrigger, AlterView, BoundProperties, CreateAggregate, CreateBound, CreateDatabase,
+    CreateDatatype, CreateDomain, CreateIndex, CreateOperator, CreateRole, CreateRoutine,
+    CreateRule, CreateSchema, CreateSequence, CreateSynonym, CreateTable, CreateTrigger,
+    CreateUser, CreateView, DatabaseProperties, DatatypeProperties, DebugProcedure,
+    DeleteServerGroup, DomainProperties, DropAccount, DropAggregate, DropBound, DropConstraint,
+    DropDatabase, DropDatatype, DropDomain, DropIndex, DropOperator, DropRoutine, DropRule,
+    DropSchema, DropSequence, DropSynonym, DropTable, DropTrigger, DropView, IndexProperties,
+    MoveToServerGroup, NewServerGroup, OperatorProperties, RenameServerGroup, RoutineProperties,
+    RuleProperties, RunCommand, SchemaProperties, ScriptObject, ScriptTo, ScriptingOptions,
+    SelectTopRows, SequenceProperties, SynonymProperties, TableProperties, Target,
+    TriggerProperties, ViewProperties,
 };
 use crate::trigger_form::{self, TriggerTarget};
 use crate::view_form::{self, ViewForm};
@@ -1252,6 +1254,42 @@ impl Workspace {
     fn drop_sequence(&mut self, _: &DropSequence, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(target) = self.selected_sequence(cx) {
             sequence_form::drop(target, self.servers.downgrade(), window, cx);
+        }
+    }
+
+    fn selected_bound(&self, cx: &App) -> Option<BoundTarget> {
+        BoundTarget::of(self.servers.read(cx).selected_target(cx)?)
+    }
+
+    fn create_bound(&mut self, _: &CreateBound, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_bound(cx) {
+            let servers = self.servers.clone();
+            bound_form::create(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn alter_bound(&mut self, _: &AlterBound, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_bound(cx) {
+            let servers = self.servers.clone();
+            bound_form::alter(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn bound_properties(
+        &mut self,
+        _: &BoundProperties,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self.selected_bound(cx) {
+            let servers = self.servers.clone();
+            bound_form::properties(target, servers, &self.work_area(), window, cx);
+        }
+    }
+
+    fn drop_bound(&mut self, _: &DropBound, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_bound(cx) {
+            bound_form::drop(target, self.servers.downgrade(), window, cx);
         }
     }
 
@@ -2835,6 +2873,10 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::alter_domain))
             .on_action(cx.listener(Self::drop_domain))
             .on_action(cx.listener(Self::create_sequence))
+            .on_action(cx.listener(Self::create_bound))
+            .on_action(cx.listener(Self::alter_bound))
+            .on_action(cx.listener(Self::bound_properties))
+            .on_action(cx.listener(Self::drop_bound))
             .on_action(cx.listener(Self::create_synonym))
             .on_action(cx.listener(Self::alter_synonym))
             .on_action(cx.listener(Self::synonym_properties))

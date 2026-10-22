@@ -2,12 +2,12 @@
 
 use super::table::{self, TABLE_PRIVILEGES};
 use super::{
-    SqlServer, alter, database, datatype, ddl, routine, script, sequence, synonym, trigger,
+    SqlServer, alter, bound, database, datatype, ddl, routine, script, sequence, synonym, trigger,
 };
 use crate::forms::{
-    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, RoutineDef, SequenceDef,
-    SequenceFeatures, SynonymDef, SyntaxCheck, TableFeatures, TriggerDef, TypeDef, TypeKind,
-    TypeLists, TypeModifiers, ViewDef,
+    BoundDef, DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, RoutineDef,
+    SequenceDef, SequenceFeatures, SynonymDef, SyntaxCheck, TableFeatures, TriggerDef, TypeDef,
+    TypeKind, TypeLists, TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
@@ -379,6 +379,42 @@ impl Forms for SqlServer {
 
     fn drop_table(&self, schema: &str, name: &str, quote: Quote) -> String {
         format!("DROP TABLE {}", ddl::qualified(schema, name, quote))
+    }
+
+    fn has_bound(&self) -> bool {
+        true
+    }
+
+    fn bound_reads(&self, folder: Folder, schema: &str, name: &str) -> Reads {
+        bound::reads(folder, schema, name)
+    }
+
+    fn bound_def(
+        &self,
+        _folder: Folder,
+        schema: &str,
+        name: &str,
+        rows: &[Vec<Row>],
+    ) -> Option<BoundDef> {
+        bound::def(schema, name, rows)
+    }
+
+    fn create_bound(&self, folder: Folder, def: &BoundDef, quote: Quote) -> Vec<String> {
+        bound::create(folder, def, quote)
+    }
+
+    fn alter_bound(
+        &self,
+        folder: Folder,
+        old: &BoundDef,
+        new: &BoundDef,
+        _quote: Quote,
+    ) -> Vec<String> {
+        bound::alter(folder, old, new)
+    }
+
+    fn drop_bound(&self, folder: Folder, schema: &str, name: &str, quote: Quote) -> String {
+        bound::drop(folder, schema, name, quote)
     }
 
     fn synonym_parts(&self) -> &'static [&'static str] {

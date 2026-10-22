@@ -2652,3 +2652,142 @@ fn synonyms_through_the_forms() {
     run(&conn, &[forms.drop_synonym("hydro", "wds_gauges", quote)]);
     assert!(load("wds_gauges").is_none());
 }
+
+/// A rule and a default bound to a type and a column, changed through the
+/// forms and still bound where they were; the samples read back.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn defaults_and_rules_through_the_forms() {
+    use wds_catalog::forms::BoundDef;
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let quote = wds_catalog::Quote::Needed;
+    let forms = DIALECT.forms();
+    let conn = connect("waterdata");
+    let load = |folder: Folder, name: &str| {
+        let rows: Vec<Vec<wds_catalog::Row>> = forms
+            .bound_reads(folder, "hydro", name)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        forms.bound_def(folder, "hydro", name, &rows)
+    };
+    let sample = load(Folder::Rules, "level_cm_rule").expect("sample rule");
+    assert_eq!(sample.source, "@level between -500 and 2000");
+    assert_eq!(sample.types, [("hydro".to_owned(), "level_cm".to_owned())]);
+    // Its columns are of that type.
+    assert!(
+        sample.columns.iter().all(|(_, t, _)| t != "alerts"),
+        "{:?}",
+        sample.columns
+    );
+    assert_eq!(
+        load(Folder::Defaults, "no_note")
+            .expect("sample default")
+            .source,
+        "N'(no note)'"
+    );
+
+    run(
+        &conn,
+        &[
+            "drop table if exists hydro.wds_bound_test".into(),
+            "if type_id('hydro.wds_bound_code') is not null drop type hydro.wds_bound_code".into(),
+            "if object_id('hydro.wds_positive') is not null drop rule hydro.wds_positive".into(),
+            "if object_id('hydro.wds_zero') is not null drop default hydro.wds_zero".into(),
+        ],
+    );
+    let rule = BoundDef {
+        schema: "hydro".into(),
+        name: "wds_positive".into(),
+        source: "@value > 0".into(),
+        ..BoundDef::default()
+    };
+    let default = BoundDef {
+        schema: "hydro".into(),
+        name: "wds_zero".into(),
+        source: "0".into(),
+        ..BoundDef::default()
+    };
+    run(&conn, &forms.create_bound(Folder::Rules, &rule, quote));
+    run(
+        &conn,
+        &forms.create_bound(Folder::Defaults, &default, quote),
+    );
+    run(
+        &conn,
+        &[
+            "create type hydro.wds_bound_code from int".into(),
+            "create table hydro.wds_bound_test (a int, b hydro.wds_bound_code)".into(),
+            "exec sp_bindrule N'hydro.wds_positive', N'hydro.wds_bound_code'".into(),
+            "exec sp_bindrule N'hydro.wds_positive', N'hydro.wds_bound_test.a'".into(),
+            "exec sp_bindefault N'hydro.wds_zero', N'hydro.wds_bound_test.a'".into(),
+        ],
+    );
+    let bound = load(Folder::Rules, "wds_positive").expect("bound");
+    assert_eq!(
+        bound.types,
+        [("hydro".to_owned(), "wds_bound_code".to_owned())]
+    );
+    assert_eq!(
+        bound.columns,
+        [(
+            "hydro".to_owned(),
+            "wds_bound_test".to_owned(),
+            "a".to_owned()
+        )]
+    );
+    let changed = BoundDef {
+        name: "wds_not_negative".into(),
+        source: "@value >= 0".into(),
+        ..bound.clone()
+    };
+    let statements = forms.alter_bound(Folder::Rules, &bound, &changed, quote);
+    println!("{statements:?}");
+    run(&conn, &statements);
+    assert!(load(Folder::Rules, "wds_positive").is_none());
+    let after = load(Folder::Rules, "wds_not_negative").expect("made again");
+    assert_eq!(
+        (after.source.as_str(), &after.types, &after.columns),
+        ("@value >= 0", &bound.types, &bound.columns)
+    );
+    // Column b is bound through its type.
+    assert!(
+        conn.execute(
+            "insert into hydro.wds_bound_test (a, b) values (0, -1)",
+            None
+        )
+        .is_err()
+    );
+    let with_default = load(Folder::Defaults, "wds_zero").expect("default");
+    let changed = BoundDef {
+        source: "1".into(),
+        ..with_default.clone()
+    };
+    run(
+        &conn,
+        &forms.alter_bound(Folder::Defaults, &with_default, &changed, quote),
+    );
+    run(
+        &conn,
+        &["insert into hydro.wds_bound_test (b) values (5)".into()],
+    );
+    let a = rows(
+        &conn,
+        "select cast(a as varchar(10)) from hydro.wds_bound_test",
+        &[],
+    );
+    assert_eq!(a[0][0].as_deref(), Some("1"));
+    run(
+        &conn,
+        &[
+            "drop table hydro.wds_bound_test".into(),
+            "exec sp_unbindrule N'hydro.wds_bound_code'".into(),
+            "drop type hydro.wds_bound_code".into(),
+            forms.drop_bound(Folder::Rules, "hydro", "wds_not_negative", quote),
+            forms.drop_bound(Folder::Defaults, "hydro", "wds_zero", quote),
+        ],
+    );
+}

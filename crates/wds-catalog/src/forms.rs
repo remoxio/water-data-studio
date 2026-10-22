@@ -93,6 +93,21 @@ pub struct SynonymDef {
     pub grants: Vec<crate::table::Grant>,
 }
 
+/// A default or rule of SQL Server as its form edits it: what it says, and
+/// the types and columns it is bound to, which Alter binds again.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BoundDef {
+    pub schema: String,
+    pub name: String,
+    /// A default's value, or a rule's condition.
+    pub source: String,
+    /// The types it is bound to: (schema, type).
+    pub types: Vec<(String, String)>,
+    /// The columns bound to it themselves, not through their type:
+    /// (schema, table, column).
+    pub columns: Vec<(String, String, String)>,
+}
+
 /// A domain (PostgreSQL) as its form edits it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DomainDef {
@@ -645,6 +660,39 @@ pub trait Forms: Sync {
     /// them; none where the forms make no synonyms.
     fn synonym_parts(&self) -> &'static [&'static str] {
         &[]
+    }
+    /// Whether the forms make defaults and rules bound to columns (SQL
+    /// Server's Defaults and Rules folders).
+    fn has_bound(&self) -> bool {
+        false
+    }
+    /// What [`Self::bound_def`] reads; `folder` is Defaults or Rules.
+    fn bound_reads(&self, _folder: Folder, _schema: &str, _name: &str) -> Reads {
+        Vec::new()
+    }
+    fn bound_def(
+        &self,
+        _folder: Folder,
+        _schema: &str,
+        _name: &str,
+        _rows: &[Vec<Row>],
+    ) -> Option<BoundDef> {
+        None
+    }
+    fn create_bound(&self, _folder: Folder, _def: &BoundDef, _quote: Quote) -> Vec<String> {
+        Vec::new()
+    }
+    fn alter_bound(
+        &self,
+        _folder: Folder,
+        _old: &BoundDef,
+        _new: &BoundDef,
+        _quote: Quote,
+    ) -> Vec<String> {
+        Vec::new()
+    }
+    fn drop_bound(&self, _folder: Folder, _schema: &str, _name: &str, _quote: Quote) -> String {
+        String::new()
     }
     /// Whether a synonym can be public (Oracle).
     fn public_synonyms(&self) -> bool {
