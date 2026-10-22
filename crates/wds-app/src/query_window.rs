@@ -8,10 +8,11 @@ use gpui_kit::component::input::{
     Copy, Cut, Editor, EditorState, InputEvent, InputState, NumberInput, Paste, Position, Redo,
     Replace, Search, SelectAll, Undo,
 };
+use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::table::{DataTable, TableState};
+use gpui_kit::component::table::{DataTable, TableDelegate, TableState};
 use gpui_kit::component::toolbar::Toolbar;
 use gpui_kit::component::{
     ActiveTheme, Icon, IndexPath, Sizable, h_flex, resizable_panel, v_flex, v_resizable,
@@ -27,6 +28,7 @@ use crate::menus::{
     Execute, Pending, RefreshAutoSchema, ToLowerCase, ToUpperCase, ToggleAutoComplete,
 };
 use crate::options::{self, Options};
+use crate::output_text::{self, OutputText};
 use crate::result_grid::{self, ResultGrid};
 use crate::servers::Registration;
 use crate::servers_panel::{ServersPanel, error_text};
@@ -244,7 +246,6 @@ fn second_row(auto_complete: bool) -> Vec<Tool> {
 
 enum Outcome {
     Rows {
-        sql: String,
         table: ResultTable,
         millis: u128,
     },
@@ -261,8 +262,10 @@ enum Outcome {
     },
 }
 
+/// The rows a grid of several shows before it scrolls.
+const STACKED_ROWS: usize = 10;
+
 struct ResultView {
-    title: SharedString,
     summary: SharedString,
     grid: Entity<TableState<ResultGrid>>,
 }
@@ -287,10 +290,12 @@ pub struct QueryWindow {
     results: Vec<ResultView>,
     /// The Messages tab's lines, with whether each tells of an error.
     messages: Vec<(String, bool)>,
-    /// A result's index, or `results.len()` for Messages.
+    /// Results as text instead of grids, all in one page with the messages.
+    as_text: bool,
+    messages_text: OutputText,
+    results_text: OutputText,
+    /// Results (0) or Messages (1).
     result_tab: usize,
-    /// The result tabs' strip, which the wheel scrolls sideways.
-    results_scroll: ScrollHandle,
     /// The server's SQL; `None` for servers WDS cannot browse yet.
     dialect: Option<Dialect>,
     completions: Option<Rc<SqlCompletions>>,
@@ -391,8 +396,10 @@ impl QueryWindow {
             status: None,
             results: Vec::new(),
             messages: Vec::new(),
+            as_text: false,
+            messages_text: OutputText::new(window, cx),
+            results_text: OutputText::new(window, cx),
             result_tab: 0,
-            results_scroll: ScrollHandle::new(),
             dialect,
             completions,
             _subscriptions: [changes, picked, options],
@@ -517,43 +524,78 @@ impl QueryWindow {
             Some(format!("[{stamp}] Script executed - {summary} [Time: {total}ms]").into());
         self.results.clear();
         self.messages.clear();
+        // The text page: each result as text, between the messages.
+        let mut text: Vec<(String, bool)> = Vec::new();
         for outcome in outcomes {
             match outcome {
-                Outcome::Rows { sql, table, millis } => {
+                Outcome::Rows { table, millis } => {
                     let count = table.rows.len();
                     let more = if table.truncated {
                         " (more available)"
                     } else {
                         ""
                     };
-                    self.messages.push((
-                        format!("{count} record(s) selected{more} [Time: {millis}ms]"),
-                        false,
-                    ));
+                    let told = format!("{count} record(s) selected{more} [Time: {millis}ms]");
+                    text.extend(
+                        output_text::table_lines(&table)
+                            .into_iter()
+                            .map(|l| (l, false)),
+                    );
+                    text.push((String::new(), false));
+                    text.push((told.clone(), false));
+                    text.push((String::new(), false));
+                    self.messages.push((told, false));
                     let grid = cx.new(|cx| {
                         TableState::new(ResultGrid::new(table), window, cx).cell_selectable(true)
                     });
                     self.results.push(ResultView {
-                        title: result_title(&sql).into(),
                         summary: format!("{count} record(s){more} [Time: {millis}ms]").into(),
                         grid,
                     });
                 }
-                Outcome::Count { count, millis } => self.messages.push((
-                    format!("{count} record(s) affected [Time: {millis}ms]"),
-                    false,
-                )),
-                Outcome::Error { message } => self.messages.push((message, true)),
-                Outcome::Message { text } => {
-                    self.messages.push((text, false));
+                Outcome::Count { count, millis } => {
+                    let told = format!("{count} record(s) affected [Time: {millis}ms]");
+                    text.push((told.clone(), false));
+                    text.push((String::new(), false));
+                    self.messages.push((told, false));
+                }
+                Outcome::Error { message } => {
+                    for line in message.lines() {
+                        text.push((line.to_owned(), true));
+                    }
+                    text.push((String::new(), false));
+                    self.messages.push((message, true));
+                }
+                Outcome::Message { text: told } => {
+                    text.push((told.clone(), false));
+                    self.messages.push((told, false));
                     continue;
                 }
             }
             self.messages.push((String::new(), false));
         }
-        self.messages
-            .push((format!("[Executed: {stamp}] [Execution: {total}ms]"), false));
-        self.result_tab = if errors > 0 { self.results.len() } else { 0 };
+        let executed = format!("[Executed: {stamp}] [Execution: {total}ms]");
+        text.push((executed.clone(), false));
+        self.messages.push((executed, false));
+        // An error's lines are red each, as they are shown.
+        let messages: Vec<(String, bool)> = self
+            .messages
+            .iter()
+            .flat_map(|(message, error)| {
+                let lines: Vec<(String, bool)> = match message.as_str() {
+                    "" => vec![(String::new(), false)],
+                    message => message.lines().map(|l| (l.to_owned(), *error)).collect(),
+                };
+                lines
+            })
+            .collect();
+        self.messages_text.set(&messages, window, cx);
+        self.results_text.set(&text, window, cx);
+        self.result_tab = if errors > 0 && self.results.is_empty() {
+            1
+        } else {
+            0
+        };
         cx.notify();
     }
 
@@ -562,10 +604,60 @@ impl QueryWindow {
         if self.messages.is_empty() {
             return div().size_full().bg(theme.muted).into_any_element();
         }
-        let page = match self.results.get(self.result_tab) {
-            Some(result) => v_flex()
+        let text = |output: &OutputText| {
+            div()
                 .flex_1()
                 .min_h_0()
+                .child(Editor::new(&output.editor).readonly(true).size_full())
+                .into_any_element()
+        };
+        let page = match (self.as_text, self.result_tab) {
+            (true, _) => text(&self.results_text),
+            (false, 0) => self.render_grids(cx),
+            (false, _) => text(&self.messages_text),
+        };
+        let tabs: &[&str] = if self.as_text {
+            &["Results"]
+        } else {
+            &["Results", "Messages"]
+        };
+        v_flex()
+            .size_full()
+            .child(
+                TabBar::new("results")
+                    .underline()
+                    .small()
+                    .px_2()
+                    .selected_index(if self.as_text { 0 } else { self.result_tab })
+                    .children(tabs.iter().map(|label| Tab::new().label(*label)))
+                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                        this.result_tab = *ix;
+                        cx.notify();
+                    })),
+            )
+            .child(page)
+            .into_any_element()
+    }
+
+    /// The result sets one below the other, each grid as tall as its rows up
+    /// to [`STACKED_ROWS`]; one alone fills the page.
+    fn render_grids(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let alone = self.results.len() == 1;
+        let row = gpui_kit::component::Size::Small.table_row_height();
+        let grids = self.results.iter().map(|result| {
+            let rows = result
+                .grid
+                .read(cx)
+                .delegate()
+                .rows_count(cx)
+                .clamp(1, STACKED_ROWS);
+            let grid = DataTable::new(&result.grid)
+                .stripe(true)
+                .column_lines(true)
+                .small();
+            v_flex()
+                .when(alone, |result| result.flex_1().min_h_0())
                 .on_action({
                     let grid = result.grid.clone();
                     move |_: &Copy, _, cx| {
@@ -586,70 +678,27 @@ impl QueryWindow {
                         .text_color(theme.muted_foreground)
                         .child(result.summary.clone()),
                 )
-                .child(
-                    DataTable::new(&result.grid)
-                        .stripe(true)
-                        .column_lines(true)
-                        .small(),
-                )
-                .into_any_element(),
-            None => v_flex()
-                .id("messages")
-                .flex_1()
-                .min_h_0()
+                .child(if alone {
+                    grid.into_any_element()
+                } else {
+                    // The header, the rows and room for the scrollbar.
+                    div()
+                        .flex_none()
+                        .h(row * (rows + 1) as f32 + px(16.))
+                        .child(grid)
+                        .into_any_element()
+                })
+        });
+        let page = v_flex().id("grids").flex_1().min_h_0();
+        if alone {
+            page.children(grids).into_any_element()
+        } else {
+            page.gap_2()
+                .pb_2()
+                .children(grids)
                 .overflow_y_scrollbar()
-                .p_2()
-                .font_family(theme.mono_font_family.clone())
-                .text_sm()
-                .children(self.messages.iter().map(|(line, error)| {
-                    match line.as_str() {
-                        "" => div().h_4(),
-                        line => div()
-                            .when(*error, |line| line.text_color(theme.red))
-                            .child(line.to_owned()),
-                    }
-                }))
-                .into_any_element(),
-        };
-        let tabs = self
-            .results
-            .iter()
-            .map(|result| Tab::new().label(result.title.clone()))
-            .chain([Tab::new().label("Messages")]);
-        let strip = self.results_scroll.clone();
-        v_flex()
-            .size_full()
-            .child(
-                div()
-                    .on_scroll_wheel(move |event: &ScrollWheelEvent, window, cx| {
-                        let delta = event.delta.pixel_delta(window.line_height());
-                        if delta.x != px(0.) || delta.y == px(0.) {
-                            return;
-                        }
-                        let (offset, max) = (strip.offset(), strip.max_offset());
-                        let x = (offset.x + delta.y).clamp(-max.x, px(0.));
-                        strip.set_offset(point(x, offset.y));
-                        cx.stop_propagation();
-                        window.refresh();
-                    })
-                    .child(
-                        // Many results overflow the strip: the menu lists them all.
-                        TabBar::new("results")
-                            .underline()
-                            .small()
-                            .menu(true)
-                            .track_scroll(&self.results_scroll)
-                            .px_2()
-                            .selected_index(self.result_tab)
-                            .children(tabs)
-                            .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                                this.result_tab = *ix;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(page)
-            .into_any_element()
+                .into_any_element()
+        }
     }
 
     /// At the caret; the caret and the top of the view go to the script's
@@ -823,16 +872,6 @@ fn tinted(icon: AppIcon, tint: Tint, cx: &App) -> Icon {
     }
 }
 
-/// The tab title of a result: its statement's start.
-fn result_title(sql: &str) -> String {
-    let line = sql.lines().next().unwrap_or_default().trim();
-    match line.char_indices().nth(30) {
-        Some((end, _)) => format!("{} ...", &line[..end]),
-        None if sql.trim() != line => format!("{line} ..."),
-        None => line.to_owned(),
-    }
-}
-
 /// Runs on the window's session thread; stops at the first error.
 fn run_script(
     conn: &mut Option<Connection>,
@@ -877,11 +916,7 @@ fn run_script(
         match result {
             Ok(results) => {
                 outcomes.extend(results.into_iter().map(|result| match result {
-                    StatementResult::Rows(table) => Outcome::Rows {
-                        sql: sql.clone(),
-                        table,
-                        millis,
-                    },
+                    StatementResult::Rows(table) => Outcome::Rows { table, millis },
                     StatementResult::UpdateCount(count) => Outcome::Count { count, millis },
                     StatementResult::Message(text) => Outcome::Message { text },
                     StatementResult::Error(message) => Outcome::Error {
@@ -999,7 +1034,20 @@ impl Render for QueryWindow {
                     .when_some(self.schema.as_ref(), |el, schema| {
                         el.child(format!("Schema: {schema}"))
                     })
-                    .child(format!("Username: {}", self.login)),
+                    .child(format!("Username: {}", self.login))
+                    .child(div().flex_1())
+                    .child(
+                        h_flex().gap_2().child("Results:").child(
+                            RadioGroup::horizontal("output")
+                                .child(Radio::new("grid").label("Grid"))
+                                .child(Radio::new("text").label("Text"))
+                                .selected_index(Some(self.as_text as usize))
+                                .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                                    this.as_text = *ix == 1;
+                                    cx.notify();
+                                })),
+                        ),
+                    ),
             )
             .child(
                 v_resizable(SharedString::from(format!(

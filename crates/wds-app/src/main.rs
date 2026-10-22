@@ -32,6 +32,7 @@ mod name_dialog;
 mod operator_form;
 mod options;
 mod options_dialog;
+mod output_text;
 mod permissions;
 mod pick_dialog;
 mod properties_dialog;
