@@ -121,7 +121,7 @@ schema, so its folders sit right under it. Create, Alter, Drop and Properties
 forms cover each server's objects where it has them: databases (Alter
 Database too), schemas, tables, views and materialized views, indexes,
 triggers and rules, sequences, synonyms, procedures and functions, Oracle's
-packages and types (a specification and a body), PostgreSQL's domains, types,
+packages and types and MariaDB's packages (a specification and a body), PostgreSQL's domains, types,
 operators and aggregates, SQL Server's user defined data types, defaults and
 rules (bound again where they were), MySQL's and MariaDB's events, users and
 roles (SQL Server's logins and server roles, and each database's users and

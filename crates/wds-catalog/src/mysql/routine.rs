@@ -1,7 +1,10 @@
-//! Procedures and functions of MySQL and MariaDB. Neither alters a body,
-//! so a changed one is made again: MariaDB replaces it in place and keeps
-//! its grants; MySQL drops it, which takes its grants, so they are given
-//! again. The DEFINER is left out, as for triggers.
+//! Procedures and functions of MySQL and MariaDB, and MariaDB's packages.
+//! Neither server alters a body, so a changed one is made again: MariaDB
+//! replaces it in place and keeps its grants; MySQL drops it, which takes
+//! its grants, so they are given again. Replacing a package's specification
+//! drops its body, which is then made again. MariaDB's forms show the
+//! CREATE OR REPLACE that Alter runs; MySQL's the CREATE it runs after the
+//! DROP. The DEFINER is left out, as for triggers.
 
 use super::alter::alter_grants;
 use super::ddl;
@@ -29,7 +32,7 @@ select type, convert(body using utf8mb4), convert(returns using utf8mb4), is_det
   replace(sql_data_access, '_', ' '), security_type, convert(comment using utf8mb4),
   if(aggregate = 'GROUP', '1', '0'), convert(param_list using utf8mb4)
 from mysql.proc
-where db = ? and name = ? and type in ('PROCEDURE', 'FUNCTION')";
+where db = ? and name = ? and type in ('PROCEDURE', 'FUNCTION', 'PACKAGE', 'PACKAGE BODY')";
 
 /// (type, mode, name, type), in order. Takes the database and name.
 const PARAMETERS: &str = "\
@@ -46,15 +49,19 @@ where db = ? and routine_name = ?
 order by 2";
 
 fn keyword(folder: Folder) -> &'static str {
-    if folder == Folder::Functions {
-        "FUNCTION"
-    } else {
-        "PROCEDURE"
+    match folder {
+        Folder::Functions => "FUNCTION",
+        Folder::Packages => "PACKAGE",
+        _ => "PROCEDURE",
     }
 }
 
+/// A new package's body, after its name.
+pub const NEW_PACKAGE_BODY: &str = "\n    PROCEDURE run()\n    BEGIN\n    END;\nEND";
+
 pub fn new_source(folder: Folder) -> &'static str {
     match folder {
+        Folder::Packages => "\n    PROCEDURE run();\nEND",
         Folder::Functions => {
             "(p_value int)\nRETURNS int\nDETERMINISTIC\nBEGIN\n    RETURN p_value;\nEND"
         }
@@ -78,10 +85,54 @@ pub fn reads(maria: bool, database: &str, name: &str) -> Reads {
 
 /// The rows of `folder`'s kind, without the type.
 fn of_kind(rows: &[Row], folder: Folder) -> Vec<Row> {
+    of_type(rows, keyword(folder))
+}
+
+fn of_type(rows: &[Row], kind: &str) -> Vec<Row> {
     rows.iter()
-        .filter(|row| text(row, 0) == keyword(folder))
+        .filter(|row| text(row, 0) == kind)
         .map(|row| row[1..].to_vec())
         .collect()
+}
+
+/// What `source`, CREATE …, makes: Packages, Procedures or Functions.
+fn folder_of(def: &RoutineDef) -> Folder {
+    let kind = def
+        .source
+        .split_whitespace()
+        .map(str::to_uppercase)
+        .find(|word| !matches!(word.as_str(), "CREATE" | "OR" | "REPLACE" | "AGGREGATE"));
+    match kind.as_deref() {
+        Some("PACKAGE") => Folder::Packages,
+        _ if def.procedure => Folder::Procedures,
+        _ => Folder::Functions,
+    }
+}
+
+/// MariaDB's package: its specification, with its security and comment,
+/// and its body, each as it follows the name.
+fn package(name: &str, rows: &[Vec<Row>]) -> (String, String) {
+    let spec = of_type(&rows[0], "PACKAGE");
+    let row = &spec[0];
+    let mut lines = vec![format!("CREATE OR REPLACE PACKAGE {name}")];
+    if text(row, 4) == "INVOKER" {
+        lines.push("SQL SECURITY INVOKER".into());
+    }
+    let comment = text(row, 5);
+    if !comment.is_empty() {
+        lines.push(format!("COMMENT {}", literal(&comment)));
+    }
+    lines.push(format!("    {}", text(row, 0).trim()));
+    let body = of_type(&rows[0], "PACKAGE BODY")
+        .first()
+        .map(|row| {
+            format!(
+                "CREATE OR REPLACE PACKAGE BODY {name}\n    {}",
+                text(row, 0).trim()
+            )
+        })
+        .unwrap_or_default();
+    (lines.join("\n"), body)
 }
 
 pub fn def(
@@ -103,6 +154,20 @@ pub fn def(
             "The {noun} {database}.{name} cannot be read: only its definer and accounts \
              with SHOW_ROUTINE see its body."
         ));
+    }
+    let grants = of_kind(rows.last().map_or(&[][..], Vec::as_slice), folder);
+    let grants = grant_list(&privilege_rows(&grants, 1), &PRIVILEGES);
+    if folder == Folder::Packages {
+        let (source, body) = package(&ddl::qualified(database, name, quote), rows);
+        return Ok(RoutineDef {
+            schema: database.to_owned(),
+            name: name.to_owned(),
+            source,
+            body,
+            grants,
+            privileges: &PRIVILEGES,
+            ..RoutineDef::default()
+        });
     }
     let parameters = if maria {
         text(row, 7)
@@ -151,13 +216,16 @@ pub fn def(
         lines.push(format!("COMMENT {}", literal(&comment)));
     }
     lines.push(body.trim().to_owned());
-    let grants = of_kind(rows.last().map_or(&[][..], Vec::as_slice), folder);
     Ok(RoutineDef {
         schema: database.to_owned(),
         name: name.to_owned(),
         procedure: folder == Folder::Procedures,
-        source: lines.join("\n"),
-        grants: grant_list(&privilege_rows(&grants, 1), &PRIVILEGES),
+        source: if maria {
+            replacing(&lines.join("\n"))
+        } else {
+            lines.join("\n")
+        },
+        grants,
         privileges: &PRIVILEGES,
         ..RoutineDef::default()
     })
@@ -172,6 +240,23 @@ pub fn create(folder: Folder, database: &str, name: &str, source: &str, quote: Q
         keyword(folder),
         ddl::qualified(database, name, quote)
     )
+}
+
+/// A new package, its specification and body as they follow its name; an
+/// empty body makes none.
+pub fn create_package(
+    database: &str,
+    name: &str,
+    spec: &str,
+    body: &str,
+    quote: Quote,
+) -> Vec<String> {
+    let name = ddl::qualified(database, name, quote);
+    let mut statements = vec![format!("CREATE PACKAGE {name}\n    {}", spec.trim())];
+    if !body.trim().is_empty() {
+        statements.push(format!("CREATE PACKAGE BODY {name}\n    {}", body.trim()));
+    }
+    statements
 }
 
 pub fn drop(folder: Folder, database: &str, name: &str, quote: Quote) -> String {
@@ -209,7 +294,12 @@ fn split_name(source: &str) -> Option<(&str, &str)> {
             at += taken;
         }
     }
-    at += word(&source[at..], "PROCEDURE").or_else(|| word(&source[at..], "FUNCTION"))?;
+    at += ["PROCEDURE", "FUNCTION", "PACKAGE"]
+        .iter()
+        .find_map(|kind| word(&source[at..], kind))?;
+    if source[..at].trim_end().to_uppercase().ends_with("PACKAGE") {
+        at += word(&source[at..], "BODY").unwrap_or(0);
+    }
     let start = at;
     loop {
         let rest = &source[at..];
@@ -258,18 +348,66 @@ fn replacing(source: &str) -> String {
     }
 }
 
+/// `source` as a plain CREATE, which fails where the name is taken.
+fn creating(source: &str) -> String {
+    let trimmed = source.trim_start();
+    let replace = word(trimmed, "CREATE").and_then(|n| {
+        let or = word(&trimmed[n..], "OR")?;
+        let replace = word(&trimmed[n + or..], "REPLACE")?;
+        Some(n + or + replace)
+    });
+    match replace {
+        Some(end) => format!("CREATE {}", &trimmed[end..]),
+        None => trimmed.to_owned(),
+    }
+}
+
 /// A free name for a copy that shows the new source compiles before the
 /// routine is dropped.
 fn check_name(name: &str) -> String {
     format!("wds_check_{name}").chars().take(64).collect()
 }
 
-pub fn alter(maria: bool, old: &RoutineDef, new: &RoutineDef, quote: Quote) -> Vec<String> {
-    let folder = if old.procedure {
-        Folder::Procedures
-    } else {
-        Folder::Functions
+/// A package made again: replacing its specification drops its body, so
+/// that is made again too; renamed, it is made anew and the old one
+/// dropped, its grants given again.
+fn alter_package(old: &RoutineDef, new: &RoutineDef, quote: Quote) -> Vec<String> {
+    let before = ddl::qualified(&old.schema, &old.name, quote);
+    let after = ddl::qualified(&old.schema, &new.name, quote);
+    let object = |name: &str| format!("PACKAGE {name}");
+    let named = |source: &str| {
+        let source = source.trim();
+        renamed(source, &after).unwrap_or_else(|| source.to_owned())
     };
+    let (spec, body) = (new.source.trim(), new.body.trim());
+    let mut statements = Vec::new();
+    if old.name != new.name {
+        statements.push(creating(&named(spec)));
+        if !body.is_empty() {
+            statements.push(creating(&named(body)));
+        }
+        statements.push(format!("DROP PACKAGE {before}"));
+        statements.extend(alter_grants(&object(&after), &[], &new.grants));
+        return statements;
+    }
+    let spec_changed = old.source.trim() != spec;
+    if spec_changed {
+        statements.push(replacing(spec));
+    }
+    if !body.is_empty() && (spec_changed || old.body.trim() != body) {
+        statements.push(replacing(body));
+    } else if body.is_empty() && !old.body.trim().is_empty() && !spec_changed {
+        statements.push(format!("DROP PACKAGE BODY {before}"));
+    }
+    statements.extend(alter_grants(&object(&before), &old.grants, &new.grants));
+    statements
+}
+
+pub fn alter(maria: bool, old: &RoutineDef, new: &RoutineDef, quote: Quote) -> Vec<String> {
+    let folder = folder_of(old);
+    if folder == Folder::Packages {
+        return alter_package(old, new, quote);
+    }
     let before = ddl::qualified(&old.schema, &old.name, quote);
     let after = ddl::qualified(&old.schema, &new.name, quote);
     let object = |name: &str| format!("{} {name}", keyword(folder));
@@ -282,7 +420,8 @@ pub fn alter(maria: bool, old: &RoutineDef, new: &RoutineDef, quote: Quote) -> V
         return statements;
     }
     if is_renamed {
-        statements.push(named);
+        // Not OR REPLACE: the new name may be taken.
+        statements.push(creating(&named));
         statements.push(drop(folder, &old.schema, &old.name, quote));
     } else if maria {
         statements.push(replacing(&named));
@@ -317,11 +456,15 @@ pub fn script(
     let object = format!("{} {routine}", keyword(folder));
     let exists = if o.conditional_drop { "IF EXISTS " } else { "" };
     let drop = format!("DROP {} {exists}{routine}", keyword(folder));
+    // A package's body follows its specification.
+    let made: Vec<String> = std::iter::once(creating(&def.source))
+        .chain((!def.body.is_empty()).then(|| creating(&def.body)))
+        .collect();
     Ok(match verb {
         Verb::Drop => vec![drop],
         Verb::Grant => alter_grants(&object, &[], &def.grants),
         Verb::Revoke => alter_grants(&object, &def.grants, &[]),
-        Verb::Alter if maria => vec![replacing(&def.source)],
+        Verb::Alter if maria => made.iter().map(|sql| replacing(sql)).collect(),
         Verb::Alter => {
             let mut statements = vec![
                 format!("DROP {} IF EXISTS {routine}", keyword(folder)),
@@ -330,8 +473,8 @@ pub fn script(
             statements.extend(alter_grants(&object, &[], &def.grants));
             statements
         }
-        _ if o.drop_first => vec![drop, def.source],
-        _ => vec![def.source],
+        _ if o.drop_first => std::iter::once(drop).chain(made).collect(),
+        _ => made,
     })
 }
 

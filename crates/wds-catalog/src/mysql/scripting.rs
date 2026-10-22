@@ -9,6 +9,9 @@ use crate::tree::text;
 
 use Verb::*;
 
+const TABLE_TYPE: &str =
+    "select table_type from information_schema.tables where table_schema = ? and table_name = ?";
+
 const DATA: &[Verb] = &[SelectAll, Select, Insert, Update, Delete];
 const PRIVILEGES: &[Verb] = &[Grant, Revoke];
 
@@ -27,8 +30,9 @@ impl Scripts for MySql {
             }
             Some(Folder::Sequences) => &[&[Create, Alter, Drop], PRIVILEGES],
             Some(Folder::Events) => &[&[Create, Alter, Drop]],
-            Some(Folder::Indexes) => &[&[Create, Drop]],
-            Some(Folder::Constraints | Folder::Triggers) => &[&[Create, Drop]],
+            Some(Folder::Indexes) => &[&[Create, Alter, Drop]],
+            Some(Folder::Constraints) => &[&[Create, Drop]],
+            Some(Folder::Triggers) => &[&[Create, Alter, Drop]],
             Some(Folder::Tablespaces) => &[&[Create, Drop]],
             Some(Folder::Processes) => &[&[Drop]],
             _ => &[],
@@ -37,10 +41,8 @@ impl Scripts for MySql {
 
     fn scripted(&self, folder: Option<Folder>) -> &'static [Verb] {
         match folder {
-            None
-            | Some(
-                Folder::Constraints | Folder::Indexes | Folder::Tablespaces | Folder::Triggers,
-            ) => &[Create, Drop],
+            None | Some(Folder::Constraints | Folder::Tablespaces) => &[Create, Drop],
+            Some(Folder::Indexes | Folder::Triggers) => &[Create, Alter, Drop],
             Some(Folder::Processes) => &[Drop],
             Some(Folder::Tables) => &[
                 SelectAll, Select, Insert, Update, Delete, Create, CreateFull, Alter, Drop, Grant,
@@ -58,6 +60,7 @@ impl Scripts for MySql {
             ],
             Some(Folder::Sequences) if self.maria => &[Create, Alter, Drop, Grant, Revoke],
             Some(Folder::Procedures | Folder::Functions) => &[Create, Alter, Drop, Grant, Revoke],
+            Some(Folder::Packages) if self.maria => &[Create, Alter, Drop, Grant, Revoke],
             Some(Folder::Events) => &[Create, Alter, Drop],
             _ => &[],
         }
@@ -77,14 +80,18 @@ impl Scripts for MySql {
             }
             Some(Folder::Tablespaces) => vec![],
             Some(Folder::Indexes) => {
-                vec![(
+                let mut reads = vec![(
                     self.indexes(),
                     vec![schema.clone(), table.clone(), name.clone()],
-                )]
+                )];
+                if self.maria && verb == Alter {
+                    reads.push((TABLE_TYPE, vec![schema.clone(), table.clone()]));
+                }
+                reads
             }
             Some(Folder::Triggers) => trigger::reads(schema, table, name),
             Some(Folder::Sequences) => sequence::reads(schema, name),
-            Some(Folder::Procedures | Folder::Functions) => {
+            Some(Folder::Procedures | Folder::Functions | Folder::Packages) => {
                 routine::reads(self.maria, schema, name)
             }
             Some(Folder::Events) => event::reads(schema, name),
@@ -143,6 +150,21 @@ impl Scripts for MySql {
                     .ok_or_else(gone)?;
                 match verb {
                     Drop => vec![script::drop_index(&index, o)],
+                    Alter => {
+                        let alter = script::alter_index(&index, o);
+                        // MariaDB keeps a versioned table's keys unless told to.
+                        let versioned = rows
+                            .get(1)
+                            .and_then(|r| r.first())
+                            .is_some_and(|r| text(r, 0) == "SYSTEM VERSIONED");
+                        if versioned {
+                            vec![format!(
+                                "SET STATEMENT system_versioning_alter_history = KEEP FOR\n{alter}"
+                            )]
+                        } else {
+                            vec![alter]
+                        }
+                    }
                     _ if o.drop_first => {
                         vec![
                             script::drop_index(&index, o),
@@ -183,10 +205,10 @@ impl Scripts for MySql {
                 }
             },
             Some(Folder::Processes) => vec![format!("KILL {}", process_id(name)?)],
-            Some(Folder::Triggers) => trigger::table_script(object, verb, rows, o)?,
+            Some(Folder::Triggers) => trigger::table_script(self.maria, object, verb, rows, o)?,
             Some(Folder::Sequences) => sequence::script(schema, name, verb, rows, o)?,
             Some(Folder::Events) => event::script(schema, name, verb, rows, o)?,
-            Some(folder @ (Folder::Procedures | Folder::Functions)) => {
+            Some(folder @ (Folder::Procedures | Folder::Functions | Folder::Packages)) => {
                 routine::script(self.maria, *folder, schema, name, verb, rows, o)?
             }
             Some(folder) => self.relation_script(*folder, verb, schema, name, rows, o)?,

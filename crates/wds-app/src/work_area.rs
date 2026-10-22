@@ -330,14 +330,18 @@ impl WorkArea {
     }
 
     fn ask_close(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.iter().find(|tab| tab.id() == id) else {
+        let Some(ix) = self.tabs.iter().position(|tab| tab.id() == id) else {
             return;
         };
+        let tab = &self.tabs[ix];
         if !tab.has_changes(cx) {
             return self.close(id, window, cx);
         }
+        let (title, text) = (tab.title(cx), tab.discard_text(cx));
+        // Shown first, so what would be discarded is in view.
+        self.activate(ix, window, cx);
         let this = cx.entity().downgrade();
-        Message::warning(tab.title(cx), tab.discard_text(cx))
+        Message::warning(title, text)
             .over(self.message_place())
             .buttons(&["Discard", "Cancel"], 1)
             .ask(window, cx, move |answer, window, cx| {

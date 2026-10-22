@@ -344,8 +344,17 @@ pub fn drop_index(schema: &str, table: &str, name: &str, quote: Quote) -> String
 /// The view's CREATE runs as ALTER VIEW; a rename is RENAME TABLE.
 pub fn alter_view(old: &ViewDef, new: &ViewDef, quote: Quote) -> Vec<String> {
     let mut statements = Vec::new();
-    if new.source.trim() != old.source.trim() {
-        statements.push(replace_create(new.source.trim(), "ALTER"));
+    let source = new.source.trim();
+    if source != old.source.trim() {
+        // The source as typed, but a plain CREATE would fail on the view there.
+        let replacing = source.split_whitespace().take(3).collect::<Vec<_>>();
+        let replacing = matches!(&replacing[..], [c, o, r] if c.eq_ignore_ascii_case("create")
+            && o.eq_ignore_ascii_case("or") && r.eq_ignore_ascii_case("replace"));
+        statements.push(if replacing {
+            source.to_owned()
+        } else {
+            replace_create(source, "ALTER")
+        });
     }
     let mut name = old.name.clone();
     if new.name != old.name {

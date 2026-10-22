@@ -382,7 +382,7 @@ fn scripts_every_object() {
                         // Re-creates the view as it was.
                         run(&conn, &statements[..1]);
                     }
-                    if f == Folder::Views && verb == Verb::Alter {
+                    if matches!(f, Folder::Views | Folder::Indexes) && verb == Verb::Alter {
                         println!("{}", statements[0]);
                         run(&conn, &statements[..1]);
                     }
@@ -630,6 +630,7 @@ fn forms_create_alter_and_drop() {
         };
         let view = view_def("high").expect("view");
         println!("{}", view.source);
+        assert!(view.source.starts_with("ALTER VIEW wds_form_test.high AS"));
         let mut changed = view.clone();
         changed.source = view.source.replace("100", "200");
         changed.name = "very_high".into();
@@ -1133,8 +1134,11 @@ fn scripts_triggers() {
                 "{create}"
             );
             run(&conn, &[create]);
+            let alter = script(&copy, Verb::Alter);
+            println!("{}", alter.join(";\n"));
+            run(&conn, &alter);
             run(&conn, &script(&copy, Verb::Drop));
-            scripted += 2;
+            scripted += 3;
         }
         assert!(scripted >= 8, "{dialect:?}: {scripted} scripts");
     }
@@ -1583,4 +1587,125 @@ fn events_through_the_forms() {
             ],
         );
     }
+}
+
+/// MariaDB's sample package read back and made again as a copy; a package
+/// made with its body, its specification and body changed, renamed,
+/// granted, scripted and dropped.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn mariadb_packages_through_the_forms() {
+    use wds_catalog::forms::RoutineDef;
+    use wds_catalog::scripts::{Scripted, Verb};
+    use wds_catalog::table::{Grant, Privilege};
+    const DB: &str = "wds_package_test";
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dialect = Dialect::MariaDb;
+    assert!(!Dialect::MySql.forms().has_body(Folder::Packages));
+    let forms = dialect.forms();
+    assert!(forms.has_body(Folder::Packages));
+    let quote = Quote::Needed;
+    let conn = connect(dialect, "waterdata");
+    let load = |db: &str, name: &str| -> Result<RoutineDef, String> {
+        let rows = read_all(&conn, &forms.routine_reads(db, name));
+        forms.routine_def(Folder::Packages, db, name, &rows, quote)
+    };
+    run(
+        &conn,
+        &[
+            format!("drop database if exists {DB}"),
+            forms.create_schema(DB, quote),
+        ],
+    );
+
+    let sample = load("waterdata", "alert_desk").expect("sample package");
+    println!("{}\n{}", sample.source, sample.body);
+    assert!(
+        sample
+            .source
+            .starts_with("CREATE OR REPLACE PACKAGE waterdata.alert_desk")
+    );
+    assert!(
+        sample
+            .body
+            .starts_with("CREATE OR REPLACE PACKAGE BODY waterdata.alert_desk")
+    );
+    assert_eq!(sample.grants.len(), 1);
+    let copy = |source: &str| source.replacen("waterdata.", &format!("{DB}."), 1);
+    run(&conn, &[copy(&sample.source), copy(&sample.body)]);
+    let made = load(DB, "alert_desk").expect("copy");
+    assert_eq!(
+        (made.source.as_str(), made.body.as_str()),
+        (copy(&sample.source).as_str(), copy(&sample.body).as_str())
+    );
+
+    let spec = forms.new_routine_source(Folder::Packages).unwrap();
+    let body = forms.new_body(Folder::Packages);
+    run(
+        &conn,
+        &forms.create_with_body(Folder::Packages, DB, "desk", spec, body, quote),
+    );
+    let made = load(DB, "desk").expect("made");
+    let feed = Grant {
+        grantee: "gauge_feed@%".into(),
+        privileges: [(Privilege::Execute, false)].into(),
+    };
+    let changed = RoutineDef {
+        source: made.source.replace(
+            "PROCEDURE run();",
+            "PROCEDURE run();\n    FUNCTION twice(p INT) RETURNS INT;",
+        ),
+        body: made.body.replace(
+            "    BEGIN\n    END;",
+            "    BEGIN\n    END;\n    FUNCTION twice(p INT) RETURNS INT\n    RETURN p * 2;",
+        ),
+        grants: vec![feed.clone()],
+        ..made.clone()
+    };
+    let statements = forms.alter_routine(&made, &changed, quote);
+    println!("{statements:?}");
+    run(&conn, &statements);
+    let twice = rows(&conn, &format!("select {DB}.desk.twice(21)"), &[]);
+    assert_eq!(twice[0][0].as_deref(), Some("42"));
+    let altered = load(DB, "desk").expect("altered");
+    assert_eq!(altered.grants, std::slice::from_ref(&feed));
+
+    let renamed = RoutineDef {
+        name: "counter".into(),
+        ..altered.clone()
+    };
+    let statements = forms.alter_routine(&altered, &renamed, quote);
+    println!("{statements:?}");
+    run(&conn, &statements);
+    assert!(load(DB, "desk").is_err());
+    let moved = load(DB, "counter").expect("renamed");
+    assert!(moved.body.contains("RETURN p * 2"));
+    assert_eq!(moved.grants, std::slice::from_ref(&feed));
+
+    let scripts = dialect.scripts();
+    let object = Scripted {
+        folder: Some(Folder::Packages),
+        schema: DB.into(),
+        name: "counter".into(),
+        table: String::new(),
+    };
+    let o = options(false);
+    for &verb in scripts.scripted(Some(Folder::Packages)) {
+        let rows = read_all(&conn, &scripts.reads(&object, verb, &o));
+        let statements = scripts.script(&object, verb, &rows, &o).unwrap();
+        println!("{verb:?}: {statements:?}");
+        if matches!(verb, Verb::Alter | Verb::Revoke | Verb::Grant) {
+            run(&conn, &statements);
+        }
+        if verb == Verb::Create {
+            assert_eq!(statements.len(), 2);
+        }
+    }
+    run(
+        &conn,
+        &[
+            forms.drop_routine(Folder::Packages, DB, "counter", quote),
+            forms.drop_schema(DB, quote),
+        ],
+    );
 }

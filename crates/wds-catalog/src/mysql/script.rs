@@ -618,6 +618,50 @@ pub fn create_index(index: &Index, o: &ScriptOptions) -> String {
     format!("CREATE {kind}INDEX {name}\n{indent}ON {table}({parts}){using}{options}")
 }
 
+/// One ALTER TABLE that drops the index and adds it back.
+pub fn alter_index(index: &Index, o: &ScriptOptions) -> String {
+    let def = &index.def;
+    let table = table_name(&def.schema, &def.table, o);
+    let indent = " ".repeat(o.indent);
+    let parts = key_parts(&def.columns, o);
+    let name = ddl::name(&def.name, o.quote);
+    let mut options = String::new();
+    if !def.comment.is_empty() {
+        options.push_str(&format!(" COMMENT {}", literal(&def.comment)));
+    }
+    if !def.definition.is_empty() {
+        options.push(' ');
+        options.push_str(&def.definition);
+    }
+    let (drop, add) = match index.constraint.as_str() {
+        "PRIMARY KEY" => (
+            "DROP PRIMARY KEY".to_owned(),
+            format!("ADD PRIMARY KEY ({parts})"),
+        ),
+        "UNIQUE" => (
+            format!("DROP INDEX {name}"),
+            format!("ADD CONSTRAINT {name} UNIQUE ({parts})"),
+        ),
+        _ => {
+            let kind = match def.method.as_str() {
+                "FULLTEXT" | "SPATIAL" | "VECTOR" => format!("{} ", def.method),
+                _ if def.unique => "UNIQUE ".to_owned(),
+                _ => String::new(),
+            };
+            let using = if def.method == "HASH" {
+                " USING HASH"
+            } else {
+                ""
+            };
+            (
+                format!("DROP INDEX {name}"),
+                format!("ADD {kind}INDEX {name} ({parts}){using}"),
+            )
+        }
+    };
+    format!("ALTER TABLE {table}\n{indent}{drop},\n{indent}{add}{options}")
+}
+
 pub fn drop_index(index: &Index, o: &ScriptOptions) -> String {
     let def = &index.def;
     let table = table_name(&def.schema, &def.table, o);

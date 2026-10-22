@@ -386,7 +386,7 @@ impl Forms for MySql {
         Some(ViewDef {
             schema: schema.to_owned(),
             name: name.to_owned(),
-            source: script::view_statement("CREATE", &view, &source),
+            source: script::view_statement("ALTER", &view, &source),
             comment: String::new(),
             grants: if self.maria {
                 grant_list(&table::privilege_rows(&rows[1], 1), &VIEW_PRIVILEGES)
@@ -526,7 +526,32 @@ impl Forms for MySql {
     }
 
     fn new_routine_source(&self, folder: Folder) -> Option<&'static str> {
-        Some(routine::new_source(folder))
+        (folder != Folder::Packages || self.maria).then(|| routine::new_source(folder))
+    }
+
+    /// MariaDB's packages: a specification and a body.
+    fn has_body(&self, folder: Folder) -> bool {
+        self.maria && folder == Folder::Packages
+    }
+
+    fn new_body(&self, folder: Folder) -> &'static str {
+        if self.has_body(folder) {
+            routine::NEW_PACKAGE_BODY
+        } else {
+            ""
+        }
+    }
+
+    fn create_with_body(
+        &self,
+        _folder: Folder,
+        schema: &str,
+        name: &str,
+        spec: &str,
+        body: &str,
+        quote: Quote,
+    ) -> Vec<String> {
+        routine::create_package(schema, name, spec, body, quote)
     }
 
     fn routine_reads(&self, schema: &str, name: &str) -> Reads {

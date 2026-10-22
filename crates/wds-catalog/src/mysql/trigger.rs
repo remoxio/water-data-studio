@@ -82,8 +82,10 @@ pub fn drop(name: &str, quote: Quote) -> String {
     format!("DROP TRIGGER {}", ddl::name(name, quote))
 }
 
-/// CREATE or DROP of a table's trigger from the rows of [`reads`].
+/// CREATE, ALTER or DROP of a table's trigger from the rows of [`reads`]:
+/// ALTER makes it again, as the form's Alter does.
 pub fn table_script(
+    maria: bool,
     object: &Scripted,
     verb: Verb,
     rows: &[Vec<Row>],
@@ -103,6 +105,13 @@ pub fn table_script(
     let def = trigger_def(schema, table, name, rows, o.quote)
         .ok_or_else(|| format!("The trigger {name} of {schema}.{table} no longer exists."))?;
     let create = create(&def, o.quote);
+    if verb == Verb::Alter {
+        return Ok(if maria {
+            vec![create.replacen("CREATE", "CREATE OR REPLACE", 1)]
+        } else {
+            vec![drop, create]
+        });
+    }
     Ok(if o.drop_first {
         vec![drop, create]
     } else {
