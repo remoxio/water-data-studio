@@ -1005,6 +1005,9 @@ fn output(results: &[StatementResult], messages: bool) -> Vec<(String, bool)> {
             StatementResult::UpdateCount(_) => {}
             StatementResult::Message(text) if messages => lines.push((text.clone(), false)),
             StatementResult::Message(_) => {}
+            StatementResult::Error(text) => {
+                lines.push((crate::servers_panel::error_text(text), true))
+            }
         }
     }
     lines

@@ -26,7 +26,6 @@ use crate::icons::AppIcon;
 use crate::menus::{
     Execute, Pending, RefreshAutoSchema, ToLowerCase, ToUpperCase, ToggleAutoComplete,
 };
-use crate::message::Message;
 use crate::options::{self, Options};
 use crate::result_grid::{self, ResultGrid};
 use crate::servers::Registration;
@@ -290,6 +289,8 @@ pub struct QueryWindow {
     messages: Vec<(String, bool)>,
     /// A result's index, or `results.len()` for Messages.
     result_tab: usize,
+    /// The result tabs' strip, which the wheel scrolls sideways.
+    results_scroll: ScrollHandle,
     /// The server's SQL; `None` for servers WDS cannot browse yet.
     dialect: Option<Dialect>,
     completions: Option<Rc<SqlCompletions>>,
@@ -391,6 +392,7 @@ impl QueryWindow {
             results: Vec::new(),
             messages: Vec::new(),
             result_tab: 0,
+            results_scroll: ScrollHandle::new(),
             dialect,
             completions,
             _subscriptions: [changes, picked, options],
@@ -461,9 +463,15 @@ impl QueryWindow {
             })
             .ok()
             .flatten();
+        // Without a login yet, asked for, then run.
         let Some(reg) = reg else {
-            let text = format!("Not logged in to {server}: expand it in the Servers panel first.");
-            return Message::warning("Execute", text).show(window, cx);
+            let this = cx.entity().downgrade();
+            let _ = self.servers.update(cx, |servers, cx| {
+                servers.log_in(&server, window, cx, move |window, cx| {
+                    let _ = this.update(cx, |this, cx| this.execute(&Execute, window, cx));
+                })
+            });
+            return;
         };
         let started = chrono::Local::now();
         let output = self.dialect.and_then(Dialect::server_output);
@@ -608,19 +616,37 @@ impl QueryWindow {
             .iter()
             .map(|result| Tab::new().label(result.title.clone()))
             .chain([Tab::new().label("Messages")]);
+        let strip = self.results_scroll.clone();
         v_flex()
             .size_full()
             .child(
-                TabBar::new("results")
-                    .underline()
-                    .small()
-                    .px_2()
-                    .selected_index(self.result_tab)
-                    .children(tabs)
-                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                        this.result_tab = *ix;
-                        cx.notify();
-                    })),
+                div()
+                    .on_scroll_wheel(move |event: &ScrollWheelEvent, window, cx| {
+                        let delta = event.delta.pixel_delta(window.line_height());
+                        if delta.x != px(0.) || delta.y == px(0.) {
+                            return;
+                        }
+                        let (offset, max) = (strip.offset(), strip.max_offset());
+                        let x = (offset.x + delta.y).clamp(-max.x, px(0.));
+                        strip.set_offset(point(x, offset.y));
+                        cx.stop_propagation();
+                        window.refresh();
+                    })
+                    .child(
+                        // Many results overflow the strip: the menu lists them all.
+                        TabBar::new("results")
+                            .underline()
+                            .small()
+                            .menu(true)
+                            .track_scroll(&self.results_scroll)
+                            .px_2()
+                            .selected_index(self.result_tab)
+                            .children(tabs)
+                            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                                this.result_tab = *ix;
+                                cx.notify();
+                            })),
+                    ),
             )
             .child(page)
             .into_any_element()
@@ -858,6 +884,9 @@ fn run_script(
                     },
                     StatementResult::UpdateCount(count) => Outcome::Count { count, millis },
                     StatementResult::Message(text) => Outcome::Message { text },
+                    StatementResult::Error(message) => Outcome::Error {
+                        message: error_text(&message),
+                    },
                 }));
                 outcomes.extend(printed);
             }

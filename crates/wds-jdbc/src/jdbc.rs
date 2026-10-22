@@ -72,6 +72,9 @@ pub enum StatementResult {
     UpdateCount(i64),
     /// What the server told along the way: a notice, a PRINT, a warning.
     Message(String),
+    /// A statement of the batch that failed while the others ran on, as
+    /// SQL Server runs them; a batch that fails on its own is an `Err`.
+    Error(String),
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +102,8 @@ type DriverKey = (String, Vec<PathBuf>);
 
 /// How often a watched statement's warnings are read.
 const WATCH: Duration = Duration::from_millis(50);
+/// The errors of one batch read before the rest of it is given up.
+const MAX_ERRORS: usize = 256;
 
 /// Loaded `java.sql.Driver` instances, keyed by driver class and jars.
 static DRIVERS: Mutex<BTreeMap<DriverKey, Arc<Global<JObject<'static>>>>> =
@@ -670,44 +675,76 @@ fn run_statement(
     }
 
     let sql = env.new_string(sql)?;
-    let mut is_result_set = env
+    let mut next = env
         .call_method(
             stmt,
             jni_str!("execute"),
             jni_sig!("(Ljava/lang/String;)Z"),
             &[JValue::Object(&sql)],
-        )?
-        .z()?;
+        )
+        .and_then(|value| value.z())
+        .map_err(Error::from);
 
     // Standard JDBC loop over all results: result sets and update counts.
+    // A statement's error is one of them where the driver reads on past it.
     let mut results = Vec::new();
+    let (mut first_error, mut errors) = (None, 0);
     loop {
-        if is_result_set {
-            let rs = env
-                .call_method(
-                    stmt,
-                    jni_str!("getResultSet"),
-                    jni_sig!("()Ljava/sql/ResultSet;"),
-                    &[],
-                )?
-                .l()?;
-            results.push(StatementResult::Rows(read_result_set(env, &rs, max_rows)?));
-        } else {
-            let count = env
-                .call_method(stmt, jni_str!("getUpdateCount"), jni_sig!("()I"), &[])?
-                .i()?;
-            if count == -1 {
-                break;
+        let is_result_set = match next {
+            Ok(is_result_set) => is_result_set,
+            Err(err) => {
+                let err = take_exception(env, err);
+                if !multiple {
+                    return Err(err);
+                }
+                let message = err.to_string();
+                // A driver that cannot read on throws the same again.
+                let again = matches!(results.last(), Some(StatementResult::Error(last)) if *last == message);
+                if again || errors >= MAX_ERRORS {
+                    break;
+                }
+                errors += 1;
+                results.push(StatementResult::Error(message));
+                first_error.get_or_insert(err);
+                next = more_results(env, stmt);
+                continue;
             }
-            results.push(StatementResult::UpdateCount(count.into()));
+        };
+        let read = if is_result_set {
+            env.call_method(
+                stmt,
+                jni_str!("getResultSet"),
+                jni_sig!("()Ljava/sql/ResultSet;"),
+                &[],
+            )
+            .and_then(|rs| rs.l())
+            .map_err(Error::from)
+            .and_then(|rs| read_result_set(env, &rs, max_rows))
+            .map(|table| Some(StatementResult::Rows(table)))
+        } else {
+            env.call_method(stmt, jni_str!("getUpdateCount"), jni_sig!("()I"), &[])
+                .and_then(|count| count.i())
+                .map_err(Error::from)
+                .map(|count| (count != -1).then(|| StatementResult::UpdateCount(count.into())))
+        };
+        match read {
+            Ok(Some(result)) => results.push(result),
+            Ok(None) => break,
+            // A statement can fail while its rows are read.
+            Err(err) => {
+                next = Err(err);
+                continue;
+            }
         }
-        let more = env
-            .call_method(stmt, jni_str!("getMoreResults"), jni_sig!("()Z"), &[])?
-            .z()?;
-        if !more && is_result_set && !multiple {
+        let more = more_results(env, stmt);
+        if matches!(more, Ok(false)) && is_result_set && !multiple {
             break;
         }
-        is_result_set = more;
+        next = more;
+    }
+    // Only its error: the batch failed as a whole.
+    if let ([StatementResult::Error(_)], Some(err)) = (results.as_slice(), first_error) {
+        return Err(err);
     }
     results.extend(
         warnings(env, stmt)?
@@ -715,6 +752,12 @@ fn run_statement(
             .map(StatementResult::Message),
     );
     Ok(results)
+}
+
+fn more_results(env: &mut Env, stmt: &JObject) -> Result<bool> {
+    env.call_method(stmt, jni_str!("getMoreResults"), jni_sig!("()Z"), &[])
+        .and_then(|value| value.z())
+        .map_err(Error::from)
 }
 
 /// Hands on the statement's new warnings from another thread until `done`.

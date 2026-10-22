@@ -3499,3 +3499,30 @@ fn server_script_drops_and_makes_again() {
     );
     run(&conn, &cleanup);
 }
+
+/// A statement of a batch that fails leaves the rest to run, as SQL Server
+/// runs them: its error is one of the results, between the others.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn a_failing_statement_leaves_the_batch_running() {
+    use wds_jdbc::StatementResult;
+    let conn = connect("master");
+    let results = conn
+        .execute(
+            "select 1 as a; select 1/0 as b; select 2 as c; select 1/0 as d",
+            None,
+        )
+        .expect("the batch runs");
+    let kinds: Vec<&str> = results
+        .iter()
+        .map(|result| match result {
+            StatementResult::Rows(_) => "rows",
+            StatementResult::UpdateCount(_) => "count",
+            StatementResult::Message(_) => "message",
+            StatementResult::Error(_) => "error",
+        })
+        .collect();
+    assert_eq!(kinds, ["rows", "error", "rows", "error"], "{results:?}");
+    // On its own, a failing statement fails the batch.
+    assert!(conn.execute("select 1/0", None).is_err());
+}
