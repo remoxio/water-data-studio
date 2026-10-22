@@ -335,6 +335,7 @@ pub fn def(schema: &str, name: &str, rows: &[Vec<Row>]) -> Option<TypeDef> {
         subtype: rows[3].first().map(|r| text(r, 0)).unwrap_or_default(),
         comment: text(row, 2),
         grants: grant_list(&rows[4], &PRIVILEGES),
+        ..TypeDef::default()
     })
 }
 
@@ -367,7 +368,8 @@ pub fn create_def(def: &TypeDef, quote: Quote) -> Vec<String> {
             let attributes = def.parts.iter().map(|p| attribute(p, quote)).collect();
             format!("CREATE TYPE {target} AS ({})", lines(attributes))
         }
-        TypeKind::Range | TypeKind::Other => format!(
+        // PostgreSQL's kinds only.
+        TypeKind::Range | TypeKind::Other | TypeKind::Alias | TypeKind::Table => format!(
             "CREATE TYPE {target} AS RANGE (\n    SUBTYPE = {}\n)",
             def.subtype.trim()
         ),
@@ -469,7 +471,7 @@ pub fn alter_def(old: &TypeDef, new: &TypeDef, quote: Quote) -> Result<Vec<Strin
                 }
             }
         }
-        TypeKind::Range | TypeKind::Other => {}
+        TypeKind::Range | TypeKind::Other | TypeKind::Alias | TypeKind::Table => {}
     }
     if new.name != old.name {
         statements.push(format!(

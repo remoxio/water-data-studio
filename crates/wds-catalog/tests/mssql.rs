@@ -2443,3 +2443,132 @@ fn accounts_create_alter_and_drop() {
         .is_empty()
     );
 }
+
+/// The sample types read back as the forms show them and made again as
+/// copies; an alias created, widened, renamed, granted and dropped.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn datatypes_through_the_forms() {
+    use wds_catalog::forms::{TypeDef, TypeKind};
+    use wds_catalog::table::{Grant, Privilege};
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let quote = wds_catalog::Quote::Needed;
+    let forms = DIALECT.forms();
+    let conn = connect("waterdata");
+    let load = |name: &str| {
+        let rows: Vec<Vec<wds_catalog::Row>> = forms
+            .datatype_reads("hydro", name)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        forms.datatype_def("hydro", name, &rows)
+    };
+    for name in [
+        "wds_code_copy",
+        "wds_readings_copy",
+        "wds_gauge_code",
+        "wds_code",
+    ] {
+        run(&conn, &[format!("drop type if exists hydro.{name}")]);
+    }
+    for (sample, copy) in [
+        ("station_code", "wds_code_copy"),
+        ("reading_list", "wds_readings_copy"),
+    ] {
+        let def = load(sample).expect("sample type");
+        println!("{def:?}");
+        let copied = TypeDef {
+            name: copy.into(),
+            grants: Vec::new(),
+            ..def.clone()
+        };
+        run(&conn, &forms.create_datatype(&copied, quote));
+        let made = load(copy).expect("copy");
+        assert_eq!(made.kind, def.kind);
+        assert_eq!(made.subtype, def.subtype);
+        assert_eq!(made.parts, def.parts.to_vec());
+        assert_eq!(made.constraints.len(), def.constraints.len());
+        run(&conn, &[forms.drop_datatype("hydro", copy, quote)]);
+    }
+    assert_eq!(load("reading_list").unwrap().kind, TypeKind::Table);
+
+    let alias = TypeDef {
+        schema: "hydro".into(),
+        name: "wds_gauge_code".into(),
+        kind: TypeKind::Alias,
+        subtype: "varchar(10)".into(),
+        nullable: true,
+        ..TypeDef::default()
+    };
+    run(&conn, &forms.create_datatype(&alias, quote));
+    let made = load("wds_gauge_code").expect("made");
+    assert_eq!(
+        (made.subtype.as_str(), made.nullable),
+        ("varchar(10)", true)
+    );
+    let changed = TypeDef {
+        name: "wds_code".into(),
+        subtype: "nvarchar(20)".into(),
+        nullable: false,
+        grants: vec![Grant {
+            grantee: "hydro_readers".into(),
+            privileges: [(Privilege::References, false)].into(),
+        }],
+        ..made.clone()
+    };
+    let statements = forms.alter_datatype(&made, &changed, quote).unwrap();
+    println!("{statements:?}");
+    run(&conn, &statements);
+    let altered = load("wds_code").expect("altered");
+    assert_eq!(
+        (altered.subtype.as_str(), altered.nullable),
+        ("nvarchar(20)", false)
+    );
+    assert_eq!(altered.grants, changed.grants);
+    let renamed = TypeDef {
+        name: "wds_gauge_code".into(),
+        ..altered.clone()
+    };
+    let statements = forms.alter_datatype(&altered, &renamed, quote).unwrap();
+    assert_eq!(statements.len(), 1, "{statements:?}");
+    run(&conn, &statements);
+    assert!(load("wds_gauge_code").is_some());
+
+    let scripts = DIALECT.scripts();
+    let object = wds_catalog::scripts::Scripted {
+        folder: Some(Folder::Datatypes),
+        schema: "hydro".into(),
+        name: "wds_gauge_code".into(),
+        table: String::new(),
+    };
+    let o = wds_catalog::scripts::ScriptOptions {
+        quote,
+        qualify: true,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: false,
+        grants: false,
+        format_select: false,
+    };
+    for &verb in scripts.scripted(Some(Folder::Datatypes)) {
+        let rows: Vec<Vec<wds_catalog::Row>> = scripts
+            .reads(&object, verb, &o)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        let statements = scripts.script(&object, verb, &rows, &o).unwrap();
+        println!("{verb:?}: {statements:?}");
+        assert!(!statements.is_empty() || verb == wds_catalog::scripts::Verb::Grant);
+    }
+    run(
+        &conn,
+        &[forms.drop_datatype("hydro", "wds_gauge_code", quote)],
+    );
+    assert!(load("wds_gauge_code").is_none());
+}

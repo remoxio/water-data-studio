@@ -1,10 +1,11 @@
 //! The object forms for SQL Server.
 
 use super::table::{self, TABLE_PRIVILEGES};
-use super::{SqlServer, alter, database, ddl, routine, script, sequence, trigger};
+use super::{SqlServer, alter, database, datatype, ddl, routine, script, sequence, trigger};
 use crate::forms::{
     DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, RoutineDef, SequenceDef,
-    SequenceFeatures, SyntaxCheck, TableFeatures, TriggerDef, TypeLists, TypeModifiers, ViewDef,
+    SequenceFeatures, SyntaxCheck, TableFeatures, TriggerDef, TypeDef, TypeKind, TypeLists,
+    TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
@@ -378,6 +379,39 @@ impl Forms for SqlServer {
         format!("DROP TABLE {}", ddl::qualified(schema, name, quote))
     }
 
+    fn has_datatypes(&self) -> bool {
+        true
+    }
+
+    fn datatype_kinds(&self) -> &'static [TypeKind] {
+        &[TypeKind::Alias, TypeKind::Table]
+    }
+
+    fn datatype_reads(&self, schema: &str, name: &str) -> Reads {
+        datatype::reads(schema, name)
+    }
+
+    fn datatype_def(&self, schema: &str, name: &str, rows: &[Vec<Row>]) -> Option<TypeDef> {
+        datatype::def(schema, name, rows)
+    }
+
+    fn create_datatype(&self, def: &TypeDef, quote: Quote) -> Vec<String> {
+        datatype::create(def, quote)
+    }
+
+    fn alter_datatype(
+        &self,
+        old: &TypeDef,
+        new: &TypeDef,
+        quote: Quote,
+    ) -> Result<Vec<String>, String> {
+        Ok(datatype::alter(old, new, quote))
+    }
+
+    fn drop_datatype(&self, schema: &str, name: &str, quote: Quote) -> String {
+        datatype::drop(schema, name, quote)
+    }
+
     fn has_sequences(&self) -> bool {
         true
     }
@@ -505,6 +539,7 @@ impl Forms for SqlServer {
     fn privileges(&self, folder: Folder) -> &'static [Privilege] {
         match folder {
             Folder::Sequences => &sequence::PRIVILEGES,
+            Folder::Datatypes => &datatype::PRIVILEGES,
             _ => &TABLE_PRIVILEGES,
         }
     }

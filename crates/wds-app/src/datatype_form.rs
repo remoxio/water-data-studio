@@ -1,12 +1,15 @@
 //! Create and Alter of a schema's own types: an enum with its values, a
-//! composite type with its attributes, or a range of a subtype; the
-//! comment, and Alter's permissions. Drop asks first.
+//! composite type with its attributes, or a range of a subtype
+//! (PostgreSQL); an alias of a system type, or a table type with its
+//! columns and constraints (SQL Server). The comment, and Alter's
+//! permissions. Drop asks first.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
 use gpui_kit::component::select::{Select, SelectEvent};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{Icon, Sizable, v_flex};
+use gpui_kit::component::{Disableable, Icon, Sizable, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::forms::{TypeDef, TypeKind, TypePart};
@@ -29,6 +32,19 @@ const COMPOSITE: &str = "Composite";
 const RANGE: &str = "Range";
 /// A type made in C, or a multirange: its kind cannot be edited.
 const OTHER: &str = "Other";
+const ALIAS: &str = "Alias";
+const TABLE: &str = "Table";
+
+fn kind_label(kind: TypeKind) -> &'static str {
+    match kind {
+        TypeKind::Enum => ENUM,
+        TypeKind::Composite => COMPOSITE,
+        TypeKind::Range => RANGE,
+        TypeKind::Other => OTHER,
+        TypeKind::Alias => ALIAS,
+        TypeKind::Table => TABLE,
+    }
+}
 
 /// A type, or the folder that lists them.
 pub struct DatatypeTarget {
@@ -242,6 +258,8 @@ enum Page {
     General,
     Values,
     Attributes,
+    Columns,
+    Constraints,
     Comments,
     Permissions,
     PreviewSql,
@@ -253,6 +271,8 @@ impl Page {
             Page::General => "General",
             Page::Values => "Values",
             Page::Attributes => "Attributes",
+            Page::Columns => "Columns",
+            Page::Constraints => "Constraints",
             Page::Comments => "Comments",
             Page::Permissions => "Permissions",
             Page::PreviewSql => "Preview SQL",
@@ -262,7 +282,9 @@ impl Page {
     fn icon(self) -> AppIcon {
         match self {
             Page::General => AppIcon::FileCode,
-            Page::Values | Page::Attributes => AppIcon::ListTree,
+            Page::Values | Page::Attributes | Page::Columns | Page::Constraints => {
+                AppIcon::ListTree
+            }
             Page::Comments => AppIcon::ScrollText,
             Page::Permissions => AppIcon::Shield,
             Page::PreviewSql => AppIcon::FileCode,
@@ -288,8 +310,11 @@ pub struct DatatypeForm {
     name: Entity<InputState>,
     kind: Choice,
     subtype: Entity<InputState>,
+    nullable: bool,
     parts: Vec<PartRow>,
     parts_grid: Entity<GridState>,
+    constraints: Vec<Entity<InputState>>,
+    constraints_grid: Entity<GridState>,
     comment: Entity<EditorState>,
     /// Alter's Permissions page.
     permissions: Option<Entity<GrantsEditor>>,
@@ -326,13 +351,12 @@ impl DatatypeForm {
             Some(def) => input(&def.name, window, cx),
             None => cx.new(|cx| InputState::new(window, cx).placeholder("Name of the new type")),
         };
-        let kind = match (&original, def.kind) {
-            (None, _) | (_, TypeKind::Enum) => ENUM,
-            (_, TypeKind::Composite) => COMPOSITE,
-            (_, TypeKind::Range) => RANGE,
-            (_, TypeKind::Other) => OTHER,
+        let made = target.dialect.forms().datatype_kinds();
+        let kind = match &original {
+            Some(def) => kind_label(def.kind),
+            None => made.first().map_or(ENUM, |k| kind_label(*k)),
         };
-        let kinds: Vec<SharedString> = [ENUM, COMPOSITE, RANGE].map(Into::into).into();
+        let kinds: Vec<SharedString> = made.iter().map(|k| kind_label(*k).into()).collect();
         let kind = choice(&kinds, kind, window, cx);
         let kind_changed = cx.subscribe(&kind, |this, _, _: &SelectEvent<_>, cx| {
             this.page = Page::General;
@@ -358,8 +382,15 @@ impl DatatypeForm {
             name,
             kind,
             subtype: input(&def.subtype, window, cx),
+            nullable: def.nullable,
             parts,
             parts_grid: cx.new(GridState::new),
+            constraints: def
+                .constraints
+                .iter()
+                .map(|c| input(c, window, cx))
+                .collect(),
+            constraints_grid: cx.new(GridState::new),
             comment: cx.new(|cx| EditorState::new(window, cx).default_value(comment)),
             permissions,
             preview: sql_editor("", target.dialect, window, cx),
@@ -378,6 +409,8 @@ impl DatatypeForm {
             COMPOSITE => TypeKind::Composite,
             RANGE => TypeKind::Range,
             OTHER => TypeKind::Other,
+            ALIAS => TypeKind::Alias,
+            TABLE => TypeKind::Table,
             _ => TypeKind::Enum,
         }
     }
@@ -395,9 +428,13 @@ impl DatatypeForm {
         match self.kind(cx) {
             TypeKind::Enum => pages.push(Page::Values),
             TypeKind::Composite => pages.push(Page::Attributes),
+            TypeKind::Table => pages.extend([Page::Columns, Page::Constraints]),
             _ => {}
         }
-        pages.push(Page::Comments);
+        let forms = self.target.dialect.forms();
+        if forms.has_comments() && !forms.table_features().extended_properties {
+            pages.push(Page::Comments);
+        }
         if self.permissions.is_some() {
             pages.push(Page::Permissions);
         }
@@ -440,7 +477,13 @@ impl DatatypeForm {
             TypeKind::Composite if parts.is_empty() => {
                 return Err("Required: at least one attribute".into());
             }
-            TypeKind::Composite => {
+            TypeKind::Table if parts.is_empty() => {
+                return Err("Required: at least one column".into());
+            }
+            TypeKind::Alias if text(&self.subtype).is_empty() => {
+                return Err("Required: Base Type".into());
+            }
+            TypeKind::Composite | TypeKind::Table => {
                 if let Some(part) = parts.iter().find(|p| p.data_type.is_empty()) {
                     return Err(format!("Required: the type of {}", part.name));
                 }
@@ -461,6 +504,13 @@ impl DatatypeForm {
             kind,
             parts,
             subtype: text(&self.subtype),
+            nullable: self.nullable,
+            constraints: self
+                .constraints
+                .iter()
+                .map(text)
+                .filter(|c| !c.is_empty())
+                .collect(),
             comment: self.comment.read(cx).value().trim().to_owned(),
             grants,
         })
@@ -535,8 +585,9 @@ impl DatatypeForm {
         .detach();
     }
 
-    fn render_general(&self, cx: &App) -> AnyElement {
+    fn render_general(&self, cx: &mut Context<Self>) -> AnyElement {
         let altering = self.original.is_some();
+        let ro = self.read_only;
         v_flex()
             .size_full()
             .gap_2()
@@ -559,11 +610,27 @@ impl DatatypeForm {
                     Input::new(&self.subtype).disabled(altering),
                 ))
             })
+            .when(self.kind(cx) == TypeKind::Alias, |form| {
+                form.child(field("Base Type:", Input::new(&self.subtype).disabled(ro)))
+                    .child(
+                        div().pt_1().child(
+                            Checkbox::new("datatype-nullable")
+                                .label("Allow Nulls")
+                                .checked(self.nullable)
+                                .disabled(ro)
+                                .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                    this.nullable = *checked;
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+            })
             .into_any_element()
     }
 
     fn render_parts(&self, cx: &mut Context<Self>) -> AnyElement {
-        let composite = self.kind(cx) == TypeKind::Composite;
+        let table = self.kind(cx) == TypeKind::Table;
+        let composite = table || self.kind(cx) == TypeKind::Composite;
         let ro = self.read_only;
         let rows = self.parts.iter().map(|row| {
             let mut cells = vec![Cell::input(&row.name, ro, cx)];
@@ -573,7 +640,11 @@ impl DatatypeForm {
             }
             cells
         });
-        let noun = if composite { "attribute" } else { "value" };
+        let noun = match (table, composite) {
+            (true, _) => "column",
+            (_, true) => "attribute",
+            _ => "value",
+        };
         let selected = self
             .parts_grid
             .read(cx)
@@ -596,10 +667,10 @@ impl DatatypeForm {
             return grid.size_full().into_any_element();
         }
         grid.on_add(
-            if composite {
-                "Add attribute"
-            } else {
-                "Add value"
+            match noun {
+                "column" => "Add column",
+                "attribute" => "Add attribute",
+                _ => "Add value",
             },
             cx.listener(|this, _, window, cx| {
                 let part = TypePart::default();
@@ -615,10 +686,10 @@ impl DatatypeForm {
             }),
         )
         .on_remove(
-            if composite {
-                "Remove attribute"
-            } else {
-                "Remove value"
+            match noun {
+                "column" => "Remove column",
+                "attribute" => "Remove attribute",
+                _ => "Remove value",
             },
             cx.listener(|this, row: &usize, window, cx| {
                 let Some(part) = this.parts.get(*row) else {
@@ -629,6 +700,52 @@ impl DatatypeForm {
                     return Message::warning("Remove value", text).show(window, cx);
                 }
                 this.parts.remove(*row);
+                cx.notify();
+            }),
+        )
+        .remove_question(question)
+        .size_full()
+        .into_any_element()
+    }
+
+    /// A table type's constraints, each as CREATE TYPE writes it.
+    fn render_constraints(&self, cx: &mut Context<Self>) -> AnyElement {
+        let ro = self.read_only;
+        let rows = self
+            .constraints
+            .iter()
+            .map(|c| vec![Cell::input(c, ro, cx)]);
+        let selected = self
+            .constraints_grid
+            .read(cx)
+            .selected_row()
+            .and_then(|row| self.constraints.get(row));
+        let question = match selected {
+            Some(c) => format!("Remove the constraint \"{}\"?", c.read(cx).value()),
+            None => String::new(),
+        };
+        let grid = EditGrid::new("datatype-constraints", &self.constraints_grid)
+            .column("Constraint", 520.)
+            .rows(rows)
+            .editable(!ro);
+        if ro {
+            return grid.size_full().into_any_element();
+        }
+        grid.on_add(
+            "Add constraint",
+            cx.listener(|this, _, window, cx| {
+                let row =
+                    cx.new(|cx| InputState::new(window, cx).placeholder("PRIMARY KEY (column)"));
+                this.constraints.push(row);
+                cx.notify();
+            }),
+        )
+        .on_remove(
+            "Remove constraint",
+            cx.listener(|this, row: &usize, _, cx| {
+                if *row < this.constraints.len() {
+                    this.constraints.remove(*row);
+                }
                 cx.notify();
             }),
         )
@@ -689,7 +806,8 @@ impl Render for DatatypeForm {
         };
         let page = match pages[selected] {
             Page::General => self.render_general(cx),
-            Page::Values | Page::Attributes => self.render_parts(cx),
+            Page::Values | Page::Attributes | Page::Columns => self.render_parts(cx),
+            Page::Constraints => self.render_constraints(cx),
             Page::Comments => editor("Datatype Comments", &self.comment, self.read_only),
             Page::Permissions => match &self.permissions {
                 Some(permissions) => permissions.clone().into_any_element(),

@@ -106,6 +106,10 @@ pub enum TypeKind {
     Range,
     /// Made in C, or with a range: only renamed, commented and granted.
     Other,
+    /// Another name for a system type, with its size (SQL Server).
+    Alias,
+    /// A table's columns and constraints (SQL Server).
+    Table,
 }
 
 /// A value of an enum, or an attribute of a composite type; `original` is
@@ -128,8 +132,12 @@ pub struct TypeDef {
     pub kind: TypeKind,
     /// An enum's values, in order, or a composite type's attributes.
     pub parts: Vec<TypePart>,
-    /// A range's subtype.
+    /// A range's subtype, or the system type an alias names.
     pub subtype: String,
+    /// Whether an alias takes NULL.
+    pub nullable: bool,
+    /// A table type's constraints, as CREATE TYPE writes them.
+    pub constraints: Vec<String>,
     pub comment: String,
     pub grants: Vec<crate::table::Grant>,
 }
@@ -700,6 +708,10 @@ pub trait Forms: Sync {
     /// Whether the forms make types.
     fn has_datatypes(&self) -> bool {
         false
+    }
+    /// The kinds of types the forms make.
+    fn datatype_kinds(&self) -> &'static [TypeKind] {
+        &[TypeKind::Enum, TypeKind::Composite, TypeKind::Range]
     }
     /// What [`Self::datatype_def`] reads.
     fn datatype_reads(&self, _schema: &str, _name: &str) -> Reads {

@@ -11,6 +11,7 @@ mod alter;
 pub use accounts::DATABASE_ACCOUNTS;
 pub mod completion;
 mod database;
+mod datatype;
 pub mod ddl;
 mod debug;
 mod forms;
