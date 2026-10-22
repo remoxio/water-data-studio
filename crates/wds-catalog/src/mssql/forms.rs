@@ -407,16 +407,33 @@ impl Forms for SqlServer {
     fn renames_with_fields(&self, folder: Folder) -> bool {
         matches!(
             folder,
-            Folder::AgentOperators | Folder::AgentAlerts | Folder::Jobs
+            Folder::AgentOperators | Folder::AgentAlerts | Folder::Jobs | Folder::ServerAudits
         )
     }
 
     fn fixed_fields(&self, folder: Folder) -> &'static [&'static str] {
-        if folder == Folder::LinkedServers {
-            fields::LINKED_SERVER_FIXED
-        } else {
-            &[]
+        match folder {
+            Folder::LinkedServers => fields::LINKED_SERVER_FIXED,
+            Folder::BackupDevices => fields::BACKUP_DEVICE_FIXED,
+            _ => &[],
         }
+    }
+
+    /// A database's audit specification, switched off first; the server's
+    /// objects drop with their commands.
+    fn drop_with_fields(&self, folder: Folder, _schema: &str, name: &str, quote: Quote) -> String {
+        if folder != Folder::AuditSpecifications {
+            return String::new();
+        }
+        let name = ddl::name(name, quote);
+        format!(
+            "ALTER DATABASE AUDIT SPECIFICATION {name} WITH (STATE = OFF);\n\
+             DROP DATABASE AUDIT SPECIFICATION {name}"
+        )
+    }
+
+    fn fields_autocommit(&self, folder: Folder) -> bool {
+        fields::autocommit(folder)
     }
 
     fn field_reads(&self, folder: Folder, _schema: &str, name: Option<&str>) -> Reads {

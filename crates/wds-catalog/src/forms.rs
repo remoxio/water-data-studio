@@ -777,6 +777,11 @@ pub trait Forms: Sync {
     fn fields(&self, _folder: Folder) -> &'static [crate::accounts::Setting] {
         &[]
     }
+    /// Whether their statements run each on its own, outside a
+    /// transaction.
+    fn fields_autocommit(&self, _folder: Folder) -> bool {
+        false
+    }
     /// Whether Alter renames them.
     fn renames_with_fields(&self, _folder: Folder) -> bool {
         false

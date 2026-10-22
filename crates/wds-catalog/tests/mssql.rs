@@ -3011,3 +3011,183 @@ fn server_objects_of_fields() {
     );
     run(&conn, &configure(&xps_were));
 }
+
+/// A backup device, a server audit with a server and a database audit
+/// specification made and altered through the form of fields, then dropped.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn audits_and_backup_devices_of_fields() {
+    use std::collections::BTreeMap;
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let forms = DIALECT.forms();
+    let quote = wds_catalog::Quote::Needed;
+    let master = connect("master");
+    let waterdata = connect("waterdata");
+    let load = |conn: &Connection, folder: Folder, name: &str| {
+        let rows: Vec<Vec<wds_catalog::Row>> = forms
+            .field_reads(folder, "", Some(name))
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(conn, sql, &params)
+            })
+            .collect();
+        wds_catalog::forms::setting_values(forms.fields(folder), &rows)
+    };
+    let map = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    };
+    for (conn, sql) in [
+        (
+            &waterdata,
+            "ALTER DATABASE AUDIT SPECIFICATION wds_spec WITH (STATE = OFF)",
+        ),
+        (&waterdata, "DROP DATABASE AUDIT SPECIFICATION wds_spec"),
+        (
+            &master,
+            "ALTER SERVER AUDIT SPECIFICATION wds_server_spec WITH (STATE = OFF)",
+        ),
+        (&master, "DROP SERVER AUDIT SPECIFICATION wds_server_spec"),
+        (&master, "ALTER SERVER AUDIT wds_audit2 WITH (STATE = OFF)"),
+        (&master, "DROP SERVER AUDIT wds_audit2"),
+        (&master, "DROP SERVER AUDIT wds_audit"),
+        (
+            &master,
+            "EXEC master.dbo.sp_dropdevice @logicalname = N'wds_device'",
+        ),
+    ] {
+        let _ = conn.execute(sql, None);
+    }
+
+    let device = map(&[
+        ("device_type", "DISK"),
+        ("physical_name", "/var/opt/mssql/data/wds_device.bak"),
+    ]);
+    run(
+        &master,
+        &forms.create_with_fields(Folder::BackupDevices, "", "wds_device", &device, quote),
+    );
+    assert_eq!(load(&master, Folder::BackupDevices, "wds_device"), device);
+    run(
+        &master,
+        &["EXEC master.dbo.sp_dropdevice @logicalname = N'wds_device'".into()],
+    );
+
+    let audit = map(&[
+        ("destination", "FILE"),
+        ("file_path", "/var/opt/mssql/data/"),
+        ("max_size", "10 MB"),
+        ("queue_delay", "1000"),
+        ("on_failure", "CONTINUE"),
+    ]);
+    let statements = forms.create_with_fields(Folder::ServerAudits, "", "wds_audit", &audit, quote);
+    println!("{statements:?}");
+    for sql in &statements {
+        run(&master, std::slice::from_ref(sql));
+    }
+    assert_eq!(load(&master, Folder::ServerAudits, "wds_audit"), audit);
+    let mut changed = audit.clone();
+    changed.insert("max_rollover_files".into(), "5".into());
+    changed.insert("enabled".into(), "1".into());
+    let statements = forms.alter_with_fields(
+        Folder::ServerAudits,
+        "",
+        "wds_audit",
+        "wds_audit2",
+        &audit,
+        &changed,
+        quote,
+    );
+    println!("{statements:?}");
+    for sql in &statements {
+        run(&master, std::slice::from_ref(sql));
+    }
+    assert_eq!(load(&master, Folder::ServerAudits, "wds_audit2"), changed);
+
+    let spec = map(&[
+        ("audit", "wds_audit2"),
+        ("actions", "FAILED_LOGIN_GROUP"),
+        ("enabled", "1"),
+    ]);
+    run(
+        &master,
+        &forms.create_with_fields(
+            Folder::ServerAuditSpecifications,
+            "",
+            "wds_server_spec",
+            &spec,
+            quote,
+        ),
+    );
+    assert_eq!(
+        load(
+            &master,
+            Folder::ServerAuditSpecifications,
+            "wds_server_spec"
+        ),
+        spec
+    );
+    let more = map(&[
+        ("audit", "wds_audit2"),
+        ("actions", "LOGOUT_GROUP; SUCCESSFUL_LOGIN_GROUP"),
+        ("enabled", "1"),
+    ]);
+    let statements = forms.alter_with_fields(
+        Folder::ServerAuditSpecifications,
+        "",
+        "wds_server_spec",
+        "wds_server_spec",
+        &spec,
+        &more,
+        quote,
+    );
+    println!("{statements:?}");
+    for sql in &statements {
+        run(&master, std::slice::from_ref(sql));
+    }
+    assert_eq!(
+        load(
+            &master,
+            Folder::ServerAuditSpecifications,
+            "wds_server_spec"
+        ),
+        more
+    );
+
+    let db_spec = map(&[
+        ("audit", "wds_audit2"),
+        ("actions", "DELETE ON OBJECT::[hydro].[alerts] BY [public]"),
+    ]);
+    run(
+        &waterdata,
+        &forms.create_with_fields(Folder::AuditSpecifications, "", "wds_spec", &db_spec, quote),
+    );
+    assert_eq!(
+        load(&waterdata, Folder::AuditSpecifications, "wds_spec"),
+        db_spec
+    );
+    let sample = load(
+        &waterdata,
+        Folder::AuditSpecifications,
+        "waterdata_station_changes",
+    );
+    println!("{sample:?}");
+    assert!(sample["actions"].contains("ON OBJECT::[hydro].[stations] BY"));
+    run(
+        &waterdata,
+        &[forms.drop_with_fields(Folder::AuditSpecifications, "", "wds_spec", quote)],
+    );
+
+    run(
+        &master,
+        &[
+            "ALTER SERVER AUDIT SPECIFICATION wds_server_spec WITH (STATE = OFF)".into(),
+            "DROP SERVER AUDIT SPECIFICATION wds_server_spec".into(),
+            "ALTER SERVER AUDIT wds_audit2 WITH (STATE = OFF)".into(),
+            "DROP SERVER AUDIT wds_audit2".into(),
+        ],
+    );
+}

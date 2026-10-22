@@ -303,15 +303,37 @@ impl FieldsForm {
             Err(missing) => return Message::warning(title, missing).show(window, cx),
         };
         let (server, db) = (self.target.server.clone(), self.target.db.clone());
-        let Ok(done) = self.servers.update(cx, |servers, _| {
-            servers.execute_all(&server, &db, statements)
-        }) else {
-            return;
-        };
+        let servers = self.servers.clone();
+        // One transaction, or each on its own where the server wants that.
+        let apart = self
+            .target
+            .dialect
+            .forms()
+            .fields_autocommit(self.target.folder);
         self.running = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = done.await;
+            let mut result = Ok(());
+            if apart {
+                for sql in statements {
+                    let Ok(done) =
+                        servers.update(cx, |servers, _| servers.execute(&server, &db, sql))
+                    else {
+                        return;
+                    };
+                    result = done.await;
+                    if result.is_err() {
+                        break;
+                    }
+                }
+            } else {
+                let Ok(done) = servers.update(cx, |servers, _| {
+                    servers.execute_all(&server, &db, statements)
+                }) else {
+                    return;
+                };
+                result = done.await;
+            }
             let _ = this.update_in(cx, |this, window, cx| {
                 this.running = false;
                 cx.notify();

@@ -727,6 +727,7 @@ fn object_menu(
                 (_, "Drop") if views => Box::new(DropView),
                 (_, "Alter") if routines => Box::new(AlterRoutine),
                 (_, "Alter") if fields => Box::new(AlterWithFields),
+                (_, "Drop") if fields => Box::new(DropWithFields),
                 (_, "Drop") if routines => Box::new(DropRoutine),
                 (Folder::Domains, "Alter") if has_domains(target) => Box::new(AlterDomain),
                 (Folder::Domains, "Drop") if has_domains(target) => Box::new(DropDomain),

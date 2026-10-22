@@ -1,14 +1,17 @@
-//! SQL Server's server objects that a form of fields makes: linked servers
-//! and the Agent's operators, alerts and jobs, through the system
-//! procedures. A job's form edits its first step.
+//! SQL Server's objects that a form of fields makes: linked servers, the
+//! Agent's operators, alerts and jobs, backup devices, server audits and
+//! the audit specifications of the server and of a database. A job's form
+//! edits its first step; an audit specification's actions are written one
+//! after another, separated by semicolons.
 
 use std::collections::BTreeMap;
 
+use super::ddl;
 use super::script::literal;
-use crate::Folder;
 use crate::accounts::{Setting, SettingKind};
 use crate::forms::changed_settings;
 use crate::scripts::Reads;
+use crate::{Folder, Quote};
 
 const fn text(key: &'static str, label: &'static str, placeholder: &'static str) -> Setting {
     Setting {
@@ -85,6 +88,106 @@ const JOB: &[Setting] = &[
     text("command", "Step Command:", "The T-SQL its first step runs"),
 ];
 
+const BACKUP_DEVICE: &[Setting] = &[
+    Setting {
+        key: "device_type",
+        label: "Device Type:",
+        kind: SettingKind::Choice(0),
+    },
+    text("physical_name", "Path:", "A file on the server's machine"),
+];
+
+pub const BACKUP_DEVICE_FIXED: &[&str] = &["device_type", "physical_name"];
+
+const SERVER_AUDIT: &[Setting] = &[
+    Setting {
+        key: "destination",
+        label: "Destination:",
+        kind: SettingKind::Choice(0),
+    },
+    text(
+        "file_path",
+        "File Path:",
+        "A directory on the server's machine",
+    ),
+    text("max_size", "Maximum File Size:", "UNLIMITED; or 100 MB"),
+    text("max_rollover_files", "Files Kept:", "UNLIMITED"),
+    text("queue_delay", "Queue Delay (ms):", "1000"),
+    Setting {
+        key: "on_failure",
+        label: "On Failure:",
+        kind: SettingKind::Choice(1),
+    },
+    check("enabled", "Enabled"),
+];
+
+const AUDIT_SPECIFICATION: &[Setting] = &[
+    Setting {
+        key: "audit",
+        label: "Audit:",
+        kind: SettingKind::Choice(0),
+    },
+    text(
+        "actions",
+        "Actions:",
+        "FAILED_LOGIN_GROUP; SELECT ON SCHEMA::hydro BY public",
+    ),
+    check("enabled", "Enabled"),
+];
+
+const DEVICE_TYPES: &str = "select v from (values ('DISK'), ('TAPE')) t(v)";
+const DESTINATIONS: &str =
+    "select v from (values ('FILE'), ('APPLICATION_LOG'), ('SECURITY_LOG')) t(v)";
+const ON_FAILURES: &str =
+    "select v from (values ('CONTINUE'), ('SHUTDOWN'), ('FAIL_OPERATION')) t(v)";
+const AUDITS: &str = "select name from sys.server_audits order by name";
+
+const BACKUP_DEVICE_VALUES: &str =
+    "select type_desc, physical_name from sys.backup_devices where name = ?";
+
+const SERVER_AUDIT_VALUES: &str = "\
+select replace(a.type_desc, ' ', '_'), f.log_file_path,
+  case when f.max_file_size > 0 then cast(f.max_file_size as varchar(10)) + ' MB' end,
+  case when f.max_rollover_files not in (0, 2147483647)
+    then cast(f.max_rollover_files as varchar(10)) end,
+  cast(a.queue_delay as varchar(10)),
+  case a.on_failure_desc when 'SHUTDOWN SERVER INSTANCE' then 'SHUTDOWN'
+    else replace(a.on_failure_desc, ' ', '_') end,
+  case when a.is_state_enabled = 1 then '1' end
+from sys.server_audits a left join sys.server_file_audits f on f.audit_id = a.audit_id
+where a.name = ?";
+
+const SERVER_AUDIT_SPECIFICATION_VALUES: &str = "\
+select a.name,
+  (select string_agg(d.audit_action_name, '; ') within group (order by d.audit_action_name)
+   from sys.server_audit_specification_details d
+   where d.server_specification_id = s.server_specification_id),
+  case when s.is_state_enabled = 1 then '1' end
+from sys.server_audit_specifications s
+left join sys.server_audits a on a.audit_guid = s.audit_guid
+where s.name = ?";
+
+/// A database audit specification: each action a group, or one action on
+/// an object, schema or the database by a principal. One whose audit was
+/// made again has none.
+const AUDIT_SPECIFICATION_VALUES: &str = "\
+select a.name,
+  (select string_agg(case when d.is_group = 1 then d.audit_action_name
+     else d.audit_action_name + ' ON '
+       + case d.class_desc
+           when 'OBJECT_OR_COLUMN' then 'OBJECT::' + quotename(object_schema_name(d.major_id))
+             + '.' + quotename(object_name(d.major_id))
+           when 'SCHEMA' then 'SCHEMA::' + quotename(schema_name(d.major_id))
+           else 'DATABASE::' + quotename(db_name()) end
+       + ' BY ' + quotename(user_name(d.audited_principal_id)) end, '; ')
+     within group (order by d.audit_action_name)
+   from sys.database_audit_specification_details d
+   where d.database_specification_id = s.database_specification_id),
+  case when s.is_state_enabled = 1 then '1' end
+from sys.database_audit_specifications s
+left join sys.server_audits a on a.audit_guid = s.audit_guid
+where s.name = ?";
+
 const LINKED_SERVER_VALUES: &str = "\
 select product, provider, data_source, location, provider_string, catalog,
   case when is_data_access_enabled = 1 then '1' end, case when is_remote_login_enabled = 1 then '1' end,
@@ -122,18 +225,44 @@ pub fn fields(folder: Folder) -> &'static [Setting] {
         Folder::AgentOperators => OPERATOR,
         Folder::AgentAlerts => ALERT,
         Folder::Jobs => JOB,
+        Folder::BackupDevices => BACKUP_DEVICE,
+        Folder::ServerAudits => SERVER_AUDIT,
+        Folder::ServerAuditSpecifications | Folder::AuditSpecifications => AUDIT_SPECIFICATION,
         _ => &[],
     }
 }
 
+/// Audits are made and altered outside a transaction.
+pub fn autocommit(folder: Folder) -> bool {
+    matches!(
+        folder,
+        Folder::ServerAudits | Folder::ServerAuditSpecifications | Folder::AuditSpecifications
+    )
+}
+
 pub fn reads(folder: Folder, name: Option<&str>) -> Reads {
     let mut reads = Vec::new();
-    if folder == Folder::Jobs {
-        reads.push((CATEGORIES, Vec::new()));
-        reads.push((LOGINS, Vec::new()));
+    match folder {
+        Folder::Jobs => {
+            reads.push((CATEGORIES, Vec::new()));
+            reads.push((LOGINS, Vec::new()));
+        }
+        Folder::BackupDevices => reads.push((DEVICE_TYPES, Vec::new())),
+        Folder::ServerAudits => {
+            reads.push((DESTINATIONS, Vec::new()));
+            reads.push((ON_FAILURES, Vec::new()));
+        }
+        Folder::ServerAuditSpecifications | Folder::AuditSpecifications => {
+            reads.push((AUDITS, Vec::new()));
+        }
+        _ => {}
     }
     if let Some(name) = name {
         let values = match folder {
+            Folder::BackupDevices => BACKUP_DEVICE_VALUES,
+            Folder::ServerAudits => SERVER_AUDIT_VALUES,
+            Folder::ServerAuditSpecifications => SERVER_AUDIT_SPECIFICATION_VALUES,
+            Folder::AuditSpecifications => AUDIT_SPECIFICATION_VALUES,
             Folder::LinkedServers => LINKED_SERVER_VALUES,
             Folder::AgentOperators => OPERATOR_VALUES,
             Folder::AgentAlerts => ALERT_VALUES,
@@ -191,9 +320,106 @@ fn server_option(name: &str, option: &str, value: &str) -> String {
     )
 }
 
+/// An audit's destination as TO takes it.
+fn audit_to(values: &BTreeMap<String, String>) -> String {
+    match value(values, "destination") {
+        "" | "FILE" => {
+            let mut options = vec![format!(
+                "FILEPATH = {}",
+                literal(value(values, "file_path"))
+            )];
+            if !value(values, "max_size").is_empty() {
+                options.push(format!("MAXSIZE = {}", value(values, "max_size")));
+            }
+            if !value(values, "max_rollover_files").is_empty() {
+                options.push(format!(
+                    "MAX_ROLLOVER_FILES = {}",
+                    value(values, "max_rollover_files")
+                ));
+            }
+            format!("FILE ({})", options.join(", "))
+        }
+        log => log.to_owned(),
+    }
+}
+
+/// An audit's WITH options but its state.
+fn audit_options(values: &BTreeMap<String, String>) -> Vec<String> {
+    let mut options = Vec::new();
+    if !value(values, "queue_delay").is_empty() {
+        options.push(format!("QUEUE_DELAY = {}", value(values, "queue_delay")));
+    }
+    if !value(values, "on_failure").is_empty() {
+        options.push(format!("ON_FAILURE = {}", value(values, "on_failure")));
+    }
+    options
+}
+
+fn actions(values: &BTreeMap<String, String>) -> Vec<String> {
+    value(values, "actions")
+        .split(';')
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// SERVER or DATABASE, as the specification's folder says.
+fn level(folder: Folder) -> &'static str {
+    if folder == Folder::AuditSpecifications {
+        "DATABASE"
+    } else {
+        "SERVER"
+    }
+}
+
+fn state(on: bool) -> &'static str {
+    if on { "ON" } else { "OFF" }
+}
+
 pub fn create(folder: Folder, name: &str, values: &BTreeMap<String, String>) -> Vec<String> {
     let named = literal(name);
+    let quoted = ddl::name(name, Quote::Needed);
     match folder {
+        Folder::BackupDevices => vec![format!(
+            "EXEC master.dbo.sp_addumpdevice @devtype = {}, @logicalname = {named}, @physicalname = {}",
+            literal(&match value(values, "device_type") {
+                "" => "disk".to_owned(),
+                kind => kind.to_lowercase(),
+            }),
+            literal(value(values, "physical_name"))
+        )],
+        Folder::ServerAudits => {
+            let mut create = format!("CREATE SERVER AUDIT {quoted} TO {}", audit_to(values));
+            let options = audit_options(values);
+            if !options.is_empty() {
+                create.push_str(&format!(" WITH ({})", options.join(", ")));
+            }
+            let mut statements = vec![create];
+            if value(values, "enabled") == "1" {
+                statements.push(format!("ALTER SERVER AUDIT {quoted} WITH (STATE = ON)"));
+            }
+            statements
+        }
+        Folder::ServerAuditSpecifications | Folder::AuditSpecifications => {
+            let level = level(folder);
+            let mut create = format!(
+                "CREATE {level} AUDIT SPECIFICATION {quoted} FOR SERVER AUDIT {}",
+                ddl::name(value(values, "audit"), Quote::Needed)
+            );
+            let added: Vec<String> = actions(values)
+                .iter()
+                .map(|a| format!("ADD ({a})"))
+                .collect();
+            if !added.is_empty() {
+                create.push_str(&format!(" {}", added.join(", ")));
+            }
+            create.push_str(&format!(
+                " WITH (STATE = {})",
+                state(value(values, "enabled") == "1")
+            ));
+            vec![create]
+        }
         Folder::LinkedServers => {
             // SQL Server's own takes no provider: its name is the server's.
             let product = match value(values, "product") {
@@ -300,6 +526,9 @@ pub fn alter(
         return Vec::new();
     }
     let named = literal(old_name);
+    let quoted = ddl::name(old_name, Quote::Needed);
+    let was_on = value(old, "enabled") == "1";
+    let is_on = value(new, "enabled") == "1";
     let set = |key: &str, value: &str, numbers: &[&str]| {
         if value.is_empty() && !numbers.contains(&key) {
             format!("@{key} = N''")
@@ -310,6 +539,78 @@ pub fn alter(
         }
     };
     match folder {
+        // Set when made.
+        Folder::BackupDevices => Vec::new(),
+        Folder::ServerAudits => {
+            let mut statements = Vec::new();
+            let others = renamed || changed.iter().any(|(key, _)| *key != "enabled");
+            if others && was_on {
+                statements.push(format!("ALTER SERVER AUDIT {quoted} WITH (STATE = OFF)"));
+            }
+            if changed.iter().any(|(key, _)| *key != "enabled") {
+                let mut alter = format!("ALTER SERVER AUDIT {quoted} TO {}", audit_to(new));
+                let options = audit_options(new);
+                if !options.is_empty() {
+                    alter.push_str(&format!(" WITH ({})", options.join(", ")));
+                }
+                statements.push(alter);
+            }
+            let quoted = if renamed {
+                let renamed = ddl::name(name, Quote::Needed);
+                statements.push(format!(
+                    "ALTER SERVER AUDIT {quoted} MODIFY NAME = {renamed}"
+                ));
+                renamed
+            } else {
+                quoted
+            };
+            if is_on && (others || !was_on) || !is_on && was_on && !others {
+                statements.push(format!(
+                    "ALTER SERVER AUDIT {quoted} WITH (STATE = {})",
+                    state(is_on)
+                ));
+            }
+            statements
+        }
+        Folder::ServerAuditSpecifications | Folder::AuditSpecifications => {
+            let level = level(folder);
+            let spec = format!("ALTER {level} AUDIT SPECIFICATION {quoted}");
+            let (before, after) = (actions(old), actions(new));
+            let mut changes: Vec<String> = Vec::new();
+            if value(old, "audit") != value(new, "audit") {
+                changes.push(format!(
+                    "FOR SERVER AUDIT {}",
+                    ddl::name(value(new, "audit"), Quote::Needed)
+                ));
+            }
+            let mut edits: Vec<String> = after
+                .iter()
+                .filter(|a| !before.contains(a))
+                .map(|a| format!("ADD ({a})"))
+                .collect();
+            edits.extend(
+                before
+                    .iter()
+                    .filter(|a| !after.contains(a))
+                    .map(|a| format!("DROP ({a})")),
+            );
+            if !edits.is_empty() {
+                changes.push(edits.join(", "));
+            }
+            let mut statements = Vec::new();
+            if !changes.is_empty() {
+                if was_on {
+                    statements.push(format!("{spec} WITH (STATE = OFF)"));
+                }
+                statements.push(format!("{spec} {}", changes.join(" ")));
+                if is_on {
+                    statements.push(format!("{spec} WITH (STATE = ON)"));
+                }
+            } else if was_on != is_on {
+                statements.push(format!("{spec} WITH (STATE = {})", state(is_on)));
+            }
+            statements
+        }
         Folder::LinkedServers => changed
             .iter()
             .filter(|(key, _)| OPTIONS.contains(key))
