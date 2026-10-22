@@ -38,7 +38,7 @@ use crate::table_form::{Choice, choice, picked};
 
 const TITLE: &str = "Schema Script Generator";
 const WIDTH: f32 = 960.;
-const BODY_HEIGHT: f32 = 650.;
+const BODY_HEIGHT: f32 = 630.;
 /// How far a step's card points onwards.
 const ARROW: f32 = 18.;
 const ALL_SCHEMAS: &str = "All schemas";
@@ -974,12 +974,13 @@ impl GeneratorDialog {
                 };
                 let card = div()
                     .relative()
-                    .h(px(120.))
+                    .h(px(100.))
                     .child(arrow_panel(ix > 0, fill, edge))
                     .child(
                         h_flex()
                             .size_full()
-                            .pt(px(24.))
+                            .items_start()
+                            .pt(px(18.))
                             .gap_4()
                             .pl(px(if ix == 0 { 16. } else { 16. + ARROW }))
                             .pr(px(ARROW + 8.))
