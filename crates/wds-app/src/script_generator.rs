@@ -11,6 +11,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::progress::Progress as Bar;
+use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{Select, SelectEvent};
 use gpui_kit::component::stepper::{Stepper, StepperItem};
@@ -33,12 +34,15 @@ use crate::options::Options;
 use crate::register_dialog::section;
 use crate::script_generator_view::ScriptView;
 use crate::server_tree::{Picked, ServerTree};
+use crate::servers_panel::LoginAs;
 use crate::table_form::{Choice, choice, picked};
 
 const TITLE: &str = "Schema Script Generator";
 const WIDTH: f32 = 960.;
 const BODY_HEIGHT: f32 = 600.;
 const ALL_SCHEMAS: &str = "All schemas";
+/// A session with no role.
+const NORMAL: &str = "Normal";
 /// Definitions read per round trip, between progress reports.
 const READS_AT_ONCE: usize = 8;
 
@@ -76,6 +80,8 @@ pub struct Settings {
     pub grants: bool,
     pub qualify: bool,
     pub header: bool,
+    /// Another login than the server's own.
+    pub login: Option<LoginAs>,
 }
 
 impl Settings {
@@ -101,6 +107,7 @@ impl Settings {
             grants: defaults.as_ref().is_some_and(|o| o.grants),
             qualify: true,
             header: true,
+            login: None,
         }
     }
 
@@ -127,13 +134,13 @@ fn list<F: Fn(usize, usize, &mut AsyncApp) + 'static>(
 ) -> impl Future<Output = Result<Vec<Scripted>, String>> + use<F> {
     let servers = services.servers.clone();
     let (server, database) = (settings.server.clone(), settings.database.clone());
-    let chosen = settings.schema.clone();
+    let (chosen, login) = (settings.schema.clone(), settings.login.clone());
     let mut cx = cx.to_async();
     async move {
         let run = |db: String, sql: &'static str, params: Vec<String>, cx: &mut AsyncApp| {
             servers
                 .update(cx, |servers, _| {
-                    servers.query_all(&server, &db, vec![(sql, params)])
+                    servers.query_all_as(&server, &db, login.as_ref(), vec![(sql, params)])
                 })
                 .map_err(|_| "The window was closed.".to_owned())
         };
@@ -267,7 +274,8 @@ pub fn generate<F: Fn(Progress, &mut AsyncApp) + 'static>(
             rows.extend(
                 servers
                     .update(&mut cx, |servers, _| {
-                        servers.query_all(&settings.server, &settings.database, reads.to_vec())
+                        let (server, login) = (&settings.server, settings.login.as_ref());
+                        servers.query_all_as(server, &settings.database, login, reads.to_vec())
                     })
                     .map_err(|_| "The window was closed.".to_owned())?
                     .await?,
@@ -291,6 +299,22 @@ pub fn generate<F: Fn(Progress, &mut AsyncApp) + 'static>(
         ));
         Ok(text)
     }
+}
+
+/// What sessions on `server` can connect as: [`NORMAL`], then its type's
+/// roles.
+fn roles(services: &Services, server: &str, cx: &App) -> Vec<SharedString> {
+    let roles = services
+        .registry
+        .read(cx)
+        .find(server)
+        .and_then(|reg| crate::servers::by_name(&reg.server_type))
+        .and_then(|ty| ty.naming.as_ref())
+        .map_or(&[][..], |naming| naming.roles);
+    std::iter::once(NORMAL)
+        .chain(roles.iter().copied())
+        .map(SharedString::from)
+        .collect()
 }
 
 fn key(object: &Scripted) -> Key {
@@ -349,13 +373,20 @@ struct GeneratorDialog {
     step: Step,
     server: String,
     servers: Entity<ServerTree>,
+    /// Whether another login than the server's own is used.
+    another: bool,
+    login: Entity<InputState>,
+    password: Entity<InputState>,
+    role: Choice,
+    /// The server and login the databases were read as.
+    databases_for: Option<(String, Option<LoginAs>)>,
     database: Choice,
     schema: Choice,
     /// The dialect's folders, and whether each is scripted.
     folders: Vec<(Folder, bool)>,
     /// The objects of every folder, once read for the source they are of.
     listed: Vec<Listed>,
-    listed_for: Option<(String, String, Option<String>)>,
+    listed_for: Option<(String, String, Option<String>, Option<LoginAs>)>,
     excluded: HashSet<Key>,
     /// While the objects are read: the percent read.
     listing: Option<f32>,
@@ -397,6 +428,22 @@ impl GeneratorDialog {
             .unwrap_or_else(|| ALL_SCHEMAS.into());
         let database = choice(&one(&settings.database), &settings.database, window, cx);
         let schemas = choice(&one(&schema), &schema, window, cx);
+        let given = settings.login.clone().unwrap_or(LoginAs {
+            login: String::new(),
+            password: String::new(),
+            role: String::new(),
+        });
+        let login = cx.new(|cx| InputState::new(window, cx).default_value(given.login));
+        let password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .default_value(given.password)
+        });
+        let role = match given.role.as_str() {
+            "" => NORMAL,
+            role => role,
+        };
+        let role = choice(&roles(&services, &settings.server, cx), role, window, cx);
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
         let subscriptions = vec![
             cx.subscribe_in(&servers, window, |this, _, picked: &Picked, window, cx| {
@@ -406,7 +453,12 @@ impl GeneratorDialog {
                     for select in [&this.database, &this.schema] {
                         select.update(cx, |select, cx| select.set_items(vec![], window, cx));
                     }
-                    this.load_databases(window, cx);
+                    let roles = roles(&this.services, &this.server, cx);
+                    this.role.update(cx, |select, cx| {
+                        select.set_items(roles, window, cx);
+                        select.set_selected_value(&SharedString::from(NORMAL), window, cx);
+                    });
+                    cx.notify();
                 }
             }),
             cx.subscribe_in(
@@ -430,6 +482,11 @@ impl GeneratorDialog {
             step: Step::Server,
             server: settings.server.clone(),
             servers,
+            another: settings.login.is_some(),
+            login,
+            password,
+            role,
+            databases_for: None,
             database,
             schema: schemas,
             folders: Vec::new(),
@@ -445,14 +502,24 @@ impl GeneratorDialog {
             _subscriptions: subscriptions,
         };
         this.folders = this.dialect_folders(cx);
-        if this.dialect(cx).is_some() {
-            if chosen {
-                this.step = Step::Objects;
-            }
+        if chosen && this.dialect(cx).is_some() {
+            this.step = Step::Objects;
             // Once shown, so a login prompt opens above the steps.
             cx.defer_in(window, |this, window, cx| this.load_databases(window, cx));
         }
         this
+    }
+
+    /// The login the steps have, when it is not the server's own.
+    fn login_as(&self, cx: &App) -> Option<LoginAs> {
+        self.another.then(|| {
+            let role = picked(&self.role, cx);
+            LoginAs {
+                login: self.login.read(cx).value().trim().to_owned(),
+                password: self.password.read(cx).value().to_string(),
+                role: if role == NORMAL { String::new() } else { role },
+            }
+        })
     }
 
     fn dialect(&self, cx: &App) -> Option<Dialect> {
@@ -478,6 +545,9 @@ impl GeneratorDialog {
 
     /// Logs in to the server when needed, then lists its databases.
     fn load_databases(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.another {
+            return self.read_databases(window, cx);
+        }
         let server = self.server.clone();
         let this = cx.entity().downgrade();
         let _ = self.services.servers.update(cx, |servers, cx| {
@@ -488,7 +558,7 @@ impl GeneratorDialog {
     }
 
     fn read_databases(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let server = self.server.clone();
+        let (server, login) = (self.server.clone(), self.login_as(cx));
         let current = picked(&self.database, cx);
         let default = self
             .services
@@ -497,11 +567,9 @@ impl GeneratorDialog {
             .find(&server)
             .map(|reg| reg.database.clone())
             .unwrap_or_default();
-        let Ok(done) = self
-            .services
-            .servers
-            .update(cx, |servers, _| servers.databases(&server))
-        else {
+        let Ok(done) = self.services.servers.update(cx, |servers, _| {
+            servers.databases_as(&server, login.as_ref())
+        }) else {
             return;
         };
         cx.spawn_in(window, async move |this, cx| {
@@ -509,8 +577,16 @@ impl GeneratorDialog {
             let _ = this.update_in(cx, |this, window, cx| {
                 let databases = match result {
                     Ok(databases) => databases,
-                    Err(err) => return Message::error(TITLE, err).show(window, cx),
+                    Err(err) => {
+                        // A login of the steps' own is fixed on the first.
+                        if login.is_some() {
+                            this.step = Step::Server;
+                            cx.notify();
+                        }
+                        return Message::error(TITLE, err).show(window, cx);
+                    }
                 };
+                this.databases_for = Some((server, login));
                 let items: Vec<SharedString> = databases.into_iter().map(Into::into).collect();
                 let wanted = [current, default]
                     .into_iter()
@@ -530,6 +606,7 @@ impl GeneratorDialog {
 
     fn load_schemas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (server, database) = (self.server.clone(), picked(&self.database, cx));
+        let login = self.login_as(cx);
         let Some(dialect) = self.dialect(cx) else {
             return;
         };
@@ -541,9 +618,10 @@ impl GeneratorDialog {
         }
         let current = picked(&self.schema, cx);
         let Ok(done) = self.services.servers.update(cx, |servers, _| {
-            servers.query_all(
+            servers.query_all_as(
                 &server,
                 &database,
+                login.as_ref(),
                 vec![(dialect.catalog().schemas(), vec![])],
             )
         }) else {
@@ -602,6 +680,7 @@ impl GeneratorDialog {
                 .map(|(f, _)| *f)
                 .collect(),
             excluded,
+            login: self.login_as(cx),
             ..self.settings.clone()
         }
     }
@@ -613,6 +692,7 @@ impl GeneratorDialog {
             settings.server.clone(),
             settings.database.clone(),
             settings.schema.clone(),
+            settings.login.clone(),
         );
         if settings.database.is_empty()
             || self.listed_for.as_ref() == Some(&source)
@@ -660,9 +740,17 @@ impl GeneratorDialog {
         .detach();
     }
 
-    fn go(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+    fn go(&mut self, mut step: Step, window: &mut Window, cx: &mut Context<Self>) {
         if step != Step::Server && self.dialect(cx).is_none() {
             return Message::warning(TITLE, "Choose the server first.").show(window, cx);
+        }
+        let login = self.login_as(cx);
+        if step != Step::Server && login.as_ref().is_some_and(|l| l.login.is_empty()) {
+            return Message::warning(TITLE, "Enter the login name first.").show(window, cx);
+        }
+        if step != Step::Server && self.databases_for != Some((self.server.clone(), login)) {
+            self.load_databases(window, cx);
+            step = Step::Objects;
         }
         if step == Step::Options && picked(&self.database, cx).is_empty() {
             return Message::warning(TITLE, "Choose the database first.").show(window, cx);
@@ -778,19 +866,78 @@ impl GeneratorDialog {
 
     fn render_server(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        v_flex()
+        let another = self.another;
+        let roles = roles(&self.services, &self.server, cx).len() > 1;
+        let labelled = |label: &'static str, control: AnyElement| {
+            v_flex()
+                .gap_1()
+                .child(div().text_sm().child(label))
+                .child(control)
+        };
+        h_flex()
             .size_full()
-            .gap_2()
-            .child(section("Server", cx))
+            .items_start()
+            .gap_4()
             .child(
-                div()
+                v_flex()
                     .flex_1()
-                    .min_h_0()
-                    .border_1()
-                    .border_color(theme.border)
-                    .rounded(theme.radius)
-                    .overflow_hidden()
-                    .child(self.servers.clone()),
+                    .min_w_0()
+                    .h_full()
+                    .gap_2()
+                    .child(section("Server", cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .border_1()
+                            .border_color(theme.border)
+                            .rounded(theme.radius)
+                            .overflow_hidden()
+                            .child(self.servers.clone()),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .w(px(280.))
+                    .flex_none()
+                    .gap_3()
+                    .child(section("Login", cx))
+                    .child(
+                        RadioGroup::vertical("login")
+                            .child(Radio::new("own").label("Registered login"))
+                            .child(Radio::new("another").label("Another login"))
+                            .selected_index(Some(another as usize))
+                            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                                this.another = *ix == 1;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        v_flex()
+                            .pl_6()
+                            .gap_3()
+                            .child(labelled(
+                                "Login Name:",
+                                Input::new(&self.login)
+                                    .disabled(!another)
+                                    .into_any_element(),
+                            ))
+                            .child(labelled(
+                                "Password:",
+                                Input::new(&self.password)
+                                    .mask_toggle()
+                                    .disabled(!another)
+                                    .into_any_element(),
+                            ))
+                            .when(roles, |fields| {
+                                fields.child(labelled(
+                                    "Role:",
+                                    Select::new(&self.role)
+                                        .disabled(!another)
+                                        .into_any_element(),
+                                ))
+                            }),
+                    ),
             )
     }
 

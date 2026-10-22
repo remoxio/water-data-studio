@@ -514,15 +514,40 @@ order by ix";
 
 /// What is granted on the object: (grantee, privilege, grantable, column),
 /// the column NULL for the whole object. The DBA views, as the owner is the
-/// grantor of what an administrator grants on it.
+/// grantor of what an administrator grants on it; without access to them the
+/// ALL views, which show the owner everything granted on its objects.
 const GRANTS: &str = "\
-with t as (select ? s, ? n from dual)
+with function dba_grants_of(s varchar2, n varchar2) return clob is
+  r clob;
+begin
+  execute immediate 'select json_arrayagg(json_array(grantee, privilege, grantable,
+      column_name null on null) returning clob) from (
+    select grantee, privilege, grantable, null column_name from dba_tab_privs
+    where owner = :s1 and table_name = :n1
+    union all
+    select grantee, privilege, grantable, column_name from dba_col_privs
+    where owner = :s2 and table_name = :n2)' into r using s, n, s, n;
+  return r;
+exception
+  when others then return null;
+end;
+t as (select ? s, ? n from dual),
+d as (
+  select j.grantee, j.privilege, j.grantable, j.column_name from t,
+    json_table(dba_grants_of(t.s, t.n), '$[*]' columns (
+      grantee varchar2(128) path '$[0]', privilege varchar2(40) path '$[1]',
+      grantable varchar2(3) path '$[2]', column_name varchar2(128) path '$[3]')) j
+)
 select grantee, privilege, grantable, column_name from (
-  select p.grantee, p.privilege, p.grantable, null column_name from dba_tab_privs p
-  join t on p.owner = t.s and p.table_name = t.n
+  select grantee, privilege, grantable, column_name from d
   union all
-  select p.grantee, p.privilege, p.grantable, p.column_name from dba_col_privs p
-  join t on p.owner = t.s and p.table_name = t.n
+  select p.grantee, p.privilege, p.grantable, null from all_tab_privs p
+  join t on p.table_schema = t.s and p.table_name = t.n
+  where not exists (select 1 from d)
+  union all
+  select p.grantee, p.privilege, p.grantable, p.column_name from all_col_privs p
+  join t on p.table_schema = t.s and p.table_name = t.n
+  where not exists (select 1 from d)
 )
 order by grantee, column_name nulls first, privilege";
 

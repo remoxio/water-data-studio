@@ -234,6 +234,24 @@ struct Credentials {
     password: String,
 }
 
+/// A login other than the server's own, for one tool's queries; it has
+/// connections of its own.
+#[derive(Clone, PartialEq)]
+pub struct LoginAs {
+    pub login: String,
+    pub password: String,
+    /// What an Oracle session connects as; empty for a normal one.
+    pub role: String,
+}
+
+/// The name `login`'s connections to `server` are kept under.
+fn session_server(server: &str, login: Option<&LoginAs>) -> String {
+    match login {
+        Some(login) => format!("{server}\u{1}{}\u{1}{}", login.login, login.role),
+        None => server.to_owned(),
+    }
+}
+
 struct LoadError {
     message: String,
     /// The server refused the login, so asking again may help.
@@ -478,12 +496,33 @@ impl ServersPanel {
     }
 
     pub fn registration_for(&mut self, server: &str, database: &str) -> Option<Registration> {
+        self.registration_with(server, database, None)
+    }
+
+    /// The registration of `server` in `database`, logged in as `login`, else
+    /// as the server's own login.
+    fn registration_with(
+        &mut self,
+        server: &str,
+        database: &str,
+        login: Option<&LoginAs>,
+    ) -> Option<Registration> {
         let reg = self.known.get(server)?.clone();
-        let credentials = self.credentials_for(&reg)?;
-        let reg = Registration {
-            login: credentials.login,
-            password: credentials.password,
-            ..reg
+        let reg = match login {
+            Some(login) => Registration {
+                login: login.login.clone(),
+                password: login.password.clone(),
+                role: login.role.clone(),
+                ..reg
+            },
+            None => {
+                let credentials = self.credentials_for(&reg)?;
+                Registration {
+                    login: credentials.login,
+                    password: credentials.password,
+                    ..reg
+                }
+            }
         };
         Some(reg.in_database(database))
     }
@@ -493,32 +532,40 @@ impl ServersPanel {
         &mut self,
         server: &str,
     ) -> impl Future<Output = Result<Vec<String>, String>> + use<> {
-        let reg = self.known.get(server).cloned();
-        let credentials = reg.as_ref().and_then(|reg| self.credentials_for(reg));
-        let query = reg.as_ref().and_then(catalog_for).and_then(|dialect| {
+        self.databases_as(server, None)
+    }
+
+    /// The same, logged in as `login`.
+    pub fn databases_as(
+        &mut self,
+        server: &str,
+        login: Option<&LoginAs>,
+    ) -> impl Future<Output = Result<Vec<String>, String>> + use<> {
+        let known = self.known.get(server).cloned();
+        let query = known.as_ref().and_then(catalog_for).and_then(|dialect| {
             match dialect.expand(&Node::Databases) {
                 Expand::Query(query) => Some(query),
                 Expand::Fixed(_) => None,
             }
         });
-        let done = match (reg, credentials, query) {
-            (Some(reg), Some(credentials), Some(query)) => {
-                let database = query.database.unwrap_or_else(|| reg.database.clone());
-                let reg = Registration {
-                    login: credentials.login,
-                    password: credentials.password,
-                    ..reg
-                }
-                .in_database(&database);
+        let reg = match (known, &query) {
+            (Some(known), Some(query)) => {
+                let database = query.database.clone().unwrap_or(known.database);
+                self.registration_with(server, &database, login)
+            }
+            _ => None,
+        };
+        let done = match (reg, query) {
+            (Some(reg), Some(query)) => {
                 let session = self
                     .sessions
-                    .entry((server.to_owned(), reg.database.clone()))
+                    .entry((session_server(server, login), reg.database.clone()))
                     .or_insert_with(Session::new);
                 let (sql, params, children) = (query.sql, query.params, query.children);
                 Ok(session.run(move |conn| {
                     run_query(conn, reg, sql, &params)
                         .map(|rows| children.list(&Node::Databases, &rows))
-                        .map_err(|err| err.message)
+                        .map_err(|err| error_text(&err.message))
                 }))
             }
             _ => Err(format!("Not connected to {server}.")),
@@ -543,7 +590,18 @@ impl ServersPanel {
         database: &str,
         queries: Vec<(&'static str, Vec<String>)>,
     ) -> impl Future<Output = Result<Vec<Vec<Row>>, String>> + use<> {
-        let job = self.connection_job(server, database, move |conn, reg| {
+        self.query_all_as(server, database, None, queries)
+    }
+
+    /// The same, logged in as `login`.
+    pub fn query_all_as(
+        &mut self,
+        server: &str,
+        database: &str,
+        login: Option<&LoginAs>,
+        queries: Vec<(&'static str, Vec<String>)>,
+    ) -> impl Future<Output = Result<Vec<Vec<Row>>, String>> + use<> {
+        let job = self.connection_job_as(server, database, login, move |conn, reg| {
             queries
                 .iter()
                 .map(|(sql, params)| run_query(conn, reg.clone(), sql, params))
@@ -628,12 +686,24 @@ impl ServersPanel {
         database: &str,
         job: impl FnOnce(&mut Option<Connection>, Registration) -> Result<T, String> + Send + 'static,
     ) -> Result<futures::channel::oneshot::Receiver<Result<T, String>>, String> {
-        let reg = self.registration_for(server, database).ok_or_else(|| {
-            format!("Not connected to {server}; expand it in the Servers panel first.")
-        })?;
+        self.connection_job_as(server, database, None, job)
+    }
+
+    fn connection_job_as<T: Send + 'static>(
+        &mut self,
+        server: &str,
+        database: &str,
+        login: Option<&LoginAs>,
+        job: impl FnOnce(&mut Option<Connection>, Registration) -> Result<T, String> + Send + 'static,
+    ) -> Result<futures::channel::oneshot::Receiver<Result<T, String>>, String> {
+        let reg = self
+            .registration_with(server, database, login)
+            .ok_or_else(|| {
+                format!("Not connected to {server}; expand it in the Servers panel first.")
+            })?;
         let session = self
             .sessions
-            .entry((server.to_owned(), database.to_owned()))
+            .entry((session_server(server, login), database.to_owned()))
             .or_insert_with(Session::new);
         Ok(session.run(move |conn| job(conn, reg)))
     }
@@ -754,7 +824,9 @@ impl ServersPanel {
     }
 
     fn close_sessions(&mut self, server: &str) {
-        self.sessions.retain(|(name, _), _| name != server);
+        let others = format!("{server}\u{1}");
+        self.sessions
+            .retain(|(name, _), _| name != server && !name.starts_with(&others));
     }
 
     fn set_expanded(

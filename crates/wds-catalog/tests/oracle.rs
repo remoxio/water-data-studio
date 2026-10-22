@@ -1959,3 +1959,28 @@ fn schema_script_runs_in_an_empty_schema() {
     );
     assert_eq!(source, made_there);
 }
+
+/// The owner reads the grants on its objects as an administrator does,
+/// without access to the DBA views.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn the_owner_reads_its_grants() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let object = Scripted {
+        folder: Some(Folder::Tables),
+        schema: "HYDRO".into(),
+        name: "MEASUREMENTS".into(),
+        table: String::new(),
+    };
+    let reads = ORACLE.scripts().reads(&object, Verb::Grant, &options(true));
+    let administrator = read_all(&connect(), &reads);
+    let owner = read_all(&connect_as("hydro"), &reads);
+    println!("{owner:?}");
+    assert!(
+        owner[0]
+            .iter()
+            .any(|row| row[0].as_deref() == Some("HYDRO_WRITER")),
+        "{owner:?}"
+    );
+    assert_eq!(owner, administrator);
+}
