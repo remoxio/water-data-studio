@@ -2237,3 +2237,209 @@ fn server_objects_list_script_and_run() {
         run(&conn, &[command(folder, name, "Drop")]);
     }
 }
+
+/// A login and a server role made, altered and dropped from master, and a
+/// user and a role of waterdata with permissions on its objects.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn accounts_create_alter_and_drop() {
+    use wds_catalog::accounts::{AccountDef, ObjectGrant};
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let quote = wds_catalog::Quote::Needed;
+    let server = DIALECT.accounts().expect("server accounts");
+    let database = DIALECT.database_accounts().expect("database accounts");
+    assert_eq!(server.home_database(), Some("master"));
+    let master = connect("master");
+    let waterdata = connect("waterdata");
+    let read =
+        |conn: &Connection, reads: &[(&'static str, Vec<String>)]| -> Vec<Vec<wds_catalog::Row>> {
+            reads
+                .iter()
+                .map(|(sql, params)| {
+                    let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                    rows(conn, sql, &params)
+                })
+                .collect()
+        };
+    run(
+        &waterdata,
+        &[
+            "drop user if exists wds_gauge_user".into(),
+            "drop role if exists wds_gauge_drole".into(),
+        ],
+    );
+    run(
+        &master,
+        &[
+            "if suser_id('wds_gauge_login') is not null drop login wds_gauge_login".into(),
+            "if exists (select 1 from sys.server_principals where name = 'wds_gauge_srole') drop server role wds_gauge_srole".into(),
+        ],
+    );
+
+    let lists = read(&master, &server.lists());
+    assert!(
+        lists[0]
+            .iter()
+            .any(|r| r[0].as_deref() == Some("dbcreator"))
+    );
+    assert!(
+        lists[2]
+            .iter()
+            .any(|r| r[0].as_deref() == Some("VIEW SERVER STATE"))
+    );
+    let mut role = server.new_account(true);
+    role.name = "wds_gauge_srole".into();
+    run(&master, &server.create(&role, quote));
+
+    let mut login = server.new_account(false);
+    login.name = "wds_gauge_login".into();
+    login.password = "Gauge_2026_x".into();
+    login
+        .settings
+        .insert("default_database".into(), "waterdata".into());
+    login.roles = vec!["dbcreator".into(), "wds_gauge_srole".into()];
+    login.system.insert("VIEW SERVER STATE".into(), false);
+    let statements = server.create(&login, quote);
+    println!("{statements:?}");
+    run(&master, &statements);
+    let load = |account: &str, role| {
+        server.account_def(account, role, &read(&master, &server.reads(account)))
+    };
+    let made = load("wds_gauge_login", false);
+    println!("{made:?}");
+    assert_eq!(made.roles, ["dbcreator", "wds_gauge_srole"]);
+    assert_eq!(made.settings["default_database"], "waterdata");
+    assert_eq!(
+        made.settings.get("check_policy").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(made.system.get("VIEW SERVER STATE"), Some(&false));
+
+    let changed = AccountDef {
+        roles: vec!["wds_gauge_srole".into()],
+        settings: [
+            ("default_database".into(), "master".into()),
+            ("default_language".into(), "us_english".into()),
+            ("disabled".into(), "1".into()),
+        ]
+        .into(),
+        system: made
+            .system
+            .keys()
+            .map(|p| (p.clone(), p == "VIEW SERVER STATE"))
+            .collect(),
+        ..made.clone()
+    };
+    let statements = server.alter(&made, &changed, quote);
+    println!("{statements:?}");
+    run(&master, &statements);
+    let altered = load("wds_gauge_login", false);
+    assert_eq!(altered.roles, changed.roles);
+    assert_eq!(altered.settings, changed.settings);
+    assert_eq!(altered.system, changed.system);
+    assert!(server.alter(&altered, &altered, quote).is_empty());
+
+    // The database's own.
+    let lists = read(&waterdata, &database.lists());
+    assert!(lists[1].iter().any(|r| r[0].as_deref() == Some("hydro")));
+    assert!(
+        lists[3]
+            .iter()
+            .any(|r| r[0].as_deref() == Some("wds_gauge_login"))
+    );
+    let mut drole = database.new_account(true);
+    drole.name = "wds_gauge_drole".into();
+    drole.roles = vec!["db_datareader".into()];
+    run(&waterdata, &database.create(&drole, quote));
+    let mut user = database.new_account(false);
+    user.name = "wds_gauge_user".into();
+    user.settings
+        .insert("login".into(), "wds_gauge_login".into());
+    user.settings
+        .insert("default_schema".into(), "hydro".into());
+    user.roles = vec!["wds_gauge_drole".into()];
+    user.system.insert("CREATE VIEW".into(), true);
+    let statements = database.create(&user, quote);
+    println!("{statements:?}");
+    run(&waterdata, &statements);
+    let dload = |account: &str, role| {
+        database.account_def(account, role, &read(&waterdata, &database.reads(account)))
+    };
+    let made = dload("wds_gauge_user", false);
+    println!("{made:?}");
+    assert_eq!(made.settings["login"], "wds_gauge_login");
+    assert_eq!(made.settings["default_schema"], "hydro");
+    assert_eq!(made.roles, ["wds_gauge_drole"]);
+    assert_eq!(made.system.get("CREATE VIEW"), Some(&true));
+    assert_eq!(made.system.get("CONNECT"), Some(&false));
+    assert_eq!(dload("wds_gauge_drole", true).roles, ["db_datareader"]);
+
+    let changed = AccountDef {
+        settings: [
+            ("login".into(), "wds_gauge_login".into()),
+            ("default_schema".into(), "dbo".into()),
+        ]
+        .into(),
+        roles: Vec::new(),
+        ..made.clone()
+    };
+    run(&waterdata, &database.alter(&made, &changed, quote));
+    let altered = dload("wds_gauge_user", false);
+    assert_eq!(altered.settings, changed.settings);
+    assert!(altered.roles.is_empty());
+
+    for kind in database.object_kinds() {
+        let objects = |account: &str| {
+            database.object_grants(&read(
+                &waterdata,
+                &database.object_reads(account, "hydro", *kind),
+            ))
+        };
+        let before = objects("wds_gauge_user");
+        let Some(first) = before.first() else {
+            println!("no {kind:?} in hydro");
+            continue;
+        };
+        let privilege = database.object_privileges(*kind)[0];
+        let granted = vec![ObjectGrant {
+            object: first.object.clone(),
+            privileges: [(privilege, false)].into(),
+        }];
+        let statements =
+            database.alter_objects("wds_gauge_user", "hydro", *kind, &before, &granted, quote);
+        println!("{statements:?}");
+        run(&waterdata, &statements);
+        let after = objects("wds_gauge_user");
+        let now = after
+            .iter()
+            .find(|g| g.object == first.object)
+            .expect("listed");
+        assert_eq!(now.privileges, granted[0].privileges, "{kind:?}");
+        run(
+            &waterdata,
+            &database.alter_objects("wds_gauge_user", "hydro", *kind, &after, &[], quote),
+        );
+    }
+    run(
+        &waterdata,
+        &[
+            database.drop("wds_gauge_user", false),
+            database.drop("wds_gauge_drole", true),
+        ],
+    );
+    run(
+        &master,
+        &[
+            server.drop("wds_gauge_login", false),
+            server.drop("wds_gauge_srole", true),
+        ],
+    );
+    assert!(
+        rows(
+            &master,
+            "select 1 from sys.server_principals where name like 'wds_gauge%'",
+            &[]
+        )
+        .is_empty()
+    );
+}

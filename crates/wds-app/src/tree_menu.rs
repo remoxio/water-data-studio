@@ -224,8 +224,14 @@ pub fn build(
             };
             refresh(queries(menu).separator())
         }
-        Node::Roles { db: None, logins } if has_accounts(target) => roles_menu(*logins, menu),
-        Node::Role { login, .. } if has_accounts(target) => account_menu(*login, menu, window, cx),
+        Node::Roles { db, logins }
+            if has_accounts(target) && (db.is_none() || has_database_accounts(target)) =>
+        {
+            roles_menu(*logins, account_noun(target, !logins), menu)
+        }
+        Node::Role { login, .. } if has_accounts(target) => {
+            account_menu(account_noun(target, !login), menu, window, cx)
+        }
         Node::Process { .. } => {
             let menu = scripting(menu, "Process", Some(Folder::Processes), target, window, cx);
             default_menu(menu, target, window, cx)
@@ -247,6 +253,13 @@ pub fn build(
 
 fn has_accounts(target: &Target) -> bool {
     target.dialect().is_some_and(|d| d.accounts().is_some())
+}
+
+/// SQL Server's users and roles of a database.
+fn has_database_accounts(target: &Target) -> bool {
+    target
+        .dialect()
+        .is_some_and(|d| d.database_accounts().is_some())
 }
 
 fn has_domains(target: &Target) -> bool {
@@ -368,23 +381,39 @@ fn trigger_menu(
     refresh(queries(menu.separator()).separator())
 }
 
-/// The server's users or roles.
-fn roles_menu(logins: bool, menu: PopupMenu) -> PopupMenu {
-    let (label, action): (_, Box<dyn Action>) = if logins {
-        ("Create User", Box::new(CreateUser))
+/// What the dialect calls a user or role where the target is: SQL
+/// Server's are logins and server roles on the server.
+fn account_noun(target: &Target, role: bool) -> &'static str {
+    let in_database = matches!(
+        target.node,
+        Node::Roles { db: Some(_), .. } | Node::Role { db: Some(_), .. }
+    );
+    target
+        .dialect()
+        .and_then(|d| {
+            d.database_accounts()
+                .filter(|_| in_database)
+                .or(d.accounts())
+        })
+        .map_or(if role { "Role" } else { "User" }, |a| a.noun(role))
+}
+
+/// The users or roles; `noun` names one.
+fn roles_menu(logins: bool, noun: &str, menu: PopupMenu) -> PopupMenu {
+    let action: Box<dyn Action> = if logins {
+        Box::new(CreateUser)
     } else {
-        ("Create Role", Box::new(CreateRole))
+        Box::new(CreateRole)
     };
-    refresh(queries(menu.menu_icon(label, AppIcon::Plus, action)).separator())
+    refresh(queries(menu.menu_icon(format!("Create {noun}"), AppIcon::Plus, action)).separator())
 }
 
 fn account_menu(
-    login: bool,
+    kind: &str,
     menu: PopupMenu,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let kind = if login { "User" } else { "Role" };
     let mut menu = menu
         .menu_icon(
             format!("Alter {kind}"),

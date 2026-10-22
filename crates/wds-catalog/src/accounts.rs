@@ -115,10 +115,26 @@ pub trait Accounts: Sync {
             ..Default::default()
         }
     }
-    /// Whether object privileges are read and changed in a session of
-    /// their own database.
-    fn objects_by_database(&self) -> bool {
-        false
+    /// The database whose session reads and changes object privileges:
+    /// the one the forms work in, or the one picked.
+    fn object_database<'a>(&self, working: &'a str, _picked: &'a str) -> &'a str {
+        working
+    }
+    /// Where the forms work, if not in the registered database.
+    fn home_database(&self) -> Option<&'static str> {
+        None
+    }
+    /// Whether a user can have a password.
+    fn user_passwords(&self) -> bool {
+        true
+    }
+    /// What a user, or a role, is called.
+    fn noun(&self, role: bool) -> &'static str {
+        if role { "Role" } else { "User" }
+    }
+    /// What the privileges granted by name are called.
+    fn system_label(&self) -> &'static str {
+        "System Privileges"
     }
     /// The schema and table of a table that [`Self::object_grants`] lists
     /// in `database`.

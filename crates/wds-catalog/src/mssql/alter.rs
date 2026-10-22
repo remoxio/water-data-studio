@@ -334,7 +334,7 @@ fn description_change(
 
 /// GRANT and REVOKE turning `before` into `after` for one grantee;
 /// `object` may name columns, as `SELECT(level)` does.
-fn grant_changes(
+pub(super) fn grant_changes(
     object: &str,
     grantee: &str,
     before: &BTreeMap<Privilege, bool>,

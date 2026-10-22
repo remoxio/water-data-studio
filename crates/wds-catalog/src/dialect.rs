@@ -77,7 +77,16 @@ impl Dialect {
             Dialect::MariaDb => Some(&mysql::MARIADB),
             Dialect::Oracle => Some(&oracle::Oracle),
             Dialect::Postgres => Some(&postgres::Postgres),
-            Dialect::SqlServer | Dialect::Sqlite => None,
+            Dialect::SqlServer => Some(&mssql::SqlServer),
+            Dialect::Sqlite => None,
+        }
+    }
+
+    /// The users and roles of a database, where they are its own.
+    pub fn database_accounts(self) -> Option<&'static dyn crate::accounts::Accounts> {
+        match self {
+            Dialect::SqlServer => Some(&mssql::DATABASE_ACCOUNTS),
+            _ => None,
         }
     }
 

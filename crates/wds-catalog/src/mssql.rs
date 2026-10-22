@@ -6,7 +6,9 @@
 use crate::tree::{Catalog, Layout, Parts};
 use crate::{Folder, Node, TablePart};
 
+mod accounts;
 mod alter;
+pub use accounts::DATABASE_ACCOUNTS;
 pub mod completion;
 mod database;
 pub mod ddl;

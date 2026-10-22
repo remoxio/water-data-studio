@@ -100,6 +100,8 @@ pub enum Node {
     Role {
         name: String,
         login: bool,
+        /// The database that lists it.
+        db: Option<String>,
     },
     /// The roles (`roles`) or users a role is granted to.
     Members {

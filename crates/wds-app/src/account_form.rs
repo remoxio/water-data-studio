@@ -51,13 +51,18 @@ pub struct Place {
     pub servers: WeakEntity<ServersPanel>,
     pub work_area: WeakEntity<WorkArea>,
     pub dialect: Dialect,
+    /// The server's, or a database's (SQL Server's users).
+    pub accounts: &'static dyn Accounts,
     pub server: String,
     pub database: String,
+    /// Where the accounts are listed: the database's Users and Roles, or
+    /// none for the server's.
+    pub listed_in: Option<String>,
 }
 
 impl Place {
-    fn accounts(&self) -> &'static dyn Accounts {
-        self.dialect.accounts().expect("the dialect has accounts")
+    pub fn accounts(&self) -> &'static dyn Accounts {
+        self.accounts
     }
 }
 
@@ -188,11 +193,10 @@ impl AccountForm {
                 (tablespace, input)
             })
             .collect();
-        let placeholder = if role {
-            "<NEW_ROLE_NAME>"
-        } else {
-            "<NEW_USER_NAME>"
-        };
+        let placeholder = format!(
+            "<NEW_{}_NAME>",
+            accounts.noun(role).to_uppercase().replace(' ', "_")
+        );
         let name = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(placeholder)
@@ -276,16 +280,21 @@ impl AccountForm {
     }
 
     fn kind(&self) -> &'static str {
-        if self.role { "Role" } else { "User" }
+        self.place.accounts().noun(self.role)
     }
 
     fn hosts(&self) -> bool {
         self.place.accounts().hosts(self.role)
     }
 
-    /// Whether it takes a password: a user does, a role where it can.
+    /// Whether it takes a password, as the dialect says for its kind.
     fn has_password(&self) -> bool {
-        !self.role || self.place.accounts().role_passwords()
+        let accounts = self.place.accounts();
+        if self.role {
+            accounts.role_passwords()
+        } else {
+            accounts.user_passwords()
+        }
     }
 
     fn pages(&self) -> Vec<Page> {
@@ -472,7 +481,11 @@ impl AccountForm {
 
     fn render_general(&self, cx: &mut Context<Self>) -> AnyElement {
         let alter = self.original.is_some();
-        let name = if self.role { "Name:" } else { "User:" };
+        let name = if self.role {
+            "Name:".to_owned()
+        } else {
+            format!("{}:", self.kind())
+        };
         v_flex()
             .size_full()
             .gap_2()
@@ -511,19 +524,22 @@ impl AccountForm {
                         .into_any_element()
                 }
             }))
-            .when(alter, |form| {
-                form.child(
-                    h_flex().pt_2().child(
-                        Button::new("object-permissions")
-                            .outline()
-                            .icon(AppIcon::Shield)
-                            .label("Object Permissions")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.object_permissions(window, cx)
-                            })),
-                    ),
-                )
-            })
+            .when(
+                alter && !self.place.accounts().object_kinds().is_empty(),
+                |form| {
+                    form.child(
+                        h_flex().pt_2().child(
+                            Button::new("object-permissions")
+                                .outline()
+                                .icon(AppIcon::Shield)
+                                .label("Object Permissions")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.object_permissions(window, cx)
+                                })),
+                        ),
+                    )
+                },
+            )
             .into_any_element()
     }
 
@@ -799,13 +815,19 @@ impl AccountForm {
     }
 }
 
-/// Reloads the Security folders after a change.
-fn reload_security(place: &Place, window: &mut Window, cx: &mut App) {
+/// Reloads the Security folders, or the database's Users and Roles, after
+/// a change.
+pub fn reload_security(place: &Place, window: &mut Window, cx: &mut App) {
     let server = place.server.clone();
+    let listed_in = place.listed_in.clone();
     let _ = place.servers.update(cx, |servers, cx| {
         servers.reload_matching(
             &server,
-            |node| matches!(node, Node::Roles { db: None, .. } | Node::Members { .. }),
+            |node| match (&listed_in, node) {
+                (None, Node::Roles { db: None, .. } | Node::Members { .. }) => true,
+                (Some(db), Node::Roles { db: Some(d), .. }) => d == db,
+                _ => false,
+            },
             window,
             cx,
         )
@@ -874,7 +896,9 @@ impl Render for AccountForm {
                                 let (tab_icon, label) = match page {
                                     Page::General => (icon, "General"),
                                     Page::Roles => (AppIcon::Users, "Roles"),
-                                    Page::System => (AppIcon::KeyRound, "System Privileges"),
+                                    Page::System => {
+                                        (AppIcon::KeyRound, self.place.accounts().system_label())
+                                    }
                                     Page::Quotas => (AppIcon::Database, "Quotas"),
                                     Page::Access => (AppIcon::Database, "Database Access"),
                                     Page::Preview => (AppIcon::FileCode, "Preview SQL"),
@@ -1025,11 +1049,9 @@ impl ObjectPermissionsForm {
         let accounts = self.place.accounts();
         let reads = accounts.object_reads(&self.account, &database, kind);
         let server = self.place.server.clone();
-        let connect = if accounts.objects_by_database() {
-            database.clone()
-        } else {
-            self.place.database.clone()
-        };
+        let connect = accounts
+            .object_database(&self.place.database, &database)
+            .to_owned();
         let Ok(done) = self
             .place
             .servers
@@ -1085,11 +1107,9 @@ impl ObjectPermissionsForm {
             if statements.is_empty() {
                 continue;
             }
-            let database = if accounts.objects_by_database() {
-                l.database.clone()
-            } else {
-                self.place.database.clone()
-            };
+            let database = accounts
+                .object_database(&self.place.database, &l.database)
+                .to_owned();
             match out.iter_mut().find(|(d, _)| *d == database) {
                 Some((_, all)) => all.extend(statements),
                 None => out.push((database, statements)),
@@ -1155,9 +1175,13 @@ impl ObjectPermissionsForm {
 
     /// The selected table's column permissions, in a tab of their own.
     fn columns(&mut self, object: String, window: &mut Window, cx: &mut Context<Self>) {
-        let (database, _) = self.selected(cx);
+        let (picked, _) = self.selected(cx);
         let dialect = self.place.dialect;
-        let (schema, table) = self.place.accounts().object_table(&database, &object);
+        let accounts = self.place.accounts();
+        let (schema, table) = accounts.object_table(&picked, &object);
+        let database = accounts
+            .object_database(&self.place.database, &picked)
+            .to_owned();
         let reads = vec![(
             dialect.forms().table_columns(),
             vec![schema.clone(), table.clone()],

@@ -285,8 +285,8 @@ impl Accounts for Postgres {
         }
     }
 
-    fn objects_by_database(&self) -> bool {
-        true
+    fn object_database<'a>(&self, _working: &'a str, picked: &'a str) -> &'a str {
+        picked
     }
 
     fn object_table(&self, _database: &str, object: &str) -> (String, String) {

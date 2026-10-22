@@ -2195,14 +2195,28 @@ impl Workspace {
     /// query window, else into a new one.
     /// Where the Security forms of the selected server work.
     fn account_place(&self, target: &Target, cx: &App) -> Option<AccountPlace> {
-        let dialect = target.dialect().filter(|d| d.accounts().is_some())?;
+        let dialect = target.dialect()?;
         let reg = self.registry.read(cx).find(&target.server)?;
+        let in_database =
+            database_account(&target.node).filter(|_| dialect.database_accounts().is_some());
+        let (accounts, database, listed_in) = match in_database {
+            Some(db) => (dialect.database_accounts()?, db.clone(), Some(db)),
+            None => {
+                let accounts = dialect.accounts()?;
+                let database = accounts
+                    .home_database()
+                    .map_or_else(|| reg.database.clone(), str::to_owned);
+                (accounts, database, None)
+            }
+        };
         Some(AccountPlace {
             servers: self.servers.downgrade(),
             work_area: self.work_area().downgrade(),
             dialect,
+            accounts,
             server: target.server.clone(),
-            database: reg.database.clone(),
+            database,
+            listed_in,
         })
     }
 
@@ -2215,14 +2229,12 @@ impl Workspace {
     }
 
     fn alter_account(&mut self, _: &AlterAccount, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Target {
-            node: Node::Role { name, login },
-            ..
-        }) = self.servers.read(cx).selected_target(cx)
-        else {
+        let Some(target) = self.servers.read(cx).selected_target(cx) else {
             return;
         };
-        self.open_account(!login, Some(name), window, cx);
+        if let Some((name, role)) = account_of(&target.node) {
+            self.open_account(role, Some(name), window, cx);
+        }
     }
 
     /// Reads the roles, databases and the account, then opens its form.
@@ -2239,7 +2251,7 @@ impl Workspace {
         let Some(place) = self.account_place(&target, cx) else {
             return;
         };
-        let accounts = place.dialect.accounts().expect("checked by account_place");
+        let accounts = place.accounts();
         let mut reads = accounts.lists();
         if let Some(account) = &account {
             reads.extend(accounts.reads(account));
@@ -2273,21 +2285,24 @@ impl Workspace {
         let Some(target) = self.servers.read(cx).selected_target(cx) else {
             return;
         };
-        let Node::Role { name, login } = target.node.clone() else {
+        let Some((name, role)) = account_of(&target.node) else {
             return;
         };
         let Some(place) = self.account_place(&target, cx) else {
             return;
         };
-        let kind = if login { "user" } else { "role" };
-        let question = format!("Are you sure you want to DROP the {kind} {name}?");
-        let title = if login { "Drop User" } else { "Drop Role" };
+        let login = !role;
+        let noun = place.accounts().noun(role);
+        let question = format!(
+            "Are you sure you want to DROP the {} {name}?",
+            noun.to_lowercase()
+        );
+        let title = format!("Drop {noun}");
         Message::question(title, question).ask(window, cx, move |answer, window, cx| {
             if answer != Some(0) {
                 return;
             }
-            let accounts = place.dialect.accounts().expect("checked by account_place");
-            let sql = accounts.drop(&name, !login);
+            let sql = place.accounts().drop(&name, !login);
             let Ok(done) = place.servers.update(cx, |servers, _| {
                 servers.execute(&place.server, &place.database, sql)
             }) else {
@@ -2298,21 +2313,7 @@ impl Workspace {
                 .spawn(cx, async move |cx| {
                     let result = done.await;
                     let _ = cx.update(|window, cx| match result {
-                        Ok(()) => {
-                            let _ = place.servers.update(cx, |servers, cx| {
-                                servers.reload_matching(
-                                    &place.server,
-                                    |node| {
-                                        matches!(
-                                            node,
-                                            Node::Roles { db: None, .. } | Node::Members { .. }
-                                        )
-                                    },
-                                    window,
-                                    cx,
-                                )
-                            });
-                        }
+                        Ok(()) => account_form::reload_security(&place, window, cx),
                         Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
                     });
                 })
@@ -2332,8 +2333,9 @@ impl Workspace {
         let Some(dialect) = target.dialect() else {
             return;
         };
-        if let Node::Role { name, login } = &target.node {
-            let (name, role) = (name.clone(), !*login);
+        if let Some((name, role)) = account_of(&target.node)
+            && self.account_place(&target, cx).is_some()
+        {
             return self.script_account(&target, name, role, action, window, cx);
         }
         let Some((mut db, object)) = scripted(&target.node) else {
@@ -2481,7 +2483,7 @@ impl Workspace {
         let Some(place) = self.account_place(target, cx) else {
             return;
         };
-        let accounts = place.dialect.accounts().expect("checked by account_place");
+        let accounts = place.accounts();
         let (verb, to) = (action.verb, action.to);
         if verb == Verb::Drop {
             let statements = [accounts.drop(&name, role)];
@@ -2917,6 +2919,22 @@ struct ScriptPlace<'a> {
 }
 
 /// `name` as a file name every system takes, with `.sql` after it.
+/// The database that lists a Users or Roles folder, or a user or role.
+fn database_account(node: &Node) -> Option<String> {
+    match node {
+        Node::Roles { db, .. } | Node::Role { db, .. } => db.clone(),
+        _ => None,
+    }
+}
+
+/// The user or role a node is, and whether it is a role.
+fn account_of(node: &Node) -> Option<(String, bool)> {
+    match node {
+        Node::Role { name, login, .. } => Some((name.clone(), !login)),
+        _ => None,
+    }
+}
+
 fn script_file_name(name: &str) -> String {
     let name: String = name
         .trim()

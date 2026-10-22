@@ -308,13 +308,16 @@ pub fn expand(dialect: Dialect, node: &Node) -> Expand {
                         node: Node::Role {
                             name: text(row, 0),
                             login: *logins,
+                            db: db.clone(),
                         },
                         empty: !members,
                     })
                     .collect()
             })
         }
-        Node::Role { name, login: false } if catalog.role_members(true).is_some() => fixed(
+        Node::Role {
+            name, login: false, ..
+        } if catalog.role_members(true).is_some() => fixed(
             [true, false]
                 .map(|roles| Node::Members {
                     role: name.clone(),
@@ -333,6 +336,7 @@ pub fn expand(dialect: Dialect, node: &Node) -> Expand {
                         Child::new(Node::Role {
                             name: text(row, 0),
                             login: !roles,
+                            db: None,
                         })
                     })
                     .collect()
