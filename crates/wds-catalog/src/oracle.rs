@@ -483,12 +483,25 @@ const OPERATORS: &str = objects!("OPERATOR");
 /// Domains of other schemas show only with privileges on them; one's own
 /// always.
 const DOMAINS: &str = "\
+with function dba_domains_of(o varchar2) return clob is
+  r clob;
+begin
+  execute immediate 'select json_arrayagg(name order by name returning clob)
+    from dba_domains where owner = :o' into r using o;
+  return r;
+exception
+  when others then return null;
+end;
+s as (select ? owner from dual)
+select s.owner, j.name from s,
+  json_table(dba_domains_of(s.owner), '$[*]' columns (name varchar2(128) path '$')) j
+union
 select o.owner, o.object_name from (
   select owner, object_name, object_type from all_objects
   union
   select user, object_name, object_type from user_objects
-) o
-where o.owner = ? and o.object_type = 'DOMAIN'
+) o, s
+where o.owner = s.owner and o.object_type = 'DOMAIN'
 order by 2";
 
 /// The links a schema owns, or PUBLIC.

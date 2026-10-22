@@ -256,7 +256,7 @@ impl Scripts for Oracle {
             statements.extend(created_statements(&body, replaces, o.quote));
         }
         if verb == CreateFull {
-            for read in [Read::Indexes, Read::Triggers] {
+            for read in [Read::Indexes, Read::Logs, Read::Triggers] {
                 for row in rows_of(read) {
                     statements.extend(created_statements(&text(row, 0), false, o.quote));
                 }
@@ -268,7 +268,29 @@ impl Scripts for Oracle {
         }
         Ok(statements)
     }
+
+    fn dependency_reads(&self, _database: &str, schema: Option<&str>) -> Reads {
+        let schema = schema.unwrap_or_default().to_owned();
+        vec![(
+            DEPENDENCIES,
+            vec![schema.clone(), schema.clone(), schema.clone(), schema],
+        )]
+    }
 }
+
+/// What uses what: the dictionary's dependencies, a package body standing
+/// for its package, and the foreign keys, which Oracle writes in the table.
+/// Takes the schema four times, empty for all of them.
+const DEPENDENCIES: &str = "\
+select d.owner, d.name, d.referenced_owner, d.referenced_name, ''
+from all_dependencies d
+where d.referenced_type <> 'NON-EXISTENT' and (? is null or d.owner = ?)
+  and not (d.owner = d.referenced_owner and d.name = d.referenced_name)
+union all
+select c.owner, c.table_name, r.owner, r.table_name, ''
+from all_constraints c
+join all_constraints r on r.owner = c.r_owner and r.constraint_name = c.r_constraint_name
+where c.constraint_type = 'R' and (? is null or c.owner = ?)";
 
 /// What a script reads, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -279,6 +301,8 @@ enum Read {
     Body,
     Columns,
     Indexes,
+    /// A table's materialized view log.
+    Logs,
     Triggers,
     Comments,
     Grants,
@@ -314,7 +338,7 @@ fn plan(folder: Option<Folder>, verb: Verb, o: &ScriptOptions) -> Vec<Read> {
                 reads.push(Read::Body);
             }
             if verb == CreateFull {
-                reads.extend([Read::Indexes, Read::Triggers, Read::Comments]);
+                reads.extend([Read::Indexes, Read::Logs, Read::Triggers, Read::Comments]);
             }
             let granted = !matches!(
                 folder,
@@ -378,6 +402,7 @@ impl Read {
             }
             Read::Columns => (DATA_COLUMNS, pair),
             Read::Indexes => (INDEX_DDL, vec![emit, full, schema.clone(), name.clone()]),
+            Read::Logs => (LOG_DDL, vec![emit, full, schema.clone(), name.clone()]),
             Read::Triggers => (TRIGGER_DDL, vec![emit, full, schema.clone(), name.clone()]),
             Read::Comments => (COMMENTS, pair),
             Read::Grants => (GRANTS, pair),
@@ -455,6 +480,13 @@ where i.table_owner = ? and i.table_name = ? and i.index_type <> 'LOB'
 and not exists (select 1 from all_constraints c
   where c.owner = i.table_owner and c.table_name = i.table_name and c.index_name = i.index_name)
 order by i.index_name"
+);
+
+/// The table's materialized view log, which a fast refresh reads. Takes
+/// emit, full, the schema and the table.
+const LOG_DDL: &str = with_ddl!(
+    "select ddl('MATERIALIZED_VIEW_LOG', l.log_owner, l.log_table, ?, ?) from all_mview_logs l
+where l.log_owner = ? and l.master = ?"
 );
 
 /// The table's triggers. Takes emit, full, the schema and the table.

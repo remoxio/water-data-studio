@@ -1816,3 +1816,146 @@ fn datafiles_through_the_form_of_fields() {
         &["DROP TABLESPACE WDS_FILES INCLUDING CONTENTS AND DATAFILES".into()],
     );
 }
+
+/// Schema Script Generator: every object of HYDRO, scripted by SYSTEM, runs
+/// as a new user once HYDRO's name is that user's, as it would in another
+/// database. What it needs but does not script is made first: quota on
+/// HYDRO's tablespaces, its directory, its cluster. Left out: the index of
+/// an indextype, which is not scripted, and the vector index whose
+/// partitions are learnt from rows the empty table lacks.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn schema_script_runs_in_an_empty_schema() {
+    use wds_catalog::schema_script::{self, Settings};
+    const TARGET: &str = "WDS_SCRIPT_TEST";
+    let conn = connect();
+    let mut objects = Vec::new();
+    for f in schema_script::folders(ORACLE) {
+        for child in children(&conn, &folder(f)) {
+            if let Node::Object {
+                schema,
+                name,
+                table,
+                ..
+            } = child.node
+            {
+                objects.push(Scripted {
+                    folder: Some(f),
+                    schema,
+                    name,
+                    table,
+                });
+            }
+        }
+    }
+    let o = options(true);
+    let settings = Settings::default();
+    let plan = schema_script::plan(ORACLE, &objects, &settings, &o, DB, Some(HYDRO));
+    let read = read_all(&conn, &plan.reads);
+    let renamed = |sql: &str| {
+        let sql = sql.replace("\"HYDRO\".", &format!("\"{TARGET}\"."));
+        let mut out = String::new();
+        let mut rest = sql.as_str();
+        while let Some(at) = rest.find("HYDRO.") {
+            let before = rest[..at].chars().last();
+            out.push_str(&rest[..at]);
+            if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                out.push_str("HYDRO.");
+            } else {
+                out.push_str(&format!("{TARGET}."));
+            }
+            rest = &rest[at + "HYDRO.".len()..];
+        }
+        out.push_str(rest);
+        out
+    };
+    let statements: Vec<String> = plan
+        .statements(ORACLE, &o, &read)
+        .iter()
+        .filter(|sql| !sql.contains("INDEXTYPE IS") && !sql.contains("NEIGHBOR PARTITIONS"))
+        .map(|sql| renamed(sql))
+        .collect();
+    println!("{}", wds_catalog::script(&statements, "/"));
+
+    let one = |sql: &str| {
+        rows(&conn, sql, &[])
+            .into_iter()
+            .map(|row| row[0].clone().unwrap_or_default())
+            .collect::<Vec<_>>()
+    };
+    let tablespaces = one(
+        "select tablespace_name from dba_segments where owner = 'HYDRO' \
+         union select tablespace_name from dba_tables \
+         where owner = 'HYDRO' and tablespace_name is not null",
+    );
+    let clusters = one(
+        "select dbms_metadata.get_ddl('CLUSTER', cluster_name, owner) from dba_clusters \
+         where owner = 'HYDRO'",
+    );
+    let reset = format!(
+        "begin execute immediate 'drop user {TARGET} cascade'; \
+         exception when others then if sqlcode <> -1918 then raise; end if; end;"
+    );
+    let mut setup = vec![
+        reset.clone(),
+        format!("create user {TARGET} identified by Wds_Test_2026"),
+        format!(
+            "grant create session, create table, create view, create sequence, \
+             create procedure, create trigger, create type, create synonym, \
+             create materialized view, create job, create operator, create indextype, \
+             create cluster, create domain to {TARGET}"
+        ),
+        format!("grant read, write on directory hydro_files to {TARGET}"),
+    ];
+    setup.extend(
+        tablespaces
+            .iter()
+            .map(|t| format!("alter user {TARGET} quota unlimited on {t}")),
+    );
+    run(&conn, &setup);
+    let target = connect_as(TARGET);
+    run(
+        &target,
+        &clusters.iter().map(|ddl| renamed(ddl)).collect::<Vec<_>>(),
+    );
+    let failed: Vec<String> = statements
+        .iter()
+        .filter_map(|sql| {
+            target.execute(sql, None).err().map(|err| {
+                format!(
+                    "{sql}\n  => {}",
+                    err.to_string().lines().next().unwrap_or("")
+                )
+            })
+        })
+        .collect();
+    // The kinds the generator scripts, not what a queue, a mining model or
+    // an index makes for itself; the cluster's index comes with the cluster.
+    let made = |owner: &str| {
+        rows(
+            &conn,
+            "select object_type || ' ' || object_name from dba_objects where owner = ? \
+             and object_name not like 'ISEQ$$%' and object_name not like 'SYS\\_%' escape '\\' \
+             and generated = 'N' and object_type in ('TABLE', 'VIEW', 'MATERIALIZED VIEW', \
+             'SEQUENCE', 'SYNONYM', 'PROCEDURE', 'FUNCTION', 'PACKAGE', 'PACKAGE BODY', 'TYPE', \
+             'TYPE BODY', 'TRIGGER', 'INDEX', 'DOMAIN', 'OPERATOR') \
+             and not regexp_like(object_name, '^(AQ|DM|VECTOR|ORA|MLOG|RUPD)\\$') \
+             and object_name not in ('STATIONS_LOCATION_DIX', 'STATIONS_HYDROGRAPH_VIX', \
+             'STATION_CLUSTER_IX', 'ALERT_QT') order by 1",
+            &[owner],
+        )
+        .into_iter()
+        .map(|row| row[0].clone().unwrap_or_default())
+        .collect::<Vec<_>>()
+    };
+    let (source, made_there) = (made(HYDRO), made(TARGET));
+    drop(target);
+    run(&conn, &[reset]);
+    assert!(
+        failed.is_empty(),
+        "{} failed:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+    assert_eq!(source, made_there);
+}
