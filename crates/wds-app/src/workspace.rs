@@ -79,7 +79,7 @@ use crate::tree_menu::{
     ViewProperties,
 };
 use crate::tree_menu::{AlterEvent, CreateEvent, DropEvent, EventProperties};
-use crate::tree_menu::{AlterWithFields, CreateWithFields, FieldsProperties};
+use crate::tree_menu::{AlterWithFields, CreateWithFields, DropWithFields, FieldsProperties};
 use crate::trigger_form::{self, TriggerTarget};
 use crate::view_form::{self, ViewForm};
 use crate::work_area::{self, Document, WorkArea};
@@ -1427,6 +1427,13 @@ impl Workspace {
                 ..
             } => (db, schema, folder, Some(name)),
             Node::Folder { db, schema, folder } => (db, schema, folder, None),
+            Node::Tablespace { name } => (
+                String::new(),
+                String::new(),
+                Folder::Tablespaces,
+                Some(name),
+            ),
+            Node::Tablespaces => (String::new(), String::new(), Folder::Tablespaces, None),
             _ => return None,
         };
         if dialect.forms().fields(folder).is_empty() {
@@ -1449,6 +1456,17 @@ impl Workspace {
             schema,
             name,
         })
+    }
+
+    fn drop_with_fields(
+        &mut self,
+        _: &DropWithFields,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self.selected_fields(cx).filter(|t| t.name.is_some()) {
+            fields_form::drop(target, self.servers.downgrade(), window, cx);
+        }
     }
 
     fn create_with_fields(
@@ -3117,6 +3135,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::bound_properties))
             .on_action(cx.listener(Self::drop_bound))
             .on_action(cx.listener(Self::create_with_fields))
+            .on_action(cx.listener(Self::drop_with_fields))
             .on_action(cx.listener(Self::alter_with_fields))
             .on_action(cx.listener(Self::fields_properties))
             .on_action(cx.listener(Self::create_event))

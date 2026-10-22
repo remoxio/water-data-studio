@@ -781,6 +781,20 @@ pub trait Forms: Sync {
     fn renames_with_fields(&self, _folder: Folder) -> bool {
         false
     }
+    /// DROP of one, where the dialect has no command for it.
+    fn drop_with_fields(
+        &self,
+        _folder: Folder,
+        _schema: &str,
+        _name: &str,
+        _quote: Quote,
+    ) -> String {
+        String::new()
+    }
+    /// The fields set when one is made, which Alter shows as they are.
+    fn fixed_fields(&self, _folder: Folder) -> &'static [&'static str] {
+        &[]
+    }
     /// The lists the fields pick from, by their place, then for an object
     /// (`name`) one row of its values in the fields' order; a check is "1"
     /// when on.

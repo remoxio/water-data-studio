@@ -1622,3 +1622,75 @@ fn objects_of_fields() {
         &["BEGIN dbms_scheduler.drop_job('HYDRO.WDS_TICK'); END;".into()],
     );
 }
+
+/// A tablespace made in a data file, resized, renamed, set read only and
+/// dropped through the form of fields.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn tablespaces_through_the_form_of_fields() {
+    use std::collections::BTreeMap;
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect();
+    let forms = ORACLE.forms();
+    let quote = Quote::Needed;
+    let load = |name: &str| {
+        let rows = read_all(
+            &conn,
+            &forms.field_reads(Folder::Tablespaces, "", Some(name)),
+        );
+        wds_catalog::forms::setting_values(forms.fields(Folder::Tablespaces), &rows)
+    };
+    for name in ["WDS_GAUGE", "WDS_GAUGES"] {
+        let _ = conn.execute(
+            &format!("DROP TABLESPACE {name} INCLUDING CONTENTS AND DATAFILES"),
+            None,
+        );
+    }
+    let sample = load("HYDRO_DATA");
+    println!("{sample:?}");
+    assert_eq!(
+        sample.get("contents").map(String::as_str),
+        Some("PERMANENT")
+    );
+    let file = "/opt/oracle/oradata/FREE/FREEPDB1/wds_gauge01.dbf";
+    let values: BTreeMap<String, String> = [
+        ("contents", "PERMANENT"),
+        ("file", file),
+        ("size", "10M"),
+        ("autoextend", "1"),
+        ("next", "1M"),
+        ("maxsize", "100M"),
+        ("logging", "1"),
+        ("status", "ONLINE"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect();
+    let statements = forms.create_with_fields(Folder::Tablespaces, "", "WDS_GAUGE", &values, quote);
+    println!("{statements:?}");
+    run(&conn, &statements);
+    assert_eq!(load("WDS_GAUGE"), values);
+    let mut changed = values.clone();
+    changed.insert("size".into(), "20M".into());
+    changed.remove("logging");
+    changed.insert("status".into(), "READ ONLY".into());
+    let statements = forms.alter_with_fields(
+        Folder::Tablespaces,
+        "",
+        "WDS_GAUGE",
+        "WDS_GAUGES",
+        &values,
+        &changed,
+        quote,
+    );
+    println!("{statements:?}");
+    run(&conn, &statements);
+    assert_eq!(load("WDS_GAUGES"), changed);
+    run(
+        &conn,
+        &[
+            "ALTER TABLESPACE WDS_GAUGES READ WRITE".into(),
+            "DROP TABLESPACE WDS_GAUGES INCLUDING CONTENTS AND DATAFILES".into(),
+        ],
+    );
+}

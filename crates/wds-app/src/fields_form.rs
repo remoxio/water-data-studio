@@ -47,11 +47,61 @@ fn reload(
     let _ = servers.update(cx, |servers, cx| {
         servers.reload_matching(
             &target.server,
-            |node| matches!(node, Node::Folder { folder: f, .. } if *f == folder),
+            |node| {
+                matches!(node, Node::Folder { folder: f, .. } if *f == folder)
+                    || folder == Folder::Tablespaces && matches!(node, Node::Tablespaces)
+            },
             window,
             cx,
         )
     });
+}
+
+/// DROP, where the dialect has no command for it; asks first.
+pub fn drop(
+    target: FieldsTarget,
+    servers: WeakEntity<ServersPanel>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(name) = target.name.clone() else {
+        return;
+    };
+    let noun = target.folder.singular();
+    let question = format!(
+        "Are you sure you want to DROP the {} {name}?",
+        noun.to_lowercase()
+    );
+    Message::question(format!("Drop {noun}"), question).ask(
+        window,
+        cx,
+        move |answer, window, cx| {
+            if answer != Some(0) {
+                return;
+            }
+            let quote = cx.global::<Options>().quote(target.dialect);
+            let sql = target.dialect.forms().drop_with_fields(
+                target.folder,
+                &target.schema,
+                &name,
+                quote,
+            );
+            let (server, db) = (target.server.clone(), target.db.clone());
+            let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql))
+            else {
+                return;
+            };
+            window
+                .spawn(cx, async move |cx| {
+                    let result = done.await;
+                    let _ = cx.update(|window, cx| match result {
+                        Ok(()) => reload(&target, &servers, window, cx),
+                        Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
+                    });
+                })
+                .detach();
+        },
+    );
 }
 
 /// Reads the lists, and the object for Alter, then opens the form.
@@ -279,42 +329,49 @@ impl FieldsForm {
 
     fn render_general(&self, cx: &mut Context<Self>) -> AnyElement {
         let ro = self.read_only;
-        let renames = self
-            .target
-            .dialect
-            .forms()
-            .renames_with_fields(self.target.folder);
+        let forms = self.target.dialect.forms();
+        let renames = forms.renames_with_fields(self.target.folder);
+        // What only Create sets.
+        let fixed = |key: &str| {
+            self.original.is_some() && forms.fixed_fields(self.target.folder).contains(&key)
+        };
         let named = self.original.is_none() || renames && !ro;
         v_flex()
             .size_full()
             .gap_2()
             .child(field("Name:", Input::new(&self.name).disabled(!named)))
-            .children(self.fields.iter().map(|(setting, state)| match state {
-                State::Choice(choice) => {
-                    field(setting.label, Select::new(choice).disabled(ro)).into_any_element()
-                }
-                State::Text(input) => {
-                    field(setting.label, Input::new(input).disabled(ro)).into_any_element()
-                }
-                State::Check(checked) => {
-                    let key = setting.key;
-                    h_flex()
-                        .pt_1()
-                        .child(
-                            Checkbox::new(SharedString::from(format!("field-{key}")))
-                                .label(setting.label)
-                                .checked(*checked)
-                                .disabled(ro)
-                                .on_change(cx.listener(move |this, checked: &bool, _, cx| {
-                                    for (s, state) in &mut this.fields {
-                                        if s.key == key {
-                                            *state = State::Check(*checked);
+            .children(self.fields.iter().map(|(setting, state)| {
+                match state {
+                    State::Choice(choice) => field(
+                        setting.label,
+                        Select::new(choice).disabled(ro || fixed(setting.key)),
+                    )
+                    .into_any_element(),
+                    State::Text(input) => field(
+                        setting.label,
+                        Input::new(input).disabled(ro || fixed(setting.key)),
+                    )
+                    .into_any_element(),
+                    State::Check(checked) => {
+                        let key = setting.key;
+                        h_flex()
+                            .pt_1()
+                            .child(
+                                Checkbox::new(SharedString::from(format!("field-{key}")))
+                                    .label(setting.label)
+                                    .checked(*checked)
+                                    .disabled(ro || fixed(key))
+                                    .on_change(cx.listener(move |this, checked: &bool, _, cx| {
+                                        for (s, state) in &mut this.fields {
+                                            if s.key == key {
+                                                *state = State::Check(*checked);
+                                            }
                                         }
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .into_any_element()
+                                        cx.notify();
+                                    })),
+                            )
+                            .into_any_element()
+                    }
                 }
             }))
             .into_any_element()

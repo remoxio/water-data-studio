@@ -226,13 +226,33 @@ impl Forms for Oracle {
         &self,
         folder: Folder,
         schema: &str,
-        _old_name: &str,
+        old_name: &str,
         name: &str,
         old: &std::collections::BTreeMap<String, String>,
         new: &std::collections::BTreeMap<String, String>,
         quote: Quote,
     ) -> Vec<String> {
-        fields::alter(folder, schema, name, old, new, quote)
+        fields::alter(folder, schema, old_name, name, old, new, quote)
+    }
+
+    fn drop_with_fields(&self, folder: Folder, _schema: &str, name: &str, quote: Quote) -> String {
+        if folder == Folder::Tablespaces {
+            format!("DROP TABLESPACE {}", ddl::name(name, quote))
+        } else {
+            String::new()
+        }
+    }
+
+    fn renames_with_fields(&self, folder: Folder) -> bool {
+        folder == Folder::Tablespaces
+    }
+
+    fn fixed_fields(&self, folder: Folder) -> &'static [&'static str] {
+        if folder == Folder::Tablespaces {
+            fields::TABLESPACE_FIXED
+        } else {
+            &[]
+        }
     }
 
     fn synonym_parts(&self) -> &'static [&'static str] {

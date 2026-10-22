@@ -85,6 +85,7 @@ actions!(
         AlterDatabase,
         CreateWithFields,
         AlterWithFields,
+        DropWithFields,
         FieldsProperties,
         CreateEvent,
         AlterEvent,
@@ -256,6 +257,16 @@ pub fn build(
             let menu = scripting(menu, "Process", Some(Folder::Processes), target, window, cx);
             default_menu(menu, target, window, cx)
         }
+        Node::Tablespaces if has_fields(target, Folder::Tablespaces) => {
+            let menu = menu
+                .menu_icon(
+                    "Create Tablespace",
+                    AppIcon::Plus,
+                    Box::new(CreateWithFields),
+                )
+                .separator();
+            default_menu(menu, target, window, cx)
+        }
         Node::Tablespaces if has_tablespace_form(target) => {
             let menu = menu
                 .menu_icon(
@@ -267,7 +278,20 @@ pub fn build(
             default_menu(menu, target, window, cx)
         }
         Node::Tablespace { .. } => {
-            let menu = if has_tablespace_form(target) {
+            let menu = if has_fields(target, Folder::Tablespaces) {
+                menu.menu_icon(
+                    "Alter Tablespace",
+                    AppIcon::Pencil,
+                    Box::new(AlterWithFields),
+                )
+                .menu_icon("Drop Tablespace", AppIcon::Trash, Box::new(DropWithFields))
+                .separator()
+                .menu_icon(
+                    "Tablespace Properties",
+                    AppIcon::SlidersHorizontal,
+                    Box::new(FieldsProperties),
+                )
+            } else if has_tablespace_form(target) {
                 menu.menu_icon(
                     "Alter Tablespace",
                     AppIcon::Pencil,

@@ -1,5 +1,5 @@
-//! Oracle's objects that a form of fields makes: directories, profiles
-//! and the scheduler's jobs.
+//! Oracle's objects that a form of fields makes: tablespaces, directories,
+//! profiles and the scheduler's jobs.
 
 use std::collections::BTreeMap;
 
@@ -16,6 +16,90 @@ const fn text(key: &'static str, label: &'static str, placeholder: &'static str)
         kind: SettingKind::Text(placeholder),
     }
 }
+
+const TABLESPACE: &[Setting] = &[
+    Setting {
+        key: "contents",
+        label: "Contents:",
+        kind: SettingKind::Choice(0),
+    },
+    text("file", "Data File:", "A file on the server's machine"),
+    text("size", "Size:", "100M"),
+    Setting {
+        key: "autoextend",
+        label: "Grows as Needed",
+        kind: SettingKind::Check,
+    },
+    text("next", "Grows By:", "The server's default"),
+    text("maxsize", "Grows Up To:", "UNLIMITED"),
+    Setting {
+        key: "bigfile",
+        label: "One Big File",
+        kind: SettingKind::Check,
+    },
+    Setting {
+        key: "logging",
+        label: "Logged",
+        kind: SettingKind::Check,
+    },
+    Setting {
+        key: "status",
+        label: "Status:",
+        kind: SettingKind::Choice(1),
+    },
+];
+
+/// What a tablespace has from when it is made.
+pub const TABLESPACE_FIXED: &[&str] = &["contents", "file", "bigfile"];
+
+const CONTENTS: &str = "\
+select column_value from table(sys.odcivarchar2list('PERMANENT', 'TEMPORARY', 'UNDO'))";
+const STATUSES: &str = "\
+select column_value from table(sys.odcivarchar2list('ONLINE', 'OFFLINE', 'READ ONLY'))";
+
+/// Bytes as a size: 10G, 100M, 64K, else bytes.
+macro_rules! size {
+    ($bytes:literal) => {
+        concat!(
+            "case when mod(",
+            $bytes,
+            ", 1073741824) = 0 then ",
+            $bytes,
+            " / 1073741824 || 'G' ",
+            "when mod(",
+            $bytes,
+            ", 1048576) = 0 then ",
+            $bytes,
+            " / 1048576 || 'M' ",
+            "when mod(",
+            $bytes,
+            ", 1024) = 0 then ",
+            $bytes,
+            " / 1024 || 'K' ",
+            "else to_char(",
+            $bytes,
+            ") end"
+        )
+    };
+}
+
+/// Its first data file's facts. Takes the name.
+const TABLESPACE_VALUES: &str = concat!(
+    "select t.contents, f.file_name, ",
+    size!("f.bytes"),
+    ", decode(f.autoextensible, 'YES', '1'), ",
+    size!("f.increment_by * t.block_size"),
+    ", ",
+    size!("f.maxbytes"),
+    ", decode(t.bigfile, 'YES', '1'), decode(t.logging, 'LOGGING', '1'), t.status\n",
+    "from dba_tablespaces t\n",
+    "left join (select tablespace_name, file_name, bytes, autoextensible, increment_by, maxbytes,\n",
+    "    row_number() over (partition by tablespace_name order by file_id) n from dba_data_files\n",
+    "  union all select tablespace_name, file_name, bytes, autoextensible, increment_by, maxbytes,\n",
+    "    row_number() over (partition by tablespace_name order by file_id) from dba_temp_files) f\n",
+    "  on f.tablespace_name = t.tablespace_name and f.n = 1\n",
+    "where t.tablespace_name = ?"
+);
 
 const DIRECTORY: &[Setting] = &[text("path", "Path:", "A directory on the server's machine")];
 
@@ -118,6 +202,7 @@ from all_scheduler_jobs where owner = ? and job_name = ?";
 
 pub fn fields(folder: Folder) -> &'static [Setting] {
     match folder {
+        Folder::Tablespaces => TABLESPACE,
         Folder::Directories => DIRECTORY,
         Folder::Profiles => PROFILE,
         Folder::Jobs => JOB,
@@ -130,8 +215,13 @@ pub fn reads(folder: Folder, schema: &str, name: Option<&str>) -> Reads {
     if folder == Folder::Jobs {
         reads.push((JOB_TYPES, Vec::new()));
     }
+    if folder == Folder::Tablespaces {
+        reads.push((CONTENTS, Vec::new()));
+        reads.push((STATUSES, Vec::new()));
+    }
     if let Some(name) = name {
         reads.push(match folder {
+            Folder::Tablespaces => (TABLESPACE_VALUES, vec![name.to_owned()]),
             Folder::Directories => (DIRECTORY_VALUES, vec![name.to_owned()]),
             Folder::Profiles => (PROFILE_VALUES, vec![name.to_owned()]),
             _ => (JOB_VALUES, vec![schema.to_owned(), name.to_owned()]),
@@ -171,6 +261,7 @@ pub fn create(
 ) -> Vec<String> {
     let named = ddl::name(name, quote);
     match folder {
+        Folder::Tablespaces => create_tablespace(&named, values),
         Folder::Directories => vec![format!(
             "CREATE DIRECTORY {named} AS {}",
             literal(value(values, "path"))
@@ -231,12 +322,16 @@ pub fn create(
 pub fn alter(
     folder: Folder,
     schema: &str,
+    old_name: &str,
     name: &str,
     old: &BTreeMap<String, String>,
     new: &BTreeMap<String, String>,
     quote: Quote,
 ) -> Vec<String> {
     let changed = changed_settings(fields(folder), old, new);
+    if folder == Folder::Tablespaces {
+        return alter_tablespace(old_name, name, old, new, quote);
+    }
     if changed.is_empty() {
         return Vec::new();
     }
@@ -289,6 +384,122 @@ pub fn alter(
     }
 }
 
+/// DATAFILE or TEMPFILE, as the contents take.
+fn file_kind(values: &BTreeMap<String, String>) -> &'static str {
+    if value(values, "contents") == "TEMPORARY" {
+        "TEMPFILE"
+    } else {
+        "DATAFILE"
+    }
+}
+
+/// AUTOEXTEND ON NEXT … MAXSIZE …, or OFF.
+fn autoextend(values: &BTreeMap<String, String>) -> String {
+    if value(values, "autoextend") != "1" {
+        return "AUTOEXTEND OFF".into();
+    }
+    let mut clause = "AUTOEXTEND ON".to_owned();
+    if !value(values, "next").is_empty() {
+        clause.push_str(&format!(" NEXT {}", value(values, "next")));
+    }
+    clause.push_str(&format!(
+        " MAXSIZE {}",
+        match value(values, "maxsize") {
+            "" => "UNLIMITED",
+            max => max,
+        }
+    ));
+    clause
+}
+
+/// What turns a tablespace's status from `old` into `new`.
+fn status_changes(old: &str, new: &str) -> Vec<&'static str> {
+    match (old, new) {
+        (_, "") => vec![],
+        (old, new) if old == new => vec![],
+        ("READ ONLY", "ONLINE") => vec!["READ WRITE"],
+        ("OFFLINE", "READ ONLY") => vec!["ONLINE", "READ ONLY"],
+        (_, "READ ONLY") => vec!["READ ONLY"],
+        (_, "OFFLINE") => vec!["OFFLINE"],
+        _ => vec!["ONLINE"],
+    }
+}
+
+fn create_tablespace(named: &str, values: &BTreeMap<String, String>) -> Vec<String> {
+    let contents = value(values, "contents");
+    // Said either way: servers differ in which they make.
+    let mut create = String::from("CREATE ");
+    create.push_str(if value(values, "bigfile") == "1" {
+        "BIGFILE "
+    } else {
+        "SMALLFILE "
+    });
+    if matches!(contents, "TEMPORARY" | "UNDO") {
+        create.push_str(&format!("{contents} "));
+    }
+    create.push_str(&format!("TABLESPACE {named}\n  {} ", file_kind(values)));
+    if !value(values, "file").is_empty() {
+        create.push_str(&format!("{} ", literal(value(values, "file"))));
+    }
+    let size = match value(values, "size") {
+        "" => "100M",
+        size => size,
+    };
+    create.push_str(&format!("SIZE {size} {}", autoextend(values)));
+    if contents.is_empty() || contents == "PERMANENT" {
+        create.push_str(if value(values, "logging") == "1" {
+            "\n  LOGGING"
+        } else {
+            "\n  NOLOGGING"
+        });
+    }
+    let mut statements = vec![create];
+    for change in status_changes("ONLINE", value(values, "status")) {
+        statements.push(format!("ALTER TABLESPACE {named} {change}"));
+    }
+    statements
+}
+
+fn alter_tablespace(
+    old_name: &str,
+    name: &str,
+    old: &BTreeMap<String, String>,
+    new: &BTreeMap<String, String>,
+    quote: Quote,
+) -> Vec<String> {
+    let mut named = ddl::name(old_name, quote);
+    let mut statements = Vec::new();
+    if old_name != name {
+        let renamed = ddl::name(name, quote);
+        statements.push(format!("ALTER TABLESPACE {named} RENAME TO {renamed}"));
+        named = renamed;
+    }
+    let changed = |key: &str| value(old, key) != value(new, key);
+    let file = format!(
+        "ALTER DATABASE {} {}",
+        file_kind(old),
+        literal(value(old, "file"))
+    );
+    if changed("size") && !value(new, "size").is_empty() {
+        statements.push(format!("{file} RESIZE {}", value(new, "size")));
+    }
+    if changed("autoextend") || changed("next") || changed("maxsize") {
+        statements.push(format!("{file} {}", autoextend(new)));
+    }
+    if changed("logging") && value(old, "contents") == "PERMANENT" {
+        let logging = if value(new, "logging") == "1" {
+            "LOGGING"
+        } else {
+            "NOLOGGING"
+        };
+        statements.push(format!("ALTER TABLESPACE {named} {logging}"));
+    }
+    for change in status_changes(value(old, "status"), value(new, "status")) {
+        statements.push(format!("ALTER TABLESPACE {named} {change}"));
+    }
+    statements
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,6 +522,7 @@ mod tests {
                 Folder::Profiles,
                 "",
                 "GAUGE",
+                "GAUGE",
                 &values,
                 &changed,
                 Quote::Needed
@@ -326,9 +538,55 @@ mod tests {
         off.remove("enabled");
         off.insert("repeat_interval".into(), "FREQ=DAILY".into());
         assert_eq!(
-            alter(Folder::Jobs, "HYDRO", "TICK", &job, &off, Quote::Needed),
+            alter(
+                Folder::Jobs,
+                "HYDRO",
+                "TICK",
+                "TICK",
+                &job,
+                &off,
+                Quote::Needed
+            ),
             [
                 "BEGIN\n  dbms_scheduler.set_attribute('HYDRO.TICK', 'repeat_interval', 'FREQ=DAILY');\n  dbms_scheduler.disable('HYDRO.TICK');\nEND;"
+            ]
+        );
+    }
+
+    #[test]
+    fn makes_and_alters_tablespaces() {
+        let values: BTreeMap<String, String> = [
+            ("contents".to_owned(), "PERMANENT".to_owned()),
+            ("file".to_owned(), "/u01/gauge01.dbf".to_owned()),
+            ("size".to_owned(), "64M".to_owned()),
+            ("autoextend".to_owned(), "1".to_owned()),
+            ("logging".to_owned(), "1".to_owned()),
+            ("status".to_owned(), "ONLINE".to_owned()),
+        ]
+        .into();
+        assert_eq!(
+            create(Folder::Tablespaces, "", "GAUGE", &values, Quote::Needed),
+            [
+                "CREATE SMALLFILE TABLESPACE GAUGE\n  DATAFILE '/u01/gauge01.dbf' SIZE 64M AUTOEXTEND ON MAXSIZE UNLIMITED\n  LOGGING"
+            ]
+        );
+        let mut changed = values.clone();
+        changed.insert("size".into(), "128M".into());
+        changed.insert("status".into(), "READ ONLY".into());
+        assert_eq!(
+            alter(
+                Folder::Tablespaces,
+                "",
+                "GAUGE",
+                "GAUGES",
+                &values,
+                &changed,
+                Quote::Needed
+            ),
+            [
+                "ALTER TABLESPACE GAUGE RENAME TO GAUGES",
+                "ALTER DATABASE DATAFILE '/u01/gauge01.dbf' RESIZE 128M",
+                "ALTER TABLESPACE GAUGES READ ONLY",
             ]
         );
     }
