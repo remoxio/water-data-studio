@@ -23,10 +23,25 @@ const FOLDERS: [Folder; 4] = [
     Folder::Triggers,
 ];
 
-const TABLE_PARTS: [TablePart; 3] = [TablePart::Columns, TablePart::Indexes, TablePart::Triggers];
+const TABLE_PARTS: [TablePart; 4] = [
+    TablePart::Columns,
+    TablePart::Indexes,
+    TablePart::Triggers,
+    TablePart::Dependencies,
+];
 
 /// A view's INSTEAD OF triggers.
-const VIEW_PARTS: [TablePart; 2] = [TablePart::Columns, TablePart::Triggers];
+const VIEW_PARTS: [TablePart; 3] = [
+    TablePart::Columns,
+    TablePart::Triggers,
+    TablePart::Dependencies,
+];
+
+/// A table or view listed as a dependency has none of its own.
+const DEPENDENCY_TABLE_PARTS: [TablePart; 3] =
+    [TablePart::Columns, TablePart::Indexes, TablePart::Triggers];
+
+const DEPENDENCY_VIEW_PARTS: [TablePart; 2] = [TablePart::Columns, TablePart::Triggers];
 
 impl Catalog for Sqlite {
     /// The file's own database; others attach to a connection of their own.
@@ -83,8 +98,10 @@ impl Catalog for Sqlite {
 
     fn parts(&self, of: Parts) -> &'static [TablePart] {
         match of {
-            Parts::Table | Parts::DependencyTable => &TABLE_PARTS,
-            _ => &VIEW_PARTS,
+            Parts::Table => &TABLE_PARTS,
+            Parts::DependencyTable => &DEPENDENCY_TABLE_PARTS,
+            Parts::View | Parts::MaterializedView => &VIEW_PARTS,
+            Parts::DependencyView | Parts::DependencyMaterializedView => &DEPENDENCY_VIEW_PARTS,
         }
     }
 
@@ -99,11 +116,11 @@ impl Catalog for Sqlite {
     }
 
     fn depends_on(&self) -> &'static str {
-        NONE
+        DEPENDS_ON
     }
 
     fn referenced_by(&self) -> &'static str {
-        NONE
+        REFERENCED_BY
     }
 
     fn index_columns(&self) -> &'static str {
@@ -167,6 +184,59 @@ const TABLE_TRIGGERS: &str = "\
 select name, name from sqlite_schema
 where type = 'trigger' and tbl_name = ?2 and ?1 = 'main'
 order by name";
+
+/// A view names what it reads only in its text: a name there with no
+/// other letter, digit or underscore either side.
+macro_rules! names {
+    ($sql:literal, $name:literal) => {
+        concat!(
+            "(lower(",
+            $sql,
+            ") || ' ') glob ('*[^a-z0-9_]' || lower(",
+            $name,
+            ") || '[^a-z0-9_]*')"
+        )
+    };
+}
+
+/// The tables the table's foreign keys reference, or what a view reads:
+/// (kind, label, database, name). Takes the database and the table.
+const DEPENDS_ON: &str = concat!(
+    "select kind, label, schema_name, name from (
+  select 'table' as kind, f.\"table\" as label, ?1 as schema_name, f.\"table\" as name
+  from pragma_foreign_key_list(?2, ?1) f
+  union
+  select t.type, t.name, t.schema, t.name from pragma_table_list t, sqlite_schema v
+  where v.type = 'view' and v.name = ?2 and ?1 = 'main' and t.schema = 'main'
+    and t.type in ('table', 'view') and t.name <> ?2
+    and t.name not like 'sqlite\\_%' escape '\\' and ",
+    names!("v.sql", "t.name"),
+    "
+)
+order by label"
+);
+
+/// What uses the table: its indexes and triggers, other tables' foreign
+/// keys and the views that name it, as [`DEPENDS_ON`] lists them.
+const REFERENCED_BY: &str = concat!(
+    "select kind, label, schema_name, name from (
+  select 'index' as kind, i.name as label, '' as schema_name, i.name as name
+  from pragma_index_list(?2, ?1) i
+  union
+  select 'trigger', name, '', name from sqlite_schema
+  where type = 'trigger' and tbl_name = ?2 and ?1 = 'main'
+  union
+  select 'table', t.name, t.schema, t.name
+  from pragma_table_list t join pragma_foreign_key_list(t.name, t.schema) f
+  where t.schema = ?1 and f.\"table\" = ?2 and t.name <> ?2
+  union
+  select 'view', v.name, 'main', v.name from sqlite_schema v
+  where v.type = 'view' and ?1 = 'main' and ",
+    names!("v.sql", "?2"),
+    "
+)
+order by kind <> 'index', label"
+);
 
 /// An index's columns, an expression's as such, descending ones so marked.
 /// Takes the database, the table and the index.

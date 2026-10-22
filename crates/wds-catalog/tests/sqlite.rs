@@ -79,6 +79,10 @@ fn rows(conn: &Connection, sql: &str, params: &[&str]) -> Vec<Row> {
         .rows
 }
 
+fn text_of(row: &Row, ix: usize) -> String {
+    row.get(ix).cloned().flatten().unwrap_or_default()
+}
+
 fn folder(f: Folder) -> Node {
     Node::Folder {
         db: MAIN.into(),
@@ -189,6 +193,27 @@ fn walks_the_tree() {
     assert!(
         text.contains("      measurement_alert"),
         "a table's trigger"
+    );
+
+    // What Properties lists, taking the database and the table.
+    let catalog = SQLITE.catalog();
+    let listed = |sql: &str, name: &str| -> Vec<String> {
+        rows(&conn, sql, &[MAIN, name])
+            .iter()
+            .map(|row| format!("{} {}", text_of(row, 0), text_of(row, 1)))
+            .collect()
+    };
+    let referenced = listed(catalog.referenced_by(), "stations");
+    for used in [
+        "table alerts",
+        "view open_alerts",
+        "trigger keep_retired_stations",
+    ] {
+        assert!(referenced.contains(&used.to_owned()), "{referenced:?}");
+    }
+    assert_eq!(
+        listed(catalog.depends_on(), "open_alerts"),
+        ["table alerts", "table stations"]
     );
     drop(conn);
     let _ = std::fs::remove_file(file);
