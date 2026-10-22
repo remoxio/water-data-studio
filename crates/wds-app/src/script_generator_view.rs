@@ -22,6 +22,8 @@ pub struct ScriptView {
     editor: Entity<EditorState>,
     /// While the script is generated again: how far it is.
     progress: Option<Progress>,
+    /// The text last saved to a file.
+    saved: Option<String>,
     focus: FocusHandle,
 }
 
@@ -44,6 +46,7 @@ impl ScriptView {
             settings,
             editor,
             progress: None,
+            saved: None,
             focus: cx.focus_handle(),
         }
     }
@@ -56,6 +59,7 @@ impl ScriptView {
         cx: &mut Context<Self>,
     ) {
         self.settings = settings;
+        self.saved = None;
         self.editor
             .update(cx, |editor, cx| editor.set_value(script, window, cx));
         cx.notify();
@@ -111,8 +115,12 @@ impl ScriptView {
             None => self.settings.database.clone(),
         };
         let server = self.settings.server.clone();
+        let this = cx.entity().downgrade();
         let _ = self.services.workspace.update(cx, |workspace, cx| {
-            workspace.save_script(&server, &name, script, window, cx)
+            let text = script.clone();
+            workspace.save_script(&server, &name, script, window, cx, move |_, cx| {
+                let _ = this.update(cx, |this, _| this.saved = Some(text));
+            })
         });
     }
 
@@ -195,6 +203,14 @@ impl Document for ScriptView {
 
     fn server(&self) -> Option<&str> {
         Some(&self.settings.server)
+    }
+
+    fn has_changes(&self, cx: &App) -> bool {
+        self.saved.as_deref() != Some(self.editor.read(cx).value().as_ref())
+    }
+
+    fn discard_text(&self) -> &'static str {
+        "Closing the tab will discard the script."
     }
 }
 

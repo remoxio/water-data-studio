@@ -2931,7 +2931,7 @@ impl Workspace {
         let script = wds_catalog::script(statements, &separator);
         let current = match to {
             ScriptTo::File => {
-                return self.save_script(place.server, place.name, script, window, cx);
+                return self.save_script(place.server, place.name, script, window, cx, |_, _| {});
             }
             ScriptTo::NewWindow => None,
             ScriptTo::Window => self.work_area().read(cx).current::<QueryWindow>(),
@@ -2952,6 +2952,8 @@ impl Workspace {
     /// Asks with the platform's dialog where to save `script`, named after
     /// `name`, and saves it there; it opens in the server's script folder,
     /// else where the last one was saved.
+    /// Asks where to save `script`, then writes it; `saved` runs once it is
+    /// written.
     pub(crate) fn save_script(
         &mut self,
         server: &str,
@@ -2959,6 +2961,7 @@ impl Workspace {
         script: String,
         window: &mut Window,
         cx: &mut Context<Self>,
+        saved: impl FnOnce(&mut Window, &mut App) + 'static,
     ) {
         let scripts = self
             .registry
@@ -2991,8 +2994,9 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| match written {
                 Ok(()) => {
                     this.last_script_folder = path.parent().map(Path::to_path_buf);
-                    let saved = format!("Saved to {}", path.display());
-                    window.push_notification(Notification::info(saved), cx);
+                    let text = format!("Saved to {}", path.display());
+                    window.push_notification(Notification::info(text), cx);
+                    saved(window, cx);
                 }
                 Err(err) => {
                     let text = format!("{} could not be saved: {err}", path.display());

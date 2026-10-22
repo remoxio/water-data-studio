@@ -14,7 +14,6 @@ use gpui_kit::component::progress::Progress as Bar;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{Select, SelectEvent};
-use gpui_kit::component::stepper::{Stepper, StepperItem};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, Sizable, StyledExt, WindowExt, h_flex, v_flex,
@@ -39,7 +38,9 @@ use crate::table_form::{Choice, choice, picked};
 
 const TITLE: &str = "Schema Script Generator";
 const WIDTH: f32 = 960.;
-const BODY_HEIGHT: f32 = 600.;
+const BODY_HEIGHT: f32 = 650.;
+/// How far a step's card points onwards.
+const ARROW: f32 = 18.;
 const ALL_SCHEMAS: &str = "All schemas";
 /// A session with no role.
 const NORMAL: &str = "Normal";
@@ -315,6 +316,50 @@ fn roles(services: &Services, server: &str, cx: &App) -> Vec<SharedString> {
         .chain(roles.iter().copied())
         .map(SharedString::from)
         .collect()
+}
+
+/// What a step is for, and its picture.
+fn about(step: Step) -> (&'static str, AppIcon) {
+    match step {
+        Step::Server => ("Select the database server", AppIcon::Database),
+        Step::Objects => ("Choose the objects to script", AppIcon::Layers),
+        Step::Options => ("Set how the script is written", AppIcon::Settings),
+    }
+}
+
+/// A step's card behind its content: its right side an arrow, its left
+/// side `notched` to take the arrow of the card before.
+fn arrow_panel(notched: bool, fill: Option<Hsla>, edge: Option<Hsla>) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let (left, right) = (bounds.left(), bounds.right());
+            let (top, bottom, middle) = (bounds.top(), bounds.bottom(), bounds.center().y);
+            let arrow = px(ARROW);
+            let mut points = vec![
+                point(left, top),
+                point(right - arrow, top),
+                point(right, middle),
+                point(right - arrow, bottom),
+                point(left, bottom),
+            ];
+            if notched {
+                points.push(point(left + arrow, middle));
+            }
+            let paths = [
+                fill.map(|color| (PathBuilder::fill(), color)),
+                edge.map(|color| (PathBuilder::stroke(px(1.)), color)),
+            ];
+            for (mut path, color) in paths.into_iter().flatten() {
+                path.add_polygon(&points, true);
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 fn key(object: &Scripted) -> Key {
@@ -839,29 +884,142 @@ impl GeneratorDialog {
         .detach();
     }
 
+    /// The steps across the top: a mark on a line, then a card with the
+    /// step's picture, title, purpose and state; the cards of the steps done
+    /// and the current one point onwards.
     fn render_steps(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let current = STEPS.iter().position(|(s, _)| *s == self.step).unwrap_or(0);
-        Stepper::new("steps")
-            .selected_index(current)
-            .disabled(self.progress.is_some())
-            .items(STEPS.iter().enumerate().map(|(ix, (_, title))| {
-                let state = match ix.cmp(&current) {
+        let busy = self.progress.is_some();
+        let theme = cx.theme();
+        let (primary, on_primary) = (theme.primary, theme.primary_foreground);
+        let (secondary, border) = (theme.secondary, theme.border);
+        let (muted, radius) = (theme.muted_foreground, theme.radius_lg);
+        let bar = |color: Hsla| div().flex_1().h(px(3.)).bg(color);
+        h_flex()
+            .w_full()
+            .items_start()
+            .children(STEPS.iter().enumerate().map(|(ix, (step, title))| {
+                let state = ix.cmp(&current);
+                let (purpose, picture) = about(*step);
+                let step = *step;
+                let dot = div()
+                    .size_full()
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .font_semibold()
+                    .map(|dot| match state {
+                        Ordering::Less => dot
+                            .bg(primary)
+                            .text_color(on_primary)
+                            .child(Icon::new(AppIcon::Check).small()),
+                        Ordering::Equal => dot
+                            .bg(primary)
+                            .text_color(on_primary)
+                            .child((ix + 1).to_string()),
+                        Ordering::Greater => dot
+                            .bg(secondary)
+                            .border_1()
+                            .border_color(border)
+                            .text_color(muted)
+                            .child((ix + 1).to_string()),
+                    });
+                let mark = div()
+                    .size(px(40.))
+                    .flex_none()
+                    .p(px(4.))
+                    .rounded_full()
+                    .when(state == Ordering::Equal, |ring| {
+                        ring.bg(primary.opacity(0.25))
+                    })
+                    .child(dot);
+                let line = h_flex()
+                    .flex_1()
+                    .mx_2()
+                    .rounded_full()
+                    .overflow_hidden()
+                    .map(|line| match state {
+                        Ordering::Less => line.child(bar(primary)),
+                        Ordering::Equal => line.child(bar(primary)).child(bar(border)),
+                        Ordering::Greater => line.child(bar(border)),
+                    });
+                let tag = match state {
                     Ordering::Less => Tag::success().child("Done"),
                     Ordering::Equal => Tag::primary().child("Current"),
                     Ordering::Greater => Tag::secondary().child("Pending"),
                 };
-                StepperItem::new()
-                    .when(ix < current, |item| item.icon(Icon::new(AppIcon::Check)))
+                let tile = div()
+                    .size(px(48.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(radius)
+                    .border_1()
+                    .border_color(border)
+                    .bg(match state {
+                        Ordering::Equal => primary.opacity(0.15),
+                        _ => secondary,
+                    })
+                    .child(Icon::new(picture).size(px(24.)).text_color(match state {
+                        Ordering::Greater => muted,
+                        _ => primary,
+                    }));
+                let (fill, edge) = match state {
+                    Ordering::Less => (Some(secondary.opacity(0.7)), None),
+                    Ordering::Equal => (Some(primary.opacity(0.12)), Some(primary.opacity(0.7))),
+                    Ordering::Greater => (None, None),
+                };
+                let card = div()
+                    .relative()
+                    .h(px(120.))
+                    .child(arrow_panel(ix > 0, fill, edge))
                     .child(
-                        v_flex()
-                            .gap_1()
-                            .child(div().text_sm().font_medium().child(*title))
-                            .child(state.xsmall()),
+                        h_flex()
+                            .size_full()
+                            .pt(px(24.))
+                            .gap_4()
+                            .pl(px(if ix == 0 { 16. } else { 16. + ARROW }))
+                            .pr(px(ARROW + 8.))
+                            .child(tile)
+                            .child(
+                                v_flex()
+                                    .min_w_0()
+                                    .items_start()
+                                    .gap_1()
+                                    .child(
+                                        div().font_semibold().child(format!("{}. {title}", ix + 1)),
+                                    )
+                                    .child(div().text_sm().text_color(muted).child(purpose))
+                                    .child(tag),
+                            ),
+                    );
+                // The card starts at the line, so the marks sit on its edge.
+                div()
+                    .id(("step", ix))
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .pt(px(20.))
+                    .child(card)
+                    .child(
+                        h_flex()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .items_center()
+                            .child(mark)
+                            .child(line),
                     )
+                    .when(!busy && state != Ordering::Equal, |column| {
+                        column.cursor_pointer().on_click(
+                            cx.listener(move |this, _, window, cx| this.go(step, window, cx)),
+                        )
+                    })
             }))
-            .on_click(
-                cx.listener(|this, step: &usize, window, cx| this.go(STEPS[*step].0, window, cx)),
-            )
     }
 
     fn render_server(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1197,7 +1355,7 @@ impl Render for GeneratorDialog {
             .w_full()
             .h(px(BODY_HEIGHT))
             .gap_4()
-            .child(div().px_2().pt_1().child(self.render_steps(cx)))
+            .child(self.render_steps(cx))
             .child(
                 v_flex()
                     .relative()

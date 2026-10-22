@@ -119,6 +119,7 @@ icons! {
     SelectAll => "tabler/select-all.svg",
     Server => "tabler/server.svg",
     ServerCog => "tabler/server-cog.svg",
+    Settings => "tabler/settings.svg",
     Shield => "tabler/shield.svg",
     ShieldCheck => "tabler/shield-check.svg",
     ShieldLock => "tabler/shield-lock.svg",
