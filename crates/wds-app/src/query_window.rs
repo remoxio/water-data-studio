@@ -156,7 +156,7 @@ fn first_row() -> Vec<Tool> {
         ),
         pending(I::Save, "Save Query", "File", "Save"),
         pending(I::FileExport, "Save Query As", "File", "Save As..."),
-        pending(I::FileDown, "Save Results", "File", "Save Results").tint(Cyan),
+        tool(I::FileDown, "Save Results", SaveResults).tint(Cyan),
         Sep,
         pending(I::Printer, "Print", "File", "Print"),
         Sep,
@@ -269,12 +269,12 @@ enum Outcome {
 }
 
 /// A result's Save Results.
-fn export_button(ix: usize, window: WeakEntity<QueryWindow>) -> impl IntoElement {
+fn export_button(ix: usize, window: WeakEntity<QueryWindow>, cx: &App) -> impl IntoElement {
     let button = px((toolbar::ICON / 0.75).round());
     Button::new(("export", ix))
         .ghost()
         .with_size(gpui_kit::component::Size::Size(button))
-        .icon(Icon::new(AppIcon::FileExport))
+        .icon(tinted(AppIcon::FileDown, Tint::Cyan, cx))
         .tooltip("Save Results")
         .on_click(move |_, win, cx| {
             let _ = window.update(cx, |this, cx| this.save_results(ix, win, cx));
@@ -304,9 +304,6 @@ const OUTPUTS: [Output; 3] = [Output::Hidden, Output::Grid, Output::Text];
 
 /// How long the results take to slide in or out.
 const SLIDE: Duration = Duration::from_millis(220);
-/// The results' height, kept for the next window.
-const RESULTS_HEIGHT: &str = "query.results_height";
-const DEFAULT_RESULTS_HEIGHT: f32 = 320.;
 const MIN_RESULTS: f32 = 80.;
 const MIN_EDITOR: f32 = 80.;
 
@@ -380,9 +377,9 @@ pub struct QueryWindow {
     output: Output,
     /// Grid or Text, as last shown: what showing the hidden results shows.
     shown: Output,
-    /// How tall the results are when shown; every window starts as the
-    /// last was left.
-    results_height: f32,
+    /// How tall the results are when shown, once resized; till then half
+    /// the split.
+    results_height: Option<f32>,
     /// The results are being resized by their handle.
     resizing: Rc<Cell<bool>>,
     /// The split's height when last drawn, which the results leave the
@@ -488,10 +485,7 @@ impl QueryWindow {
             messages: Vec::new(),
             output: Output::Grid,
             shown: Output::Grid,
-            results_height: cx
-                .global::<Options>()
-                .number(RESULTS_HEIGHT)
-                .map_or(DEFAULT_RESULTS_HEIGHT, |h| h as f32),
+            results_height: None,
             resizing: Rc::new(Cell::new(false)),
             split_height: Rc::new(Cell::new(0.)),
             slides: 0,
@@ -871,7 +865,7 @@ impl QueryWindow {
                                 .w(px(200.))
                                 .child(Input::new(&result.filter).small().cleanable(true)),
                         )
-                        .child(export_button(ix, cx.entity().downgrade())),
+                        .child(export_button(ix, cx.entity().downgrade(), cx)),
                 )
                 .child(if alone {
                     grid.into_any_element()
@@ -939,17 +933,8 @@ impl QueryWindow {
     fn resize_results(&mut self, y: Pixels, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
         let height = f32::from(bounds.bottom() - y);
         let most = (f32::from(bounds.size.height) - MIN_EDITOR).max(MIN_RESULTS);
-        self.results_height = height.clamp(MIN_RESULTS, most);
+        self.results_height = Some(height.clamp(MIN_RESULTS, most));
         cx.notify();
-    }
-
-    /// Keeps the results' height for the windows to come.
-    fn keep_results_height(&mut self, cx: &mut Context<Self>) {
-        let height = self.results_height as f64;
-        cx.update_global::<Options, _>(|options, _| {
-            options.keep_number(RESULTS_HEIGHT, height);
-            let _ = options.save();
-        });
     }
 
     /// The editor above the results, with a handle to drag between them;
@@ -963,20 +948,27 @@ impl QueryWindow {
         let theme = cx.theme();
         let hidden = self.output == Output::Hidden;
         let room = self.split_height.get();
-        let height = match room > 0. {
-            true => self
-                .results_height
-                .min((room - MIN_EDITOR).max(MIN_RESULTS)),
-            false => self.results_height,
+        let half = self.results_height.is_none();
+        let height = match self.results_height {
+            Some(height) if room > 0. => height.min((room - MIN_EDITOR).max(MIN_RESULTS)),
+            Some(height) => height,
+            None => room / 2.,
         };
         let (from, to) = if hidden { (height, 0.) } else { (0., height) };
+        let sized = |panel: Stateful<Div>, height: f32| {
+            panel.flex_none().flex_basis(px(height)).h(px(height))
+        };
+        // Half grows with the editor, as the window is resized.
+        let shown = move |panel: Stateful<Div>, height: f32| match half && !hidden {
+            true => panel.flex_1().min_h_0(),
+            false => sized(panel, height),
+        };
         let resizing = self.resizing.clone();
         let panel = div()
             .id(("query-results", cx.entity_id()))
             .relative()
-            .flex_none()
-            .w_full()
-            .h(px(to))
+            .w_full();
+        let panel = shown(panel, to)
             .overflow_hidden()
             .child(
                 div().size_full().p_1().child(
@@ -1011,7 +1003,10 @@ impl QueryWindow {
                 .with_animation(
                     ("query-results-slide", slide),
                     Animation::new(SLIDE).with_easing(ease_in_out_cubic),
-                    move |panel, delta| panel.h(px(from + (to - from) * delta)),
+                    move |panel, delta| match delta < 1. {
+                        true => sized(panel, from + (to - from) * delta),
+                        false => shown(panel, to),
+                    },
                 )
                 .into_any_element(),
         };
@@ -1032,11 +1027,10 @@ impl QueryWindow {
                         });
                     }
                 });
-                let released = this.clone();
                 let held = resizing.clone();
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Bubble && held.replace(false) {
-                        let _ = released.update(cx, |this, cx| this.keep_results_height(cx));
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, _| {
+                    if phase == DispatchPhase::Bubble {
+                        held.set(false);
                     }
                 });
             },

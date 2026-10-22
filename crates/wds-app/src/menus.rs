@@ -243,7 +243,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.pending("Save As...", "secondary-shift-s"),
                 b.pending("Save All", ""),
                 // Ctrl+R shows and hides the results.
-                b.action("Save Results", "", SaveResults),
+                b.action("Save Results", "secondary-alt-r", SaveResults),
                 sep(),
                 b.pending("Print", "secondary-p"),
                 sep(),
