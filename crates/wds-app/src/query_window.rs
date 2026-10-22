@@ -262,8 +262,25 @@ enum Outcome {
     },
 }
 
+/// What runs once the databases are listed.
+type Then = Box<dyn FnOnce(&mut QueryWindow, &mut Window, &mut Context<QueryWindow>)>;
+
 /// The rows a grid of several shows before it scrolls.
 const STACKED_ROWS: usize = 10;
+
+/// What the servers keep for themselves, not to open a window in.
+const SYSTEM_DATABASES: [&str; 4] = ["information_schema", "mysql", "performance_schema", "sys"];
+
+/// The database every server of the dialect has; empty where there is none
+/// to pick: MySQL's schemas, Oracle's one service.
+fn own_database(dialect: Option<Dialect>) -> &'static str {
+    match dialect {
+        Some(Dialect::SqlServer) => "master",
+        Some(Dialect::Postgres) => "postgres",
+        Some(Dialect::Sqlite) => "main",
+        _ => "",
+    }
+}
 
 struct ResultView {
     summary: SharedString,
@@ -321,6 +338,15 @@ impl QueryWindow {
             .upgrade()
             .and_then(|servers| servers.read(cx).server_type(&server).map(str::to_owned))
             .and_then(|ty| crate::servers::dialect(&ty));
+        // Never none: the registered one, else the one every such server has.
+        let database = match database {
+            database if !database.is_empty() => database,
+            _ => servers
+                .upgrade()
+                .and_then(|servers| servers.read(cx).registered_database(&server))
+                .filter(|registered| !registered.is_empty())
+                .unwrap_or_else(|| own_database(dialect).to_owned()),
+        };
         let editor = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
                 .language("sql")
@@ -361,25 +387,6 @@ impl QueryWindow {
                 this.use_database(database.to_string(), cx);
             }
         });
-        let listed = servers.update(cx, |servers, _| servers.databases(&server));
-        if let Ok(listed) = listed {
-            cx.spawn_in(window, async move |this, cx| {
-                let Ok(mut names) = listed.await else {
-                    return;
-                };
-                let _ = this.update_in(cx, |this, window, cx| {
-                    if !names.contains(&this.database) {
-                        names.push(this.database.clone());
-                    }
-                    let names: Vec<SharedString> = names.into_iter().map(Into::into).collect();
-                    this.databases.update(cx, |select, cx| {
-                        select.set_items(names, window, cx);
-                        select.set_selected_value(&current, window, cx);
-                    });
-                });
-            })
-            .detach();
-        }
         Self {
             title,
             servers,
@@ -411,6 +418,69 @@ impl QueryWindow {
     pub fn run_as(&mut self, password: String, session: Session) {
         self.password = Some(password);
         self.session = Some(session);
+    }
+
+    /// Lists the server's databases, asking for its login first when `ask`
+    /// and it has none; `then` runs once they are listed, or cannot be.
+    pub(crate) fn load_databases(
+        &mut self,
+        ask: bool,
+        then: Option<Then>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !ask {
+            return self.read_databases(then, window, cx);
+        }
+        let (this, server) = (cx.entity().downgrade(), self.server.clone());
+        let _ = self.servers.update(cx, |servers, cx| {
+            servers.log_in(&server, window, cx, move |window, cx| {
+                let _ = this.update(cx, |this, cx| this.read_databases(then, window, cx));
+            })
+        });
+    }
+
+    /// Fills the Database list; with none chosen yet, the first database
+    /// that is not the server's own is.
+    fn read_databases(&mut self, then: Option<Then>, window: &mut Window, cx: &mut Context<Self>) {
+        let listed = self
+            .servers
+            .update(cx, |servers, _| servers.databases(&self.server));
+        let Ok(listed) = listed else {
+            if let Some(then) = then {
+                then(self, window, cx);
+            }
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let names = listed.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Ok(mut names) = names {
+                    if this.database.is_empty() {
+                        let first = names
+                            .iter()
+                            .find(|name| !SYSTEM_DATABASES.contains(&name.to_lowercase().as_str()))
+                            .or(names.first());
+                        if let Some(first) = first.cloned() {
+                            this.use_database(first, cx);
+                        }
+                    }
+                    if !this.database.is_empty() && !names.contains(&this.database) {
+                        names.push(this.database.clone());
+                    }
+                    let names: Vec<SharedString> = names.into_iter().map(Into::into).collect();
+                    let current = SharedString::from(this.database.clone());
+                    this.databases.update(cx, |select, cx| {
+                        select.set_items(names, window, cx);
+                        select.set_selected_value(&current, window, cx);
+                    });
+                }
+                if let Some(then) = then {
+                    then(this, window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// The schema belongs to the old database, and the connection too.
@@ -472,13 +542,8 @@ impl QueryWindow {
             .flatten();
         // Without a login yet, asked for, then run.
         let Some(reg) = reg else {
-            let this = cx.entity().downgrade();
-            let _ = self.servers.update(cx, |servers, cx| {
-                servers.log_in(&server, window, cx, move |window, cx| {
-                    let _ = this.update(cx, |this, cx| this.execute(&Execute, window, cx));
-                })
-            });
-            return;
+            let run: Then = Box::new(|this, window, cx| this.execute(&Execute, window, cx));
+            return self.load_databases(true, Some(run), window, cx);
         };
         let started = chrono::Local::now();
         let output = self.dialect.and_then(Dialect::server_output);
@@ -658,6 +723,15 @@ impl QueryWindow {
                 .small();
             v_flex()
                 .when(alone, |result| result.flex_1().min_h_0())
+                // Framed apart, so its own scrollbar is not the page's.
+                .when(!alone, |result| {
+                    result
+                        .flex_none()
+                        .border_1()
+                        .border_color(theme.border)
+                        .rounded(theme.radius)
+                        .overflow_hidden()
+                })
                 .on_action({
                     let grid = result.grid.clone();
                     move |_: &Copy, _, cx| {
@@ -676,6 +750,12 @@ impl QueryWindow {
                         .py_1()
                         .text_sm()
                         .text_color(theme.muted_foreground)
+                        .when(!alone, |summary| {
+                            summary
+                                .bg(theme.muted)
+                                .border_b_1()
+                                .border_color(theme.border)
+                        })
                         .child(result.summary.clone()),
                 )
                 .child(if alone {
@@ -693,8 +773,10 @@ impl QueryWindow {
         if alone {
             page.children(grids).into_any_element()
         } else {
-            page.gap_2()
-                .pb_2()
+            // The page's scrollbar keeps a gutter of its own on the right.
+            page.gap_3()
+                .p_2()
+                .pr_5()
                 .children(grids)
                 .overflow_y_scrollbar()
                 .into_any_element()

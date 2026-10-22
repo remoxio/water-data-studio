@@ -498,6 +498,11 @@ impl ServersPanel {
             .unwrap_or_default()
     }
 
+    /// The database `server` is registered with; may be empty.
+    pub fn registered_database(&self, server: &str) -> Option<String> {
+        Some(self.known.get(server)?.database.clone())
+    }
+
     pub fn login_name(&self, server: &str) -> Option<String> {
         match self.credentials.get(server) {
             Some(credentials) => Some(credentials.login.clone()),

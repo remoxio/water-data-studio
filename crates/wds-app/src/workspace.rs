@@ -1873,6 +1873,7 @@ impl Workspace {
                             cx,
                         );
                         query.run_as(login.password, session);
+                        query.load_databases(false, None, window, cx);
                         query
                     });
                     this.work_area()
@@ -2604,9 +2605,11 @@ impl Workspace {
         let servers = self.servers.downgrade();
         let server = server.to_owned();
         let query = cx.new(|cx| {
-            QueryWindow::new(
+            let mut query = QueryWindow::new(
                 servers, server, title, login, database, schema, text, window, cx,
-            )
+            );
+            query.load_databases(true, None, window, cx);
+            query
         });
         self.work_area()
             .update(cx, |area, cx| area.open(query.clone(), window, cx));
