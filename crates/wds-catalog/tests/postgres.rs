@@ -2736,3 +2736,174 @@ fn scripts_sequences_and_system_views() {
         view.source
     );
 }
+
+/// A role and a user created, altered and dropped through the account
+/// forms, with privileges on a database and on objects in it.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn accounts_create_alter_and_drop() {
+    use wds_catalog::accounts::ObjectGrant;
+    use wds_catalog::table::Privilege::*;
+    let accounts = DIALECT.accounts().expect("accounts");
+    let quote = Quote::Needed;
+    let server = connect("postgres");
+    let waterdata = connect("waterdata");
+    let read =
+        |conn: &Connection, reads: &[(&'static str, Vec<String>)]| -> Vec<Vec<wds_catalog::Row>> {
+            reads
+                .iter()
+                .map(|(sql, params)| {
+                    let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                    rows(conn, sql, &params)
+                })
+                .collect()
+        };
+    let load = |account: &str, role| {
+        let rows = read(&server, &accounts.reads(account));
+        accounts.account_def(account, role, &rows)
+    };
+    let objects = |account: &str, kind| {
+        let rows = read(
+            &waterdata,
+            &accounts.object_reads(account, "waterdata", kind),
+        );
+        accounts.object_grants(&rows)
+    };
+    // What a run of the test before may have left.
+    run(
+        &waterdata,
+        &[
+            "drop owned by \"WDS Gauge\" cascade".into(),
+            "drop role if exists \"WDS Gauge\"".into(),
+        ]
+        .into_iter()
+        .filter(|_| {
+            !rows(
+                &server,
+                "select 1 from pg_roles where rolname = 'WDS Gauge'",
+                &[],
+            )
+            .is_empty()
+        })
+        .collect::<Vec<String>>(),
+    );
+    run(&server, &["drop role if exists wds_gauge_role".into()]);
+
+    let lists = read(&server, &accounts.lists());
+    assert!(
+        lists[0]
+            .iter()
+            .any(|r| r[0].as_deref() == Some("hydro_readers"))
+    );
+    assert!(
+        lists[1]
+            .iter()
+            .any(|r| r[0].as_deref() == Some("waterdata"))
+    );
+
+    let mut role = accounts.new_account(true);
+    role.name = "wds_gauge_role".into();
+    role.settings.insert("createdb".into(), "1".into());
+    run(&server, &accounts.create(&role, quote));
+    let made = load("wds_gauge_role", true);
+    assert_eq!(made.settings.get("createdb").map(String::as_str), Some("1"));
+    assert_eq!(made.settings.get("inherit").map(String::as_str), Some("1"));
+
+    let mut user = accounts.new_account(false);
+    user.name = "WDS Gauge".into();
+    user.password = "Gauge_2026".into();
+    user.roles = vec!["wds_gauge_role".into(), "hydro_readers".into()];
+    user.settings.insert("connection_limit".into(), "3".into());
+    user.settings
+        .insert("valid_until".into(), "2030-01-01 00:00:00+00".into());
+    user.access.insert(
+        "waterdata".into(),
+        [(Connect, false), (Temporary, true)].into(),
+    );
+    let statements = accounts.create(&user, quote);
+    println!("{statements:?}");
+    run(&server, &statements);
+    let made = load("WDS Gauge", false);
+    println!("{made:?}");
+    assert_eq!(made.roles, ["hydro_readers", "wds_gauge_role"]);
+    assert_eq!(
+        made.settings.get("connection_limit").map(String::as_str),
+        Some("3")
+    );
+    assert!(made.settings["valid_until"].starts_with("2030-01-01"));
+    assert_eq!(
+        made.access["waterdata"],
+        [(Connect, false), (Temporary, true)].into()
+    );
+    let logs_in = rows(
+        &server,
+        "select rolcanlogin::text from pg_roles where rolname = 'WDS Gauge'",
+        &[],
+    );
+    assert_eq!(logs_in[0][0].as_deref(), Some("true"));
+
+    let changed = wds_catalog::accounts::AccountDef {
+        roles: vec!["hydro_readers".into()],
+        settings: [("inherit".into(), "1".into())].into(),
+        access: [("waterdata".into(), [(Connect, false)].into())].into(),
+        ..made.clone()
+    };
+    let statements = accounts.alter(&made, &changed, quote);
+    println!("{statements:?}");
+    run(&server, &statements);
+    let altered = load("WDS Gauge", false);
+    assert_eq!(altered.roles, ["hydro_readers"]);
+    assert_eq!(altered.settings, changed.settings);
+    assert_eq!(altered.access, changed.access);
+    assert!(accounts.alter(&altered, &altered, quote).is_empty());
+
+    // Objects of every kind, granted and revoked in their database.
+    for kind in accounts.object_kinds() {
+        let before = objects("WDS Gauge", *kind);
+        assert!(!before.is_empty(), "{kind:?} lists nothing");
+        let first = &before[0];
+        let privilege = accounts.object_privileges(*kind)[0];
+        let granted = vec![ObjectGrant {
+            object: first.object.clone(),
+            privileges: [(privilege, true)].into(),
+        }];
+        let statements =
+            accounts.alter_objects("WDS Gauge", "waterdata", *kind, &before, &granted, quote);
+        println!("{statements:?}");
+        run(&waterdata, &statements);
+        let after = objects("WDS Gauge", *kind);
+        let now = after
+            .iter()
+            .find(|g| g.object == first.object)
+            .expect("listed");
+        assert_eq!(now.privileges, granted[0].privileges, "{kind:?}");
+        let statements =
+            accounts.alter_objects("WDS Gauge", "waterdata", *kind, &after, &[], quote);
+        run(&waterdata, &statements);
+        assert!(
+            objects("WDS Gauge", *kind)
+                .iter()
+                .all(|g| g.privileges.is_empty()),
+            "{kind:?}"
+        );
+    }
+    let (schema, table) = accounts.object_table("waterdata", "hydro.alerts");
+    assert_eq!((schema.as_str(), table.as_str()), ("hydro", "alerts"));
+
+    // The database privileges go before the role can be dropped.
+    let revoked = wds_catalog::accounts::AccountDef {
+        access: Default::default(),
+        ..altered.clone()
+    };
+    run(&server, &accounts.alter(&altered, &revoked, quote));
+    run(&server, &[accounts.drop("WDS Gauge", false)]);
+    run(&server, &[accounts.drop("wds_gauge_role", true)]);
+    assert!(
+        rows(
+            &server,
+            "select 1 from pg_roles where rolname in ('WDS Gauge', 'wds_gauge_role')",
+            &[]
+        )
+        .is_empty()
+    );
+}

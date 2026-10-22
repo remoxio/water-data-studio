@@ -38,8 +38,16 @@ pub struct AccountDef {
 pub struct Setting {
     pub key: &'static str,
     pub label: &'static str,
-    /// Picked from this list of [`Accounts::lists`]; `None` for a check.
-    pub list: Option<usize>,
+    pub kind: SettingKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingKind {
+    Check,
+    /// Picked from this list of [`Accounts::lists`].
+    Choice(usize),
+    /// Typed; the placeholder says what an empty one means.
+    Text(&'static str),
 }
 
 impl AccountDef {
@@ -99,6 +107,23 @@ pub trait Accounts: Sync {
     /// Where [`Self::lists`] has the tablespaces a user takes quotas on.
     fn quotas(&self) -> Option<usize> {
         None
+    }
+    /// What Create starts with.
+    fn new_account(&self, role: bool) -> AccountDef {
+        AccountDef {
+            role,
+            ..Default::default()
+        }
+    }
+    /// Whether object privileges are read and changed in a session of
+    /// their own database.
+    fn objects_by_database(&self) -> bool {
+        false
+    }
+    /// The schema and table of a table that [`Self::object_grants`] lists
+    /// in `database`.
+    fn object_table(&self, database: &str, object: &str) -> (String, String) {
+        (database.to_owned(), object.to_owned())
     }
     /// What [`Self::account_def`] reads. Takes the account as the tree
     /// names it.

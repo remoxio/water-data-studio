@@ -10,7 +10,7 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use wds_catalog::accounts::{AccountDef, Accounts, ObjectGrant, Privileges, Setting};
+use wds_catalog::accounts::{AccountDef, Accounts, ObjectGrant, Privileges, Setting, SettingKind};
 use wds_catalog::table::Privilege;
 use wds_catalog::{Dialect, Folder, Node, Row};
 
@@ -86,6 +86,7 @@ pub fn lists(rows: &[Vec<Row>]) -> Lists {
 enum SettingState {
     Choice(Choice),
     Check(bool),
+    Text(Entity<InputState>),
 }
 
 pub struct AccountForm {
@@ -136,19 +137,18 @@ impl AccountForm {
             databases,
             all,
         } = lists;
-        let def = original.clone().unwrap_or_else(|| AccountDef {
-            role,
-            ..Default::default()
-        });
         let accounts = place.accounts();
+        let def = original
+            .clone()
+            .unwrap_or_else(|| accounts.new_account(role));
         let list = |ix: usize| all.get(ix).cloned().unwrap_or_default();
         let settings = accounts
             .settings(role)
             .iter()
             .map(|setting| {
                 let value = def.settings.get(setting.key).cloned().unwrap_or_default();
-                let state = match setting.list {
-                    Some(ix) => {
+                let state = match setting.kind {
+                    SettingKind::Choice(ix) => {
                         let mut items = vec![SharedString::from(DEFAULT_CHOICE)];
                         items.extend(list(ix));
                         let current = if value.is_empty() {
@@ -158,7 +158,12 @@ impl AccountForm {
                         };
                         SettingState::Choice(choice(&items, current, window, cx))
                     }
-                    None => SettingState::Check(value == "1"),
+                    SettingKind::Check => SettingState::Check(value == "1"),
+                    SettingKind::Text(placeholder) => SettingState::Text(cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder(placeholder)
+                            .default_value(value)
+                    })),
                 };
                 (*setting, state)
             })
@@ -210,9 +215,14 @@ impl AccountForm {
         let confirm = masked(unchanged, window, cx);
         let me = def.account();
         let all_roles = roles.into_iter().filter(|r| *r != me).collect();
-        let mut levels = vec![SharedString::from(SERVER_LEVEL)];
+        // Without server privileges, only databases.
+        let mut levels = Vec::new();
+        if !accounts.server_privileges().is_empty() {
+            levels.push(SharedString::from(SERVER_LEVEL));
+        }
         levels.extend(databases.iter().cloned());
-        let level = choice(&levels, SERVER_LEVEL, window, cx);
+        let first = levels.first().cloned().unwrap_or_default();
+        let level = choice(&levels, &first, window, cx);
         let role_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let system_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let preview = cx.new(|cx| {
@@ -333,6 +343,7 @@ impl AccountForm {
                         SettingState::Choice(choice) => picked(choice, cx),
                         SettingState::Check(true) => "1".to_owned(),
                         SettingState::Check(false) => String::new(),
+                        SettingState::Text(input) => input.read(cx).value().trim().to_owned(),
                     };
                     (!value.is_empty() && value != DEFAULT_CHOICE)
                         .then(|| (setting.key.to_owned(), value))
@@ -476,6 +487,9 @@ impl AccountForm {
             .children(self.settings.iter().map(|(setting, state)| match state {
                 SettingState::Choice(choice) => {
                     field(setting.label, Select::new(choice)).into_any_element()
+                }
+                SettingState::Text(input) => {
+                    field(setting.label, Input::new(input)).into_any_element()
                 }
                 SettingState::Check(checked) => {
                     let key = setting.key;
@@ -1008,11 +1022,14 @@ impl ObjectPermissionsForm {
         if database.is_empty() || self.current(cx).is_some() {
             return cx.notify();
         }
-        let reads = self
-            .place
-            .accounts()
-            .object_reads(&self.account, &database, kind);
-        let (server, connect) = (self.place.server.clone(), self.place.database.clone());
+        let accounts = self.place.accounts();
+        let reads = accounts.object_reads(&self.account, &database, kind);
+        let server = self.place.server.clone();
+        let connect = if accounts.objects_by_database() {
+            database.clone()
+        } else {
+            self.place.database.clone()
+        };
         let Ok(done) = self
             .place
             .servers
@@ -1045,20 +1062,40 @@ impl ObjectPermissionsForm {
     }
 
     fn statements(&self, cx: &App) -> Vec<String> {
-        let quote = cx.global::<Options>().quote(self.place.dialect);
-        self.loaded
-            .iter()
-            .flat_map(|l| {
-                self.place.accounts().alter_objects(
-                    &self.account,
-                    &l.database,
-                    l.kind,
-                    &l.original,
-                    &l.grants,
-                    quote,
-                )
-            })
+        self.statements_by_database(cx)
+            .into_iter()
+            .flat_map(|(_, statements)| statements)
             .collect()
+    }
+
+    /// The statements, by the database each runs in.
+    fn statements_by_database(&self, cx: &App) -> Vec<(String, Vec<String>)> {
+        let quote = cx.global::<Options>().quote(self.place.dialect);
+        let accounts = self.place.accounts();
+        let mut out: Vec<(String, Vec<String>)> = Vec::new();
+        for l in &self.loaded {
+            let statements = accounts.alter_objects(
+                &self.account,
+                &l.database,
+                l.kind,
+                &l.original,
+                &l.grants,
+                quote,
+            );
+            if statements.is_empty() {
+                continue;
+            }
+            let database = if accounts.objects_by_database() {
+                l.database.clone()
+            } else {
+                self.place.database.clone()
+            };
+            match out.iter_mut().find(|(d, _)| *d == database) {
+                Some((_, all)) => all.extend(statements),
+                None => out.push((database, statements)),
+            }
+        }
+        out
     }
 
     fn show_page(&mut self, page: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1081,25 +1118,29 @@ impl ObjectPermissionsForm {
         if self.running {
             return;
         }
-        let statements = self.statements(cx);
-        if statements.is_empty() {
+        let batches = self.statements_by_database(cx);
+        if batches.is_empty() {
             return Message::warning(self.title(cx), "No changes have been made.").show(window, cx);
         }
         let Place {
-            servers,
-            server,
-            database,
-            ..
+            servers, server, ..
         } = self.place.clone();
-        let Ok(done) = servers.update(cx, |servers, _| {
-            servers.execute_all(&server, &database, statements)
-        }) else {
-            return;
-        };
         self.running = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = done.await;
+            let mut result = Ok(());
+            // One database after another, stopping at a failure.
+            for (database, statements) in batches {
+                let Ok(done) = servers.update(cx, |servers, _| {
+                    servers.execute_all(&server, &database, statements)
+                }) else {
+                    return;
+                };
+                result = done.await;
+                if result.is_err() {
+                    break;
+                }
+            }
             let _ = this.update_in(cx, |this, window, cx| {
                 this.running = false;
                 cx.notify();
@@ -1116,9 +1157,10 @@ impl ObjectPermissionsForm {
     fn columns(&mut self, object: String, window: &mut Window, cx: &mut Context<Self>) {
         let (database, _) = self.selected(cx);
         let dialect = self.place.dialect;
+        let (schema, table) = self.place.accounts().object_table(&database, &object);
         let reads = vec![(
             dialect.forms().table_columns(),
-            vec![database.clone(), object.clone()],
+            vec![schema.clone(), table.clone()],
         )];
         let place = self.place.clone();
         let Ok(done) = place.servers.update(cx, |servers, _| {
@@ -1144,9 +1186,9 @@ impl ObjectPermissionsForm {
                     let target = permissions::Target {
                         dialect,
                         server: place.server.clone(),
-                        database: database.clone(),
-                        schema: database,
-                        table: object,
+                        database,
+                        schema,
+                        table,
                         columns,
                         grantee,
                         user,

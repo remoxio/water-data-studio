@@ -76,7 +76,8 @@ impl Dialect {
             Dialect::MySql => Some(&mysql::MYSQL),
             Dialect::MariaDb => Some(&mysql::MARIADB),
             Dialect::Oracle => Some(&oracle::Oracle),
-            Dialect::Postgres | Dialect::SqlServer | Dialect::Sqlite => None,
+            Dialect::Postgres => Some(&postgres::Postgres),
+            Dialect::SqlServer | Dialect::Sqlite => None,
         }
     }
 

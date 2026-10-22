@@ -77,6 +77,7 @@ macro_rules! operator_name {
     };
 }
 
+mod accounts;
 mod aggregate;
 pub mod completion;
 mod database;

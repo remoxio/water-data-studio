@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::Oracle;
 use super::ddl::qualified;
-use crate::accounts::{AccountDef, Accounts, ObjectGrant, Privileges, Setting};
+use crate::accounts::{AccountDef, Accounts, ObjectGrant, Privileges, Setting, SettingKind};
 use crate::scripts::Reads;
 use crate::table::Privilege::{self, *};
 use crate::tree::text;
@@ -38,27 +38,27 @@ const USER_SETTINGS: &[Setting] = &[
     Setting {
         key: PROFILE,
         label: "Profile:",
-        list: Some(PROFILE_LIST),
+        kind: SettingKind::Choice(PROFILE_LIST),
     },
     Setting {
         key: DEFAULT_TABLESPACE,
         label: "Default Tablespace:",
-        list: Some(TABLESPACE_LIST),
+        kind: SettingKind::Choice(TABLESPACE_LIST),
     },
     Setting {
         key: TEMPORARY_TABLESPACE,
         label: "Temporary Tablespace:",
-        list: Some(TEMPORARY_LIST),
+        kind: SettingKind::Choice(TEMPORARY_LIST),
     },
     Setting {
         key: LOCKED,
         label: "Account Locked",
-        list: None,
+        kind: SettingKind::Check,
     },
     Setting {
         key: EXPIRE,
         label: "Expire Password Now",
-        list: None,
+        kind: SettingKind::Check,
     },
 ];
 
