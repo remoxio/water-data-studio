@@ -329,7 +329,7 @@ pub fn tns_aliases(text: &str) -> Vec<String> {
 }
 
 /// The colours a server's tabs can be marked with.
-pub const TAB_COLORS: [(&str, Option<u32>); 9] = [
+pub const TAB_COLORS: [(&str, Option<u32>); 10] = [
     ("None", None),
     ("Red", Some(0xe5484d)),
     ("Orange", Some(0xf76b15)),
@@ -339,6 +339,7 @@ pub const TAB_COLORS: [(&str, Option<u32>); 9] = [
     ("Blue", Some(0x0090ff)),
     ("Purple", Some(0x8e4ec6)),
     ("Brown", Some(0xad7f58)),
+    ("Gray", Some(0x8b8d98)),
 ];
 
 pub fn tab_color(name: &str) -> Option<Hsla> {
@@ -347,6 +348,35 @@ pub fn tab_color(name: &str) -> Option<Hsla> {
         .find(|(color, _)| color.eq_ignore_ascii_case(name))
         .and_then(|(_, value)| *value)
         .map(|value| rgb(value).into())
+}
+
+/// The listed colour nearest to `#rrggbb`, which is how ADS keeps one.
+pub fn nearest_tab_color(hex: &str) -> Option<&'static str> {
+    const HUES: [(&str, f32); 7] = [
+        ("Red", 355.),
+        ("Orange", 25.),
+        ("Yellow", 50.),
+        ("Green", 120.),
+        ("Teal", 175.),
+        ("Blue", 220.),
+        ("Purple", 285.),
+    ];
+    let value = u32::from_str_radix(hex.trim().strip_prefix('#')?, 16).ok()?;
+    let color: Hsla = rgb(value).into();
+    let (hue, s, l) = (color.h * 360., color.s, color.l);
+    if s < 0.2 || !(0.12..=0.92).contains(&l) {
+        return Some("Gray");
+    }
+    if (15.0..45.0).contains(&hue) && l < 0.4 {
+        return Some("Brown");
+    }
+    let apart = |to: f32| {
+        let d = (hue - to).abs() % 360.;
+        d.min(360. - d)
+    };
+    HUES.iter()
+        .min_by(|a, b| apart(a.1).total_cmp(&apart(b.1)))
+        .map(|(name, _)| *name)
 }
 
 /// The tab colour a new registration starts with: the product's own colour,
@@ -567,6 +597,25 @@ mod tests {
             assert!(tab_color(color).is_some(), "{}: {color}", ty.name);
         }
         assert!(tab_color("None").is_none());
+    }
+
+    #[test]
+    fn ads_colours_take_the_nearest() {
+        for (hex, name) in [
+            ("#ff0000", "Red"),
+            ("#ff6600", "Orange"),
+            ("#ffcc00", "Yellow"),
+            ("#008000", "Green"),
+            ("#008080", "Teal"),
+            ("#0000ff", "Blue"),
+            ("#800080", "Purple"),
+            ("#993300", "Brown"),
+            ("#808080", "Gray"),
+            ("#ffffff", "Gray"),
+        ] {
+            assert_eq!(nearest_tab_color(hex), Some(name), "{hex}");
+        }
+        assert_eq!(nearest_tab_color("red"), None);
     }
 
     #[test]

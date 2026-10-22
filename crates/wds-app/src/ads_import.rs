@@ -13,7 +13,7 @@ use des::cipher::generic_array::GenericArray;
 use des::cipher::{BlockDecrypt, KeyInit};
 
 use crate::registry::ServerRegistry;
-use crate::servers::{DriverSetting, Registration};
+use crate::servers::{self, DriverSetting, Registration};
 
 /// One server registered in ADS.
 #[derive(Debug, Clone, PartialEq)]
@@ -153,6 +153,7 @@ fn connection(
     };
     let environment = get("connection.servertype");
     let tab_color = get("property.tab.color");
+    let server_type = server_type(&rdbms);
     // Still as saved: read with the key afterwards.
     let saved = get("connection.password");
     let password = (get("connection.savepassword") == "true" && !saved.is_empty()).then_some(saved);
@@ -164,7 +165,7 @@ fn connection(
         },
         name: name.to_owned(),
         group: group.to_owned(),
-        server_type: server_type(&rdbms),
+        server_type,
         rdbms,
         host: get("connection.host"),
         port: get("connection.port").parse().ok(),
@@ -175,11 +176,10 @@ fn connection(
         } else {
             environment
         },
-        tab_color: if tab_color.is_empty() {
-            "None".into()
-        } else {
-            tab_color
-        },
+        // ADS's own, else the product's.
+        tab_color: servers::nearest_tab_color(&tab_color)
+            .unwrap_or_else(|| servers::suggested_tab_color(server_type.unwrap_or_default()))
+            .into(),
         tab_title_format: match get("property.tab.format") {
             format if format.is_empty() => "{0}@{1}".into(),
             format => format,
@@ -499,7 +499,9 @@ mod tests {
         assert_eq!(c.path, "Group/Sub/VM SQL Server.conn");
         assert_eq!(c.server_type, Some("MS SQL Server"));
         assert_eq!(c.port, Some(1433));
-        assert_eq!(c.tab_color, "None");
+        assert_eq!(c.tab_color, "Red");
+        let teal = parse_properties("connection.rdbms=MYSQL\nproperty.tab.color=\\#008080\n");
+        assert_eq!(connection("", "x", &teal, 0).tab_color, "Teal");
         assert_eq!(c.tab_title_format, "{0}@{1}");
         let other = connection(
             "",
