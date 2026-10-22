@@ -935,16 +935,14 @@ impl GeneratorDialog {
                         ring.bg(primary.opacity(0.25))
                     })
                     .child(dot);
+                // Lit as far as the card's top edge goes, over the steps done
+                // and the current one; the arrow's part leads on to the next.
+                let lit = state != Ordering::Greater;
                 let line = h_flex()
                     .flex_1()
-                    .mx_2()
-                    .rounded_full()
-                    .overflow_hidden()
-                    .map(|line| match state {
-                        Ordering::Less => line.child(bar(primary)),
-                        Ordering::Equal => line.child(bar(primary)).child(bar(border)),
-                        Ordering::Greater => line.child(bar(border)),
-                    });
+                    .ml_2()
+                    .child(bar(if lit { primary } else { border }))
+                    .child(bar(border).flex_none().w(px(ARROW)));
                 let tag = match state {
                     Ordering::Less => Tag::success().child("Done"),
                     Ordering::Equal => Tag::primary().child("Current"),
@@ -989,12 +987,11 @@ impl GeneratorDialog {
                                 v_flex()
                                     .min_w_0()
                                     .items_start()
-                                    .gap_1()
                                     .child(
                                         div().font_semibold().child(format!("{}. {title}", ix + 1)),
                                     )
                                     .child(div().text_sm().text_color(muted).child(purpose))
-                                    .child(tag),
+                                    .child(div().pt_1p5().child(tag)),
                             ),
                     );
                 // The card starts at the line, so the marks sit on its edge.
