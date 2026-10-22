@@ -1694,3 +1694,54 @@ fn tablespaces_through_the_form_of_fields() {
         ],
     );
 }
+
+/// A materialized view made, with its comment, read back and dropped
+/// through the view forms; the sample one read back.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn materialized_views_through_the_forms() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect();
+    let forms = ORACLE.forms();
+    let quote = Quote::Needed;
+    let load = |name: &str| {
+        forms.view_def(
+            HYDRO,
+            name,
+            &read_all(&conn, &forms.view_reads(HYDRO, name)),
+            quote,
+        )
+    };
+    let sample = load("DAILY_SUMMARY").expect("sample materialized view");
+    println!("{}", sample.source);
+    assert!(
+        sample.source.starts_with(
+            "CREATE MATERIALIZED VIEW HYDRO.DAILY_SUMMARY\nREFRESH FAST ON DEMAND\nAS\n"
+        )
+    );
+    assert!(!sample.comment.is_empty());
+    let _ = conn.execute("DROP MATERIALIZED VIEW HYDRO.WDS_RIVER_COUNT", None);
+    let source = "REFRESH COMPLETE ON DEMAND\nAS\nSELECT COUNT(*) AS rivers FROM HYDRO.RIVERS";
+    let statements = forms.create_view(
+        HYDRO,
+        "WDS_RIVER_COUNT",
+        source,
+        "How many rivers",
+        true,
+        quote,
+    );
+    println!("{statements:?}");
+    run(&conn, &statements);
+    let made = load("WDS_RIVER_COUNT").expect("made");
+    assert!(
+        made.source.starts_with(
+            "CREATE MATERIALIZED VIEW HYDRO.WDS_RIVER_COUNT\nREFRESH COMPLETE ON DEMAND"
+        )
+    );
+    assert_eq!(made.comment, "How many rivers");
+    run(
+        &conn,
+        &[forms.drop_view(HYDRO, "WDS_RIVER_COUNT", true, quote)],
+    );
+    assert!(load("WDS_RIVER_COUNT").is_none());
+}

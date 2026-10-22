@@ -80,6 +80,15 @@ const SERVER: &str = "select '1' from dual";
 /// One row: a view's query. Takes the schema and the view.
 const VIEW: &str = "select text from all_views where owner = ? and view_name = ?";
 
+/// One row for a materialized view: (query, refresh method, mode), read
+/// apart from views' as LONG columns take no UNION. Takes the schema and
+/// name.
+const MATERIALIZED_VIEW: &str = "\
+select query, refresh_method, refresh_mode from all_mviews where owner = ? and mview_name = ?";
+
+const MATERIALIZED_VIEW_COMMENT: &str =
+    "select comments from all_mview_comments where owner = ? and mview_name = ?";
+
 /// What is granted on the object as a whole: (grantee, privilege, '1' with
 /// grant option). Takes the schema and the object. The DBA view, as the
 /// owner is the grantor of what an administrator grants on it.
@@ -193,6 +202,13 @@ fn alter_grants(object: &str, old: &[Grant], new: &[Grant], quote: Quote) -> Vec
 fn comment_on(object: &str, comment: &str) -> String {
     format!(
         "COMMENT ON TABLE {object} IS '{}'",
+        comment.replace('\'', "''")
+    )
+}
+
+fn comment_on_materialized(object: &str, comment: &str) -> String {
+    format!(
+        "COMMENT ON MATERIALIZED VIEW {object} IS '{}'",
         comment.replace('\'', "''")
     )
 }
@@ -610,7 +626,9 @@ impl Forms for Oracle {
         vec![
             (VIEW, named.clone()),
             (GRANTS, named.clone()),
-            (COMMENT, named),
+            (COMMENT, named.clone()),
+            (MATERIALIZED_VIEW, named.clone()),
+            (MATERIALIZED_VIEW_COMMENT, named),
         ]
     }
 
@@ -621,17 +639,29 @@ impl Forms for Oracle {
         rows: &[Vec<Row>],
         quote: Quote,
     ) -> Option<ViewDef> {
-        let query = text(rows.first()?.first()?, 0);
         let view = ddl::qualified(schema, name, quote);
+        let first = |ix: usize| rows.get(ix).and_then(|rows| rows.first());
+        let (source, comment) = match (first(0), first(3)) {
+            (Some(row), _) => (
+                format!("CREATE OR REPLACE VIEW {view} AS\n{}", text(row, 0).trim()),
+                first(2),
+            ),
+            (None, Some(row)) => (
+                format!(
+                    "CREATE MATERIALIZED VIEW {view}\nREFRESH {} ON {}\nAS\n{}",
+                    text(row, 1),
+                    text(row, 2),
+                    text(row, 0).trim()
+                ),
+                first(4),
+            ),
+            _ => return None,
+        };
         Some(ViewDef {
             schema: schema.to_owned(),
             name: name.to_owned(),
-            source: format!("CREATE OR REPLACE VIEW {view} AS\n{}", query.trim()),
-            comment: rows
-                .get(2)
-                .and_then(|rows| rows.first())
-                .map(|row| text(row, 0))
-                .unwrap_or_default(),
+            source,
+            comment: comment.map(|row| text(row, 0)).unwrap_or_default(),
             grants: grant_list(rows.get(1).map_or(&[], Vec::as_slice), &VIEW_PRIVILEGES),
             ..ViewDef::default()
         })
@@ -643,10 +673,17 @@ impl Forms for Oracle {
         name: &str,
         source: &str,
         comment: &str,
-        _materialized: bool,
+        materialized: bool,
         quote: Quote,
     ) -> Vec<String> {
         let view = ddl::qualified(schema, name, quote);
+        if materialized {
+            let mut statements = vec![format!("CREATE MATERIALIZED VIEW {view} {source}")];
+            if !comment.trim().is_empty() {
+                statements.push(comment_on_materialized(&view, comment.trim()));
+            }
+            return statements;
+        }
         let mut statements = vec![format!("CREATE VIEW {view} {source}")];
         if !comment.trim().is_empty() {
             statements.push(comment_on(&view, comment.trim()));
