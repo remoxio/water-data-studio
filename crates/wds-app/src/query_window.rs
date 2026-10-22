@@ -288,6 +288,7 @@ fn export_button(ix: usize, window: WeakEntity<QueryWindow>) -> impl IntoElement
             menu.item(item("Export to CSV…", Format::Csv))
                 .item(item("Export to Excel…", Format::Excel))
                 .item(item("Export to JSON…", Format::Json))
+                .item(item("Export to XML…", Format::Xml))
         })
         .anchor(Anchor::TopRight)
 }
@@ -308,6 +309,7 @@ enum Format {
     Csv,
     Excel,
     Json,
+    Xml,
 }
 
 /// How results show: not at all, as grids, or as text.
@@ -1111,6 +1113,7 @@ impl QueryWindow {
             Format::Csv => "csv",
             Format::Excel => "xlsx",
             Format::Json => "json",
+            Format::Xml => "xml",
         };
         let name = match self.results.len() {
             1 => format!("result.{extension}"),
@@ -1143,6 +1146,7 @@ impl QueryWindow {
                     Format::Csv => text(result_grid::csv(grid)),
                     Format::Excel => result_grid::write_xlsx(grid, &path),
                     Format::Json => text(result_grid::json(grid)),
+                    Format::Xml => text(result_grid::xml(grid)),
                 };
                 match written {
                     Ok(()) => {

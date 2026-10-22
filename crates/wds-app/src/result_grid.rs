@@ -175,6 +175,41 @@ pub fn json(grid: &ResultGrid) -> String {
     serde_json::to_string_pretty(&Value::Array(rows)).unwrap_or_default()
 }
 
+/// The rows shown as XML: a `row` element a row, a `value` element a
+/// value with its column's name; NULL marked as such.
+pub fn xml(grid: &ResultGrid) -> String {
+    // XML 1.0 takes no control characters but tab and line breaks.
+    let escape = |text: &str| -> String {
+        text.chars()
+            .filter(|c| !c.is_control() || matches!(c, '\t' | '\n' | '\r'))
+            .map(|c| match c {
+                '&' => "&amp;".to_owned(),
+                '<' => "&lt;".to_owned(),
+                '>' => "&gt;".to_owned(),
+                '"' => "&quot;".to_owned(),
+                c => c.to_string(),
+            })
+            .collect()
+    };
+    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rows>\n");
+    for row in 0..grid.shown.len() {
+        out.push_str("  <row>\n");
+        for (col, column) in grid.table.columns.iter().enumerate() {
+            let name = escape(&column.name);
+            match grid.shown_value(row, col) {
+                Some(value) => out.push_str(&format!(
+                    "    <value column=\"{name}\">{}</value>\n",
+                    escape(value)
+                )),
+                None => out.push_str(&format!("    <value column=\"{name}\" null=\"true\"/>\n")),
+            }
+        }
+        out.push_str("  </row>\n");
+    }
+    out.push_str("</rows>\n");
+    out
+}
+
 /// The rows shown as an Excel workbook at `path`: the column names in bold,
 /// numbers of numeric columns as numbers, NULL as an empty cell.
 pub fn write_xlsx(grid: &ResultGrid, path: &Path) -> Result<(), String> {
@@ -286,7 +321,7 @@ impl TableDelegate for ResultGrid {
 mod tests {
     use wds_jdbc::{Column, ResultTable};
 
-    use super::{ResultGrid, csv, json};
+    use super::{ResultGrid, csv, json, xml};
 
     fn grid() -> ResultGrid {
         let column = |name: &str| Column {
@@ -309,6 +344,14 @@ mod tests {
             csv(&grid()),
             "name,note\r\nDuna,\"long, \"\"blue\"\"\"\r\nTisza,\r\n"
         );
+    }
+
+    #[test]
+    fn xml_has_an_element_a_row() {
+        let text = xml(&grid());
+        assert!(text.contains("<value column=\"note\">long, &quot;blue&quot;</value>"));
+        assert!(text.contains("<value column=\"note\" null=\"true\"/>"));
+        assert_eq!(text.matches("<row>").count(), 2);
     }
 
     #[test]
