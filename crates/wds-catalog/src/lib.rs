@@ -9,6 +9,7 @@ pub mod completion;
 pub mod data_compare;
 pub mod debugger;
 mod dialect;
+pub mod er;
 pub mod forms;
 pub mod index;
 pub mod mssql;

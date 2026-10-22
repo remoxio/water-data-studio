@@ -22,6 +22,8 @@ gpui-kit = { version = "0.7.3", features = ["tree-sitter-sql"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 anyhow = "1"
 keyring = "4.2.0"
+# Draws ER diagrams as PNG; GPUI already builds it for its icons.
+resvg = { version = "0.46.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 lsp-types = { version = "0.97.0", features = ["proposed"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

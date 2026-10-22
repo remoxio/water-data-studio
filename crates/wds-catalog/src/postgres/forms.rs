@@ -11,7 +11,7 @@ use crate::forms::{
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
-use crate::table::{ColumnGrant, ConstraintKind, Privilege, TableDef};
+use crate::table::{ColumnDef, ColumnGrant, ConstraintKind, Privilege, TableDef};
 use crate::{Folder, Kind, Quote, Row};
 
 impl Forms for Postgres {
@@ -146,6 +146,10 @@ impl Forms for Postgres {
 
     fn table_columns(&self) -> &'static str {
         table::COLUMNS
+    }
+
+    fn type_label(&self, column: &ColumnDef) -> String {
+        table::column_type(column)
     }
 
     /// A time type's precision is its fractional seconds.

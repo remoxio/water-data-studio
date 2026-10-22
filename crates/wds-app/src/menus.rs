@@ -46,6 +46,7 @@ actions!(
         DataCompare,
         SchemaScriptGenerator,
         ServerScriptGenerator,
+        ErDiagramGenerator,
         CopyWithHeaders,
         ExportCsv,
         ExportXlsx,
@@ -414,7 +415,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.pending("Open", ""),
                 b.open_recent(),
                 sep(),
-                b.pending("Generate", ""),
+                b.action("Generate", "", ErDiagramGenerator),
             ]
         }),
         menu(b, "Tools", |b| {

@@ -7475,6 +7475,7 @@ dependencies = [
  "image",
  "keyring",
  "lsp-types",
+ "resvg 0.46.0",
  "rust_xlsxwriter",
  "serde",
  "serde_json",

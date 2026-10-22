@@ -35,11 +35,11 @@ use crate::icons::AppIcon;
 use crate::index_form::{self, IndexForm};
 use crate::login_dialog::{self, Login};
 use crate::menus::{
-    About, CloseTab, CloseWindow, Connect, DataCompare, Disconnect, Execute, ImportFromAds,
-    NextTab, Pending, PreviousTab, QueryAnalyzer, QueryAnalyzerAs, Reconnect, RegisterServer,
-    RegisterServerClone, RestorePanelLayout, SchemaScriptGenerator, ServerProperties,
-    ServerScriptGenerator, ServerSupportInformation, ShowOptions, ToggleAllPanels, ToggleFilePanel,
-    ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
+    About, CloseTab, CloseWindow, Connect, DataCompare, Disconnect, ErDiagramGenerator, Execute,
+    ImportFromAds, NextTab, Pending, PreviousTab, QueryAnalyzer, QueryAnalyzerAs, Reconnect,
+    RegisterServer, RegisterServerClone, RestorePanelLayout, SchemaScriptGenerator,
+    ServerProperties, ServerScriptGenerator, ServerSupportInformation, ShowOptions,
+    ToggleAllPanels, ToggleFilePanel, ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
 };
 use crate::message::{Message, SQL_FAILED};
 use crate::name_dialog;
@@ -119,6 +119,7 @@ pub struct Workspace {
     pub(crate) last_compare: Option<data_compare::Settings>,
     last_script: Option<script_generator::Settings>,
     last_server_script: Option<script_generator::Settings>,
+    last_diagram: Option<script_generator::Settings>,
     /// Where Script Object to File last saved.
     last_script_folder: Option<PathBuf>,
     /// Re-applies the desktop's look when it switches between light and dark.
@@ -207,6 +208,7 @@ impl Workspace {
             last_compare: None,
             last_script: None,
             last_server_script: None,
+            last_diagram: None,
             last_script_folder: None,
             _appearance: appearance,
             _options: options,
@@ -2584,10 +2586,65 @@ impl Workspace {
         script_generator::open(services, settings, found.is_some(), None, window, cx);
     }
 
+    /// ER Modeler › Generate, at the tables of the database, schema or
+    /// folder chosen in the tree, else as it was last.
+    fn er_diagram_generator(
+        &mut self,
+        _: &ErDiagramGenerator,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use script_generator::Settings;
+        let target = self.servers.read(cx).selected_target(cx);
+        let place = target.map(|t| match t.node {
+            Node::Database { db } => (t.server, db, None, None),
+            Node::Folder { db, schema, folder } => (t.server, db, Some(schema), Some(folder)),
+            Node::Schema { db, schema } | Node::Object { db, schema, .. } => {
+                (t.server, db, Some(schema), None)
+            }
+            _ => (t.server, String::new(), None, None),
+        });
+        let chosen = place.is_some();
+        let settings = match (place, self.last_diagram.clone()) {
+            (Some((server, db, schema, folder)), last) => {
+                let found = self
+                    .registry
+                    .read(cx)
+                    .find(&server)
+                    .and_then(|reg| crate::servers::dialect(&reg.server_type));
+                let mut settings = Settings::of_diagram(server, db, schema, found, cx);
+                if let Some(last) = last {
+                    settings.types = last.types;
+                    settings.keys_only = last.keys_only;
+                    settings.qualify = last.qualify;
+                    if !last.folders.is_empty() {
+                        settings.folders = last.folders;
+                    }
+                }
+                if let Some(folder @ (Folder::Tables | Folder::Views)) = folder {
+                    settings.folders = vec![folder];
+                }
+                settings
+            }
+            (None, Some(last)) => Settings {
+                excluded: Default::default(),
+                ..last
+            },
+            (None, None) => Settings::of_diagram(String::new(), String::new(), None, None, cx),
+        };
+        let services = data_compare::Services {
+            servers: self.servers.downgrade(),
+            workspace: cx.entity().downgrade(),
+            registry: self.registry.clone(),
+        };
+        script_generator::open(services, settings, chosen, None, window, cx);
+    }
+
     pub(crate) fn remember_script(&mut self, settings: script_generator::Settings) {
         match settings.generator {
             script_generator::Generator::Schema => self.last_script = Some(settings),
             script_generator::Generator::Server => self.last_server_script = Some(settings),
+            script_generator::Generator::Er => self.last_diagram = Some(settings),
         }
     }
 
@@ -3189,6 +3246,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::data_compare))
             .on_action(cx.listener(Self::schema_script_generator))
             .on_action(cx.listener(Self::server_script_generator))
+            .on_action(cx.listener(Self::er_diagram_generator))
             .on_action(cx.listener(Self::drop_schema))
             .on_action(cx.listener(Self::schema_properties))
             .on_action(cx.listener(Self::script_object))

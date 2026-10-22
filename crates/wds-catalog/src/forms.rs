@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use crate::index::IndexDef;
 use crate::scripts::Reads;
-use crate::table::{ColumnGrant, ConstraintKind, Privilege, TableDef};
+use crate::table::{ColumnDef, ColumnGrant, ConstraintKind, Privilege, TableDef};
 use crate::{Folder, Kind, Quote, Row};
 
 /// A view as Alter View edits it.
@@ -562,6 +562,11 @@ pub trait Forms: Sync {
     fn table_def(&self, schema: &str, name: &str, rows: &[Vec<Row>]) -> TableDef;
     /// (name, type) of a table's columns. Takes the schema and table.
     fn table_columns(&self) -> &'static str;
+    /// A column's type as a diagram shows it: with its size, without
+    /// clauses such as its collation.
+    fn type_label(&self, column: &ColumnDef) -> String {
+        crate::er::type_label(column)
+    }
     fn type_modifiers(&self, data_type: &str) -> TypeModifiers;
     fn create_table(&self, def: &TableDef, quote: Quote) -> Vec<String>;
     fn alter_table(&self, old: &TableDef, new: &TableDef, quote: Quote) -> Vec<String>;

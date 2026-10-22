@@ -1,7 +1,7 @@
-//! Tools › Schema Script Generator and Server Script Generator: steps that
-//! choose a database's objects, or the server's own, and how they are
-//! scripted. The script opens in a tab of its own, which opens the steps
-//! again to change them and script anew.
+//! Tools › Schema Script Generator, Server Script Generator and ER Diagram
+//! Generator: steps that choose a database's objects, or the server's own,
+//! and how they are scripted or drawn. The script or diagram opens in a tab
+//! of its own, which opens the steps again to change them and make it anew.
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -29,6 +29,7 @@ use wds_catalog::{Dialect, Expand, Folder, Node};
 use wds_catalog::{Row, schema_script, server_script};
 
 use crate::data_compare::Services;
+use crate::er_view::{self, ErView};
 use crate::grid::{Cell, EditGrid, GridState, tool_button};
 use crate::icons::AppIcon;
 use crate::message::Message;
@@ -47,7 +48,7 @@ const ALL_SCHEMAS: &str = "All schemas";
 /// A session with no role.
 const NORMAL: &str = "Normal";
 /// Definitions read per round trip, between progress reports.
-const READS_AT_ONCE: usize = 8;
+pub(crate) const READS_AT_ONCE: usize = 8;
 
 /// How far a script is: what is being done, and the percent done.
 #[derive(Clone)]
@@ -56,12 +57,12 @@ pub struct Progress {
     pub percent: f32,
 }
 
-type Report = Rc<dyn Fn(Progress, &mut AsyncApp)>;
+pub(crate) type Report = Rc<dyn Fn(Progress, &mut AsyncApp)>;
 
 /// The statements, from the rows of the reads.
 type Write = Box<dyn FnOnce(&[Vec<Row>]) -> Vec<String>>;
 
-fn report(report: &Report, doing: impl Into<String>, percent: f32, cx: &mut AsyncApp) {
+pub(crate) fn report(report: &Report, doing: impl Into<String>, percent: f32, cx: &mut AsyncApp) {
     let doing = doing.into();
     report(Progress { doing, percent }, cx);
 }
@@ -69,11 +70,20 @@ fn report(report: &Report, doing: impl Into<String>, percent: f32, cx: &mut Asyn
 /// An object as the generator keeps it out: its folder, schema and name.
 pub type Key = (Folder, String, String);
 
-/// What the steps script: a database's objects, or the server's own.
+/// What the steps make: a script of a database's objects or of the
+/// server's own, or a diagram of a database's tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Generator {
     Schema,
     Server,
+    Er,
+}
+
+/// The tab Generate shows its work in again.
+#[derive(Clone)]
+pub enum Tab {
+    Script(WeakEntity<ScriptView>),
+    Diagram(WeakEntity<ErView>),
 }
 
 /// What a script is of and holds.
@@ -94,6 +104,9 @@ pub struct Settings {
     pub grants: bool,
     pub qualify: bool,
     pub header: bool,
+    /// A diagram's boxes show the columns' types, and only the key columns.
+    pub types: bool,
+    pub keys_only: bool,
     /// Another login than the server's own.
     pub login: Option<LoginAs>,
     /// The one object of its kind checked when the steps open, the rest of
@@ -125,6 +138,8 @@ impl Settings {
             grants: defaults.as_ref().is_some_and(|o| o.grants),
             qualify: true,
             header: true,
+            types: true,
+            keys_only: false,
             login: None,
             only: None,
         }
@@ -139,10 +154,27 @@ impl Settings {
         }
     }
 
+    /// A diagram of the tables of `server`'s `database`.
+    pub fn of_diagram(
+        server: String,
+        database: String,
+        schema: Option<String>,
+        dialect: Option<Dialect>,
+        cx: &App,
+    ) -> Self {
+        Self {
+            generator: Generator::Er,
+            folders: vec![Folder::Tables],
+            qualify: false,
+            ..Self::new(server, database, schema, dialect, cx)
+        }
+    }
+
     pub fn title(&self) -> &'static str {
         match self.generator {
             Generator::Schema => "Schema Script Generator",
             Generator::Server => "Server Script Generator",
+            Generator::Er => "ER Diagram Generator",
         }
     }
 
@@ -163,7 +195,7 @@ impl Settings {
 
 /// The objects of `folders`, as the tree lists them; `listing` hears of each
 /// folder read, and how many there are.
-fn list<F: Fn(usize, usize, &mut AsyncApp) + 'static>(
+pub(crate) fn list<F: Fn(usize, usize, &mut AsyncApp) + 'static>(
     services: &Services,
     settings: &Settings,
     dialect: Dialect,
@@ -306,6 +338,9 @@ pub fn generate<F: Fn(Progress, &mut AsyncApp) + 'static>(
         let (Some(dialect), Some(listed)) = (dialect, listed) else {
             return Err(format!("{} cannot be scripted yet.", settings.server));
         };
+        if settings.generator == Generator::Er {
+            return Err("A diagram is not a script.".into());
+        }
         let objects: Vec<Scripted> = listed
             .await?
             .into_iter()
@@ -348,6 +383,7 @@ pub fn generate<F: Fn(Progress, &mut AsyncApp) + 'static>(
                     Box::new(move |rows| plan.statements(dialect, &objects, &generate, &o, rows)),
                 )
             }
+            Generator::Er => unreachable!("a diagram is read by er_view"),
         };
         let doing = format!("Reading the definitions of {} objects…", objects.len());
         let total = reads.len().max(1) as f32;
@@ -370,7 +406,7 @@ pub fn generate<F: Fn(Progress, &mut AsyncApp) + 'static>(
         let mut text = String::new();
         if settings.header {
             let (of, kinds): (&str, Vec<&str>) = match settings.generator {
-                Generator::Schema => (
+                Generator::Schema | Generator::Er => (
                     "Schema",
                     settings.folders.iter().map(|f| f.label()).collect(),
                 ),
@@ -411,7 +447,7 @@ pub fn generate<F: Fn(Progress, &mut AsyncApp) + 'static>(
 /// objects the one the server is registered with.
 fn source_database(services: &Services, settings: &Settings, cx: &App) -> String {
     match settings.generator {
-        Generator::Schema => settings.database.clone(),
+        Generator::Schema | Generator::Er => settings.database.clone(),
         Generator::Server => services
             .registry
             .read(cx)
@@ -442,11 +478,13 @@ fn step_index(step: Step) -> usize {
 }
 
 /// What a step is for, and its picture.
-fn about(step: Step) -> (&'static str, AppIcon) {
-    match step {
-        Step::Server => ("Select the database server", AppIcon::Database),
-        Step::Objects => ("Choose the objects to script", AppIcon::Layers),
-        Step::Options => ("Set how the script is written", AppIcon::Settings),
+fn about(step: Step, generator: Generator) -> (&'static str, AppIcon) {
+    match (step, generator) {
+        (Step::Server, _) => ("Select the database server", AppIcon::Database),
+        (Step::Objects, Generator::Er) => ("Choose tables and views", AppIcon::Layers),
+        (Step::Objects, _) => ("Choose the objects to script", AppIcon::Layers),
+        (Step::Options, Generator::Er) => ("Set what the boxes show", AppIcon::Settings),
+        (Step::Options, _) => ("Set how the script is written", AppIcon::Settings),
     }
 }
 
@@ -485,7 +523,7 @@ fn arrow_panel(notched: bool, fill: Option<Hsla>, edge: Option<Hsla>) -> impl In
     .inset_0()
 }
 
-fn key(object: &Scripted) -> Key {
+pub(crate) fn key(object: &Scripted) -> Key {
     (
         object.folder.unwrap_or(Folder::Tables),
         object.schema.clone(),
@@ -494,12 +532,12 @@ fn key(object: &Scripted) -> Key {
 }
 
 /// Opens the steps with `settings`, at the objects when the server is
-/// `chosen`; Generate shows the script in `into`, or in a new tab.
+/// `chosen`; Generate shows its work in `into`, or in a new tab.
 pub fn open(
     services: Services,
     settings: Settings,
     chosen: bool,
-    into: Option<WeakEntity<ScriptView>>,
+    into: Option<Tab>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -570,7 +608,7 @@ struct GeneratorDialog {
     /// slides the highlight over and the page in.
     moved_from: Step,
     moves: usize,
-    into: Option<WeakEntity<ScriptView>>,
+    into: Option<Tab>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -579,12 +617,14 @@ impl GeneratorDialog {
         services: Services,
         mut settings: Settings,
         chosen: bool,
-        into: Option<WeakEntity<ScriptView>>,
+        into: Option<Tab>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let offered: fn(&crate::servers::Registration) -> bool = match settings.generator {
-            Generator::Schema => |reg| crate::servers::dialect(&reg.server_type).is_some(),
+            Generator::Schema | Generator::Er => {
+                |reg| crate::servers::dialect(&reg.server_type).is_some()
+            }
             Generator::Server => |reg| {
                 crate::servers::dialect(&reg.server_type)
                     .is_some_and(|d| !server_script::kinds(d).is_empty())
@@ -717,6 +757,10 @@ impl GeneratorDialog {
             Generator::Server => server_script::kinds(dialect)
                 .iter()
                 .map(|k| k.folder)
+                .collect(),
+            Generator::Er => schema_script::folders(dialect)
+                .into_iter()
+                .filter(|f| matches!(f, Folder::Tables | Folder::Views))
                 .collect(),
         };
         folders
@@ -1035,6 +1079,13 @@ impl GeneratorDialog {
             let text = "Choose the server and database first.";
             return Message::warning(self.settings.title(), text).show(window, cx);
         }
+        if settings.generator == Generator::Er {
+            if settings.folders.is_empty() {
+                let text = "Choose what to draw: tables, views or both.";
+                return Message::warning(self.settings.title(), text).show(window, cx);
+            }
+            return self.draw(settings, window, cx);
+        }
         if settings.folders.is_empty() || !(settings.create || settings.drop) {
             let text = "Choose what to script: a kind of object, and CREATE or DROP.";
             return Message::warning(self.settings.title(), text).show(window, cx);
@@ -1065,7 +1116,52 @@ impl GeneratorDialog {
                         let _ = services
                             .workspace
                             .update(cx, |workspace, _| workspace.remember_script(last));
+                        let into = match into {
+                            Some(Tab::Script(view)) => Some(view),
+                            _ => None,
+                        };
                         show(services, settings, script, into, window, cx);
+                    }
+                    Err(err) => Message::error(this.settings.title(), err).show(window, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Reads the diagram of `settings` and shows it.
+    fn draw(&mut self, settings: Settings, window: &mut Window, cx: &mut Context<Self>) {
+        self.progress = Some(Progress {
+            doing: "Starting…".into(),
+            percent: 0.,
+        });
+        cx.notify();
+        let this = cx.entity().downgrade();
+        let progress = move |progress: Progress, cx: &mut AsyncApp| {
+            let _ = this.update(cx, |this, cx| {
+                this.progress = Some(progress);
+                cx.notify();
+            });
+        };
+        let done = er_view::read(&self.services, settings.clone(), progress, cx);
+        let (services, into) = (self.services.clone(), self.into.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let result = done.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.progress = None;
+                cx.notify();
+                match result {
+                    Ok(diagram) => {
+                        window.close_dialog(cx);
+                        let last = settings.clone();
+                        let _ = services
+                            .workspace
+                            .update(cx, |workspace, _| workspace.remember_script(last));
+                        let into = match into {
+                            Some(Tab::Diagram(view)) => Some(view),
+                            _ => None,
+                        };
+                        er_view::show(services, settings, diagram, into, window, cx);
                     }
                     Err(err) => Message::error(this.settings.title(), err).show(window, cx),
                 }
@@ -1111,7 +1207,7 @@ impl GeneratorDialog {
             .items_start()
             .children(STEPS.iter().enumerate().map(|(ix, (step, title))| {
                 let state = ix.cmp(&current);
-                let (purpose, picture) = about(*step);
+                let (purpose, picture) = about(*step, self.settings.generator);
                 let step = *step;
                 let dot = div()
                     .size_full()
@@ -1508,6 +1604,30 @@ impl GeneratorDialog {
                     }))
             };
         let s = &self.settings;
+        if s.generator == Generator::Er {
+            let schemas = self.has_schemas(cx);
+            return v_flex()
+                .gap_2()
+                .child(section("Columns", cx))
+                .child(option("types", "Their data types", s.types, |s, on| {
+                    s.types = on
+                }))
+                .child(option(
+                    "keys-only",
+                    "Only the key columns: primary and foreign",
+                    s.keys_only,
+                    |s, on| s.keys_only = on,
+                ))
+                .when(schemas, |options| {
+                    options.child(section("Tables", cx)).child(option(
+                        "qualify",
+                        "Names with their schema",
+                        s.qualify,
+                        |s, on| s.qualify = on,
+                    ))
+                })
+                .into_any_element();
+        }
         if self.server_objects() {
             return v_flex()
                 .gap_2()

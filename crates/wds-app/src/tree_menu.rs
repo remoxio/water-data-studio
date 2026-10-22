@@ -1107,7 +1107,7 @@ fn tools(
             .menu_icon(
                 "ER Diagram Generator",
                 AppIcon::Network,
-                pending("Tools", "ER Diagram Generator"),
+                Box::new(crate::menus::ErDiagramGenerator),
             )
             .separator()
             .when(synchronize, |menu| {

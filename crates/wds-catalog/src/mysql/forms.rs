@@ -9,7 +9,9 @@ use crate::forms::{
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
-use crate::table::{ColumnGrant, ConstraintKind, Privilege, TableDef, grant_list, privilege_lists};
+use crate::table::{
+    ColumnDef, ColumnGrant, ConstraintKind, Privilege, TableDef, grant_list, privilege_lists,
+};
 use crate::tree::text;
 use crate::{Folder, Kind, Quote, Row};
 
@@ -243,6 +245,21 @@ impl Forms for MySql {
 
     fn table_columns(&self) -> &'static str {
         self.columns()
+    }
+
+    /// Without the character set, collation or SRID the type is read with.
+    fn type_label(&self, column: &ColumnDef) -> String {
+        let clauses = [" CHARACTER SET ", " COLLATE ", " SRID ", " REF_SYSTEM_ID="];
+        let end = clauses
+            .iter()
+            .filter_map(|clause| column.data_type.find(clause))
+            .min()
+            .unwrap_or(column.data_type.len());
+        let column = ColumnDef {
+            data_type: column.data_type[..end].to_owned(),
+            ..column.clone()
+        };
+        script::data_type(&column)
     }
 
     /// `tinyint`'s length is 1 for a boolean.

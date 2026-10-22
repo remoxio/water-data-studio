@@ -70,7 +70,7 @@ impl ScriptView {
             self.services.clone(),
             self.settings.clone(),
             true,
-            Some(cx.entity().downgrade()),
+            Some(setup::Tab::Script(cx.entity().downgrade())),
             window,
             cx,
         );
@@ -137,7 +137,7 @@ impl ScriptView {
                 .find(&server)
                 .map(|reg| reg.database.clone())
                 .unwrap_or_default(),
-            Generator::Schema => self.settings.database.clone(),
+            Generator::Schema | Generator::Er => self.settings.database.clone(),
         };
         let schema = self.settings.schema.clone();
         let _ = self.services.workspace.update(cx, |workspace, cx| {
