@@ -42,6 +42,7 @@ impl RoutineTarget {
     pub fn of(target: Target) -> Option<Self> {
         let dialect = target.dialect()?;
         let system = dialect.forms().alters_system_functions();
+        let packages = dialect.forms().has_packages();
         let (db, schema, listed_in, name) = match target.node {
             Node::Object {
                 db,
@@ -50,6 +51,13 @@ impl RoutineTarget {
                 name,
                 ..
             } => (db, schema, folder, Some(name)),
+            Node::Object {
+                db,
+                schema,
+                folder: Folder::Packages,
+                name,
+                ..
+            } if packages => (db, schema, Folder::Packages, Some(name)),
             Node::Object {
                 db,
                 schema,
@@ -62,10 +70,15 @@ impl RoutineTarget {
                 schema,
                 folder: folder @ (Folder::Procedures | Folder::Functions),
             } => (db, schema, folder, None),
+            Node::Folder {
+                db,
+                schema,
+                folder: Folder::Packages,
+            } if packages => (db, schema, Folder::Packages, None),
             _ => return None,
         };
         let folder = match listed_in {
-            Folder::Procedures => Folder::Procedures,
+            Folder::Procedures | Folder::Packages => listed_in,
             _ => Folder::Functions,
         };
         Some(Self {
@@ -269,6 +282,7 @@ pub fn drop(
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     General,
+    Body,
     ExtendedProperties,
     Comments,
     Permissions,
@@ -279,6 +293,7 @@ impl Page {
     fn label(self) -> &'static str {
         match self {
             Page::General => "General",
+            Page::Body => "Package Body",
             Page::ExtendedProperties => "Extended Properties",
             Page::Comments => "Comments",
             Page::Permissions => "Permissions",
@@ -288,7 +303,7 @@ impl Page {
 
     fn icon(self) -> AppIcon {
         match self {
-            Page::General => AppIcon::FileCode,
+            Page::General | Page::Body => AppIcon::FileCode,
             Page::ExtendedProperties => AppIcon::ListTree,
             Page::Comments => AppIcon::ScrollText,
             Page::Permissions => AppIcon::Shield,
@@ -308,6 +323,8 @@ pub struct RoutineForm {
     schema: Option<Choice>,
     name: Entity<InputState>,
     source: Entity<EditorState>,
+    /// A package's body.
+    body: Entity<EditorState>,
     /// (name, value) of the extended properties, where the server has them.
     properties: Vec<(Entity<InputState>, Entity<InputState>)>,
     properties_grid: Entity<GridState>,
@@ -340,12 +357,21 @@ impl RoutineForm {
             .new_routine_source(target.folder)
             .unwrap_or_default()
             .to_owned();
-        let (name, source) = match &original {
-            Some(def) => (input(&def.name, window, cx), def.source.clone()),
+        let (name, source, body) = match &original {
+            Some(def) => (
+                input(&def.name, window, cx),
+                def.source.clone(),
+                def.body.clone(),
+            ),
             None => {
                 let placeholder = format!("Name of the new {}", target.noun().to_lowercase());
                 let name = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-                (name, new_source.clone())
+                let body = if target.folder == Folder::Packages {
+                    dialect.forms().new_package_body().to_owned()
+                } else {
+                    String::new()
+                };
+                (name, new_source.clone(), body)
             }
         };
         let properties = original
@@ -368,6 +394,7 @@ impl RoutineForm {
                 .then(|| choice(&schemas, &target.schema, window, cx)),
             name,
             source: sql_editor(&source, dialect, window, cx),
+            body: sql_editor(&body, dialect, window, cx),
             properties,
             properties_grid: cx.new(GridState::new),
             comment: cx.new(|cx| EditorState::new(window, cx).default_value(comment)),
@@ -414,6 +441,9 @@ impl RoutineForm {
 
     fn pages(&self) -> Vec<Page> {
         let mut pages = vec![Page::General];
+        if self.target.folder == Folder::Packages {
+            pages.push(Page::Body);
+        }
         if self
             .target
             .dialect
@@ -474,6 +504,7 @@ impl RoutineForm {
             let current = RoutineDef {
                 name,
                 source,
+                body: self.body.read(cx).value().trim_end().to_owned(),
                 comment: self.comment.read(cx).value().trim().to_owned(),
                 grants,
                 extended_properties: properties,
@@ -490,8 +521,12 @@ impl RoutineForm {
             return Ok(statements);
         }
         let schema = self.picked_schema(cx);
-        let mut statements =
-            forms.create_routine(self.target.folder, &schema, &name, &source, quote);
+        let mut statements = if self.target.folder == Folder::Packages {
+            let body = self.body.read(cx).value().to_string();
+            forms.create_package(&schema, &name, &source, &body, quote)
+        } else {
+            forms.create_routine(self.target.folder, &schema, &name, &source, quote)
+        };
         statements.extend(forms.extended_property_changes(kind, &schema, &name, &[], &properties));
         Ok(statements)
     }
@@ -617,7 +652,16 @@ impl RoutineForm {
                 ))
             })
             .child(field("Name:", Input::new(&self.name).disabled(ro)))
-            .child(div().pt_2().text_sm().child(self.target.noun()))
+            .child(
+                div()
+                    .pt_2()
+                    .text_sm()
+                    .child(if self.target.folder == Folder::Packages {
+                        "Specification"
+                    } else {
+                        self.target.noun()
+                    }),
+            )
             .child(Editor::new(&self.source).readonly(ro).flex_1())
             .when(checkable, |form| {
                 form.child(
@@ -722,6 +766,12 @@ impl Render for RoutineForm {
             .unwrap_or(0);
         let page = match self.page {
             Page::General => self.render_general(cx),
+            Page::Body => v_flex()
+                .size_full()
+                .gap_1()
+                .child(div().text_sm().child("Package Body"))
+                .child(Editor::new(&self.body).readonly(self.read_only).flex_1())
+                .into_any_element(),
             Page::ExtendedProperties => self.render_properties(cx),
             Page::Comments => v_flex()
                 .size_full()

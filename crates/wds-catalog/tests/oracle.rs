@@ -1384,3 +1384,54 @@ fn synonyms_through_the_forms() {
     );
     assert!(load("PUBLIC", "WDS_PUBLIC_RIVERS").is_none());
 }
+
+/// A package made with its body, its body changed, renamed and dropped
+/// through the forms; the sample package read back.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn packages_through_the_forms() {
+    use wds_catalog::forms::RoutineDef;
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect();
+    let forms = ORACLE.forms();
+    let quote = Quote::Needed;
+    let load = |name: &str| -> Result<RoutineDef, String> {
+        let rows = read_all(&conn, &forms.routine_reads(HYDRO, name));
+        forms.routine_def(Folder::Packages, HYDRO, name, &rows, quote)
+    };
+    let sample = load("HYDRO_CTX_PKG").expect("sample package");
+    assert!(sample.source.starts_with("CREATE OR REPLACE package HYDRO.HYDRO_CTX_PKG"));
+    assert!(sample.body.starts_with("CREATE OR REPLACE package body HYDRO.HYDRO_CTX_PKG"));
+    for name in ["WDS_DESK", "WDS_COUNTER"] {
+        if load(name).is_ok() {
+            run(&conn, &[forms.drop_routine(Folder::Packages, HYDRO, name, quote)]);
+        }
+    }
+    let spec = "AS\n  FUNCTION next RETURN NUMBER;\nEND;";
+    let body = "AS\n  n NUMBER := 0;\n  FUNCTION next RETURN NUMBER IS\n  BEGIN\n    n := n + 1;\n    RETURN n;\n  END next;\nEND;";
+    let statements = forms.create_package(HYDRO, "WDS_DESK", spec, body, quote);
+    println!("{statements:?}");
+    run(&conn, &statements);
+    let made = load("WDS_DESK").expect("made");
+    assert!(made.body.contains("n := n + 1"));
+    let next = rows(&conn, "select HYDRO.WDS_DESK.next from dual", &[]);
+    assert_eq!(next[0][0].as_deref(), Some("1"));
+    // A body that does not compile is made, and told.
+    let broken = RoutineDef {
+        body: made.body.replace("RETURN n;", "RETURN m;"),
+        ..made.clone()
+    };
+    let statements = forms.alter_routine(&made, &broken, quote);
+    assert!(statements.iter().any(|sql| conn.execute(sql, None).is_err()));
+    let renamed = RoutineDef {
+        name: "WDS_COUNTER".into(),
+        ..made.clone()
+    };
+    let statements = forms.alter_routine(&broken, &renamed, quote);
+    println!("{statements:?}");
+    run(&conn, &statements);
+    assert!(load("WDS_DESK").is_err());
+    let next = rows(&conn, "select HYDRO.WDS_COUNTER.next from dual", &[]);
+    assert_eq!(next[0][0].as_deref(), Some("1"));
+    run(&conn, &[forms.drop_routine(Folder::Packages, HYDRO, "WDS_COUNTER", quote)]);
+}

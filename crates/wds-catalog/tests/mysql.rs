@@ -1515,8 +1515,16 @@ fn events_through_the_forms() {
     for dialect in DIALECTS {
         let forms = dialect.forms();
         let conn = connect(dialect, "waterdata");
-        let load = |db: &str, name: &str| forms.event_def(db, name, &read_all(&conn, &forms.event_reads(db, name)));
-        run(&conn, &[format!("drop database if exists {DB}"), forms.create_schema(DB, quote)]);
+        let load = |db: &str, name: &str| {
+            forms.event_def(db, name, &read_all(&conn, &forms.event_reads(db, name)))
+        };
+        run(
+            &conn,
+            &[
+                format!("drop database if exists {DB}"),
+                forms.create_schema(DB, quote),
+            ],
+        );
         for name in ["purge_station_audit", "refresh_daily_summary_nightly"] {
             let sample = load("waterdata", name).expect("sample event");
             println!("{dialect:?} {sample:?}");
@@ -1567,6 +1575,12 @@ fn events_through_the_forms() {
                 run(&conn, &statements);
             }
         }
-        run(&conn, &[forms.drop_event(DB, "wds_tock", quote), forms.drop_schema(DB, quote)]);
+        run(
+            &conn,
+            &[
+                forms.drop_event(DB, "wds_tock", quote),
+                forms.drop_schema(DB, quote),
+            ],
+        );
     }
 }

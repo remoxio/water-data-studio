@@ -346,6 +346,11 @@ fn has_aggregates(target: &Target) -> bool {
     target.dialect().is_some_and(|d| d.forms().has_aggregates())
 }
 
+/// Whether the forms make packages (Oracle's).
+fn has_packages(target: &Target) -> bool {
+    target.dialect().is_some_and(|d| d.forms().has_packages())
+}
+
 /// Whether the forms make procedures and functions.
 fn has_routines(target: &Target) -> bool {
     target
@@ -620,6 +625,7 @@ fn folder_menu(
             Folder::Procedures | Folder::Functions if has_routines(target) => {
                 Box::new(CreateRoutine)
             }
+            Folder::Packages if has_packages(target) => Box::new(CreateRoutine),
             Folder::Datatypes if has_datatypes(target) => Box::new(CreateDatatype),
             Folder::Domains if has_domains(target) => Box::new(CreateDomain),
             Folder::Operators if has_operators(target) => Box::new(CreateOperator),
@@ -655,8 +661,9 @@ fn object_menu(
         {
             let label = format!("{verb} {owner}");
             let views = matches!(folder, Folder::Views | Folder::MaterializedViews);
-            let routines =
-                matches!(folder, Folder::Procedures | Folder::Functions) && has_routines(target);
+            let routines = matches!(folder, Folder::Procedures | Folder::Functions)
+                && has_routines(target)
+                || folder == Folder::Packages && has_packages(target);
             let action: Box<dyn Action> = match (folder, verb) {
                 (Folder::Tables, "Alter") => {
                     form(target, Folder::Tables, owner, &label, AlterTable)
@@ -783,6 +790,9 @@ fn object_menu(
             Some((label.clone(), Box::new(AggregateProperties)))
         }
         Folder::Procedures | Folder::Functions if has_routines(target) => {
+            Some((label.clone(), Box::new(RoutineProperties)))
+        }
+        Folder::Packages if has_packages(target) => {
             Some((label.clone(), Box::new(RoutineProperties)))
         }
         Folder::SystemFunctions

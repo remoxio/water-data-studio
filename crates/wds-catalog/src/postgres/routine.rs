@@ -291,7 +291,7 @@ pub fn def(
         comment: text(row, 1),
         grants: grant_list(&rows[1], &PRIVILEGES),
         privileges: &PRIVILEGES,
-        extended_properties: Vec::new(),
+        ..RoutineDef::default()
     })
 }
 

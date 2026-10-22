@@ -35,8 +35,10 @@ pub struct RoutineDef {
     /// Its arguments as PostgreSQL tells overloaded functions apart:
     /// "p_code text"; empty for SQL Server.
     pub arguments: String,
-    /// The whole statement that alters it.
+    /// The whole statement that alters it; a package's specification.
     pub source: String,
+    /// A package's body, the whole statement; empty for none.
+    pub body: String,
     pub comment: String,
     pub grants: Vec<crate::table::Grant>,
     /// What can be granted on it: a table-valued function's differ.
@@ -680,6 +682,26 @@ pub trait Forms: Sync {
     fn new_routine_source(&self, _folder: Folder) -> Option<&'static str> {
         None
     }
+    /// Whether the forms make packages, with the routine forms.
+    fn has_packages(&self) -> bool {
+        false
+    }
+    /// What a new package's body says after its name.
+    fn new_package_body(&self) -> &'static str {
+        ""
+    }
+    /// A new package: its specification and body (`spec`, `body`) as they
+    /// follow its name; an empty body makes none.
+    fn create_package(
+        &self,
+        _schema: &str,
+        _name: &str,
+        _spec: &str,
+        _body: &str,
+        _quote: Quote,
+    ) -> Vec<String> {
+        Vec::new()
+    }
     /// What [`Self::routine_def`] reads.
     fn routine_reads(&self, _schema: &str, _name: &str) -> Reads {
         Vec::new()
@@ -968,6 +990,7 @@ pub trait Forms: Sync {
     fn routine_kind(&self, folder: Folder) -> &'static str {
         match folder {
             Folder::Functions => "FUNCTION",
+            Folder::Packages => "PACKAGE",
             _ => "PROCEDURE",
         }
     }
