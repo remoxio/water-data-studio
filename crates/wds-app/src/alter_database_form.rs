@@ -289,6 +289,7 @@ impl Render for AlterDatabaseForm {
                     .child(
                         Button::new("alter")
                             .primary()
+                            .icon(AppIcon::Check)
                             .label("Alter")
                             .loading(self.running)
                             .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),

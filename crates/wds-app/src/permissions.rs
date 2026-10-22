@@ -664,6 +664,7 @@ impl Render for ColumnPermissionsForm {
                     .child(
                         Button::new("run")
                             .primary()
+                            .icon(AppIcon::Check)
                             .label("Alter")
                             .loading(self.running)
                             .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),

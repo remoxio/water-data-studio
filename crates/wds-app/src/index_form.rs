@@ -800,6 +800,7 @@ impl Render for IndexForm {
                         bar.child(
                             Button::new("run")
                                 .primary()
+                                .icon(AppIcon::Check)
                                 .label(action)
                                 .loading(self.running)
                                 .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),

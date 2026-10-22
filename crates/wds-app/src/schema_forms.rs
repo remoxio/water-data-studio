@@ -205,6 +205,7 @@ impl Render for CreateForm {
                     .child(
                         Button::new("create")
                             .primary()
+                            .icon(AppIcon::Check)
                             .label("Create")
                             .loading(self.creating)
                             .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),

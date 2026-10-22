@@ -161,15 +161,15 @@ impl Render for MessageBox {
                 .child(text)
                 .into_any_element()
         } else {
-            // One line sits level with the middle of the icon.
-            text.flex_1().min_w_0().pt(px(14.)).into_any_element()
+            text.flex_1().min_w_0().into_any_element()
         };
         v_flex()
             .w_full()
             .gap_4()
             .child(
                 h_flex()
-                    .items_start()
+                    .when(message.kind == Kind::Error, |row| row.items_start())
+                    .when(message.kind != Kind::Error, |row| row.items_center())
                     .gap_3()
                     .child(Icon::new(icon).size_12().flex_none().text_color(color))
                     .child(text),

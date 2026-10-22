@@ -918,6 +918,7 @@ impl Render for AccountForm {
                     .child(
                         Button::new("run")
                             .primary()
+                            .icon(AppIcon::Check)
                             .label(run)
                             .loading(self.running)
                             .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
@@ -1403,6 +1404,7 @@ impl Render for ObjectPermissionsForm {
                     .child(
                         Button::new("run")
                             .primary()
+                            .icon(AppIcon::Check)
                             .label("Alter")
                             .loading(self.running)
                             .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
