@@ -200,3 +200,61 @@ fn mongodb_community_is_refused() {
         "{err}"
     );
 }
+
+/// The table column each driver tells a result column comes from, under an
+/// alias and in a join; SQL Server's and Oracle's tell none.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn result_columns_tell_their_source() {
+    jvm::start(&JvmOptions::default()).expect("JVM starts");
+    let join = "from hydro.stations s join hydro.rivers r on r.river_id = s.river_id";
+    let servers = [
+        (
+            "jdbc:postgresql://{host}:5432/waterdata",
+            "postgres",
+            "hydro.",
+            true,
+        ),
+        ("jdbc:mysql://{host}:3306/waterdata", "root", "", true),
+        ("jdbc:mariadb://{host}:3307/waterdata", "root", "", true),
+        (
+            "jdbc:sqlserver://{host}:1433;databaseName=waterdata;encrypt=true;trustServerCertificate=true",
+            "sa",
+            "hydro.",
+            false,
+        ),
+        (
+            "jdbc:oracle:thin:@//{host}:1521/FREEPDB1",
+            "system",
+            "hydro.",
+            false,
+        ),
+    ];
+    for (url, user, schema, tells) in servers {
+        let url = url.replace("{host}", &host());
+        let conn = wds_jdbc::connect(&ConnectOptions {
+            url: url.clone(),
+            user: Some(user.into()),
+            password: Some(password()),
+            drivers_dir: drivers::default_drivers_dir(),
+            ..Default::default()
+        })
+        .unwrap_or_else(|err| panic!("connect to {url}: {err}"));
+        let sql = format!("select s.name as n, r.name, upper(s.name) as u {}", join)
+            .replace("hydro.", schema);
+        let results = conn.execute(&sql, Some(1)).expect("query");
+        let Some(StatementResult::Rows(table)) = results.first() else {
+            panic!("{url}: no rows");
+        };
+        let told: Vec<(&str, &str)> = table
+            .columns
+            .iter()
+            .map(|c| (c.source.table.as_str(), c.source.column.as_str()))
+            .collect();
+        if tells {
+            assert_eq!(told[0], ("stations", "name"), "{url}");
+            assert_eq!(told[1], ("rivers", "name"), "{url}");
+        }
+        assert_eq!(told[2].0, "", "{url}");
+    }
+}

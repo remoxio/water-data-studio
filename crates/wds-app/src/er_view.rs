@@ -127,23 +127,24 @@ pub fn read<F: Fn(Progress, &mut AsyncApp) + 'static>(
     }
 }
 
-/// A view's columns, as the tree lists them.
-fn columns_node(database: &str, object: &Scripted) -> Node {
+/// A table's or view's columns, as the tree lists them.
+fn columns_node(database: &str, schema: &str, table: &str) -> Node {
     Node::TablePart {
         db: database.to_owned(),
-        schema: object.schema.clone(),
-        table: object.name.clone(),
+        schema: schema.to_owned(),
+        table: table.to_owned(),
         part: TablePart::Columns,
     }
 }
 
-/// What an object's box is read by, and the database they run in.
-fn reads_of(dialect: Dialect, database: &str, object: &Scripted) -> (String, Reads) {
-    if object.folder != Some(Folder::Views) {
-        let reads = dialect.forms().table_reads(&object.schema, &object.name);
-        return (database.to_owned(), reads);
-    }
-    match dialect.expand(&columns_node(database, object)) {
+/// What reads the columns of `table`, and the database it runs in.
+pub(crate) fn columns_read(
+    dialect: Dialect,
+    database: &str,
+    schema: &str,
+    table: &str,
+) -> (String, Reads) {
+    match dialect.expand(&columns_node(database, schema, table)) {
         Expand::Query(query) => (
             query
                 .database
@@ -155,27 +156,55 @@ fn reads_of(dialect: Dialect, database: &str, object: &Scripted) -> (String, Rea
     }
 }
 
-fn view(dialect: Dialect, database: &str, object: &Scripted, rows: &[Vec<Row>]) -> Entity {
-    let node = columns_node(database, object);
+/// The (name, type) of the columns of `table`, from the rows of
+/// [`columns_read`].
+pub(crate) fn columns_of(
+    dialect: Dialect,
+    database: &str,
+    schema: &str,
+    table: &str,
+    rows: &[Vec<Row>],
+) -> Vec<(String, String)> {
+    let node = columns_node(database, schema, table);
     let columns = match (dialect.expand(&node), rows.first()) {
         (Expand::Query(query), Some(rows)) => query.children.list(&node, rows),
         _ => Vec::new(),
     };
+    columns
+        .into_iter()
+        .filter_map(|child| match child.node {
+            Node::Item { name, label, .. } => Some((er::labelled_type(&name, &label), name)),
+            _ => None,
+        })
+        .map(|(data_type, name)| (name, data_type))
+        .collect()
+}
+
+/// What an object's box is read by, and the database they run in.
+fn reads_of(dialect: Dialect, database: &str, object: &Scripted) -> (String, Reads) {
+    match object.folder {
+        Some(Folder::Views) => columns_read(dialect, database, &object.schema, &object.name),
+        _ => (
+            database.to_owned(),
+            dialect.forms().table_reads(&object.schema, &object.name),
+        ),
+    }
+}
+
+fn view(dialect: Dialect, database: &str, object: &Scripted, rows: &[Vec<Row>]) -> Entity {
+    let columns = columns_of(dialect, database, &object.schema, &object.name, rows);
     Entity {
         schema: object.schema.clone(),
         name: object.name.clone(),
         view: true,
         attributes: columns
             .into_iter()
-            .filter_map(|child| match child.node {
-                Node::Item { name, label, .. } => Some(Attribute {
-                    data_type: er::labelled_type(&name, &label),
-                    name,
-                    key: false,
-                    foreign: false,
-                    nullable: true,
-                }),
-                _ => None,
+            .map(|(name, data_type)| Attribute {
+                name,
+                data_type,
+                key: false,
+                foreign: false,
+                nullable: true,
             })
             .collect(),
         comment: String::new(),

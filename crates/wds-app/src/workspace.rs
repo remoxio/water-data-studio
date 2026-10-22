@@ -35,11 +35,12 @@ use crate::icons::AppIcon;
 use crate::index_form::{self, IndexForm};
 use crate::login_dialog::{self, Login};
 use crate::menus::{
-    About, CloseTab, CloseWindow, Connect, DataCompare, Disconnect, ErDiagramGenerator, Execute,
-    ImportFromAds, NextTab, Pending, PreviousTab, QueryAnalyzer, QueryAnalyzerAs, Reconnect,
-    RegisterServer, RegisterServerClone, RestorePanelLayout, SchemaScriptGenerator,
-    ServerProperties, ServerScriptGenerator, ServerSupportInformation, ShowOptions,
-    ToggleAllPanels, ToggleFilePanel, ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
+    About, CloseTab, CloseWindow, Connect, DataCompare, DataMasking, Disconnect,
+    ErDiagramGenerator, Execute, ImportFromAds, NextTab, Pending, PreviousTab, QueryAnalyzer,
+    QueryAnalyzerAs, Reconnect, RegisterServer, RegisterServerClone, RestorePanelLayout,
+    SchemaScriptGenerator, ServerProperties, ServerScriptGenerator, ServerSupportInformation,
+    ShowOptions, ToggleAllPanels, ToggleFilePanel, ToggleProjectPanel, ToggleServerPanel,
+    UnregisterServer,
 };
 use crate::message::{Message, SQL_FAILED};
 use crate::name_dialog;
@@ -2640,6 +2641,24 @@ impl Workspace {
         script_generator::open(services, settings, chosen, None, window, cx);
     }
 
+    /// Tools › Data Masking, at the rules of the server chosen in the tree.
+    fn data_masking(&mut self, _: &DataMasking, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.servers.read(cx).selected_target(cx);
+        let near = target.as_ref().and_then(|t| match &t.node {
+            Node::Database { db } => Some((db.clone(), None)),
+            Node::Schema { db, schema }
+            | Node::Folder { db, schema, .. }
+            | Node::Object { db, schema, .. } => Some((db.clone(), Some(schema.clone()))),
+            _ => None,
+        });
+        let services = data_compare::Services {
+            servers: self.servers.downgrade(),
+            workspace: cx.entity().downgrade(),
+            registry: self.registry.clone(),
+        };
+        crate::data_masking::open(services, target.map(|t| t.server), near, window, cx);
+    }
+
     pub(crate) fn remember_script(&mut self, settings: script_generator::Settings) {
         match settings.generator {
             script_generator::Generator::Schema => self.last_script = Some(settings),
@@ -3247,6 +3266,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::schema_script_generator))
             .on_action(cx.listener(Self::server_script_generator))
             .on_action(cx.listener(Self::er_diagram_generator))
+            .on_action(cx.listener(Self::data_masking))
             .on_action(cx.listener(Self::drop_schema))
             .on_action(cx.listener(Self::schema_properties))
             .on_action(cx.listener(Self::script_object))

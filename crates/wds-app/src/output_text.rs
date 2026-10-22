@@ -185,7 +185,7 @@ mod tests {
             name: name.into(),
             type_name: "varchar".into(),
             sql_type: 12,
-            auto_increment: false,
+            ..Column::default()
         };
         let table = ResultTable {
             columns: vec![column("db"), column("user_name")],

@@ -47,6 +47,7 @@ actions!(
         SchemaScriptGenerator,
         ServerScriptGenerator,
         ErDiagramGenerator,
+        DataMasking,
         CopyWithHeaders,
         ExportCsv,
         ExportXlsx,
@@ -448,7 +449,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.pending("Execution Monitor", ""),
                 b.pending("Connection Monitor", ""),
                 sep(),
-                b.pending("Data Masking", "secondary-alt-k"),
+                b.action("Data Masking", "secondary-alt-k", DataMasking),
                 b.pending("Random Table and Data Generator", "secondary-shift-n"),
                 b.pending("Manage Unit Tests", "secondary-alt-m"),
             ]

@@ -1,6 +1,7 @@
 //! Server types offered by the Register Server dialog, and how a
 //! registration turns into JDBC connection options.
 
+use crate::data_masking::Masking;
 use std::path::PathBuf;
 
 use gpui_kit::{Hsla, rgb};
@@ -478,6 +479,9 @@ pub struct Registration {
     pub imported_from: String,
     #[serde(skip_serializing_if = "is_zero")]
     pub imported_modified: u64,
+    /// What Tools › Data Masking hides in query results.
+    #[serde(skip_serializing_if = "Masking::is_empty")]
+    pub masking: Masking,
 }
 
 fn is_zero(n: &u64) -> bool {

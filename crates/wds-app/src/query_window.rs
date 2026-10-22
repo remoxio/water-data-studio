@@ -1149,7 +1149,8 @@ fn run_script(
             })
             .collect();
         match result {
-            Ok(results) => {
+            Ok(mut results) => {
+                crate::data_masking::apply(reg, &sql, &mut results);
                 outcomes.extend(results.into_iter().map(|result| match result {
                     StatementResult::Rows(table) => Outcome::Rows { table, millis },
                     StatementResult::UpdateCount(count) => Outcome::Count { count, millis },

@@ -55,6 +55,17 @@ pub struct Column {
     pub sql_type: i32,
     /// The server numbers it: identity, serial, auto_increment.
     pub auto_increment: bool,
+    pub source: Source,
+}
+
+/// The table column a result column's values come from, as far as the
+/// driver tells; empty parts it does not tell, or for an expression.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Source {
+    pub catalog: String,
+    pub schema: String,
+    pub table: String,
+    pub column: String,
 }
 
 /// Rows of one result set, every value rendered by `ResultSet.getString`.
@@ -889,6 +900,32 @@ fn read_spatial(env: &mut Env, rs: &JObject, i: i32, kind: Spatial) -> Result<Op
     }
 }
 
+/// Where column `i` of a result set of the driver class `driver` comes from.
+fn read_source(env: &mut Env, md: &JObject, i: i32, driver: &str) -> Source {
+    let mut text = |method: &jni::strings::JNIStr| match call_string_at(env, md, method, i) {
+        Ok(value) => value.unwrap_or_default(),
+        Err(_) => {
+            env.exception_clear();
+            String::new()
+        }
+    };
+    // PostgreSQL's driver tells the base names by methods of its own.
+    if driver.starts_with("org.postgresql.") {
+        return Source {
+            catalog: String::new(),
+            schema: text(jni_str!("getBaseSchemaName")),
+            table: text(jni_str!("getBaseTableName")),
+            column: text(jni_str!("getBaseColumnName")),
+        };
+    }
+    Source {
+        catalog: text(jni_str!("getCatalogName")),
+        schema: text(jni_str!("getSchemaName")),
+        table: text(jni_str!("getTableName")),
+        column: text(jni_str!("getColumnName")),
+    }
+}
+
 fn read_result_set(env: &mut Env, rs: &JObject, max_rows: Option<usize>) -> Result<ResultTable> {
     let md = env
         .call_method(
@@ -902,6 +939,8 @@ fn read_result_set(env: &mut Env, rs: &JObject, max_rows: Option<usize>) -> Resu
         .call_method(&md, jni_str!("getColumnCount"), jni_sig!("()I"), &[])?
         .i()?;
 
+    let class = env.get_object_class(rs)?;
+    let driver = call_string(env, &class, jni_str!("getName"))?.unwrap_or_default();
     let mut columns = Vec::with_capacity(column_count.max(0) as usize);
     for i in 1..=column_count {
         columns.push(Column {
@@ -924,11 +963,10 @@ fn read_result_set(env: &mut Env, rs: &JObject, max_rows: Option<usize>) -> Resu
                     &[JValue::Int(i)],
                 )?
                 .z()?,
+            source: read_source(env, &md, i, &driver),
         });
     }
 
-    let class = env.get_object_class(rs)?;
-    let driver = call_string(env, &class, jni_str!("getName"))?.unwrap_or_default();
     let spatial: Vec<Option<Spatial>> = columns
         .iter()
         .map(|column| spatial::spatial(&driver, &column.type_name))

@@ -1127,7 +1127,7 @@ fn tools(
             .menu_icon(
                 "Data Masking",
                 AppIcon::EyeOff,
-                pending("Tools", "Data Masking"),
+                Box::new(crate::menus::DataMasking),
             )
             .menu_icon(
                 "Random Table and Data Generator",

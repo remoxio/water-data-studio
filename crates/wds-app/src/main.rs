@@ -13,6 +13,7 @@ mod completion;
 mod data_compare;
 mod data_compare_columns;
 mod data_compare_view;
+mod data_masking;
 mod database_form;
 mod database_properties;
 mod datatype_form;

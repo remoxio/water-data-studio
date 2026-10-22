@@ -18,6 +18,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_jdbc::{JvmOptions, drivers, jvm};
 
+use crate::data_masking::Masking;
 use crate::grid::{self, Cell, EditGrid, GridState};
 use crate::icons::AppIcon;
 use crate::message::Message;
@@ -86,6 +87,8 @@ pub struct RegisterDialog {
     registry: Entity<ServerRegistry>,
     /// Name of the registration being edited; `None` when registering.
     editing: Option<String>,
+    /// The masking rules of the server edited or cloned, kept as they are.
+    masking: Masking,
     type_ix: usize,
     tab: usize,
     name: Entity<InputState>,
@@ -198,6 +201,7 @@ impl RegisterDialog {
                 .collect(),
             properties_grid: cx.new(GridState::new),
             group: reg.group,
+            masking: reg.masking,
             registry,
             editing,
             type_ix,
@@ -297,6 +301,7 @@ impl RegisterDialog {
             properties: self.driver_settings(cx),
             url: text(&self.url),
             group: self.group.clone(),
+            masking: self.masking.clone(),
             ..Default::default()
         })
     }

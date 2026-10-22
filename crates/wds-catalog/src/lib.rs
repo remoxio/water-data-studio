@@ -12,6 +12,7 @@ mod dialect;
 pub mod er;
 pub mod forms;
 pub mod index;
+pub mod masking;
 pub mod mssql;
 pub mod mysql;
 pub mod oracle;
