@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{
     ActiveTheme, Icon, ResizablePanelEvent, ResizableState, Sizable, WindowExt, h_flex,
     h_resizable, resizable_panel, v_flex,
@@ -3165,7 +3164,6 @@ impl Render for Workspace {
             self.refit_areas(cx);
         }
         let theme = cx.theme();
-        let registered = self.registry.read(cx).servers().len();
         let side = self.side;
         v_flex()
             .size_full()
@@ -3368,7 +3366,6 @@ impl Render for Workspace {
                             ),
                     ),
             )
-            .child(StatusBar::new().left(format!("{registered} server(s) registered")))
     }
 }
 

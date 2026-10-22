@@ -9,8 +9,8 @@ use gpui_kit::component::input::{
     Copy, Cut, Editor, EditorState, Input, InputEvent, InputState, NumberInput, Paste, Position,
     Redo, Replace, Search, SelectAll, Undo,
 };
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -25,7 +25,6 @@ use wds_catalog::{Dialect, ServerOutput};
 use wds_jdbc::{Connection, ResultTable, StatementResult};
 
 use crate::completion::{Location, SqlCompletions};
-use crate::grid::tool_button;
 use crate::icons::AppIcon;
 use crate::menus::{
     CopyWithHeaders, Execute, ExportCsv, ExportXlsx, Pending, RefreshAutoSchema, ToLowerCase,
@@ -39,7 +38,7 @@ use crate::servers::Registration;
 use crate::servers_panel::{ServersPanel, error_text};
 use crate::session::{self, Session};
 use crate::sql_highlighter;
-use crate::toolbar::{separator, toolbar};
+use crate::toolbar::{self, separator, toolbar};
 use crate::tree_row::DraggedObjects;
 use crate::work_area::{Document, DocumentEvent};
 
@@ -265,6 +264,27 @@ enum Outcome {
     Message {
         text: String,
     },
+}
+
+/// A result's Export, its menu right-aligned under it.
+fn export_button(ix: usize, window: WeakEntity<QueryWindow>) -> impl IntoElement {
+    let button = px((toolbar::ICON / 0.75).round());
+    Button::new(("export", ix))
+        .ghost()
+        .with_size(gpui_kit::component::Size::Size(button))
+        .icon(Icon::new(AppIcon::FileExport))
+        .tooltip("Export")
+        .dropdown_menu(move |menu, _, _| {
+            let item = |label: &'static str, excel: bool| {
+                let window = window.clone();
+                PopupMenuItem::new(label).on_click(move |_, win, cx| {
+                    let _ = window.update(cx, |this, cx| this.export(ix, excel, win, cx));
+                })
+            };
+            menu.item(item("Export to CSV…", false))
+                .item(item("Export to Excel…", true))
+        })
+        .anchor(Anchor::TopRight)
 }
 
 /// The selected cells as text, onto the clipboard.
@@ -811,26 +831,9 @@ impl QueryWindow {
                         .child(
                             div()
                                 .w(px(200.))
-                                .child(Input::new(&result.filter).xsmall().cleanable(true)),
+                                .child(Input::new(&result.filter).small().cleanable(true)),
                         )
-                        .child(
-                            tool_button(("export-csv", ix), AppIcon::FileTypeCsv, "")
-                                .ghost()
-                                .xsmall()
-                                .tooltip("Export to CSV…")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.export(ix, false, window, cx)
-                                })),
-                        )
-                        .child(
-                            tool_button(("export-xlsx", ix), AppIcon::FileSpreadsheet, "")
-                                .ghost()
-                                .xsmall()
-                                .tooltip("Export to Excel…")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.export(ix, true, window, cx)
-                                })),
-                        ),
+                        .child(export_button(ix, cx.entity().downgrade())),
                 )
                 .child(if alone {
                     grid.into_any_element()
@@ -855,6 +858,30 @@ impl QueryWindow {
                 .overflow_y_scrollbar()
                 .into_any_element()
         }
+    }
+
+    /// Results as grids or as text.
+    fn render_output_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let primary = cx.theme().primary;
+        let tab = |label: &'static str, icon: AppIcon, on: bool| {
+            let icon = Icon::new(icon).size(px(toolbar::ICON));
+            Tab::new().child(
+                h_flex()
+                    .gap_1p5()
+                    .child(if on { icon.text_color(primary) } else { icon })
+                    .child(label),
+            )
+        };
+        TabBar::new("output")
+            .segmented()
+            .small()
+            .selected_index(self.as_text as usize)
+            .child(tab("Grid", AppIcon::Table, !self.as_text))
+            .child(tab("Text", AppIcon::AlignLeft, self.as_text))
+            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                this.as_text = *ix == 1;
+                cx.notify();
+            }))
     }
 
     /// Saves result `ix`'s rows as shown, as CSV or an Excel workbook.
@@ -1180,6 +1207,7 @@ impl Document for QueryWindow {
 impl Render for QueryWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let results = self.render_results(cx).into_any_element();
+        let switch = self.render_output_switch(cx).into_any_element();
         let theme = cx.theme();
         let editor = v_flex()
             .size_full()
@@ -1190,18 +1218,18 @@ impl Render for QueryWindow {
                     .on_drop(cx.listener(Self::drop_objects))
                     .child(Editor::new(&self.editor).bordered(false).size_full()),
             )
-            .when_some(self.status.clone(), |el, status| {
-                el.child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .child(status),
-                )
-            });
+            .child(
+                h_flex()
+                    .px_2()
+                    .py_0p5()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(div().flex_1().children(self.status.clone()))
+                    .child(switch),
+            );
         v_flex()
             .size_full()
             .on_action(cx.listener(Self::execute))
@@ -1242,20 +1270,7 @@ impl Render for QueryWindow {
                     .when_some(self.schema.as_ref(), |el, schema| {
                         el.child(format!("Schema: {schema}"))
                     })
-                    .child(format!("Username: {}", self.login))
-                    .child(div().flex_1())
-                    .child(
-                        h_flex().gap_2().child("Results:").child(
-                            RadioGroup::horizontal("output")
-                                .child(Radio::new("grid").label("Grid"))
-                                .child(Radio::new("text").label("Text"))
-                                .selected_index(Some(self.as_text as usize))
-                                .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                                    this.as_text = *ix == 1;
-                                    cx.notify();
-                                })),
-                        ),
-                    ),
+                    .child(format!("Username: {}", self.login)),
             )
             .child(
                 v_resizable(SharedString::from(format!(
