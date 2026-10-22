@@ -2536,14 +2536,23 @@ impl Workspace {
         let separator = cx.global::<Options>().separator(place.dialect);
         let script = wds_catalog::script(statements, &separator);
         let current = match to {
-            ScriptTo::File => return self.save_script(place.server, place.name, script, window, cx),
+            ScriptTo::File => {
+                return self.save_script(place.server, place.name, script, window, cx);
+            }
             ScriptTo::NewWindow => None,
             ScriptTo::Window => self.work_area().read(cx).current::<QueryWindow>(),
         };
         if let Some(query) = current {
             return query.update(cx, |query, cx| query.insert_script(&script, window, cx));
         }
-        self.open_query(place.server, place.db, Some(place.schema), &script, window, cx);
+        self.open_query(
+            place.server,
+            place.db,
+            Some(place.schema),
+            &script,
+            window,
+            cx,
+        );
     }
 
     /// Asks with the platform's dialog where to save `script`, named after
