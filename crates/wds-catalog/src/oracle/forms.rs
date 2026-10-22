@@ -5,9 +5,9 @@
 
 use super::{Oracle, ddl, fields, routine, sequence, synonym, table};
 use crate::forms::{
-    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, RoutineDef, SequenceDef,
-    SequenceFeatures, SynonymDef, TABLE_PLACEHOLDER, TableFeatures, TriggerDef, TypeModifiers,
-    ViewDef,
+    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, RoutineDef, SampleType,
+    SequenceDef, SequenceFeatures, SynonymDef, TABLE_PLACEHOLDER, TableFeatures, TriggerDef,
+    TypeModifiers, ViewDef, exact, sample, sized, timed,
 };
 use crate::index::{IndexColumn, IndexDef};
 use crate::scripts::Reads;
@@ -417,6 +417,22 @@ impl Forms for Oracle {
 
     fn table_columns(&self) -> &'static str {
         TABLE_COLUMNS
+    }
+
+    fn user_types(&self) -> Option<&'static str> {
+        Some(USER_TYPES)
+    }
+
+    fn sample_types(&self) -> &'static [SampleType] {
+        const TYPES: [SampleType; 6] = [
+            exact("NUMBER", "10", "0"),
+            exact("NUMBER", "12", "2"),
+            sized("VARCHAR2", "40"),
+            sample("CLOB"),
+            timed("DATE"),
+            timed("TIMESTAMP"),
+        ];
+        &TYPES
     }
 
     fn type_modifiers(&self, data_type: &str) -> TypeModifiers {
@@ -976,6 +992,21 @@ impl Forms for Oracle {
         Vec::new()
     }
 }
+
+/// Object types with their attributes' types, collections.
+const USER_TYPES: &str = "\
+select t.owner, t.type_name,
+  case t.typecode
+    when 'OBJECT' then '(' || (select listagg(a.attr_type_name ||
+        case when a.attr_type_name in ('VARCHAR2', 'NVARCHAR2', 'CHAR', 'NCHAR') then '(' || a.length || ')'
+          when a.precision is not null then '(' || a.precision || nvl2(a.scale, ',' || a.scale, '') || ')' end,
+        ',') within group (order by a.attr_no)
+      from all_type_attrs a where a.owner = t.owner and a.type_name = t.type_name) || ')'
+    when 'COLLECTION' then 'COLLECTION'
+    else '' end,
+  '', ''
+from all_types t
+where t.owner in (select username from all_users where oracle_maintained = 'N')";
 
 #[cfg(test)]
 mod tests {

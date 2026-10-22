@@ -7,8 +7,8 @@ use super::{
 };
 use crate::forms::{
     BoundDef, DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, RoutineDef,
-    SequenceDef, SequenceFeatures, SynonymDef, SyntaxCheck, TableFeatures, TriggerDef, TypeDef,
-    TypeKind, TypeLists, TypeModifiers, ViewDef,
+    SampleType, SequenceDef, SequenceFeatures, SynonymDef, SyntaxCheck, TableFeatures, TriggerDef,
+    TypeDef, TypeKind, TypeLists, TypeModifiers, ViewDef, exact, sample, sized, timed,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
@@ -209,6 +209,23 @@ impl Forms for SqlServer {
 
     fn table_columns(&self) -> &'static str {
         table::COLUMNS
+    }
+
+    fn sample_types(&self) -> &'static [SampleType] {
+        const TYPES: [SampleType; 7] = [
+            sample("int"),
+            sample("bigint"),
+            exact("decimal", "10", "2"),
+            sized("nvarchar", "40"),
+            sample("bit"),
+            timed("date"),
+            timed("datetime2"),
+        ];
+        &TYPES
+    }
+
+    fn user_types(&self) -> Option<&'static str> {
+        Some(USER_TYPES)
     }
 
     /// An xml column's length is its schema collection.
@@ -717,3 +734,23 @@ impl Forms for SqlServer {
         alter::alter_column_grants(schema, table, grantee, old, new, quote)
     }
 }
+
+/// Alias types with their base types and rules, then the rules.
+const USER_TYPES: &str = concat!(
+    "select schema_name(t.schema_id), t.name, type_name(t.system_type_id) +\n",
+    "  case when type_name(t.system_type_id) in ('varchar', 'char', 'varbinary', 'binary')\n",
+    "    then '(' + case when t.max_length = -1 then 'max' else cast(t.max_length as varchar(10)) end + ')'\n",
+    "  when type_name(t.system_type_id) in ('nvarchar', 'nchar')\n",
+    "    then '(' + case when t.max_length = -1 then 'max' else cast(t.max_length / 2 as varchar(10)) end + ')'\n",
+    "  when type_name(t.system_type_id) in ('decimal', 'numeric')\n",
+    "    then '(' + cast(t.precision as varchar(10)) + ',' + cast(t.scale as varchar(10)) + ')'\n",
+    "  else '' end, '',\n",
+    "  coalesce(substring(object_definition(t.rule_object_id),\n",
+    "    charindex(' as ', object_definition(t.rule_object_id)) + 4, 4000), '')\n",
+    "from sys.types t\n",
+    "where t.is_user_defined = 1 and t.is_table_type = 0 and t.is_assembly_type = 0\n",
+    "union all\n",
+    "select schema_name(o.schema_id), o.name, '', '',\n",
+    "  substring(object_definition(o.object_id), charindex(' as ', object_definition(o.object_id)) + 4, 4000)\n",
+    "from sys.objects o where o.type = 'R'",
+);

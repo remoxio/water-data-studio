@@ -5,7 +5,8 @@ use super::table::{self, COLUMN_PRIVILEGES, VIEW_PRIVILEGES};
 use super::{MySql, alter, database, ddl, event, routine, sequence, trigger};
 use crate::forms::{
     DatabaseFeatures, DatabaseReads, EventDef, Forms, IndexFeatures, NewDatabase, RoutineDef,
-    SequenceDef, SequenceFeatures, TableFeatures, TriggerDef, TypeLists, TypeModifiers, ViewDef,
+    SampleType, SequenceDef, SequenceFeatures, TableFeatures, TriggerDef, TypeLists, TypeModifiers,
+    ViewDef, exact, sample, sized, timed,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
@@ -245,6 +246,19 @@ impl Forms for MySql {
 
     fn table_columns(&self) -> &'static str {
         self.columns()
+    }
+
+    fn sample_types(&self) -> &'static [SampleType] {
+        const TYPES: [SampleType; 7] = [
+            sample("int"),
+            sample("bigint"),
+            exact("decimal", "10", "2"),
+            sized("varchar", "40"),
+            sample("text"),
+            timed("date"),
+            timed("datetime"),
+        ];
+        &TYPES
     }
 
     /// Without the character set, collation or SRID the type is read with.

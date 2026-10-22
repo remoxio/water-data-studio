@@ -5,8 +5,8 @@
 
 use super::{Sqlite, ddl, table};
 use crate::forms::{
-    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, SyntaxCheck,
-    TABLE_PLACEHOLDER, TableFeatures, TriggerDef, TypeModifiers, ViewDef,
+    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, SampleType, SyntaxCheck,
+    TABLE_PLACEHOLDER, TableFeatures, TriggerDef, TypeModifiers, ViewDef, sample, sized, timed,
 };
 use crate::index::{IndexColumn, IndexDef};
 use crate::scripts::Reads;
@@ -206,6 +206,17 @@ impl Forms for Sqlite {
 
     fn table_columns(&self) -> &'static str {
         TABLE_COLUMNS
+    }
+
+    fn sample_types(&self) -> &'static [SampleType] {
+        const TYPES: [SampleType; 5] = [
+            sample("INTEGER"),
+            sample("REAL"),
+            sized("VARCHAR", "40"),
+            sample("TEXT"),
+            timed("DATE"),
+        ];
+        &TYPES
     }
 
     /// What other databases' types take, which SQLite reads but ignores.

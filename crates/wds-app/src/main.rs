@@ -40,6 +40,7 @@ mod pick_dialog;
 mod properties_dialog;
 mod property_grid;
 mod query_window;
+mod random_data_view;
 mod register_dialog;
 mod registry;
 mod result_grid;

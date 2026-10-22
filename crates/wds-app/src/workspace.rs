@@ -37,10 +37,10 @@ use crate::login_dialog::{self, Login};
 use crate::menus::{
     About, CloseTab, CloseWindow, Connect, DataCompare, DataMasking, Disconnect,
     ErDiagramGenerator, Execute, ImportFromAds, NextTab, Pending, PreviousTab, QueryAnalyzer,
-    QueryAnalyzerAs, Reconnect, RegisterServer, RegisterServerClone, RestorePanelLayout,
-    SchemaScriptGenerator, ServerProperties, ServerScriptGenerator, ServerSupportInformation,
-    ShowOptions, ToggleAllPanels, ToggleFilePanel, ToggleProjectPanel, ToggleServerPanel,
-    UnregisterServer,
+    QueryAnalyzerAs, RandomDataGenerator, Reconnect, RegisterServer, RegisterServerClone,
+    RestorePanelLayout, SchemaScriptGenerator, ServerProperties, ServerScriptGenerator,
+    ServerSupportInformation, ShowOptions, ToggleAllPanels, ToggleFilePanel, ToggleProjectPanel,
+    ToggleServerPanel, UnregisterServer,
 };
 use crate::message::{Message, SQL_FAILED};
 use crate::name_dialog;
@@ -2641,8 +2641,25 @@ impl Workspace {
         script_generator::open(services, settings, chosen, None, window, cx);
     }
 
-    /// Tools › Data Masking, at the rules of the server chosen in the tree.
-    fn data_masking(&mut self, _: &DataMasking, window: &mut Window, cx: &mut Context<Self>) {
+    /// Tools › Random Table and Data Generator, at the server, database and
+    /// schema chosen in the tree.
+    fn random_data_generator(
+        &mut self,
+        _: &RandomDataGenerator,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (server, near) = self.chosen_place(cx);
+        let services = data_compare::Services {
+            servers: self.servers.downgrade(),
+            workspace: cx.entity().downgrade(),
+            registry: self.registry.clone(),
+        };
+        crate::random_data_view::open(services, server, near, window, cx);
+    }
+
+    /// The server chosen in the tree, and its database and schema.
+    fn chosen_place(&self, cx: &App) -> (Option<String>, Option<crate::data_masking::Near>) {
         let target = self.servers.read(cx).selected_target(cx);
         let near = target.as_ref().and_then(|t| match &t.node {
             Node::Database { db } => Some((db.clone(), None)),
@@ -2651,12 +2668,18 @@ impl Workspace {
             | Node::Object { db, schema, .. } => Some((db.clone(), Some(schema.clone()))),
             _ => None,
         });
+        (target.map(|t| t.server), near)
+    }
+
+    /// Tools › Data Masking, at the rules of the server chosen in the tree.
+    fn data_masking(&mut self, _: &DataMasking, window: &mut Window, cx: &mut Context<Self>) {
+        let (server, near) = self.chosen_place(cx);
         let services = data_compare::Services {
             servers: self.servers.downgrade(),
             workspace: cx.entity().downgrade(),
             registry: self.registry.clone(),
         };
-        crate::data_masking::open(services, target.map(|t| t.server), near, window, cx);
+        crate::data_masking::open(services, server, near, window, cx);
     }
 
     pub(crate) fn remember_script(&mut self, settings: script_generator::Settings) {
@@ -3267,6 +3290,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::server_script_generator))
             .on_action(cx.listener(Self::er_diagram_generator))
             .on_action(cx.listener(Self::data_masking))
+            .on_action(cx.listener(Self::random_data_generator))
             .on_action(cx.listener(Self::drop_schema))
             .on_action(cx.listener(Self::schema_properties))
             .on_action(cx.listener(Self::script_object))

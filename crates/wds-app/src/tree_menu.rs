@@ -1132,7 +1132,7 @@ fn tools(
             .menu_icon(
                 "Random Table and Data Generator",
                 AppIcon::Dices,
-                pending("Tools", "Random Table and Data Generator"),
+                Box::new(crate::menus::RandomDataGenerator),
             )
             .menu_icon(
                 "Manage Unit Tests",

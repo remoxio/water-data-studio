@@ -6,8 +6,9 @@ use super::{
 };
 use crate::forms::{
     AggregateDef, DatabaseFeatures, DatabaseReads, DomainDef, Forms, IndexFeatures, NewDatabase,
-    OperatorDef, RoutineDef, SequenceDef, SequenceFeatures, SyntaxCheck, TableFeatures,
-    TablespaceDef, TriggerDef, TypeDef, TypeLists, TypeModifiers, ViewDef,
+    OperatorDef, RoutineDef, SampleType, SequenceDef, SequenceFeatures, SyntaxCheck, TableFeatures,
+    TablespaceDef, TriggerDef, TypeDef, TypeLists, TypeModifiers, ViewDef, exact, sample, sized,
+    timed,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
@@ -150,6 +151,24 @@ impl Forms for Postgres {
 
     fn type_label(&self, column: &ColumnDef) -> String {
         table::column_type(column)
+    }
+
+    fn sample_types(&self) -> &'static [SampleType] {
+        const TYPES: [SampleType; 8] = [
+            sample("integer"),
+            sample("bigint"),
+            exact("numeric", "10", "2"),
+            sized("character varying", "40"),
+            sample("text"),
+            sample("boolean"),
+            timed("date"),
+            timed("timestamp"),
+        ];
+        &TYPES
+    }
+
+    fn user_types(&self) -> Option<&'static str> {
+        Some(USER_TYPES)
     }
 
     /// A time type's precision is its fractional seconds.
@@ -617,3 +636,22 @@ impl Forms for Postgres {
         table::alter_column_grants(schema, table, grantee, old, new, quote)
     }
 }
+
+/// Domains with their base types and CHECKs, enumerations with their
+/// values, composite types with their fields' types.
+const USER_TYPES: &str = "\
+select n.nspname, t.typname,
+  case t.typtype
+    when 'd' then pg_catalog.format_type(t.typbasetype, t.typtypmod)
+    when 'c' then '(' || (select pg_catalog.string_agg(pg_catalog.format_type(a.atttypid, a.atttypmod), ',' order by a.attnum)
+      from pg_catalog.pg_attribute a where a.attrelid = t.typrelid and a.attnum > 0 and not a.attisdropped) || ')'
+    else '' end,
+  case when t.typtype = 'e' then (select pg_catalog.string_agg(e.enumlabel, E'\\n' order by e.enumsortorder)
+    from pg_catalog.pg_enum e where e.enumtypid = t.oid) else '' end,
+  case when t.typtype = 'd' then (select pg_catalog.string_agg(pg_catalog.pg_get_constraintdef(c.oid), E'\\n')
+    from pg_catalog.pg_constraint c where c.contypid = t.oid and c.contype = 'c') else '' end
+from pg_catalog.pg_type t
+join pg_catalog.pg_namespace n on n.oid = t.typnamespace
+left join pg_catalog.pg_class r on r.oid = t.typrelid
+where (t.typtype in ('d', 'e') or (t.typtype = 'c' and r.relkind = 'c'))
+  and n.nspname not in ('pg_catalog', 'information_schema')";

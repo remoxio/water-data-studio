@@ -496,6 +496,54 @@ pub struct NewDatabase {
     pub collation: String,
 }
 
+/// A type of the columns of random tables.
+#[derive(Debug, Clone, Copy)]
+pub struct SampleType {
+    pub data_type: &'static str,
+    pub length: &'static str,
+    pub precision: &'static str,
+    pub scale: &'static str,
+    /// A date or time, left out when those are not wanted.
+    pub time: bool,
+}
+
+/// [`SampleType`]s without and with sizes.
+pub const fn sample(data_type: &'static str) -> SampleType {
+    SampleType {
+        data_type,
+        length: "",
+        precision: "",
+        scale: "",
+        time: false,
+    }
+}
+
+pub const fn sized(data_type: &'static str, length: &'static str) -> SampleType {
+    SampleType {
+        length,
+        ..sample(data_type)
+    }
+}
+
+pub const fn exact(
+    data_type: &'static str,
+    precision: &'static str,
+    scale: &'static str,
+) -> SampleType {
+    SampleType {
+        precision,
+        scale,
+        ..sample(data_type)
+    }
+}
+
+pub const fn timed(data_type: &'static str) -> SampleType {
+    SampleType {
+        time: true,
+        ..sample(data_type)
+    }
+}
+
 pub trait Forms: Sync {
     /// Whether the forms of `kind` open: Tables, Views, Indexes, Triggers,
     /// or Schemas, which are databases' too. Drops are made either way.
@@ -566,6 +614,16 @@ pub trait Forms: Sync {
     /// clauses such as its collation.
     fn type_label(&self, column: &ColumnDef) -> String {
         crate::er::type_label(column)
+    }
+    /// The types random tables are made of, an integer first for their
+    /// keys; none where random tables are not made.
+    fn sample_types(&self) -> &'static [SampleType] {
+        &[]
+    }
+    /// User-defined types: (schema, name, base type as SQL writes it,
+    /// values one per line) of each domain or alias type and enumeration.
+    fn user_types(&self) -> Option<&'static str> {
+        None
     }
     fn type_modifiers(&self, data_type: &str) -> TypeModifiers;
     fn create_table(&self, def: &TableDef, quote: Quote) -> Vec<String>;
