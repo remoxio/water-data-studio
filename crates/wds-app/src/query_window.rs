@@ -27,8 +27,8 @@ use wds_jdbc::{Connection, ResultTable, StatementResult};
 use crate::completion::{Location, SqlCompletions};
 use crate::icons::AppIcon;
 use crate::menus::{
-    CopyWithHeaders, Execute, ExportCsv, ExportXlsx, Pending, RefreshAutoSchema, ToLowerCase,
-    ToUpperCase, ToggleAutoComplete,
+    CopyWithHeaders, Execute, Pending, QUERY_WINDOW, RefreshAutoSchema, ResultsGrid, ResultsHidden,
+    ResultsText, ToLowerCase, ToUpperCase, ToggleAutoComplete,
 };
 use crate::message::Message;
 use crate::options::{self, Options};
@@ -275,14 +275,15 @@ fn export_button(ix: usize, window: WeakEntity<QueryWindow>) -> impl IntoElement
         .icon(Icon::new(AppIcon::FileExport))
         .tooltip("Export")
         .dropdown_menu(move |menu, _, _| {
-            let item = |label: &'static str, excel: bool| {
+            let item = |label: &'static str, format: Format| {
                 let window = window.clone();
                 PopupMenuItem::new(label).on_click(move |_, win, cx| {
-                    let _ = window.update(cx, |this, cx| this.export(ix, excel, win, cx));
+                    let _ = window.update(cx, |this, cx| this.export(ix, format, win, cx));
                 })
             };
-            menu.item(item("Export to CSV…", false))
-                .item(item("Export to Excel…", true))
+            menu.item(item("Export to CSV…", Format::Csv))
+                .item(item("Export to Excel…", Format::Excel))
+                .item(item("Export to JSON…", Format::Json))
         })
         .anchor(Anchor::TopRight)
 }
@@ -296,6 +297,25 @@ fn copy(grid: &Entity<TableState<ResultGrid>>, headers: bool, cx: &mut App) {
 
 /// What runs once the databases are listed.
 type Then = Box<dyn FnOnce(&mut QueryWindow, &mut Window, &mut Context<QueryWindow>)>;
+
+/// A file a result is exported as.
+#[derive(Clone, Copy)]
+enum Format {
+    Csv,
+    Excel,
+    Json,
+}
+
+/// How results show: not at all, as grids, or as text.
+#[derive(Clone, Copy, PartialEq)]
+enum Output {
+    Hidden,
+    Grid,
+    Text,
+}
+
+/// In the switch's order.
+const OUTPUTS: [Output; 3] = [Output::Hidden, Output::Grid, Output::Text];
 
 /// The rows a grid of several shows before it scrolls.
 const STACKED_ROWS: usize = 10;
@@ -354,7 +374,7 @@ pub struct QueryWindow {
     /// The Messages tab's lines, with whether each tells of an error.
     messages: Vec<(String, bool)>,
     /// Results as text instead of grids, all in one page with the messages.
-    as_text: bool,
+    output: Output,
     /// Where a result was exported last.
     export_folder: Option<PathBuf>,
     messages_text: OutputText,
@@ -451,7 +471,7 @@ impl QueryWindow {
             status: None,
             results: Vec::new(),
             messages: Vec::new(),
-            as_text: false,
+            output: Output::Grid,
             export_folder: None,
             messages_text: OutputText::new(window, cx),
             results_text: OutputText::new(window, cx),
@@ -740,12 +760,13 @@ impl QueryWindow {
                 .child(Editor::new(&output.editor).readonly(true).size_full())
                 .into_any_element()
         };
-        let page = match (self.as_text, self.result_tab) {
+        let as_text = self.output == Output::Text;
+        let page = match (as_text, self.result_tab) {
             (true, _) => text(&self.results_text),
             (false, 0) => self.render_grids(cx),
             (false, _) => text(&self.messages_text),
         };
-        let tabs: &[&str] = if self.as_text {
+        let tabs: &[&str] = if as_text {
             &["Results"]
         } else {
             &["Results", "Messages"]
@@ -757,7 +778,7 @@ impl QueryWindow {
                     .underline()
                     .small()
                     .px_2()
-                    .selected_index(if self.as_text { 0 } else { self.result_tab })
+                    .selected_index(if as_text { 0 } else { self.result_tab })
                     .children(tabs.iter().map(|label| Tab::new().label(*label)))
                     .on_click(cx.listener(|this, ix: &usize, _, cx| {
                         this.result_tab = *ix;
@@ -808,12 +829,6 @@ impl QueryWindow {
                     let grid = result.grid.clone();
                     move |_: &SelectAll, _, cx| grid.update(cx, result_grid::select_all)
                 })
-                .on_action(cx.listener(move |this, _: &ExportCsv, window, cx| {
-                    this.export(ix, false, window, cx)
-                }))
-                .on_action(cx.listener(move |this, _: &ExportXlsx, window, cx| {
-                    this.export(ix, true, window, cx)
-                }))
                 .child(
                     h_flex()
                         .px_2()
@@ -860,7 +875,12 @@ impl QueryWindow {
         }
     }
 
-    /// Results as grids or as text.
+    fn show_output(&mut self, output: Output, cx: &mut Context<Self>) {
+        self.output = output;
+        cx.notify();
+    }
+
+    /// Results hidden, as grids or as text.
     fn render_output_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let primary = cx.theme().primary;
         let tab = |label: &'static str, icon: AppIcon, on: bool| {
@@ -875,22 +895,28 @@ impl QueryWindow {
         TabBar::new("output")
             .segmented()
             .small()
-            .selected_index(self.as_text as usize)
-            .child(tab("Grid", AppIcon::Table, !self.as_text))
-            .child(tab("Text", AppIcon::AlignLeft, self.as_text))
-            .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                this.as_text = *ix == 1;
-                cx.notify();
-            }))
+            .selected_index(OUTPUTS.iter().position(|o| *o == self.output).unwrap_or(1))
+            .child(tab(
+                "Hidden",
+                AppIcon::EyeOff,
+                self.output == Output::Hidden,
+            ))
+            .child(tab("Grid", AppIcon::Table, self.output == Output::Grid))
+            .child(tab("Text", AppIcon::AlignLeft, self.output == Output::Text))
+            .on_click(cx.listener(|this, ix: &usize, _, cx| this.show_output(OUTPUTS[*ix], cx)))
     }
 
-    /// Saves result `ix`'s rows as shown, as CSV or an Excel workbook.
-    fn export(&mut self, ix: usize, excel: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Saves result `ix`'s rows as shown, as CSV, an Excel workbook or JSON.
+    fn export(&mut self, ix: usize, format: Format, window: &mut Window, cx: &mut Context<Self>) {
         let Some(result) = self.results.get(ix) else {
             return;
         };
         let grid = result.grid.clone();
-        let extension = if excel { "xlsx" } else { "csv" };
+        let extension = match format {
+            Format::Csv => "csv",
+            Format::Excel => "xlsx",
+            Format::Json => "json",
+        };
         let name = match self.results.len() {
             1 => format!("result.{extension}"),
             _ => format!("result-{}.{extension}", ix + 1),
@@ -916,10 +942,12 @@ impl QueryWindow {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.export_folder = path.parent().map(Path::to_path_buf);
                 let grid = grid.read(cx).delegate();
-                let written = if excel {
-                    result_grid::write_xlsx(grid, &path)
-                } else {
-                    std::fs::write(&path, result_grid::csv(grid)).map_err(|err| err.to_string())
+                let text =
+                    |text: String| std::fs::write(&path, text).map_err(|err| err.to_string());
+                let written = match format {
+                    Format::Csv => text(result_grid::csv(grid)),
+                    Format::Excel => result_grid::write_xlsx(grid, &path),
+                    Format::Json => text(result_grid::json(grid)),
                 };
                 match written {
                     Ok(()) => {
@@ -1231,8 +1259,41 @@ impl Render for QueryWindow {
                     .child(div().flex_1().children(self.status.clone()))
                     .child(switch),
             );
+        // Hidden: the editor alone.
+        let body = match self.output {
+            Output::Hidden => div().flex_1().min_h_0().child(editor).into_any_element(),
+            _ => v_resizable(SharedString::from(format!(
+                "query-split-{}",
+                cx.entity_id()
+            )))
+            .child(resizable_panel().child(editor))
+            .child(
+                resizable_panel().size_range(px(60.)..px(2000.)).child(
+                    div().size_full().p_1().child(
+                        div()
+                            .size_full()
+                            .border_1()
+                            .border_color(theme.border)
+                            .rounded(theme.radius)
+                            .overflow_hidden()
+                            .child(results),
+                    ),
+                ),
+            )
+            .into_any_element(),
+        };
         v_flex()
             .size_full()
+            .key_context(QUERY_WINDOW)
+            .on_action(
+                cx.listener(|this, _: &ResultsHidden, _, cx| this.show_output(Output::Hidden, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ResultsGrid, _, cx| this.show_output(Output::Grid, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ResultsText, _, cx| this.show_output(Output::Text, cx)),
+            )
             .on_action(cx.listener(Self::execute))
             .on_action(
                 cx.listener(|this, _: &ToLowerCase, window, cx| {
@@ -1273,25 +1334,6 @@ impl Render for QueryWindow {
                     })
                     .child(format!("Username: {}", self.login)),
             )
-            .child(
-                v_resizable(SharedString::from(format!(
-                    "query-split-{}",
-                    cx.entity_id()
-                )))
-                .child(resizable_panel().child(editor))
-                .child(
-                    resizable_panel().size_range(px(60.)..px(2000.)).child(
-                        div().size_full().p_1().child(
-                            div()
-                                .size_full()
-                                .border_1()
-                                .border_color(theme.border)
-                                .rounded(theme.radius)
-                                .overflow_hidden()
-                                .child(results),
-                        ),
-                    ),
-                ),
-            )
+            .child(body)
     }
 }

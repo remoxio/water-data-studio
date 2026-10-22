@@ -72,8 +72,6 @@ icons! {
     FilePen => "tabler/file-pencil.svg",
     FilePlus => "tabler/file-plus.svg",
     FileSearch => "tabler/file-search.svg",
-    FileSpreadsheet => "tabler/file-spreadsheet.svg",
-    FileTypeCsv => "tabler/file-type-csv.svg",
     FileTypeXml => "tabler/file-type-xml.svg",
     Files => "tabler/files.svg",
     FlaskConical => "tabler/flask.svg",

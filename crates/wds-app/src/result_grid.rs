@@ -11,7 +11,7 @@ use gpui_kit::*;
 use wds_jdbc::ResultTable;
 
 use crate::icons::AppIcon;
-use crate::menus::{CopyWithHeaders, ExportCsv, ExportXlsx};
+use crate::menus::CopyWithHeaders;
 
 const NUMERIC: &[&str] = &[
     "int2",
@@ -151,6 +151,30 @@ pub fn csv(grid: &ResultGrid) -> String {
     text
 }
 
+/// The rows shown as JSON: an array of an object a row, its values by
+/// column name; numbers of numeric columns as numbers, NULL as null.
+pub fn json(grid: &ResultGrid) -> String {
+    use serde_json::{Map, Value};
+    let rows: Vec<Value> = (0..grid.shown.len())
+        .map(|row| {
+            let mut object = Map::new();
+            for (col, column) in grid.table.columns.iter().enumerate() {
+                let value = match grid.shown_value(row, col) {
+                    None => Value::Null,
+                    Some(text) if grid.numeric(col) => match text.parse::<serde_json::Number>() {
+                        Ok(number) => Value::Number(number),
+                        Err(_) => Value::String(text.to_owned()),
+                    },
+                    Some(text) => Value::String(text.to_owned()),
+                };
+                object.insert(column.name.clone(), value);
+            }
+            Value::Object(object)
+        })
+        .collect();
+    serde_json::to_string_pretty(&Value::Array(rows)).unwrap_or_default()
+}
+
 /// The rows shown as an Excel workbook at `path`: the column names in bold,
 /// numbers of numeric columns as numbers, NULL as an empty cell.
 pub fn write_xlsx(grid: &ResultGrid, path: &Path) -> Result<(), String> {
@@ -249,13 +273,6 @@ impl TableDelegate for ResultGrid {
         menu.menu_with_icon("Copy", AppIcon::Copy, Box::new(Copy))
             .menu("Copy with Headers", Box::new(CopyWithHeaders))
             .menu_with_icon("Select All", AppIcon::SelectAll, Box::new(SelectAll))
-            .separator()
-            .menu_with_icon("Export to CSV…", AppIcon::FileTypeCsv, Box::new(ExportCsv))
-            .menu_with_icon(
-                "Export to Excel…",
-                AppIcon::FileSpreadsheet,
-                Box::new(ExportXlsx),
-            )
     }
 
     fn cell_text(&self, row_ix: usize, col_ix: usize, _: &App) -> String {
@@ -269,7 +286,7 @@ impl TableDelegate for ResultGrid {
 mod tests {
     use wds_jdbc::{Column, ResultTable};
 
-    use super::{ResultGrid, csv};
+    use super::{ResultGrid, csv, json};
 
     fn grid() -> ResultGrid {
         let column = |name: &str| Column {
@@ -292,6 +309,14 @@ mod tests {
             csv(&grid()),
             "name,note\r\nDuna,\"long, \"\"blue\"\"\"\r\nTisza,\r\n"
         );
+    }
+
+    #[test]
+    fn json_has_an_object_a_row() {
+        let rows: serde_json::Value = serde_json::from_str(&json(&grid())).expect("JSON");
+        assert_eq!(rows[0]["note"], "long, \"blue\"");
+        assert_eq!(rows[1]["name"], "Tisza");
+        assert!(rows[1]["note"].is_null());
     }
 
     #[test]
