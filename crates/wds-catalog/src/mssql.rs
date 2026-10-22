@@ -150,6 +150,10 @@ impl Catalog for SqlServer {
         SCHEMAS
     }
 
+    fn system_schemas(&self) -> &'static [&'static str] {
+        &["INFORMATION_SCHEMA", "sys"]
+    }
+
     fn folder_label(&self, folder: Folder) -> &'static str {
         match folder {
             Folder::Procedures => "Stored Procedures",

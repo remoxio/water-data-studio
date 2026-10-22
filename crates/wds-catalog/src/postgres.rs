@@ -170,6 +170,10 @@ impl Catalog for Postgres {
         SCHEMAS
     }
 
+    fn system_schemas(&self) -> &'static [&'static str] {
+        &["information_schema", "pg_catalog"]
+    }
+
     fn system_folder(&self, folder: Folder) -> Option<Folder> {
         match folder {
             Folder::Tables => Some(Folder::SystemTables),

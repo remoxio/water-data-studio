@@ -124,9 +124,11 @@ fn list(
                     &mut cx,
                 )?
                 .await?;
+                let system = dialect.catalog().system_schemas();
                 rows[0]
                     .iter()
                     .map(|row| row.first().cloned().flatten().unwrap_or_default())
+                    .filter(|schema| !system.contains(&schema.as_str()))
                     .collect()
             }
         };
@@ -464,11 +466,14 @@ impl GeneratorDialog {
             let rows = done.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let mut items: Vec<SharedString> = vec![ALL_SCHEMAS.into()];
+                let system = dialect.catalog().system_schemas();
                 if let Ok(rows) = rows {
                     items.extend(
                         rows[0]
                             .iter()
-                            .map(|row| row.first().cloned().flatten().unwrap_or_default().into()),
+                            .map(|row| row.first().cloned().flatten().unwrap_or_default())
+                            .filter(|schema| !system.contains(&schema.as_str()))
+                            .map(Into::into),
                     );
                 }
                 let wanted = if items.iter().any(|item| item.as_ref() == current) {

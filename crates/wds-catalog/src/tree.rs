@@ -18,6 +18,10 @@ pub trait Catalog: Sync {
     }
     /// The database's schemas: (name). Runs in the database. No parameters.
     fn schemas(&self) -> &'static str;
+    /// Schemas of [`Self::schemas`] that are the server's own.
+    fn system_schemas(&self) -> &'static [&'static str] {
+        &[]
+    }
     /// What a folder is called; SQL Server names some its own way.
     fn folder_label(&self, folder: Folder) -> &'static str {
         folder.label()
