@@ -268,6 +268,10 @@ impl Focusable for DatabaseForm {
 }
 
 impl Document for DatabaseForm {
+    fn server(&self) -> Option<&str> {
+        Some(&self.server)
+    }
+
     fn title(&self, _: &App) -> SharedString {
         "Create: Database".into()
     }

@@ -764,6 +764,10 @@ impl Focusable for DatatypeForm {
 }
 
 impl Document for DatatypeForm {
+    fn server(&self) -> Option<&str> {
+        Some(&self.target.server)
+    }
+
     fn title(&self, _: &App) -> SharedString {
         match &self.original {
             Some(def) if self.read_only => format!("Properties: Datatype: {}", def.name).into(),

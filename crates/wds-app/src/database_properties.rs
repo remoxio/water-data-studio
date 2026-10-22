@@ -48,6 +48,7 @@ pub fn in_page_order(
 }
 
 pub struct DatabaseProperties {
+    server: String,
     name: String,
     pages: &'static [DatabasePage],
     rows: Vec<PageRows>,
@@ -61,12 +62,14 @@ pub struct DatabaseProperties {
 
 impl DatabaseProperties {
     pub fn new(
+        server: String,
         name: String,
         pages: &'static [DatabasePage],
         rows: Vec<PageRows>,
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
+            server,
             name,
             pages,
             rows,
@@ -396,6 +399,10 @@ impl Focusable for DatabaseProperties {
 }
 
 impl Document for DatabaseProperties {
+    fn server(&self) -> Option<&str> {
+        Some(&self.server)
+    }
+
     fn title(&self, _: &App) -> SharedString {
         format!("Properties: Database: {}", self.name).into()
     }

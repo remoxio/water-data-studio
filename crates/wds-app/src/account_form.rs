@@ -843,6 +843,10 @@ impl Focusable for AccountForm {
 }
 
 impl Document for AccountForm {
+    fn server(&self) -> Option<&str> {
+        Some(&self.place.server)
+    }
+
     fn title(&self, _: &App) -> SharedString {
         match &self.original {
             Some(original) => format!("Alter: {}: {}", self.kind(), original.account()).into(),
@@ -1355,6 +1359,10 @@ impl Focusable for ObjectPermissionsForm {
 }
 
 impl Document for ObjectPermissionsForm {
+    fn server(&self) -> Option<&str> {
+        Some(&self.place.server)
+    }
+
     fn title(&self, _: &App) -> SharedString {
         format!("Alter: Object Permissions: {}", self.account).into()
     }

@@ -599,6 +599,10 @@ impl Focusable for ColumnPermissionsForm {
 }
 
 impl Document for ColumnPermissionsForm {
+    fn server(&self) -> Option<&str> {
+        Some(&self.target.server)
+    }
+
     fn title(&self, _: &App) -> SharedString {
         format!(
             "Alter: Column Permissions: {} on {}",

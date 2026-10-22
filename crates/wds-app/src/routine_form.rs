@@ -735,6 +735,10 @@ impl Focusable for RoutineForm {
 }
 
 impl Document for RoutineForm {
+    fn server(&self) -> Option<&str> {
+        Some(&self.target.server)
+    }
+
     fn title(&self, _: &App) -> SharedString {
         let noun = self.target.noun();
         match &self.original {

@@ -12,11 +12,20 @@ use gpui_kit::component::{
     ActiveTheme, Icon, ResizablePanelEvent, ResizableState, Sizable, h_flex, h_resizable,
     resizable_panel, v_flex,
 };
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::icons::AppIcon;
 use crate::message::Message;
 use crate::options::{Options, TAB_POSITION};
+use crate::registry::ServerRegistry;
+use crate::servers;
+
+/// A tab's mark on its left edge, in its server's colour, as high as a
+/// large tab.
+fn stripe(color: Hsla) -> Div {
+    div().flex_none().w(px(3.)).h(px(36.)).bg(color)
+}
 
 /// A form's fixed bottom line of buttons, aligned left.
 pub fn button_bar(cx: &App) -> Div {
@@ -44,6 +53,11 @@ pub trait Document: Render + Focusable + EventEmitter<DocumentEvent> {
         false
     }
 
+    /// The server the document works on, whose tab colour marks its tab.
+    fn server(&self) -> Option<&str> {
+        None
+    }
+
     fn discard_text(&self) -> &'static str {
         "Closing the dialog will discard changes you've made."
     }
@@ -55,6 +69,7 @@ trait DocumentHandle {
     fn view(&self) -> AnyView;
     fn title(&self, cx: &App) -> SharedString;
     fn has_changes(&self, cx: &App) -> bool;
+    fn server(&self, cx: &App) -> Option<String>;
     fn discard_text(&self, cx: &App) -> &'static str;
     fn focus(&self, window: &mut Window, cx: &mut App);
 }
@@ -91,6 +106,10 @@ impl<T: Document> DocumentHandle for Entity<T> {
         self.read(cx).has_changes(cx)
     }
 
+    fn server(&self, cx: &App) -> Option<String> {
+        self.read(cx).server().map(str::to_owned)
+    }
+
     fn discard_text(&self, cx: &App) -> &'static str {
         self.read(cx).discard_text()
     }
@@ -118,7 +137,9 @@ pub struct WorkArea {
     near_close: bool,
     /// Where the area was drawn, for its messages to show over.
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    registry: Entity<ServerRegistry>,
     _options: Subscription,
+    _registry: Subscription,
     _split: Subscription,
 }
 
@@ -190,7 +211,7 @@ enum Position {
 }
 
 impl WorkArea {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(registry: Entity<ServerRegistry>, cx: &mut Context<Self>) -> Self {
         let split = cx.new(|_| ResizableState::default());
         Self {
             tabs: Vec::new(),
@@ -205,6 +226,8 @@ impl WorkArea {
             near_close: false,
             bounds: Rc::default(),
             _options: cx.observe_global::<Options>(|_, cx| cx.notify()),
+            _registry: cx.observe(&registry, |_, _, cx| cx.notify()),
+            registry,
         }
     }
 
@@ -410,6 +433,12 @@ impl WorkArea {
         Some(tab)
     }
 
+    /// The tab colour of the document's server.
+    fn tab_color(&self, tab: &dyn DocumentHandle, cx: &App) -> Option<Hsla> {
+        let server = tab.server(cx)?;
+        servers::tab_color(&self.registry.read(cx).find(&server)?.tab_color)
+    }
+
     fn message_place(&self) -> Option<Bounds<Pixels>> {
         Some(self.bounds.get()).filter(|bounds| !bounds.size.is_zero())
     }
@@ -511,8 +540,10 @@ impl WorkArea {
             .map(|(ix, tab)| {
                 let id = tab.id();
                 let title = tab.title(cx);
+                let color = self.tab_color(tab.as_ref(), cx);
                 // A large tab, with the default size's text.
                 Tab::new()
+                    .when_some(color, |tab, color| tab.prefix(stripe(color)))
                     .aria_label(title.clone())
                     .on_mouse_up(
                         MouseButton::Middle,
@@ -572,6 +603,7 @@ impl WorkArea {
         let rows = self.tabs.iter().enumerate().map(|(ix, tab)| {
             let id = tab.id();
             let title = tab.title(cx);
+            let color = self.tab_color(tab.as_ref(), cx);
             let area = cx.entity().downgrade();
             let titles = self.titles.clone();
             let row_titles = self.titles.clone();
@@ -610,6 +642,9 @@ impl WorkArea {
                 .on_drop(cx.listener(move |this, drag: &DraggedTab, window, cx| {
                     this.drop_tab(drag, ix, window, cx)
                 }))
+                .when_some(color, |item, color| {
+                    item.border_l(px(3.)).border_color(color)
+                })
                 // A zero-width title that grows: a long one ends in an
                 // ellipsis, and the close buttons line up.
                 .child(

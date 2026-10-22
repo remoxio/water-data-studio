@@ -504,6 +504,10 @@ impl Focusable for SynonymForm {
 }
 
 impl Document for SynonymForm {
+    fn server(&self) -> Option<&str> {
+        Some(&self.target.server)
+    }
+
     fn title(&self, _: &App) -> SharedString {
         match &self.original {
             Some(def) if self.read_only => format!("Properties: Synonym: {}", def.name).into(),

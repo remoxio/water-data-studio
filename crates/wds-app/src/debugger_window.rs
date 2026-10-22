@@ -1019,6 +1019,10 @@ impl Focusable for DebuggerWindow {
 }
 
 impl Document for DebuggerWindow {
+    fn server(&self) -> Option<&str> {
+        Some(&self.reg.name)
+    }
+
     fn title(&self, _: &App) -> SharedString {
         self.title.clone().into()
     }

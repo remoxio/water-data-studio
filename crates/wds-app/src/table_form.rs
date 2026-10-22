@@ -1560,6 +1560,10 @@ impl Focusable for TableForm {
 }
 
 impl Document for TableForm {
+    fn server(&self) -> Option<&str> {
+        Some(&self.server)
+    }
+
     fn title(&self, _: &App) -> SharedString {
         match &self.original {
             Some(def) if self.read_only => format!("Properties: Table: {}", def.name).into(),

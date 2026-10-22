@@ -887,6 +887,10 @@ impl Focusable for QueryWindow {
 }
 
 impl Document for QueryWindow {
+    fn server(&self) -> Option<&str> {
+        Some(&self.server)
+    }
+
     fn title(&self, cx: &App) -> SharedString {
         let changed = if self.has_changes(cx) { "*" } else { "" };
         format!("{} [Untitled]{changed}", self.title).into()

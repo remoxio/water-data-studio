@@ -484,6 +484,10 @@ impl Focusable for BoundForm {
 }
 
 impl Document for BoundForm {
+    fn server(&self) -> Option<&str> {
+        Some(&self.target.server)
+    }
+
     fn title(&self, _: &App) -> SharedString {
         let noun = self.target.noun();
         match &self.original {

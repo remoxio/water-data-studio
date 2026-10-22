@@ -40,7 +40,6 @@ const GENERAL_TAB: usize = 0;
 const DRIVER_TAB: usize = 3;
 
 const ENVIRONMENTS: [&str; 4] = ["Production", "Development", "Test", "Staging"];
-const TAB_COLORS: [&str; 7] = ["None", "Red", "Orange", "Yellow", "Green", "Blue", "Purple"];
 const DEFAULT_TITLE_FORMAT: &str = "{0}@{1}";
 const LABEL_WIDTH: f32 = 140.;
 
@@ -144,6 +143,7 @@ impl RegisterDialog {
             group,
             properties: servers::default_properties("PostgreSQL"),
             server_type: "PostgreSQL".into(),
+            tab_color: servers::suggested_tab_color("PostgreSQL").into(),
             environment: ENVIRONMENTS[0].into(),
             tab_title_format: DEFAULT_TITLE_FORMAT.into(),
             remember_password: true,
@@ -163,7 +163,12 @@ impl RegisterDialog {
         Self {
             name: text_input(reg.name, window, cx),
             environment: choice(&ENVIRONMENTS, &reg.environment, window, cx),
-            tab_color: choice(&TAB_COLORS, &reg.tab_color, window, cx),
+            tab_color: choice(
+                &servers::TAB_COLORS.map(|(color, _)| color),
+                &reg.tab_color,
+                window,
+                cx,
+            ),
             title_format: text_input(reg.tab_title_format, window, cx),
             auth: auth_choice(ty, &reg.auth, window, cx),
             role: watched(&role_choices(ty), &reg.role, window, cx),
@@ -214,6 +219,7 @@ impl RegisterDialog {
     }
 
     fn select_type(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let old_ix = self.type_ix;
         let old_default = default_port(self.server_type()).map(|p| p.to_string());
         // Properties that were just the type's follow it too.
         if self.driver_settings(cx) == servers::default_properties(self.server_type().name) {
@@ -230,6 +236,16 @@ impl RegisterDialog {
         if port.trim().is_empty() || Some(port.trim()) == old_default.as_deref() {
             self.port.update(cx, |input, cx| {
                 input.set_value(new_default.unwrap_or_default(), window, cx)
+            });
+        }
+        // So does a tab colour that was the type's suggestion.
+        let color = self.tab_color.read(cx).selected_value().copied();
+        if color
+            .is_none_or(|color| color == servers::suggested_tab_color(SERVER_TYPES[old_ix].name))
+        {
+            let suggested = servers::suggested_tab_color(self.server_type().name);
+            self.tab_color.update(cx, |select, cx| {
+                select.set_selected_value(&suggested, window, cx)
             });
         }
         self.auth = auth_choice(self.server_type(), "", window, cx);

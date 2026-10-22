@@ -567,6 +567,10 @@ impl Focusable for TriggerForm {
 }
 
 impl Document for TriggerForm {
+    fn server(&self) -> Option<&str> {
+        Some(&self.target.server)
+    }
+
     fn title(&self, _: &App) -> SharedString {
         let kind = capitalized(self.target.noun());
         match &self.original {

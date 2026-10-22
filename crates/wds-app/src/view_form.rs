@@ -547,6 +547,10 @@ impl Focusable for ViewForm {
 }
 
 impl Document for ViewForm {
+    fn server(&self) -> Option<&str> {
+        Some(&self.server)
+    }
+
     fn title(&self, _: &App) -> SharedString {
         match &self.original {
             Some(view) if self.read_only => {

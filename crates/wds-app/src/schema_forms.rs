@@ -156,6 +156,10 @@ impl Focusable for CreateForm {
 }
 
 impl Document for CreateForm {
+    fn server(&self) -> Option<&str> {
+        Some(&self.server)
+    }
+
     fn title(&self, _: &App) -> SharedString {
         "Create: Schema".into()
     }
@@ -222,15 +226,23 @@ impl Render for CreateForm {
 
 pub struct PropertiesForm {
     focus: FocusHandle,
+    server: String,
     schema: String,
     database: Entity<InputState>,
     name: Entity<InputState>,
 }
 
 impl PropertiesForm {
-    pub fn new(database: &str, schema: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        server: String,
+        database: &str,
+        schema: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             focus: cx.focus_handle(),
+            server,
             schema: schema.to_owned(),
             database: read_only(database, window, cx),
             name: read_only(schema, window, cx),
@@ -247,6 +259,10 @@ impl Focusable for PropertiesForm {
 }
 
 impl Document for PropertiesForm {
+    fn server(&self) -> Option<&str> {
+        Some(&self.server)
+    }
+
     fn title(&self, _: &App) -> SharedString {
         format!("Properties: Schema: {}", self.schema).into()
     }

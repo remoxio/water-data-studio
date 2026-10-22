@@ -728,6 +728,10 @@ impl Focusable for IndexForm {
 }
 
 impl Document for IndexForm {
+    fn server(&self) -> Option<&str> {
+        Some(&self.server)
+    }
+
     fn title(&self, _: &App) -> SharedString {
         let name = self.original.as_ref().map_or("", |def| def.name.as_str());
         match self.mode {

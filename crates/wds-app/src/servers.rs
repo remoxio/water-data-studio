@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use gpui_kit::{Hsla, rgb};
 use serde::{Deserialize, Serialize};
 use wds_catalog::Dialect;
 use wds_jdbc::ConnectOptions;
@@ -327,6 +328,44 @@ pub fn tns_aliases(text: &str) -> Vec<String> {
     aliases
 }
 
+/// The colours a server's tabs can be marked with.
+pub const TAB_COLORS: [(&str, Option<u32>); 9] = [
+    ("None", None),
+    ("Red", Some(0xe5484d)),
+    ("Orange", Some(0xf76b15)),
+    ("Yellow", Some(0xffc53d)),
+    ("Green", Some(0x30a46c)),
+    ("Teal", Some(0x12a594)),
+    ("Blue", Some(0x0090ff)),
+    ("Purple", Some(0x8e4ec6)),
+    ("Brown", Some(0xad7f58)),
+];
+
+pub fn tab_color(name: &str) -> Option<Hsla> {
+    TAB_COLORS
+        .iter()
+        .find(|(color, _)| color.eq_ignore_ascii_case(name))
+        .and_then(|(_, value)| *value)
+        .map(|value| rgb(value).into())
+}
+
+/// The tab colour a new registration starts with: the product's own colour,
+/// as near as the list has it.
+pub fn suggested_tab_color(server_type: &str) -> &'static str {
+    match server_type {
+        "Oracle" | "MS SQL Server" => "Red",
+        "MySQL" | "Apache Cloudberry" => "Orange",
+        "Apache Hive" => "Yellow",
+        "MongoDB" => "Green",
+        "SQLite" | "Apache Cassandra" => "Teal",
+        "PostgreSQL" | "Informix" | "Sybase ASE 11/12/15/16" => "Blue",
+        "Apache Derby" | "Apache Derby - Embedded" => "Purple",
+        "MariaDB 10.x" => "Brown",
+        _ if server_type.starts_with("DB2") => "Blue",
+        _ => "None",
+    }
+}
+
 /// The driver properties a new registration of the type starts with.
 pub fn default_properties(server_type: &str) -> Vec<DriverSetting> {
     by_name(server_type)
@@ -520,6 +559,15 @@ impl Registration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_type_suggests_a_listed_colour() {
+        for ty in SERVER_TYPES {
+            let color = suggested_tab_color(ty.name);
+            assert!(tab_color(color).is_some(), "{}: {color}", ty.name);
+        }
+        assert!(tab_color("None").is_none());
+    }
 
     #[test]
     fn types_are_sorted_and_have_drivers() {

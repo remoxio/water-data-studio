@@ -236,6 +236,10 @@ impl Focusable for AlterDatabaseForm {
 }
 
 impl Document for AlterDatabaseForm {
+    fn server(&self) -> Option<&str> {
+        Some(&self.server)
+    }
+
     fn title(&self, _: &App) -> SharedString {
         format!("Alter: Database: {}", self.database).into()
     }

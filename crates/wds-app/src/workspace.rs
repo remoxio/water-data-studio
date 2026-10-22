@@ -183,7 +183,7 @@ impl Workspace {
             appearance::apply(window, cx);
             this.menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx))
         });
-        let area = Self::new_area(cx);
+        let area = Self::new_area(&registry, cx);
         let side_split = cx.new(|_| ResizableState::default());
         let side_resized = cx.subscribe(&side_split, |this, _, _: &ResizablePanelEvent, cx| {
             this.keep_side_width(cx)
@@ -228,8 +228,9 @@ impl Workspace {
         }
     }
 
-    fn new_area(cx: &mut Context<Self>) -> Area {
-        let view = cx.new(WorkArea::new);
+    fn new_area(registry: &Entity<ServerRegistry>, cx: &mut Context<Self>) -> Area {
+        let registry = registry.clone();
+        let view = cx.new(|cx| WorkArea::new(registry, cx));
         let _activated = cx.subscribe(&view, |this, area, _: &work_area::Activated, cx| {
             this.activate_area(area.entity_id(), cx)
         });
@@ -255,7 +256,7 @@ impl Workspace {
 
     /// A new, empty area right of the one at `ix`, active.
     fn add_area(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let area = Self::new_area(cx);
+        let area = Self::new_area(&self.registry, cx);
         self.active_area = area.view.entity_id();
         self.areas.insert(ix + 1, area);
         self.area_split = cx.new(|_| ResizableState::default());
@@ -926,7 +927,7 @@ impl Workspace {
                     };
                     let rows = database_properties::in_page_order(pages.len(), &local, shared, own);
                     let view = cx.new(|cx| {
-                        database_properties::DatabaseProperties::new(db, pages, rows, cx)
+                        database_properties::DatabaseProperties::new(server, db, pages, rows, cx)
                     });
                     let _ = work_area.update(cx, |area, cx| area.open(view, window, cx));
                 });
@@ -2511,10 +2512,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((_, db, schema)) = self.selected_schema(cx) else {
+        let Some((server, db, schema)) = self.selected_schema(cx) else {
             return;
         };
-        let form = cx.new(|cx| schema_forms::PropertiesForm::new(&db, &schema, window, cx));
+        let form = cx.new(|cx| schema_forms::PropertiesForm::new(server, &db, &schema, window, cx));
         self.work_area()
             .update(cx, |area, cx| area.open(form, window, cx));
     }

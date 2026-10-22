@@ -409,6 +409,10 @@ impl Focusable for FieldsForm {
 }
 
 impl Document for FieldsForm {
+    fn server(&self) -> Option<&str> {
+        Some(&self.target.server)
+    }
+
     fn title(&self, _: &App) -> SharedString {
         let noun = self.target.folder.singular();
         match &self.target.name {

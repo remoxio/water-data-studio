@@ -426,6 +426,10 @@ impl Focusable for TablespaceForm {
 }
 
 impl Document for TablespaceForm {
+    fn server(&self) -> Option<&str> {
+        Some(&self.target.server)
+    }
+
     fn title(&self, _: &App) -> SharedString {
         match &self.original {
             Some(def) if self.read_only => format!("Properties: Tablespace: {}", def.name).into(),
