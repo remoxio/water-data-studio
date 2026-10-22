@@ -88,11 +88,20 @@ pub struct RunCommand {
     pub index: usize,
 }
 
+/// Where Script Object puts what it writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptTo {
+    /// The current query window, or a new one when there is none.
+    Window,
+    NewWindow,
+    File,
+}
+
 #[derive(Action, Clone, PartialEq)]
 #[action(namespace = wds, no_json)]
 pub struct ScriptObject {
     pub verb: Verb,
-    pub new_window: bool,
+    pub to: ScriptTo,
 }
 
 pub struct Target {
@@ -128,10 +137,10 @@ fn verb_icon(verb: Verb) -> AppIcon {
     }
 }
 
-const SCRIPT_TO: [&str; 3] = [
-    "Script Object to Window As",
-    "Script Object to New Window As",
-    "Script Object to File As",
+const SCRIPT_TO: [(&str, ScriptTo); 3] = [
+    ("Script Object to Window As", ScriptTo::Window),
+    ("Script Object to New Window As", ScriptTo::NewWindow),
+    ("Script Object to File As", ScriptTo::File),
 ];
 
 pub fn build(
@@ -390,11 +399,10 @@ fn account_menu(
         .separator();
     // What the account forms write.
     const VERBS: &[Verb] = &[Verb::Create, Verb::Drop];
-    for (ix, to) in SCRIPT_TO.into_iter().enumerate() {
-        let path: SharedString = format!("{kind} › {to}").into();
-        let new_window = [Some(false), Some(true), None][ix];
-        menu = menu.submenu(to, window, cx, move |menu, _, _| {
-            verb_items(menu, &path, &[VERBS], VERBS, new_window)
+    for (label, to) in SCRIPT_TO {
+        let path: SharedString = format!("{kind} › {label}").into();
+        menu = menu.submenu(label, window, cx, move |menu, _, _| {
+            verb_items(menu, &path, &[VERBS], VERBS, to)
         });
     }
     refresh(queries(menu).separator())
@@ -836,11 +844,10 @@ fn scripting(
         return menu;
     }
     let mut menu = menu.separator();
-    for (ix, to) in SCRIPT_TO.into_iter().enumerate() {
-        let path: SharedString = format!("{owner} › {to}").into();
-        let new_window = [Some(false), Some(true), None][ix];
-        menu = menu.submenu(to, window, cx, move |menu, _, _| {
-            verb_items(menu, &path, verbs, scripted, new_window)
+    for (label, to) in SCRIPT_TO {
+        let path: SharedString = format!("{owner} › {label}").into();
+        menu = menu.submenu(label, window, cx, move |menu, _, _| {
+            verb_items(menu, &path, verbs, scripted, to)
         });
     }
     menu.separator().menu_icon(
@@ -855,16 +862,15 @@ fn verb_items(
     path: &SharedString,
     groups: &[&[Verb]],
     scripted: &[Verb],
-    new_window: Option<bool>,
+    to: ScriptTo,
 ) -> PopupMenu {
     for group in groups {
         menu = menu.separator();
         for &verb in *group {
-            let action = match new_window {
-                Some(new_window) if scripted.contains(&verb) => {
-                    Box::new(ScriptObject { verb, new_window })
-                }
-                _ => pending(path.clone(), verb.label()),
+            let action: Box<dyn Action> = if scripted.contains(&verb) {
+                Box::new(ScriptObject { verb, to })
+            } else {
+                pending(path.clone(), verb.label())
             };
             menu = menu.menu_icon(verb.label(), verb_icon(verb), action);
         }

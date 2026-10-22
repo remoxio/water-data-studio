@@ -1,6 +1,8 @@
 //! The main window: menu bar, the Servers / Files / Projects side panels and
 //! the work areas side by side.
 
+use std::path::{Path, PathBuf};
+
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::component::notification::Notification;
@@ -64,7 +66,7 @@ use crate::tree_menu::{
     DropDatatype, DropDomain, DropIndex, DropOperator, DropRoutine, DropRule, DropSchema,
     DropSequence, DropTable, DropTrigger, DropView, IndexProperties, MoveToServerGroup,
     NewServerGroup, OperatorProperties, RenameServerGroup, RoutineProperties, RuleProperties,
-    RunCommand, SchemaProperties, ScriptObject, ScriptingOptions, SelectTopRows,
+    RunCommand, SchemaProperties, ScriptObject, ScriptTo, ScriptingOptions, SelectTopRows,
     SequenceProperties, TableProperties, Target, TriggerProperties, ViewProperties,
 };
 use crate::trigger_form::{self, TriggerTarget};
@@ -104,6 +106,8 @@ pub struct Workspace {
     last_side: SidePanel,
     /// What the last Data Compare compared, for the next one.
     pub(crate) last_compare: Option<data_compare::Settings>,
+    /// Where Script Object to File last saved.
+    last_script_folder: Option<PathBuf>,
     /// Re-applies the desktop's look when it switches between light and dark.
     _appearance: Subscription,
     /// Menus with checked items follow the options.
@@ -188,6 +192,7 @@ impl Workspace {
             side: Some(SidePanel::Servers),
             last_side: SidePanel::Servers,
             last_compare: None,
+            last_script_folder: None,
             _appearance: appearance,
             _options: options,
         }
@@ -2340,7 +2345,7 @@ impl Workspace {
             };
             db = reg.database.clone();
         }
-        let (verb, new_window) = (action.verb, action.new_window);
+        let (verb, to) = (action.verb, action.to);
         let o = script_options(cx.global::<Options>(), dialect);
         let reads = dialect.scripts().reads(&object, verb, &o);
         let server = target.server;
@@ -2362,17 +2367,14 @@ impl Workspace {
                     Ok(statements) => statements,
                     Err(err) => return Message::error("Script Object", err).show(window, cx),
                 };
-                let schema = object.schema.clone();
-                this.show_script(
-                    &server,
+                let place = ScriptPlace {
+                    server: &server,
                     dialect,
                     db,
-                    schema,
-                    &statements,
-                    new_window,
-                    window,
-                    cx,
-                );
+                    schema: object.schema.clone(),
+                    name: &object.name,
+                };
+                this.show_script(place, &statements, to, window, cx);
             });
         })
         .detach();
@@ -2480,19 +2482,17 @@ impl Workspace {
             return;
         };
         let accounts = place.dialect.accounts().expect("checked by account_place");
-        let (verb, new_window) = (action.verb, action.new_window);
+        let (verb, to) = (action.verb, action.to);
         if verb == Verb::Drop {
             let statements = [accounts.drop(&name, role)];
-            return self.show_script(
-                &place.server,
-                place.dialect,
-                place.database.clone(),
-                String::new(),
-                &statements,
-                new_window,
-                window,
-                cx,
-            );
+            let at = ScriptPlace {
+                server: &place.server,
+                dialect: place.dialect,
+                db: place.database.clone(),
+                schema: String::new(),
+                name: &name,
+            };
+            return self.show_script(at, &statements, to, window, cx);
         }
         let quote = cx.global::<Options>().quote(place.dialect);
         let reads = accounts.reads(&name);
@@ -2511,42 +2511,93 @@ impl Workspace {
                     def.password = "<password>".into();
                 }
                 let statements = accounts.create(&def, quote);
-                this.show_script(
-                    &place.server,
-                    place.dialect,
-                    place.database.clone(),
-                    String::new(),
-                    &statements,
-                    new_window,
-                    window,
-                    cx,
-                );
+                let at = ScriptPlace {
+                    server: &place.server,
+                    dialect: place.dialect,
+                    db: place.database.clone(),
+                    schema: String::new(),
+                    name: &name,
+                };
+                this.show_script(at, &statements, to, window, cx);
             });
         })
         .detach();
     }
 
-    /// Into the current query window, or a new one.
-    #[allow(clippy::too_many_arguments)]
+    /// Into the current query window, a new one, or a file.
     fn show_script(
         &mut self,
-        server: &str,
-        dialect: Dialect,
-        db: String,
-        schema: String,
+        place: ScriptPlace,
         statements: &[String],
-        new_window: bool,
+        to: ScriptTo,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let script = wds_catalog::script(statements, &cx.global::<Options>().separator(dialect));
-        let current = (!new_window)
-            .then(|| self.work_area().read(cx).current::<QueryWindow>())
-            .flatten();
+        let separator = cx.global::<Options>().separator(place.dialect);
+        let script = wds_catalog::script(statements, &separator);
+        let current = match to {
+            ScriptTo::File => return self.save_script(place.server, place.name, script, window, cx),
+            ScriptTo::NewWindow => None,
+            ScriptTo::Window => self.work_area().read(cx).current::<QueryWindow>(),
+        };
         if let Some(query) = current {
             return query.update(cx, |query, cx| query.insert_script(&script, window, cx));
         }
-        self.open_query(server, db, Some(schema), &script, window, cx);
+        self.open_query(place.server, place.db, Some(place.schema), &script, window, cx);
+    }
+
+    /// Asks with the platform's dialog where to save `script`, named after
+    /// `name`, and saves it there; it opens in the server's script folder,
+    /// else where the last one was saved.
+    fn save_script(
+        &mut self,
+        server: &str,
+        name: &str,
+        script: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scripts = self
+            .registry
+            .read(cx)
+            .find(server)
+            .map(|reg| PathBuf::from(reg.scripts_folder.trim()))
+            .filter(|folder| !folder.as_os_str().is_empty() && folder.is_dir());
+        let folder = scripts
+            .or_else(|| self.last_script_folder.clone())
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let picked = cx.prompt_for_new_path(&folder, Some(&script_file_name(name)));
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match picked.await {
+                Ok(Ok(Some(path))) => path,
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(err)) => {
+                    let text = format!("The save dialog did not open: {err}");
+                    let _ = this.update_in(cx, |_, window, cx| {
+                        Message::error(SCRIPT_TO_FILE, text).show(window, cx)
+                    });
+                    return;
+                }
+            };
+            let mut text = script;
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            let written = std::fs::write(&path, text);
+            let _ = this.update_in(cx, |this, window, cx| match written {
+                Ok(()) => {
+                    this.last_script_folder = path.parent().map(Path::to_path_buf);
+                    let saved = format!("Saved to {}", path.display());
+                    window.push_notification(Notification::info(saved), cx);
+                }
+                Err(err) => {
+                    let text = format!("{} could not be saved: {err}", path.display());
+                    Message::error(SCRIPT_TO_FILE, text).show(window, cx)
+                }
+            });
+        })
+        .detach();
     }
 
     /// (title, login)
@@ -2844,6 +2895,35 @@ fn script_options(options: &Options, dialect: Dialect) -> ScriptOptions {
 }
 
 /// The database and object a node scripts.
+const SCRIPT_TO_FILE: &str = "Script Object to File";
+
+/// Where a script goes, and what it is of.
+struct ScriptPlace<'a> {
+    server: &'a str,
+    dialect: Dialect,
+    db: String,
+    schema: String,
+    /// The object scripted, which names its file.
+    name: &'a str,
+}
+
+/// `name` as a file name every system takes, with `.sql` after it.
+fn script_file_name(name: &str) -> String {
+    let name: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let name = name.trim_matches(['.', ' ']);
+    format!("{}.sql", if name.is_empty() { "script" } else { name })
+}
+
 fn scripted(node: &Node) -> Option<(String, Scripted)> {
     let object = |db: &String, folder, schema: &String, name: &String, table: &String| {
         Some((
@@ -2907,4 +2987,16 @@ struct SelectedView {
     name: String,
     materialized: bool,
     dialect: Dialect,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::script_file_name;
+
+    #[test]
+    fn names_script_files() {
+        assert_eq!(script_file_name("STATIONS"), "STATIONS.sql");
+        assert_eq!(script_file_name("a/b:c*?"), "a_b_c__.sql");
+        assert_eq!(script_file_name(" .. "), "script.sql");
+    }
 }
