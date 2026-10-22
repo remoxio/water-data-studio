@@ -2,9 +2,9 @@
 
 use super::script::{self, ViewSource};
 use super::table::{self, COLUMN_PRIVILEGES, VIEW_PRIVILEGES};
-use super::{MySql, alter, database, ddl, sequence, trigger};
+use super::{MySql, alter, database, ddl, routine, sequence, trigger};
 use crate::forms::{
-    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, SequenceDef,
+    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, RoutineDef, SequenceDef,
     SequenceFeatures, TableFeatures, TriggerDef, TypeLists, TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
@@ -111,8 +111,6 @@ join information_schema.columns c on c.table_schema = p.db and c.table_name = p.
 where p.db = ? and p.table_name = ?
   and case when p.host = '' then p.user else concat(p.user, '@', p.host) end = ?
 order by c.ordinal_position";
-
-const ROUTINE_PRIVILEGES: [Privilege; 2] = [Privilege::Execute, Privilege::Alter];
 
 impl Forms for MySql {
     fn prelude(&self, _: &str) -> Option<String> {
@@ -476,10 +474,53 @@ impl Forms for MySql {
         trigger::drop(name, quote)
     }
 
+    /// A comment is one of the source's characteristics.
+    fn routine_comments(&self) -> bool {
+        false
+    }
+
+    fn new_routine_source(&self, folder: Folder) -> Option<&'static str> {
+        Some(routine::new_source(folder))
+    }
+
+    fn routine_reads(&self, schema: &str, name: &str) -> Reads {
+        routine::reads(self.maria, schema, name)
+    }
+
+    fn routine_def(
+        &self,
+        folder: Folder,
+        schema: &str,
+        name: &str,
+        rows: &[Vec<Row>],
+        quote: Quote,
+    ) -> Result<RoutineDef, String> {
+        routine::def(self.maria, folder, schema, name, rows, quote)
+    }
+
+    fn create_routine(
+        &self,
+        folder: Folder,
+        schema: &str,
+        name: &str,
+        source: &str,
+        quote: Quote,
+    ) -> Vec<String> {
+        vec![routine::create(folder, schema, name, source, quote)]
+    }
+
+    fn alter_routine(&self, old: &RoutineDef, new: &RoutineDef, quote: Quote) -> Vec<String> {
+        routine::alter(self.maria, old, new, quote)
+    }
+
+    fn drop_routine(&self, folder: Folder, schema: &str, name: &str, quote: Quote) -> String {
+        routine::drop(folder, schema, name, quote)
+    }
+
     fn privileges(&self, folder: Folder) -> &'static [Privilege] {
         match folder {
             Folder::Views => &VIEW_PRIVILEGES,
-            Folder::Procedures | Folder::Functions | Folder::Packages => &ROUTINE_PRIVILEGES,
+            Folder::Procedures | Folder::Functions | Folder::Packages => &routine::PRIVILEGES,
             Folder::Sequences => &sequence::PRIVILEGES,
             _ if self.maria => &table::MARIADB_TABLE_PRIVILEGES,
             _ => &table::TABLE_PRIVILEGES,

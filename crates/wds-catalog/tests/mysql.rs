@@ -1320,3 +1320,130 @@ fn scripts_sequences() {
             .is_empty()
     );
 }
+
+/// Each sample routine read back as the forms show it and made again in a
+/// test database; a procedure and a function created, altered, renamed and
+/// granted, then scripted and dropped.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn routines_through_the_forms() {
+    use wds_catalog::forms::RoutineDef;
+    use wds_catalog::scripts::{Scripted, Verb};
+    use wds_catalog::table::{Grant, Privilege};
+    const DB: &str = "wds_routine_test";
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let quote = Quote::Needed;
+    for dialect in DIALECTS {
+        let forms = dialect.forms();
+        let conn = connect(dialect, "waterdata");
+        let load = |db: &str, folder: Folder, name: &str| -> Result<RoutineDef, String> {
+            let rows = read_all(&conn, &forms.routine_reads(db, name));
+            forms.routine_def(folder, db, name, &rows, quote)
+        };
+        run(
+            &conn,
+            &[
+                format!("drop database if exists {DB}"),
+                forms.create_schema(DB, quote),
+            ],
+        );
+        for folder in [Folder::Procedures, Folder::Functions] {
+            for child in children(dialect, &conn, &self::folder("waterdata", folder)) {
+                let name = dialect.label(&child.node);
+                let sample = load("waterdata", folder, &name).expect("sample routine");
+                let copy = sample.source.replacen("waterdata.", &format!("{DB}."), 1);
+                run(&conn, std::slice::from_ref(&copy));
+                let made = load(DB, folder, &name).expect("copy");
+                assert_eq!(made.source, copy, "{dialect:?} {name}");
+            }
+        }
+
+        let source = forms.new_routine_source(Folder::Procedures).unwrap();
+        run(
+            &conn,
+            &forms.create_routine(Folder::Procedures, DB, "gauge_note", source, quote),
+        );
+        let source = forms.new_routine_source(Folder::Functions).unwrap();
+        run(
+            &conn,
+            &forms.create_routine(Folder::Functions, DB, "gauge_twice", source, quote),
+        );
+        let created = load(DB, Folder::Procedures, "gauge_note").expect("created");
+        println!("{dialect:?} {}", created.source);
+        let gauge_feed = Grant {
+            grantee: "gauge_feed@%".into(),
+            privileges: [(Privilege::Execute, false)].into(),
+        };
+        let granted = RoutineDef {
+            source: created
+                .source
+                .replace("SELECT p_value", "SELECT p_value + 1"),
+            grants: vec![gauge_feed.clone()],
+            ..created.clone()
+        };
+        let statements = forms.alter_routine(&created, &granted, quote);
+        println!("{statements:?}");
+        run(&conn, &statements);
+        let altered = load(DB, Folder::Procedures, "gauge_note").expect("altered");
+        assert!(altered.source.contains("p_value + 1"));
+        assert_eq!(altered.grants, std::slice::from_ref(&gauge_feed));
+
+        // A body that does not compile leaves the routine as it was.
+        let broken = RoutineDef {
+            source: altered.source.replace("p_value + 1", "p_value +"),
+            ..altered.clone()
+        };
+        let statements = forms.alter_routine(&altered, &broken, quote);
+        assert!(
+            statements
+                .iter()
+                .any(|sql| conn.execute(sql, None).is_err())
+        );
+        assert_eq!(
+            load(DB, Folder::Procedures, "gauge_note").expect("kept"),
+            altered
+        );
+
+        let renamed = RoutineDef {
+            name: "gauge_remark".into(),
+            ..altered.clone()
+        };
+        run(&conn, &forms.alter_routine(&altered, &renamed, quote));
+        assert!(load(DB, Folder::Procedures, "gauge_note").is_err());
+        let moved = load(DB, Folder::Procedures, "gauge_remark").expect("renamed");
+        assert!(moved.source.contains(&format!("{DB}.gauge_remark(")));
+        assert_eq!(moved.grants, [gauge_feed]);
+        assert!(forms.alter_routine(&moved, &moved, quote).is_empty());
+
+        let scripts = dialect.scripts();
+        let o = options(false);
+        for (folder, name) in [
+            (Folder::Procedures, "gauge_remark"),
+            (Folder::Functions, "gauge_twice"),
+        ] {
+            let object = Scripted {
+                folder: Some(folder),
+                schema: DB.into(),
+                name: name.into(),
+                table: String::new(),
+            };
+            for &verb in scripts.scripted(Some(folder)) {
+                let rows = read_all(&conn, &scripts.reads(&object, verb, &o));
+                let statements = scripts
+                    .script(&object, verb, &rows, &o)
+                    .unwrap_or_else(|err| panic!("{verb:?}: {err}"));
+                println!("{dialect:?} {verb:?}: {statements:?}");
+                if matches!(verb, Verb::Alter | Verb::Revoke | Verb::Grant) {
+                    run(&conn, &statements);
+                }
+                if verb == Verb::Alter {
+                    let kept = load(DB, folder, name).expect("made again");
+                    assert_eq!(kept.grants.is_empty(), folder == Folder::Functions);
+                }
+            }
+            run(&conn, &[forms.drop_routine(folder, DB, name, quote)]);
+            assert!(load(DB, folder, name).is_err());
+        }
+        run(&conn, &[forms.drop_schema(DB, quote)]);
+    }
+}
