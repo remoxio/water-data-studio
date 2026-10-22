@@ -49,6 +49,7 @@ mod sql_highlighter;
 mod storage_dialog;
 mod synonym_form;
 mod table_form;
+mod tablespace_form;
 mod toolbar;
 mod tree_menu;
 mod tree_row;

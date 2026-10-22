@@ -2,12 +2,12 @@
 
 use super::{
     DATABASE_NAMES, Postgres, aggregate, database, datatype, ddl, domain, index, operator, routine,
-    sequence, table, trigger, view,
+    sequence, table, tablespace, trigger, view,
 };
 use crate::forms::{
     AggregateDef, DatabaseFeatures, DatabaseReads, DomainDef, Forms, IndexFeatures, NewDatabase,
-    OperatorDef, RoutineDef, SequenceDef, SequenceFeatures, SyntaxCheck, TableFeatures, TriggerDef,
-    TypeDef, TypeLists, TypeModifiers, ViewDef,
+    OperatorDef, RoutineDef, SequenceDef, SequenceFeatures, SyntaxCheck, TableFeatures,
+    TablespaceDef, TriggerDef, TypeDef, TypeLists, TypeModifiers, ViewDef,
 };
 use crate::index::IndexDef;
 use crate::scripts::Reads;
@@ -287,6 +287,39 @@ impl Forms for Postgres {
         format!("DROP TABLE {}", table::qualified(schema, name, quote))
     }
 
+    fn has_tablespace_form(&self) -> bool {
+        true
+    }
+
+    fn tablespace_options(&self) -> &'static [&'static str] {
+        tablespace::OPTIONS
+    }
+
+    fn tablespace_reads(&self, name: &str) -> Reads {
+        tablespace::reads(name)
+    }
+
+    fn tablespace_def(&self, name: &str, rows: &[Vec<Row>]) -> Option<TablespaceDef> {
+        tablespace::def(name, rows)
+    }
+
+    fn create_tablespace(&self, def: &TablespaceDef, quote: Quote) -> Vec<String> {
+        tablespace::create(def, quote)
+    }
+
+    fn alter_tablespace(
+        &self,
+        old: &TablespaceDef,
+        new: &TablespaceDef,
+        quote: Quote,
+    ) -> Vec<String> {
+        tablespace::alter(old, new, quote)
+    }
+
+    fn drop_tablespace(&self, name: &str, quote: Quote) -> String {
+        tablespace::drop(name, quote)
+    }
+
     fn has_sequences(&self) -> bool {
         true
     }
@@ -533,6 +566,7 @@ impl Forms for Postgres {
             Folder::Datatypes => &datatype::PRIVILEGES,
             Folder::Aggregates => &aggregate::PRIVILEGES,
             Folder::Sequences => &sequence::PRIVILEGES,
+            Folder::Tablespaces => &tablespace::PRIVILEGES,
             _ => &Privilege::VIEW,
         }
     }

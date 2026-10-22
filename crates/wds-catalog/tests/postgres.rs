@@ -2907,3 +2907,91 @@ fn accounts_create_alter_and_drop() {
         .is_empty()
     );
 }
+
+/// A tablespace made in a directory of the server's, altered and dropped
+/// through the forms.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn tablespaces_through_the_forms() {
+    use wds_catalog::forms::TablespaceDef;
+    use wds_catalog::table::Grant;
+    let conn = connect("postgres");
+    let forms = DIALECT.forms();
+    let quote = Quote::Needed;
+    let load = |name: &str| {
+        let rows: Vec<Vec<wds_catalog::Row>> = forms
+            .tablespace_reads(name)
+            .iter()
+            .map(|(sql, params)| {
+                let params: Vec<&str> = params.iter().map(String::as_str).collect();
+                rows(&conn, sql, &params)
+            })
+            .collect();
+        forms.tablespace_def(name, &rows)
+    };
+    for name in ["wds_fast", "wds_quick"] {
+        run(&conn, &[format!("drop tablespace if exists {name}")]);
+    }
+    let dir = "/var/lib/postgresql/wds_tablespace";
+    run(
+        &conn,
+        &[format!("copy (select 1) to program 'mkdir -p {dir}'")],
+    );
+    let def = TablespaceDef {
+        name: "wds_fast".into(),
+        owner: "postgres".into(),
+        location: dir.into(),
+        options: vec![("random_page_cost".into(), "1.1".into())],
+        comment: "For the tests".into(),
+        ..TablespaceDef::default()
+    };
+    let statements = forms.create_tablespace(&def, quote);
+    println!("{statements:?}");
+    run(&conn, &statements);
+    let made = load("wds_fast").expect("made");
+    println!("{made:?}");
+    assert_eq!(made.location, dir);
+    assert_eq!(made.comment, "For the tests");
+    assert!(
+        made.options
+            .contains(&("random_page_cost".to_owned(), "1.1".to_owned()))
+    );
+    let changed = TablespaceDef {
+        name: "wds_quick".into(),
+        owner: "analyst".into(),
+        options: made
+            .options
+            .iter()
+            .map(|(k, _)| {
+                (
+                    k.clone(),
+                    if k == "seq_page_cost" {
+                        "0.5".into()
+                    } else {
+                        String::new()
+                    },
+                )
+            })
+            .collect(),
+        comment: String::new(),
+        grants: vec![Grant {
+            grantee: "hydro_readers".into(),
+            privileges: [(wds_catalog::table::Privilege::Create, false)].into(),
+        }],
+        ..made.clone()
+    };
+    let statements = forms.alter_tablespace(&made, &changed, quote);
+    println!("{statements:?}");
+    run(&conn, &statements);
+    let altered = load("wds_quick").expect("renamed");
+    assert_eq!(
+        altered,
+        TablespaceDef {
+            location: dir.into(),
+            ..changed.clone()
+        }
+    );
+    assert!(forms.alter_tablespace(&altered, &altered, quote).is_empty());
+    run(&conn, &[forms.drop_tablespace("wds_quick", quote)]);
+    assert!(load("wds_quick").is_none());
+}

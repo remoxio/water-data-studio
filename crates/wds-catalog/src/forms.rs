@@ -108,6 +108,20 @@ pub struct BoundDef {
     pub columns: Vec<(String, String, String)>,
 }
 
+/// A tablespace as its form edits it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TablespaceDef {
+    pub name: String,
+    pub owner: String,
+    /// Its directory; set when it is made.
+    pub location: String,
+    /// (option, value), as [`Forms::tablespace_options`] names them; empty
+    /// values are the server's.
+    pub options: Vec<(String, String)>,
+    pub comment: String,
+    pub grants: Vec<crate::table::Grant>,
+}
+
 /// A domain (PostgreSQL) as its form edits it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DomainDef {
@@ -660,6 +674,37 @@ pub trait Forms: Sync {
     /// them; none where the forms make no synonyms.
     fn synonym_parts(&self) -> &'static [&'static str] {
         &[]
+    }
+    /// Whether the forms make tablespaces.
+    fn has_tablespace_form(&self) -> bool {
+        false
+    }
+    /// The options a tablespace takes.
+    fn tablespace_options(&self) -> &'static [&'static str] {
+        &[]
+    }
+    /// What [`Self::tablespace_def`] reads.
+    fn tablespace_reads(&self, _name: &str) -> Reads {
+        Vec::new()
+    }
+    fn tablespace_def(&self, _name: &str, _rows: &[Vec<Row>]) -> Option<TablespaceDef> {
+        None
+    }
+    /// The first statement runs on its own, outside a transaction; the
+    /// others in one after it.
+    fn create_tablespace(&self, _def: &TablespaceDef, _quote: Quote) -> Vec<String> {
+        Vec::new()
+    }
+    fn alter_tablespace(
+        &self,
+        _old: &TablespaceDef,
+        _new: &TablespaceDef,
+        _quote: Quote,
+    ) -> Vec<String> {
+        Vec::new()
+    }
+    fn drop_tablespace(&self, _name: &str, _quote: Quote) -> String {
+        String::new()
     }
     /// Whether the forms make defaults and rules bound to columns (SQL
     /// Server's Defaults and Rules folders).

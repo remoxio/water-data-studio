@@ -82,6 +82,10 @@ actions!(
         AlterBound,
         DropBound,
         BoundProperties,
+        CreateTablespace,
+        AlterTablespace,
+        DropTablespace,
+        TablespaceProperties,
         NewServerGroup,
         RenameServerGroup,
         DeleteServerGroup,
@@ -244,7 +248,33 @@ pub fn build(
             let menu = scripting(menu, "Process", Some(Folder::Processes), target, window, cx);
             default_menu(menu, target, window, cx)
         }
+        Node::Tablespaces if has_tablespace_form(target) => {
+            let menu = menu
+                .menu_icon(
+                    "Create Tablespace",
+                    AppIcon::Plus,
+                    Box::new(CreateTablespace),
+                )
+                .separator();
+            default_menu(menu, target, window, cx)
+        }
         Node::Tablespace { .. } => {
+            let menu = if has_tablespace_form(target) {
+                menu.menu_icon(
+                    "Alter Tablespace",
+                    AppIcon::Pencil,
+                    Box::new(AlterTablespace),
+                )
+                .menu_icon("Drop Tablespace", AppIcon::Trash, Box::new(DropTablespace))
+                .separator()
+                .menu_icon(
+                    "Tablespace Properties",
+                    AppIcon::SlidersHorizontal,
+                    Box::new(TablespaceProperties),
+                )
+            } else {
+                menu
+            };
             let menu = scripting(
                 menu,
                 "Tablespace",
@@ -280,6 +310,12 @@ fn has_datatypes(target: &Target) -> bool {
 
 fn has_sequences(target: &Target) -> bool {
     target.dialect().is_some_and(|d| d.forms().has_sequences())
+}
+
+fn has_tablespace_form(target: &Target) -> bool {
+    target
+        .dialect()
+        .is_some_and(|d| d.forms().has_tablespace_form())
 }
 
 /// SQL Server's Defaults and Rules, bound to columns.

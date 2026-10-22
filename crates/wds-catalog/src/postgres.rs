@@ -93,6 +93,7 @@ pub mod script;
 mod scripting;
 mod sequence;
 pub mod table;
+mod tablespace;
 mod trigger;
 pub mod view;
 

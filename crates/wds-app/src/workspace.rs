@@ -58,20 +58,22 @@ use crate::servers_panel::error_text;
 use crate::session::{self, Session};
 use crate::synonym_form::{self, SynonymTarget};
 use crate::table_form::{Lists, TableForm};
+use crate::tablespace_form::{self, TablespaceTarget};
 use crate::tree_menu::{
     AggregateProperties, AlterAccount, AlterAggregate, AlterBound, AlterDatatype, AlterDomain,
     AlterIndex, AlterOperator, AlterRoutine, AlterRule, AlterSequence, AlterSynonym, AlterTable,
-    AlterTrigger, AlterView, BoundProperties, CreateAggregate, CreateBound, CreateDatabase,
-    CreateDatatype, CreateDomain, CreateIndex, CreateOperator, CreateRole, CreateRoutine,
-    CreateRule, CreateSchema, CreateSequence, CreateSynonym, CreateTable, CreateTrigger,
-    CreateUser, CreateView, DatabaseProperties, DatatypeProperties, DebugProcedure,
-    DeleteServerGroup, DomainProperties, DropAccount, DropAggregate, DropBound, DropConstraint,
-    DropDatabase, DropDatatype, DropDomain, DropIndex, DropOperator, DropRoutine, DropRule,
-    DropSchema, DropSequence, DropSynonym, DropTable, DropTrigger, DropView, IndexProperties,
-    MoveToServerGroup, NewServerGroup, OperatorProperties, RenameServerGroup, RoutineProperties,
-    RuleProperties, RunCommand, SchemaProperties, ScriptObject, ScriptTo, ScriptingOptions,
-    SelectTopRows, SequenceProperties, SynonymProperties, TableProperties, Target,
-    TriggerProperties, ViewProperties,
+    AlterTablespace, AlterTrigger, AlterView, BoundProperties, CreateAggregate, CreateBound,
+    CreateDatabase, CreateDatatype, CreateDomain, CreateIndex, CreateOperator, CreateRole,
+    CreateRoutine, CreateRule, CreateSchema, CreateSequence, CreateSynonym, CreateTable,
+    CreateTablespace, CreateTrigger, CreateUser, CreateView, DatabaseProperties,
+    DatatypeProperties, DebugProcedure, DeleteServerGroup, DomainProperties, DropAccount,
+    DropAggregate, DropBound, DropConstraint, DropDatabase, DropDatatype, DropDomain, DropIndex,
+    DropOperator, DropRoutine, DropRule, DropSchema, DropSequence, DropSynonym, DropTable,
+    DropTablespace, DropTrigger, DropView, IndexProperties, MoveToServerGroup, NewServerGroup,
+    OperatorProperties, RenameServerGroup, RoutineProperties, RuleProperties, RunCommand,
+    SchemaProperties, ScriptObject, ScriptTo, ScriptingOptions, SelectTopRows, SequenceProperties,
+    SynonymProperties, TableProperties, TablespaceProperties, Target, TriggerProperties,
+    ViewProperties,
 };
 use crate::trigger_form::{self, TriggerTarget};
 use crate::view_form::{self, ViewForm};
@@ -1254,6 +1256,77 @@ impl Workspace {
     fn drop_sequence(&mut self, _: &DropSequence, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(target) = self.selected_sequence(cx) {
             sequence_form::drop(target, self.servers.downgrade(), window, cx);
+        }
+    }
+
+    /// The selected tablespace or Tablespaces folder, worked on in the
+    /// registered database.
+    fn selected_tablespace(&self, cx: &App) -> Option<TablespaceTarget> {
+        let target = self.servers.read(cx).selected_target(cx)?;
+        let dialect = target
+            .dialect()
+            .filter(|d| d.forms().has_tablespace_form())?;
+        let name = match &target.node {
+            Node::Tablespace { name } => Some(name.clone()),
+            Node::Tablespaces => None,
+            _ => return None,
+        };
+        let db = self
+            .registry
+            .read(cx)
+            .find(&target.server)?
+            .database
+            .clone();
+        Some(TablespaceTarget {
+            server: target.server,
+            dialect,
+            db,
+            name,
+        })
+    }
+
+    fn create_tablespace(
+        &mut self,
+        _: &CreateTablespace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self
+            .selected_tablespace(cx)
+            .map(|t| TablespaceTarget { name: None, ..t })
+        {
+            let servers = self.servers.clone();
+            tablespace_form::open(target, servers, &self.work_area(), false, window, cx);
+        }
+    }
+
+    fn alter_tablespace(
+        &mut self,
+        _: &AlterTablespace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self.selected_tablespace(cx).filter(|t| t.name.is_some()) {
+            let servers = self.servers.clone();
+            tablespace_form::open(target, servers, &self.work_area(), false, window, cx);
+        }
+    }
+
+    fn tablespace_properties(
+        &mut self,
+        _: &TablespaceProperties,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self.selected_tablespace(cx).filter(|t| t.name.is_some()) {
+            let servers = self.servers.clone();
+            tablespace_form::open(target, servers, &self.work_area(), true, window, cx);
+        }
+    }
+
+    fn drop_tablespace(&mut self, _: &DropTablespace, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_tablespace(cx) {
+            tablespace_form::drop(target, self.servers.downgrade(), window, cx);
         }
     }
 
@@ -2873,6 +2946,10 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::alter_domain))
             .on_action(cx.listener(Self::drop_domain))
             .on_action(cx.listener(Self::create_sequence))
+            .on_action(cx.listener(Self::create_tablespace))
+            .on_action(cx.listener(Self::alter_tablespace))
+            .on_action(cx.listener(Self::tablespace_properties))
+            .on_action(cx.listener(Self::drop_tablespace))
             .on_action(cx.listener(Self::create_bound))
             .on_action(cx.listener(Self::alter_bound))
             .on_action(cx.listener(Self::bound_properties))
