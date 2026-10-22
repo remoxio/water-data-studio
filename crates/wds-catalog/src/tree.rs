@@ -763,6 +763,13 @@ pub fn sql_name(dialect: Dialect, node: &Node, quote: Quote) -> Option<String> {
         },
         Node::Role { name: role, .. } => dialect.account(role, quote),
         Node::Tablespace { name: tablespace } => name(tablespace),
+        Node::Member {
+            schema,
+            package,
+            name: member,
+            ..
+        } => format!("{}.{}.{}", name(schema), name(package), name(member)),
+        Node::Process { pid, .. } => pid.clone(),
         _ => return None,
     })
 }

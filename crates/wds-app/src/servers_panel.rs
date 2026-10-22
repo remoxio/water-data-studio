@@ -261,7 +261,8 @@ struct Request {
 struct Look {
     icon: AppIcon,
     error: bool,
-    /// The name a drag drops into a query; `None` when it cannot be dragged.
+    /// The name a drag drops into a query: the SQL name, else the label;
+    /// `None` for a note, which cannot be dragged.
     text: Option<SharedString>,
     /// A server's row: the server.
     server: Option<SharedString>,
@@ -1426,15 +1427,12 @@ fn look(node: &TreeNode, naming: &Naming) -> Look {
         },
     };
     let text = match &node.kind {
-        Kind::Root | Kind::Group(_) => None,
-        Kind::Catalog {
-            node: Node::Server, ..
-        } => Some(node.label.clone()),
         Kind::Catalog { server, node } => naming
             .get(server)
-            .and_then(|(dialect, quote)| dialect.sql_name(node, *quote))
-            .map(Into::into),
-    };
+            .and_then(|(dialect, quote)| dialect.sql_name(node, *quote)),
+        _ => None,
+    }
+    .map_or_else(|| node.label.clone(), Into::into);
     let server = match &node.kind {
         Kind::Catalog {
             server,
@@ -1450,7 +1448,7 @@ fn look(node: &TreeNode, naming: &Naming) -> Look {
     Look {
         icon,
         error: false,
-        text,
+        text: Some(text),
         server,
         group,
     }
