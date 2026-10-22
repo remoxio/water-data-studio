@@ -506,6 +506,15 @@ impl Options {
         self.0.insert(key.to_owned(), Value::from(value));
     }
 
+    /// Settings of WDS's own kept as one value, as a dialog's.
+    pub fn kept(&self, key: &str) -> Option<&Value> {
+        self.0.get(key)
+    }
+
+    pub fn keep(&mut self, key: &str, value: Value) {
+        self.0.insert(key.to_owned(), value);
+    }
+
     pub fn set(&mut self, key: &str, value: Value) {
         if value == default(key) {
             self.0.remove(key);

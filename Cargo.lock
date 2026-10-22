@@ -7470,6 +7470,7 @@ dependencies = [
  "chrono",
  "des",
  "dirs 6.0.0",
+ "encoding_rs",
  "futures",
  "gpui-kit",
  "image",

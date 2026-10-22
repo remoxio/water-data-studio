@@ -1,7 +1,6 @@
 //! Query Analyzer: toolbars, an SQL editor, and the results of a run.
 
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -13,7 +12,6 @@ use gpui_kit::component::input::{
     Copy, Cut, Editor, EditorState, Input, InputEvent, InputState, NumberInput, Paste, Position,
     Redo, Replace, Search, SelectAll, Undo,
 };
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -32,12 +30,12 @@ use crate::completion::{Location, SqlCompletions};
 use crate::icons::AppIcon;
 use crate::menus::{
     CopyWithHeaders, Execute, Pending, QUERY_WINDOW, RefreshAutoSchema, ResultsGrid, ResultsHidden,
-    ResultsText, ResultsToggle, ToLowerCase, ToUpperCase, ToggleAutoComplete,
+    ResultsText, ResultsToggle, SaveResults, ToLowerCase, ToUpperCase, ToggleAutoComplete,
 };
-use crate::message::Message;
 use crate::options::{self, Options};
 use crate::output_text::{self, OutputText};
 use crate::result_grid::{self, ResultGrid};
+use crate::save_results;
 use crate::servers::Registration;
 use crate::servers_panel::{ServersPanel, error_text};
 use crate::session::{self, Session};
@@ -270,27 +268,17 @@ enum Outcome {
     },
 }
 
-/// A result's Export, its menu right-aligned under it.
+/// A result's Save Results.
 fn export_button(ix: usize, window: WeakEntity<QueryWindow>) -> impl IntoElement {
     let button = px((toolbar::ICON / 0.75).round());
     Button::new(("export", ix))
         .ghost()
         .with_size(gpui_kit::component::Size::Size(button))
         .icon(Icon::new(AppIcon::FileExport))
-        .tooltip("Export")
-        .dropdown_menu(move |menu, _, _| {
-            let item = |label: &'static str, format: Format| {
-                let window = window.clone();
-                PopupMenuItem::new(label).on_click(move |_, win, cx| {
-                    let _ = window.update(cx, |this, cx| this.export(ix, format, win, cx));
-                })
-            };
-            menu.item(item("Export to CSV…", Format::Csv))
-                .item(item("Export to Excel…", Format::Excel))
-                .item(item("Export to JSON…", Format::Json))
-                .item(item("Export to XML…", Format::Xml))
+        .tooltip("Save Results")
+        .on_click(move |_, win, cx| {
+            let _ = window.update(cx, |this, cx| this.save_results(ix, win, cx));
         })
-        .anchor(Anchor::TopRight)
 }
 
 /// The selected cells as text, onto the clipboard.
@@ -302,15 +290,6 @@ fn copy(grid: &Entity<TableState<ResultGrid>>, headers: bool, cx: &mut App) {
 
 /// What runs once the databases are listed.
 type Then = Box<dyn FnOnce(&mut QueryWindow, &mut Window, &mut Context<QueryWindow>)>;
-
-/// A file a result is exported as.
-#[derive(Clone, Copy)]
-enum Format {
-    Csv,
-    Excel,
-    Json,
-    Xml,
-}
 
 /// How results show: not at all, as grids, or as text.
 #[derive(Clone, Copy, PartialEq)]
@@ -413,8 +392,6 @@ pub struct QueryWindow {
     slides: usize,
     /// Hidden, and slid out of sight: not drawn at all.
     results_gone: bool,
-    /// Where a result was exported last.
-    export_folder: Option<PathBuf>,
     messages_text: OutputText,
     results_text: OutputText,
     /// Results (0) or Messages (1).
@@ -519,7 +496,6 @@ impl QueryWindow {
             split_height: Rc::new(Cell::new(0.)),
             slides: 0,
             results_gone: false,
-            export_folder: None,
             messages_text: OutputText::new(window, cx),
             results_text: OutputText::new(window, cx),
             result_tab: 0,
@@ -1103,64 +1079,27 @@ impl QueryWindow {
             .on_click(cx.listener(|this, ix: &usize, _, cx| this.show_output(OUTPUTS[*ix], cx)))
     }
 
-    /// Saves result `ix`'s rows as shown, as CSV, an Excel workbook or JSON.
-    fn export(&mut self, ix: usize, format: Format, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(result) = self.results.get(ix) else {
+    /// Save Results on result `ix`.
+    pub fn save_results(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.results.is_empty() {
+            window.push_notification(Notification::info("There are no results to save."), cx);
             return;
-        };
-        let grid = result.grid.clone();
-        let extension = match format {
-            Format::Csv => "csv",
-            Format::Excel => "xlsx",
-            Format::Json => "json",
-            Format::Xml => "xml",
-        };
-        let name = match self.results.len() {
-            1 => format!("result.{extension}"),
-            _ => format!("result-{}.{extension}", ix + 1),
-        };
-        let folder = self
-            .export_folder
-            .clone()
-            .or_else(dirs::home_dir)
-            .unwrap_or_else(|| PathBuf::from("."));
-        let picked = cx.prompt_for_new_path(&folder, Some(&name));
-        cx.spawn_in(window, async move |this, cx| {
-            let path = match picked.await {
-                Ok(Ok(Some(path))) => path,
-                Ok(Ok(None)) | Err(_) => return,
-                Ok(Err(err)) => {
-                    let text = format!("The save dialog did not open: {err}");
-                    let _ = this.update_in(cx, |_, window, cx| {
-                        Message::error("Export", text).show(window, cx)
-                    });
-                    return;
-                }
-            };
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.export_folder = path.parent().map(Path::to_path_buf);
-                let grid = grid.read(cx).delegate();
-                let text =
-                    |text: String| std::fs::write(&path, text).map_err(|err| err.to_string());
-                let written = match format {
-                    Format::Csv => text(result_grid::csv(grid)),
-                    Format::Excel => result_grid::write_xlsx(grid, &path),
-                    Format::Json => text(result_grid::json(grid)),
-                    Format::Xml => text(result_grid::xml(grid)),
+        }
+        let several = self.results.len() > 1;
+        let results = self
+            .results
+            .iter()
+            .enumerate()
+            .map(|(n, result)| {
+                let (shown, _) = result.grid.read(cx).delegate().counts();
+                let label = match several {
+                    true => format!("Result {}: {shown} record(s)", n + 1),
+                    false => format!("{shown} record(s)"),
                 };
-                match written {
-                    Ok(()) => {
-                        let text = format!("Saved to {}", path.display());
-                        window.push_notification(Notification::info(text), cx);
-                    }
-                    Err(err) => {
-                        let text = format!("{} could not be saved: {err}", path.display());
-                        Message::error("Export", text).show(window, cx);
-                    }
-                }
-            });
-        })
-        .detach();
+                (label, result.grid.clone())
+            })
+            .collect();
+        save_results::open(results, ix, window, cx);
     }
 
     /// At the caret; the caret and the top of the view go to the script's
@@ -1473,6 +1412,9 @@ impl Render for QueryWindow {
                 cx.listener(|this, _: &ResultsText, _, cx| this.show_output(Output::Text, cx)),
             )
             .on_action(cx.listener(|this, _: &ResultsToggle, _, cx| this.toggle_output(cx)))
+            .on_action(
+                cx.listener(|this, _: &SaveResults, window, cx| this.save_results(0, window, cx)),
+            )
             .on_action(cx.listener(Self::execute))
             .on_action(
                 cx.listener(|this, _: &ToLowerCase, window, cx| {

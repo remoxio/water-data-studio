@@ -1,8 +1,6 @@
 //! One result set in a DataTable. The table numbers the rows; a filter
 //! shows those with a value that has its text.
 
-use std::path::Path;
-
 use gpui_kit::component::input::{Copy, SelectAll};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::table::{Column, TableDelegate, TableSelection, TableState};
@@ -59,8 +57,12 @@ impl ResultGrid {
         (self.shown.len(), self.table.rows.len())
     }
 
+    pub(crate) fn columns(&self) -> &[wds_jdbc::Column] {
+        &self.table.columns
+    }
+
     /// A shown row's value.
-    fn shown_value(&self, row: usize, col: usize) -> Option<&str> {
+    pub(crate) fn shown_value(&self, row: usize, col: usize) -> Option<&str> {
         self.value(*self.shown.get(row)?, col)
     }
 
@@ -75,7 +77,7 @@ impl ResultGrid {
     }
 
     /// By the JDBC type, as every driver gives it, or PostgreSQL's name.
-    fn numeric(&self, col: usize) -> bool {
+    pub(crate) fn numeric(&self, col: usize) -> bool {
         let column = &self.table.columns[col];
         // TINYINT, SMALLINT, INTEGER, BIGINT, FLOAT, REAL, DOUBLE, NUMERIC,
         // DECIMAL.
@@ -124,120 +126,6 @@ pub fn selected_text(grid: &TableState<ResultGrid>, headers: bool, cx: &App) -> 
         }))
         .collect();
     Some(lines.join("\n"))
-}
-
-/// The rows shown as CSV: the column names, then the rows; a value with a
-/// comma, a quote or a line break quoted, an empty one for NULL.
-pub fn csv(grid: &ResultGrid) -> String {
-    let field = |value: &str| {
-        if value.contains([',', '"', '\n', '\r']) {
-            format!("\"{}\"", value.replace('"', "\"\""))
-        } else {
-            value.to_owned()
-        }
-    };
-    let columns = 0..grid.table.columns.len();
-    let header: Vec<String> = grid.table.columns.iter().map(|c| field(&c.name)).collect();
-    let mut text = header.join(",");
-    text.push_str("\r\n");
-    for row in 0..grid.shown.len() {
-        let values: Vec<String> = columns
-            .clone()
-            .map(|col| field(grid.shown_value(row, col).unwrap_or_default()))
-            .collect();
-        text.push_str(&values.join(","));
-        text.push_str("\r\n");
-    }
-    text
-}
-
-/// The rows shown as JSON: an array of an object a row, its values by
-/// column name; numbers of numeric columns as numbers, NULL as null.
-pub fn json(grid: &ResultGrid) -> String {
-    use serde_json::{Map, Value};
-    let rows: Vec<Value> = (0..grid.shown.len())
-        .map(|row| {
-            let mut object = Map::new();
-            for (col, column) in grid.table.columns.iter().enumerate() {
-                let value = match grid.shown_value(row, col) {
-                    None => Value::Null,
-                    Some(text) if grid.numeric(col) => match text.parse::<serde_json::Number>() {
-                        Ok(number) => Value::Number(number),
-                        Err(_) => Value::String(text.to_owned()),
-                    },
-                    Some(text) => Value::String(text.to_owned()),
-                };
-                object.insert(column.name.clone(), value);
-            }
-            Value::Object(object)
-        })
-        .collect();
-    serde_json::to_string_pretty(&Value::Array(rows)).unwrap_or_default()
-}
-
-/// The rows shown as XML: a `row` element a row, a `value` element a
-/// value with its column's name; NULL marked as such.
-pub fn xml(grid: &ResultGrid) -> String {
-    // XML 1.0 takes no control characters but tab and line breaks.
-    let escape = |text: &str| -> String {
-        text.chars()
-            .filter(|c| !c.is_control() || matches!(c, '\t' | '\n' | '\r'))
-            .map(|c| match c {
-                '&' => "&amp;".to_owned(),
-                '<' => "&lt;".to_owned(),
-                '>' => "&gt;".to_owned(),
-                '"' => "&quot;".to_owned(),
-                c => c.to_string(),
-            })
-            .collect()
-    };
-    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rows>\n");
-    for row in 0..grid.shown.len() {
-        out.push_str("  <row>\n");
-        for (col, column) in grid.table.columns.iter().enumerate() {
-            let name = escape(&column.name);
-            match grid.shown_value(row, col) {
-                Some(value) => out.push_str(&format!(
-                    "    <value column=\"{name}\">{}</value>\n",
-                    escape(value)
-                )),
-                None => out.push_str(&format!("    <value column=\"{name}\" null=\"true\"/>\n")),
-            }
-        }
-        out.push_str("  </row>\n");
-    }
-    out.push_str("</rows>\n");
-    out
-}
-
-/// The rows shown as an Excel workbook at `path`: the column names in bold,
-/// numbers of numeric columns as numbers, NULL as an empty cell.
-pub fn write_xlsx(grid: &ResultGrid, path: &Path) -> Result<(), String> {
-    use rust_xlsxwriter::{Format, Workbook};
-    let mut workbook = Workbook::new();
-    let sheet = workbook.add_worksheet();
-    let bold = Format::new().set_bold();
-    let failed = |err: rust_xlsxwriter::XlsxError| err.to_string();
-    for (col, column) in grid.table.columns.iter().enumerate() {
-        sheet
-            .write_string_with_format(0, col as u16, &column.name, &bold)
-            .map_err(failed)?;
-    }
-    for row in 0..grid.shown.len() {
-        for col in 0..grid.table.columns.len() {
-            let Some(value) = grid.shown_value(row, col) else {
-                continue;
-            };
-            let (at_row, at_col) = (row as u32 + 1, col as u16);
-            match value.parse::<f64>() {
-                Ok(number) if grid.numeric(col) => sheet.write_number(at_row, at_col, number),
-                _ => sheet.write_string(at_row, at_col, value),
-            }
-            .map_err(failed)?;
-        }
-    }
-    sheet.set_freeze_panes(1, 0).map_err(failed)?;
-    workbook.save(path).map_err(failed)
 }
 
 /// Selects every cell.
@@ -314,61 +202,5 @@ impl TableDelegate for ResultGrid {
         self.shown_value(row_ix, col_ix)
             .unwrap_or_default()
             .to_owned()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use wds_jdbc::{Column, ResultTable};
-
-    use super::{ResultGrid, csv, json, xml};
-
-    fn grid() -> ResultGrid {
-        let column = |name: &str| Column {
-            name: name.into(),
-            ..Column::default()
-        };
-        ResultGrid::new(ResultTable {
-            columns: vec![column("name"), column("note")],
-            rows: vec![
-                vec![Some("Duna".into()), Some("long, \"blue\"".into())],
-                vec![Some("Tisza".into()), None],
-            ],
-            truncated: false,
-        })
-    }
-
-    #[test]
-    fn csv_quotes_what_needs_it() {
-        assert_eq!(
-            csv(&grid()),
-            "name,note\r\nDuna,\"long, \"\"blue\"\"\"\r\nTisza,\r\n"
-        );
-    }
-
-    #[test]
-    fn xml_has_an_element_a_row() {
-        let text = xml(&grid());
-        assert!(text.contains("<value column=\"note\">long, &quot;blue&quot;</value>"));
-        assert!(text.contains("<value column=\"note\" null=\"true\"/>"));
-        assert_eq!(text.matches("<row>").count(), 2);
-    }
-
-    #[test]
-    fn json_has_an_object_a_row() {
-        let rows: serde_json::Value = serde_json::from_str(&json(&grid())).expect("JSON");
-        assert_eq!(rows[0]["note"], "long, \"blue\"");
-        assert_eq!(rows[1]["name"], "Tisza");
-        assert!(rows[1]["note"].is_null());
-    }
-
-    #[test]
-    fn the_filter_keeps_rows_with_its_text() {
-        let mut grid = grid();
-        grid.set_filter("BLUE");
-        assert_eq!(grid.counts(), (1, 2));
-        assert_eq!(csv(&grid), "name,note\r\nDuna,\"long, \"\"blue\"\"\"\r\n");
-        grid.set_filter(" ");
-        assert_eq!(grid.counts(), (2, 2));
     }
 }

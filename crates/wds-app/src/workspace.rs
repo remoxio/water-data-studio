@@ -38,9 +38,9 @@ use crate::menus::{
     About, CloseTab, CloseWindow, Connect, DataCompare, DataMasking, Disconnect,
     ErDiagramGenerator, Execute, ImportFromAds, NextTab, Pending, PreviousTab, QueryAnalyzer,
     QueryAnalyzerAs, RandomDataGenerator, Reconnect, RegisterServer, RegisterServerClone,
-    RestorePanelLayout, SchemaScriptGenerator, ServerProperties, ServerScriptGenerator,
-    ServerSupportInformation, ShowOptions, ToggleAllPanels, ToggleFilePanel, ToggleProjectPanel,
-    ToggleServerPanel, UnregisterServer,
+    RestorePanelLayout, SaveResults, SchemaScriptGenerator, ServerProperties,
+    ServerScriptGenerator, ServerSupportInformation, ShowOptions, ToggleAllPanels, ToggleFilePanel,
+    ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
 };
 use crate::message::{Message, SQL_FAILED};
 use crate::name_dialog;
@@ -3392,6 +3392,16 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::create_user))
             .on_action(cx.listener(Self::alter_account))
             .on_action(cx.listener(Self::drop_account))
+            // Without focus in a Query Analyzer, the one showing.
+            .on_action(cx.listener(|this, _: &SaveResults, window, cx| {
+                match this.work_area().read(cx).current::<QueryWindow>() {
+                    Some(query) => query.update(cx, |query, cx| query.save_results(0, window, cx)),
+                    None => window.push_notification(
+                        Notification::info("Open a Query Analyzer window with results to save."),
+                        cx,
+                    ),
+                }
+            }))
             .on_action(cx.listener(|_, _: &Execute, window, cx| {
                 window.push_notification(
                     Notification::info("Open a Query Analyzer window to execute."),

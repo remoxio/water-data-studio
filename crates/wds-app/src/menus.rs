@@ -54,6 +54,7 @@ actions!(
         ResultsGrid,
         ResultsText,
         ResultsToggle,
+        SaveResults,
         ImportFromAds,
         CloseWindow,
         Quit,
@@ -241,7 +242,8 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.pending("Save", "secondary-s"),
                 b.pending("Save As...", "secondary-shift-s"),
                 b.pending("Save All", ""),
-                b.pending("Save Results", "secondary-r"),
+                // Ctrl+R shows and hides the results.
+                b.action("Save Results", "", SaveResults),
                 sep(),
                 b.pending("Print", "secondary-p"),
                 sep(),
