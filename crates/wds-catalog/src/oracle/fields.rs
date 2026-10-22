@@ -1,5 +1,5 @@
-//! Oracle's objects that a form of fields makes: tablespaces, directories,
-//! profiles and the scheduler's jobs.
+//! Oracle's objects that a form of fields makes: tablespaces and their data
+//! files, directories, profiles and the scheduler's jobs.
 
 use std::collections::BTreeMap;
 
@@ -57,11 +57,13 @@ select column_value from table(sys.odcivarchar2list('PERMANENT', 'TEMPORARY', 'U
 const STATUSES: &str = "\
 select column_value from table(sys.odcivarchar2list('ONLINE', 'OFFLINE', 'READ ONLY'))";
 
-/// Bytes as a size: 10G, 100M, 64K, else bytes.
+/// Bytes as a size: 10G, 100M, 64K, else bytes; none for 0.
 macro_rules! size {
     ($bytes:literal) => {
         concat!(
-            "case when mod(",
+            "case when nvl(",
+            $bytes,
+            ", 0) = 0 then null when mod(",
             $bytes,
             ", 1073741824) = 0 then ",
             $bytes,
@@ -99,6 +101,57 @@ const TABLESPACE_VALUES: &str = concat!(
     "    row_number() over (partition by tablespace_name order by file_id) from dba_temp_files) f\n",
     "  on f.tablespace_name = t.tablespace_name and f.n = 1\n",
     "where t.tablespace_name = ?"
+);
+
+/// A data file, named by its path: Create adds one to a tablespace.
+const DATAFILE: &[Setting] = &[
+    Setting {
+        key: "tablespace",
+        label: "Tablespace:",
+        kind: SettingKind::Choice(0),
+    },
+    Setting {
+        key: "kind",
+        label: "Kind:",
+        kind: SettingKind::Choice(1),
+    },
+    text("size", "Size:", "100M"),
+    Setting {
+        key: "autoextend",
+        label: "Grows as Needed",
+        kind: SettingKind::Check,
+    },
+    text("next", "Grows By:", "The server's default"),
+    text("maxsize", "Grows Up To:", "UNLIMITED"),
+    Setting {
+        key: "status",
+        label: "Status:",
+        kind: SettingKind::Choice(2),
+    },
+];
+
+pub const DATAFILE_FIXED: &[&str] = &["tablespace", "kind"];
+
+const TABLESPACE_NAMES: &str = "select tablespace_name from dba_tablespaces order by 1";
+const FILE_KINDS: &str =
+    "select column_value from table(sys.odcivarchar2list('DATAFILE', 'TEMPFILE'))";
+const FILE_STATUSES: &str =
+    "select column_value from table(sys.odcivarchar2list('ONLINE', 'OFFLINE'))";
+
+const DATAFILE_VALUES: &str = concat!(
+    "select tablespace_name, kind, ",
+    size!("bytes"),
+    ", decode(autoextensible, 'YES', '1'), ",
+    size!("increment_by * block_size"),
+    ", ",
+    size!("maxbytes"),
+    ", decode(status, 'SYSTEM', 'ONLINE', status)\n",
+    "from (select f.tablespace_name, 'DATAFILE' kind, f.bytes, f.autoextensible, f.increment_by,\n",
+    "    t.block_size, f.maxbytes, f.online_status status from dba_data_files f\n",
+    "    join dba_tablespaces t on t.tablespace_name = f.tablespace_name where f.file_name = ?\n",
+    "  union all select f.tablespace_name, 'TEMPFILE', f.bytes, f.autoextensible, f.increment_by,\n",
+    "    t.block_size, f.maxbytes, f.status from dba_temp_files f\n",
+    "    join dba_tablespaces t on t.tablespace_name = f.tablespace_name where f.file_name = ?)"
 );
 
 const DIRECTORY: &[Setting] = &[text("path", "Path:", "A directory on the server's machine")];
@@ -203,6 +256,7 @@ from all_scheduler_jobs where owner = ? and job_name = ?";
 pub fn fields(folder: Folder) -> &'static [Setting] {
     match folder {
         Folder::Tablespaces => TABLESPACE,
+        Folder::Datafiles => DATAFILE,
         Folder::Directories => DIRECTORY,
         Folder::Profiles => PROFILE,
         Folder::Jobs => JOB,
@@ -219,9 +273,15 @@ pub fn reads(folder: Folder, schema: &str, name: Option<&str>) -> Reads {
         reads.push((CONTENTS, Vec::new()));
         reads.push((STATUSES, Vec::new()));
     }
+    if folder == Folder::Datafiles {
+        reads.push((TABLESPACE_NAMES, Vec::new()));
+        reads.push((FILE_KINDS, Vec::new()));
+        reads.push((FILE_STATUSES, Vec::new()));
+    }
     if let Some(name) = name {
         reads.push(match folder {
             Folder::Tablespaces => (TABLESPACE_VALUES, vec![name.to_owned()]),
+            Folder::Datafiles => (DATAFILE_VALUES, vec![name.to_owned(), name.to_owned()]),
             Folder::Directories => (DIRECTORY_VALUES, vec![name.to_owned()]),
             Folder::Profiles => (PROFILE_VALUES, vec![name.to_owned()]),
             _ => (JOB_VALUES, vec![schema.to_owned(), name.to_owned()]),
@@ -262,6 +322,22 @@ pub fn create(
     let named = ddl::name(name, quote);
     match folder {
         Folder::Tablespaces => create_tablespace(&named, values),
+        Folder::Datafiles => {
+            let tablespace = ddl::name(value(values, "tablespace"), quote);
+            let kind = match value(values, "kind") {
+                "" => "DATAFILE",
+                kind => kind,
+            };
+            let size = match value(values, "size") {
+                "" => "100M",
+                size => size,
+            };
+            vec![format!(
+                "ALTER TABLESPACE {tablespace} ADD {kind} {} SIZE {size} {}",
+                literal(name),
+                autoextend(values)
+            )]
+        }
         Folder::Directories => vec![format!(
             "CREATE DIRECTORY {named} AS {}",
             literal(value(values, "path"))
@@ -331,6 +407,9 @@ pub fn alter(
     let changed = changed_settings(fields(folder), old, new);
     if folder == Folder::Tablespaces {
         return alter_tablespace(old_name, name, old, new, quote);
+    }
+    if folder == Folder::Datafiles {
+        return alter_datafile(old_name, old, new);
     }
     if changed.is_empty() {
         return Vec::new();
@@ -456,6 +535,46 @@ fn create_tablespace(named: &str, values: &BTreeMap<String, String>) -> Vec<Stri
     let mut statements = vec![create];
     for change in status_changes("ONLINE", value(values, "status")) {
         statements.push(format!("ALTER TABLESPACE {named} {change}"));
+    }
+    statements
+}
+
+/// Drops a data or temp file from its tablespace, which Oracle allows
+/// when the file is empty and not the tablespace's first.
+pub fn drop_datafile(path: &str) -> String {
+    let path = literal(path);
+    format!(
+        "BEGIN
+  FOR f IN (SELECT tablespace_name, 'DATAFILE' kind FROM dba_data_files WHERE file_name = {path}
+            UNION ALL
+            SELECT tablespace_name, 'TEMPFILE' FROM dba_temp_files WHERE file_name = {path}) LOOP
+    EXECUTE IMMEDIATE 'ALTER TABLESPACE \"' || f.tablespace_name || '\" DROP ' || f.kind || ' ' || q'[{}]';
+  END LOOP;
+END;",
+        path.replace("]'", "] '")
+    )
+}
+
+fn alter_datafile(
+    path: &str,
+    old: &BTreeMap<String, String>,
+    new: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let kind = match value(old, "kind") {
+        "" => "DATAFILE",
+        kind => kind,
+    };
+    let file = format!("ALTER DATABASE {kind} {}", literal(path));
+    let changed = |key: &str| value(old, key) != value(new, key);
+    let mut statements = Vec::new();
+    if changed("size") && !value(new, "size").is_empty() {
+        statements.push(format!("{file} RESIZE {}", value(new, "size")));
+    }
+    if changed("autoextend") || changed("next") || changed("maxsize") {
+        statements.push(format!("{file} {}", autoextend(new)));
+    }
+    if changed("status") && !value(new, "status").is_empty() {
+        statements.push(format!("{file} {}", value(new, "status")));
     }
     statements
 }

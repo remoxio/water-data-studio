@@ -1745,3 +1745,71 @@ fn materialized_views_through_the_forms() {
     );
     assert!(load("WDS_RIVER_COUNT").is_none());
 }
+
+/// A data file added to a tablespace, resized, set to grow and dropped
+/// through the form of fields.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn datafiles_through_the_form_of_fields() {
+    use std::collections::BTreeMap;
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect();
+    let forms = ORACLE.forms();
+    let quote = Quote::Needed;
+    let load = |path: &str| {
+        let rows = read_all(&conn, &forms.field_reads(Folder::Datafiles, "", Some(path)));
+        wds_catalog::forms::setting_values(forms.fields(Folder::Datafiles), &rows)
+    };
+    let _ = conn.execute(
+        "DROP TABLESPACE WDS_FILES INCLUDING CONTENTS AND DATAFILES",
+        None,
+    );
+    let dir = "/opt/oracle/oradata/FREE/FREEPDB1";
+    run(
+        &conn,
+        &[format!(
+            "CREATE SMALLFILE TABLESPACE WDS_FILES DATAFILE '{dir}/wds_files01.dbf' SIZE 10M"
+        )],
+    );
+    let path = format!("{dir}/wds_files02.dbf");
+    let values: BTreeMap<String, String> = [
+        ("tablespace", "WDS_FILES"),
+        ("kind", "DATAFILE"),
+        ("size", "5M"),
+        ("status", "ONLINE"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect();
+    let statements = forms.create_with_fields(Folder::Datafiles, "", &path, &values, quote);
+    println!("{statements:?}");
+    run(&conn, &statements);
+    assert_eq!(load(&path), values);
+    let mut changed = values.clone();
+    changed.insert("size".into(), "8M".into());
+    changed.insert("autoextend".into(), "1".into());
+    changed.insert("maxsize".into(), "50M".into());
+    let statements = forms.alter_with_fields(
+        Folder::Datafiles,
+        "",
+        &path,
+        &path,
+        &values,
+        &changed,
+        quote,
+    );
+    println!("{statements:?}");
+    run(&conn, &statements);
+    let altered = load(&path);
+    assert_eq!(altered.get("size").map(String::as_str), Some("8M"));
+    assert_eq!(altered.get("maxsize").map(String::as_str), Some("50M"));
+    run(
+        &conn,
+        &[forms.drop_with_fields(Folder::Datafiles, "", &path, quote)],
+    );
+    assert!(load(&path).is_empty());
+    run(
+        &conn,
+        &["DROP TABLESPACE WDS_FILES INCLUDING CONTENTS AND DATAFILES".into()],
+    );
+}

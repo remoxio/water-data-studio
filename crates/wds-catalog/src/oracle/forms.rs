@@ -252,10 +252,10 @@ impl Forms for Oracle {
     }
 
     fn drop_with_fields(&self, folder: Folder, _schema: &str, name: &str, quote: Quote) -> String {
-        if folder == Folder::Tablespaces {
-            format!("DROP TABLESPACE {}", ddl::name(name, quote))
-        } else {
-            String::new()
+        match folder {
+            Folder::Tablespaces => format!("DROP TABLESPACE {}", ddl::name(name, quote)),
+            Folder::Datafiles => fields::drop_datafile(name),
+            _ => String::new(),
         }
     }
 
@@ -264,10 +264,10 @@ impl Forms for Oracle {
     }
 
     fn fixed_fields(&self, folder: Folder) -> &'static [&'static str] {
-        if folder == Folder::Tablespaces {
-            fields::TABLESPACE_FIXED
-        } else {
-            &[]
+        match folder {
+            Folder::Tablespaces => fields::TABLESPACE_FIXED,
+            Folder::Datafiles => fields::DATAFILE_FIXED,
+            _ => &[],
         }
     }
 
