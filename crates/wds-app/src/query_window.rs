@@ -387,6 +387,9 @@ pub struct QueryWindow {
     split_height: Rc<Cell<f32>>,
     /// Each show or hide slides the results anew.
     slides: usize,
+    /// When the last slide began; a window shown again later, from another
+    /// tab, does not slide.
+    slid_at: Option<Instant>,
     /// Hidden, and slid out of sight: not drawn at all.
     results_gone: bool,
     messages_text: OutputText,
@@ -489,6 +492,7 @@ impl QueryWindow {
             resizing: Rc::new(Cell::new(false)),
             split_height: Rc::new(Cell::new(0.)),
             slides: 0,
+            slid_at: None,
             results_gone: false,
             messages_text: OutputText::new(window, cx),
             results_text: OutputText::new(window, cx),
@@ -897,6 +901,7 @@ impl QueryWindow {
         let hide = output == Output::Hidden;
         if hide != (self.output == Output::Hidden) {
             self.slides += 1;
+            self.slid_at = Some(Instant::now());
             self.results_gone = false;
             if hide {
                 let slide = self.slides;
@@ -996,10 +1001,11 @@ impl QueryWindow {
                     }),
                 )
             });
-        let panel = match self.slides {
-            // As it was left: no slide on opening.
-            0 => panel.into_any_element(),
-            slide => panel
+        let sliding = self.slid_at.is_some_and(|at| at.elapsed() < SLIDE);
+        let panel = match (self.slides, sliding) {
+            // As it was left: no slide on opening or on coming back.
+            (_, false) => panel.into_any_element(),
+            (slide, true) => panel
                 .with_animation(
                     ("query-results-slide", slide),
                     Animation::new(SLIDE).with_easing(ease_in_out_cubic),
