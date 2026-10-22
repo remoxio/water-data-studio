@@ -214,9 +214,21 @@ pub fn script(
                 options.join(&gap)
             )]
         }
+        // The owning column comes apart: a script makes the sequence before
+        // the table whose default reads it.
         _ => {
             let mut statements = if o.drop_first { vec![drop] } else { Vec::new() };
-            statements.extend(create(&def, o.quote));
+            let owned_by = def.owned_by.trim().to_owned();
+            statements.extend(create(
+                &SequenceDef {
+                    owned_by: String::new(),
+                    ..def
+                },
+                o.quote,
+            ));
+            if !owned_by.is_empty() {
+                statements.push(format!("ALTER SEQUENCE {sequence} OWNED BY {owned_by}"));
+            }
             statements
         }
     })

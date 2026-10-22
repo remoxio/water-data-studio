@@ -818,9 +818,11 @@ fn scripts_tables() {
     run(&conn, &statements);
     let created = load_table(&conn, SCHEMA, "alerts");
     let mut expected = def.clone();
-    // CREATE TABLE gives the serial column its own sequence, and hydro's
-    // types are another schema's now.
-    expected.columns[0].sequence = format!("{SCHEMA}.alerts_alert_no_seq");
+    // The serial column keeps reading its sequence, which has a name of
+    // its own and is not the copy's; hydro's types are another schema's now.
+    expected.columns[0].data_type = "integer".into();
+    expected.columns[0].default = "nextval('alert_number_seq'::regclass)".into();
+    expected.columns[0].sequence = String::new();
     for column in &mut expected.columns {
         if column.type_schema == "hydro" {
             column.data_type = format!("hydro.{}", column.data_type);
@@ -3043,4 +3045,120 @@ fn alters_databases() {
             format!("drop database {DB}"),
         ],
     );
+}
+
+/// Schema Script Generator: every object of the sample's schema, scripted in
+/// its order and run into an empty database, statement by statement.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn schema_script_runs_in_an_empty_database() {
+    use wds_catalog::schema_script::{self, Settings};
+    use wds_catalog::scripts::{ScriptOptions, Scripted};
+    const TARGET: &str = "wds_script_test";
+    let conn = connect("waterdata");
+    let mut objects = Vec::new();
+    for folder in schema_script::folders(DIALECT) {
+        let node = Node::Folder {
+            db: "waterdata".into(),
+            schema: "hydro".into(),
+            folder,
+        };
+        for child in children(&conn, &node) {
+            if let Node::Object {
+                schema,
+                name,
+                table,
+                ..
+            } = child.node
+            {
+                objects.push(Scripted {
+                    folder: Some(folder),
+                    schema,
+                    name,
+                    table,
+                });
+            }
+        }
+    }
+    let o = ScriptOptions {
+        quote: wds_catalog::Quote::Needed,
+        qualify: true,
+        indent: 4,
+        drop_first: false,
+        conditional_drop: false,
+        grants: true,
+        format_select: false,
+    };
+    let settings = Settings::default();
+    let plan = schema_script::plan(DIALECT, &objects, &settings, &o, "waterdata", Some("hydro"));
+    let read: Vec<Vec<wds_catalog::Row>> = plan
+        .reads
+        .iter()
+        .map(|(sql, params)| {
+            let params: Vec<&str> = params.iter().map(String::as_str).collect();
+            rows(&conn, sql, &params)
+        })
+        .collect();
+    let statements = plan.statements(DIALECT, &o, &read);
+    println!("{}", wds_catalog::script(&statements, ""));
+
+    let admin = connect("postgres");
+    run(
+        &admin,
+        &[
+            format!("DROP DATABASE IF EXISTS {TARGET} WITH (FORCE)"),
+            format!("CREATE DATABASE {TARGET}"),
+            format!("ALTER DATABASE {TARGET} SET search_path = hydro, public"),
+        ],
+    );
+    let target = connect(TARGET);
+    run(
+        &target,
+        &[
+            "CREATE SCHEMA ext".into(),
+            "CREATE EXTENSION btree_gist SCHEMA ext".into(),
+            "CREATE SCHEMA hydro".into(),
+        ],
+    );
+    let failed: Vec<String> = statements
+        .iter()
+        .filter_map(|sql| {
+            target.execute(sql, None).err().map(|err| {
+                format!(
+                    "{sql}\n  => {}",
+                    err.to_string().lines().next().unwrap_or("")
+                )
+            })
+        })
+        .collect();
+    // What the schema holds, in both: relations, routines, types.
+    let made = |conn: &Connection| {
+        rows(
+            conn,
+            "select c.relkind::text || ' ' || c.relname::text from pg_class c \
+             join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'hydro' \
+             union all select 'f ' || p.proname::text from pg_proc p \
+             join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'hydro' \
+             union all select 't ' || t.typname::text from pg_type t \
+             join pg_namespace n on n.oid = t.typnamespace where n.nspname = 'hydro' \
+             order by 1",
+            &[],
+        )
+        .into_iter()
+        .map(|row| row[0].clone().unwrap_or_default())
+        .collect::<Vec<_>>()
+    };
+    let (source, made_there) = (made(&conn), made(&target));
+    drop(target);
+    run(
+        &admin,
+        &[format!("DROP DATABASE IF EXISTS {TARGET} WITH (FORCE)")],
+    );
+    assert!(
+        failed.is_empty(),
+        "{} failed:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+    assert_eq!(source, made_there);
 }

@@ -105,6 +105,19 @@ impl<'a> Script<'a> {
     /// named only when not by default.
     fn column(&self, column: &ColumnDef) -> String {
         let mut typed = column.clone();
+        // A serial column's sequence with a name of its own stays apart: its
+        // default reads it.
+        if let Some(base) = super::table::serial_base(&typed.data_type) {
+            let sequence = column.sequence.rsplit('.').next().unwrap_or_default();
+            let own = format!("{}_{}_seq", self.def.name, column.name);
+            if !column.sequence.is_empty() && sequence.trim_matches('"') != own {
+                typed.data_type = base.into();
+                typed.default = format!(
+                    "nextval('{}'::regclass)",
+                    column.sequence.replace('\'', "''")
+                );
+            }
+        }
         if self.o.qualify && !typed.type_schema.is_empty() && !typed.data_type.contains('.') {
             typed.data_type = format!("{}.{}", self.name(&typed.type_schema), typed.data_type);
         }
@@ -117,7 +130,7 @@ impl<'a> Script<'a> {
                 name => sql.push_str(&format!(" CONSTRAINT {} NOT NULL", self.name(name))),
             }
         }
-        match column.default.trim() {
+        match typed.default.trim() {
             "" => {}
             generated if generated.to_uppercase().starts_with("GENERATED ") => {
                 sql.push(' ');
@@ -852,7 +865,7 @@ mod tests {
             create(&def, &o, None, &[]),
             [
                 "\nCREATE TABLE hydro.alerts  (\n    \
-                 alert_no        serial NOT NULL,\n    \
+                 alert_no        integer NOT NULL DEFAULT nextval('hydro.alert_number_seq'::regclass),\n    \
                  level           hydro.alert_level NOT NULL,\n    \
                  acknowledged    boolean NOT NULL DEFAULT false,\n    \
                  label           text GENERATED ALWAYS AS ((level)::text) STORED,\n    \

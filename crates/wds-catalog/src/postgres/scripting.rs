@@ -251,7 +251,84 @@ impl Scripts for Postgres {
             Some(folder) => relation_script(*folder, verb, schema, name, rows, o),
         })
     }
+
+    fn dependency_reads(&self, _database: &str, schema: Option<&str>) -> Reads {
+        let schema = schema.unwrap_or_default().to_owned();
+        vec![(
+            DEPENDENCIES,
+            vec![schema.clone(), schema.clone(), schema.clone(), schema],
+        )]
+    }
+
+    /// SQL functions are checked as they are made; what they read may come
+    /// after them, as pg_dump has it too.
+    fn generator_preamble(&self) -> &'static [&'static str] {
+        &["SET check_function_bodies = false"]
+    }
 }
+
+/// What each object uses, from pg_depend: a view's rule, a column's default
+/// and a constraint stand for their table or domain, an array type for its
+/// element, a table's row type for the table. A foreign key's index comes
+/// with its table. Then the sequences that come with a table: an identity
+/// column's, a serial column's. Takes the schema four times, empty for all
+/// of them.
+const DEPENDENCIES: &str = "\
+with named as (
+  select 'pg_class'::regclass as cls, c.oid, c.relnamespace as ns, c.relname as name,
+    c.relkind::text as kind
+  from pg_catalog.pg_class c
+  union all
+  select 'pg_proc'::regclass, p.oid, p.pronamespace, p.proname, '' from pg_catalog.pg_proc p
+  union all
+  select 'pg_operator'::regclass, o.oid, o.oprnamespace, o.oprname, ''
+  from pg_catalog.pg_operator o
+  union all
+  select 'pg_type'::regclass, t.oid, coalesce(r.relnamespace, e.typnamespace, t.typnamespace),
+    coalesce(r.relname, e.typname, t.typname), ''
+  from pg_catalog.pg_type t
+  left join pg_catalog.pg_class r on r.oid = t.typrelid
+  left join pg_catalog.pg_type e on e.oid = t.typelem and t.typcategory = 'A'
+),
+owned as (
+  select d.refclassid, d.refobjid,
+    case
+      when d.classid in ('pg_rewrite'::regclass, 'pg_attrdef'::regclass) then 'pg_class'::regclass
+      when d.classid = 'pg_constraint'::regclass and k.conrelid = 0 then 'pg_type'::regclass
+      when d.classid = 'pg_constraint'::regclass then 'pg_class'::regclass
+      else d.classid
+    end as cls,
+    case
+      when d.classid = 'pg_rewrite'::regclass then w.ev_class
+      when d.classid = 'pg_attrdef'::regclass then a.adrelid
+      when d.classid = 'pg_constraint'::regclass and k.conrelid = 0 then k.contypid
+      when d.classid = 'pg_constraint'::regclass then k.conrelid
+      else d.objid
+    end as oid
+  from pg_catalog.pg_depend d
+  left join pg_catalog.pg_rewrite w on d.classid = 'pg_rewrite'::regclass and w.oid = d.objid
+  left join pg_catalog.pg_attrdef a on d.classid = 'pg_attrdef'::regclass and a.oid = d.objid
+  left join pg_catalog.pg_constraint k on d.classid = 'pg_constraint'::regclass and k.oid = d.objid
+  where d.deptype = 'n'
+)
+select distinct un.nspname, u.name, rn.nspname, r.name, ''
+from owned o
+join named u on u.cls = o.cls and u.oid = o.oid
+join named r on r.cls = o.refclassid and r.oid = o.refobjid
+join pg_catalog.pg_namespace un on un.oid = u.ns
+join pg_catalog.pg_namespace rn on rn.oid = r.ns
+where r.kind not in ('i', 'I') and (cast(? as text) = '' or un.nspname = ?)
+union all
+select sn.nspname, s.relname, tn.nspname, t.relname, 'part'
+from pg_catalog.pg_depend d
+join pg_catalog.pg_class s on s.oid = d.objid and s.relkind = 'S'
+join pg_catalog.pg_class t on t.oid = d.refobjid
+join pg_catalog.pg_attribute a on a.attrelid = t.oid and a.attnum = d.refobjsubid
+join pg_catalog.pg_namespace sn on sn.oid = s.relnamespace
+join pg_catalog.pg_namespace tn on tn.oid = t.relnamespace
+where d.classid = 'pg_class'::regclass and d.refclassid = 'pg_class'::regclass
+  and (d.deptype = 'i' or (d.deptype = 'a' and s.relname = t.relname || '_' || a.attname || '_seq'))
+  and (cast(? as text) = '' or sn.nspname = ?)";
 
 fn trigger_kind(folder: Folder) -> Kind {
     match folder {

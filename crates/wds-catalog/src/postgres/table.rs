@@ -572,7 +572,7 @@ pub(super) fn column_type(column: &ColumnDef) -> String {
 }
 
 /// The integer type behind a serial type.
-fn serial_base(data_type: &str) -> Option<&'static str> {
+pub(super) fn serial_base(data_type: &str) -> Option<&'static str> {
     match data_type.trim() {
         "smallserial" | "serial2" => Some("smallint"),
         "serial" | "serial4" => Some("integer"),

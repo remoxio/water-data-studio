@@ -139,6 +139,17 @@ pub trait Scripts: Sync {
     fn command(&self, _object: &Scripted, _command: &Command, _quote: crate::Quote) -> String {
         String::new()
     }
+    /// What the Schema Script Generator orders objects by: rows of (schema,
+    /// name, referenced schema, referenced name, `part` when the object
+    /// comes with the other) in `database`, of `schema` or, `None`, of
+    /// every schema.
+    fn dependency_reads(&self, _database: &str, _schema: Option<&str>) -> Reads {
+        Vec::new()
+    }
+    /// What a generated script starts with.
+    fn generator_preamble(&self) -> &'static [&'static str] {
+        &[]
+    }
 }
 
 /// One grantee's privilege on one column.
