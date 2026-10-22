@@ -21,10 +21,19 @@ use crate::options::{Options, TAB_POSITION};
 use crate::registry::ServerRegistry;
 use crate::servers;
 
-/// A tab's mark on its left edge, in its server's colour, as high as a
-/// large tab.
-fn stripe(color: Hsla) -> Div {
-    div().flex_none().w(px(3.)).h(px(36.)).bg(color)
+const STRIPE: Pixels = px(6.);
+
+/// A tab's mark in its server's colour, on the left edge of the box a
+/// segmented tab draws, rounded as that is.
+fn stripe(color: Hsla, cx: &App) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .top_0()
+        .bottom_0()
+        .w(STRIPE)
+        .rounded_l((cx.theme().radius_lg - px(3.)).max(px(0.)))
+        .bg(color)
 }
 
 /// A form's fixed bottom line of buttons, aligned left.
@@ -543,7 +552,6 @@ impl WorkArea {
                 let color = self.tab_color(tab.as_ref(), cx);
                 // A large tab, with the default size's text.
                 Tab::new()
-                    .when_some(color, |tab, color| tab.prefix(stripe(color)))
                     .aria_label(title.clone())
                     .on_mouse_up(
                         MouseButton::Middle,
@@ -567,6 +575,7 @@ impl WorkArea {
                     .on_drop(cx.listener(move |this, drag: &DraggedTab, window, cx| {
                         this.drop_tab(drag, ix, window, cx)
                     }))
+                    .when_some(color, |tab, color| tab.child(stripe(color, cx)))
                     .child(div().text_sm().child(title))
                     .suffix(close_button(cx.entity().downgrade(), ix, id))
             })
@@ -643,7 +652,7 @@ impl WorkArea {
                     this.drop_tab(drag, ix, window, cx)
                 }))
                 .when_some(color, |item, color| {
-                    item.border_l(px(3.)).border_color(color)
+                    item.border_l(STRIPE).border_color(color)
                 })
                 // A zero-width title that grows: a long one ends in an
                 // ellipsis, and the close buttons line up.

@@ -331,14 +331,14 @@ pub fn tns_aliases(text: &str) -> Vec<String> {
 /// The colours a server's tabs can be marked with.
 pub const TAB_COLORS: [(&str, Option<u32>); 10] = [
     ("None", None),
-    ("Red", Some(0xe5484d)),
-    ("Orange", Some(0xf76b15)),
-    ("Yellow", Some(0xffc53d)),
-    ("Green", Some(0x30a46c)),
-    ("Teal", Some(0x12a594)),
-    ("Blue", Some(0x0090ff)),
-    ("Purple", Some(0x8e4ec6)),
-    ("Brown", Some(0xad7f58)),
+    ("Red", Some(0xdc2626)),
+    ("Orange", Some(0xff8c00)),
+    ("Yellow", Some(0xfacc15)),
+    ("Green", Some(0x43a047)),
+    ("Teal", Some(0x00acc1)),
+    ("Blue", Some(0x2563eb)),
+    ("Purple", Some(0x9333ea)),
+    ("Brown", Some(0x8d6e63)),
     ("Gray", Some(0x8b8d98)),
 ];
 
@@ -354,12 +354,12 @@ pub fn tab_color(name: &str) -> Option<Hsla> {
 pub fn nearest_tab_color(hex: &str) -> Option<&'static str> {
     const HUES: [(&str, f32); 7] = [
         ("Red", 355.),
-        ("Orange", 25.),
+        ("Orange", 30.),
         ("Yellow", 50.),
         ("Green", 120.),
-        ("Teal", 175.),
+        ("Teal", 180.),
         ("Blue", 220.),
-        ("Purple", 285.),
+        ("Purple", 280.),
     ];
     let value = u32::from_str_radix(hex.trim().strip_prefix('#')?, 16).ok()?;
     let color: Hsla = rgb(value).into();
