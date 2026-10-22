@@ -1,8 +1,12 @@
 //! Query Analyzer: toolbars, an SQL editor, and the results of a run.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+use gpui_kit::base::{HandleEdge, resize_handle};
+use gpui_kit::component::animation::ease_in_out_cubic;
 
 use gpui_kit::component::button::{Button, ButtonVariants, Toggle, ToggleVariants};
 use gpui_kit::component::input::{
@@ -17,7 +21,7 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::{DataTable, TableDelegate, TableState};
 use gpui_kit::component::toolbar::Toolbar;
 use gpui_kit::component::{
-    ActiveTheme, Icon, IndexPath, Sizable, WindowExt, h_flex, resizable_panel, v_flex, v_resizable,
+    ActiveTheme, Icon, IndexPath, Sizable, WindowExt, h_flex, resize_handle_appearance, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -317,6 +321,24 @@ enum Output {
 /// In the switch's order.
 const OUTPUTS: [Output; 3] = [Output::Hidden, Output::Grid, Output::Text];
 
+/// How long the results take to slide in or out.
+const SLIDE: Duration = Duration::from_millis(220);
+/// The results' height, kept for the next window.
+const RESULTS_HEIGHT: &str = "query.results_height";
+const DEFAULT_RESULTS_HEIGHT: f32 = 320.;
+const MIN_RESULTS: f32 = 80.;
+const MIN_EDITOR: f32 = 80.;
+
+/// What the results' resize handle drags; it draws nothing.
+#[derive(Clone)]
+struct ResizeResults;
+
+impl Render for ResizeResults {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
 /// The rows a grid of several shows before it scrolls.
 const STACKED_ROWS: usize = 10;
 
@@ -375,6 +397,18 @@ pub struct QueryWindow {
     messages: Vec<(String, bool)>,
     /// Results as text instead of grids, all in one page with the messages.
     output: Output,
+    /// How tall the results are when shown; every window starts as the
+    /// last was left.
+    results_height: f32,
+    /// The results are being resized by their handle.
+    resizing: Rc<Cell<bool>>,
+    /// The split's height when last drawn, which the results leave the
+    /// editor room in.
+    split_height: Rc<Cell<f32>>,
+    /// Each show or hide slides the results anew.
+    slides: usize,
+    /// Hidden, and slid out of sight: not drawn at all.
+    results_gone: bool,
     /// Where a result was exported last.
     export_folder: Option<PathBuf>,
     messages_text: OutputText,
@@ -472,6 +506,14 @@ impl QueryWindow {
             results: Vec::new(),
             messages: Vec::new(),
             output: Output::Grid,
+            results_height: cx
+                .global::<Options>()
+                .number(RESULTS_HEIGHT)
+                .map_or(DEFAULT_RESULTS_HEIGHT, |h| h as f32),
+            resizing: Rc::new(Cell::new(false)),
+            split_height: Rc::new(Cell::new(0.)),
+            slides: 0,
+            results_gone: false,
             export_folder: None,
             messages_text: OutputText::new(window, cx),
             results_text: OutputText::new(window, cx),
@@ -875,9 +917,147 @@ impl QueryWindow {
         }
     }
 
+    /// Slides the results in or out when they are shown or hidden.
     fn show_output(&mut self, output: Output, cx: &mut Context<Self>) {
+        let hide = output == Output::Hidden;
+        if hide != (self.output == Output::Hidden) {
+            self.slides += 1;
+            self.results_gone = false;
+            if hide {
+                let slide = self.slides;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(SLIDE).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.slides == slide {
+                            this.results_gone = true;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
         self.output = output;
         cx.notify();
+    }
+
+    /// The results' height for the pointer at `y` over a split of `bounds`,
+    /// the editor and the results each keeping some room.
+    fn resize_results(&mut self, y: Pixels, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        let height = f32::from(bounds.bottom() - y);
+        let most = (f32::from(bounds.size.height) - MIN_EDITOR).max(MIN_RESULTS);
+        self.results_height = height.clamp(MIN_RESULTS, most);
+        cx.notify();
+    }
+
+    /// Keeps the results' height for the windows to come.
+    fn keep_results_height(&mut self, cx: &mut Context<Self>) {
+        let height = self.results_height as f64;
+        cx.update_global::<Options, _>(|options, _| {
+            options.keep_number(RESULTS_HEIGHT, height);
+            let _ = options.save();
+        });
+    }
+
+    /// The editor above the results, with a handle to drag between them;
+    /// the results slide in and out as they are shown and hidden.
+    fn render_split(
+        &self,
+        editor: AnyElement,
+        results: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let hidden = self.output == Output::Hidden;
+        let room = self.split_height.get();
+        let height = match room > 0. {
+            true => self
+                .results_height
+                .min((room - MIN_EDITOR).max(MIN_RESULTS)),
+            false => self.results_height,
+        };
+        let (from, to) = if hidden { (height, 0.) } else { (0., height) };
+        let resizing = self.resizing.clone();
+        let panel = div()
+            .id(("query-results", cx.entity_id()))
+            .relative()
+            .flex_none()
+            .w_full()
+            .h(px(to))
+            .overflow_hidden()
+            .child(
+                div().size_full().p_1().child(
+                    div()
+                        .size_full()
+                        .border_1()
+                        .border_color(theme.border)
+                        .rounded(theme.radius)
+                        .overflow_hidden()
+                        .child(results),
+                ),
+            )
+            .when(!hidden, |panel| {
+                panel.child(
+                    resize_handle::<ResizeResults, ResizeResults>(
+                        ("query-results-handle", cx.entity_id()),
+                        Axis::Vertical,
+                    )
+                    .with_appearance(resize_handle_appearance())
+                    .inside(HandleEdge::Leading)
+                    .on_drag(ResizeResults, move |info, _, _, cx| {
+                        cx.stop_propagation();
+                        resizing.set(true);
+                        cx.new(|_| (*info).clone())
+                    }),
+                )
+            });
+        let panel = match self.slides {
+            // As it was left: no slide on opening.
+            0 => panel.into_any_element(),
+            slide => panel
+                .with_animation(
+                    ("query-results-slide", slide),
+                    Animation::new(SLIDE).with_easing(ease_in_out_cubic),
+                    move |panel, delta| panel.h(px(from + (to - from) * delta)),
+                )
+                .into_any_element(),
+        };
+        // The pointer anywhere in the window drives a resize begun on the
+        // handle.
+        let this = cx.entity().downgrade();
+        let (resizing, split_height) = (self.resizing.clone(), self.split_height.clone());
+        let tracker = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                split_height.set(f32::from(bounds.size.height));
+                let moving = this.clone();
+                let held = resizing.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble && held.get() {
+                        let _ = moving.update(cx, |this, cx| {
+                            this.resize_results(event.position.y, bounds, cx)
+                        });
+                    }
+                });
+                let released = this.clone();
+                let held = resizing.clone();
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble && held.replace(false) {
+                        let _ = released.update(cx, |this, cx| this.keep_results_height(cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0();
+        v_flex()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(tracker)
+            .child(div().flex_1().min_h_0().child(editor))
+            .when(!self.results_gone, |split| split.child(panel))
+            .into_any_element()
     }
 
     /// Results hidden, as grids or as text.
@@ -1259,29 +1439,8 @@ impl Render for QueryWindow {
                     .child(div().flex_1().children(self.status.clone()))
                     .child(switch),
             );
-        // Hidden: the editor alone.
-        let body = match self.output {
-            Output::Hidden => div().flex_1().min_h_0().child(editor).into_any_element(),
-            _ => v_resizable(SharedString::from(format!(
-                "query-split-{}",
-                cx.entity_id()
-            )))
-            .child(resizable_panel().child(editor))
-            .child(
-                resizable_panel().size_range(px(60.)..px(2000.)).child(
-                    div().size_full().p_1().child(
-                        div()
-                            .size_full()
-                            .border_1()
-                            .border_color(theme.border)
-                            .rounded(theme.radius)
-                            .overflow_hidden()
-                            .child(results),
-                    ),
-                ),
-            )
-            .into_any_element(),
-        };
+        let body = self.render_split(editor.into_any_element(), results, cx);
+        let theme = cx.theme();
         v_flex()
             .size_full()
             .key_context(QUERY_WINDOW)

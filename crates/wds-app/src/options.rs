@@ -497,6 +497,15 @@ impl Options {
         self.0.insert(key.to_owned(), Value::Bool(true));
     }
 
+    /// A number of WDS's own, as a flag is.
+    pub fn number(&self, key: &str) -> Option<f64> {
+        self.0.get(key)?.as_f64()
+    }
+
+    pub fn keep_number(&mut self, key: &str, value: f64) {
+        self.0.insert(key.to_owned(), Value::from(value));
+    }
+
     pub fn set(&mut self, key: &str, value: Value) {
         if value == default(key) {
             self.0.remove(key);
