@@ -42,6 +42,8 @@ mod permissions;
 mod pick_dialog;
 mod properties_dialog;
 mod property_grid;
+mod query_builder_dialogs;
+mod query_builder_view;
 mod query_window;
 mod random_data_view;
 mod register_dialog;

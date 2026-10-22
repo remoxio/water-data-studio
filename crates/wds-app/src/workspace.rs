@@ -38,8 +38,8 @@ use crate::login_dialog::{self, Login};
 use crate::menus::{
     About, CloseTab, CloseWindow, Connect, DataCompare, DataMasking, Disconnect,
     ErDiagramGenerator, Execute, ImportFromAds, NextTab, Pending, PreviousTab, QueryAnalyzer,
-    QueryAnalyzerAs, RandomDataGenerator, Reconnect, RegisterServer, RegisterServerClone,
-    RestorePanelLayout, SaveResults, SchemaScriptGenerator, ServerProperties,
+    QueryAnalyzerAs, QueryBuilder, RandomDataGenerator, Reconnect, RegisterServer,
+    RegisterServerClone, RestorePanelLayout, SaveResults, SchemaScriptGenerator, ServerProperties,
     ServerScriptGenerator, ServerSupportInformation, ShowOptions, ToggleAiPanel, ToggleAllPanels,
     ToggleFilePanel, ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
 };
@@ -2787,6 +2787,50 @@ impl Workspace {
         crate::random_data_view::open(services, server, near, window, cx);
     }
 
+    /// Query Builder on the database, schema or table chosen in the tree.
+    fn query_builder(&mut self, _: &QueryBuilder, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+            return Message::information(
+                "Query Builder",
+                "Choose a server, a database or a table in the Servers panel first.",
+            )
+            .show(window, cx);
+        };
+        let table = match &target.node {
+            Node::Object {
+                schema,
+                folder: folder @ (Folder::Tables | Folder::Views),
+                name,
+                ..
+            } => Some((schema.clone(), name.clone(), *folder == Folder::Views)),
+            _ => None,
+        };
+        let (_, near) = self.chosen_place(cx);
+        let (database, schema) = near.unwrap_or_default();
+        let database = match database.is_empty() {
+            true => self
+                .registry
+                .read(cx)
+                .find(&target.server)
+                .map(|reg| reg.database.clone())
+                .unwrap_or_default(),
+            false => database,
+        };
+        let services = data_compare::Services {
+            servers: self.servers.downgrade(),
+            workspace: cx.entity().downgrade(),
+            registry: self.registry.clone(),
+        };
+        crate::query_builder_view::open(
+            services,
+            target.server,
+            (database, schema),
+            table,
+            window,
+            cx,
+        );
+    }
+
     /// The server chosen in the tree, and its database and schema.
     fn chosen_place(&self, cx: &App) -> (Option<String>, Option<crate::data_masking::Near>) {
         let target = self.servers.read(cx).selected_target(cx);
@@ -3563,6 +3607,7 @@ impl Render for Workspace {
                 cx.listener(|this, _: &ToggleFilePanel, _, cx| this.toggle(SidePanel::Files, cx)),
             )
             .on_action(cx.listener(Self::toggle_ai_panel))
+            .on_action(cx.listener(Self::query_builder))
             .on_action(cx.listener(|this, _: &ToggleProjectPanel, _, cx| {
                 this.toggle(SidePanel::Projects, cx)
             }))

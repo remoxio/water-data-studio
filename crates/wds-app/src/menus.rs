@@ -30,6 +30,7 @@ actions!(
         ShowOptions,
         QueryAnalyzer,
         QueryAnalyzerAs,
+        QueryBuilder,
         Execute,
         ToLowerCase,
         ToUpperCase,
@@ -229,7 +230,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                         b.pending("Java Editor", ""),
                         b.pending("Image Viewer", ""),
                         MenuItem::separator(),
-                        b.pending("Query Builder", ""),
+                        b.action("Query Builder", "", QueryBuilder),
                         b.pending("ER Model", ""),
                         b.pending("Project", ""),
                     ]
@@ -340,7 +341,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.action("Query Analyzer", "secondary-q", QueryAnalyzer),
                 b.pending("Query Analyzer Clone", "secondary-shift-q"),
                 b.pending("Query Analyzer Clone with Content", ""),
-                b.pending("Query Builder", "secondary-alt-q"),
+                b.action("Query Builder", "secondary-alt-q", QueryBuilder),
                 b.pending("Shell", "secondary-shift-f"),
                 sep(),
                 b.action("Execute", "f5", Execute),
@@ -427,7 +428,11 @@ fn build(b: &mut Builder) -> Vec<Menu> {
             ]
         }),
         menu(b, "Query Builder", |b| {
-            vec![b.pending("New", ""), b.pending("Open", ""), b.open_recent()]
+            vec![
+                b.action("New", "", QueryBuilder),
+                b.pending("Open", ""),
+                b.open_recent(),
+            ]
         }),
         menu(b, "Visual Analytics", |b| {
             vec![b.pending("New", ""), b.pending("Open", ""), b.open_recent()]

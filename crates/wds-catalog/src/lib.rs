@@ -17,6 +17,7 @@ pub mod mssql;
 pub mod mysql;
 pub mod oracle;
 pub mod postgres;
+pub mod query_builder;
 pub mod random_data;
 pub mod schema_script;
 pub mod scripts;
