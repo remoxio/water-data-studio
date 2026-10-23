@@ -108,10 +108,13 @@ impl Minimap {
         let editor = self.editor.read(cx);
         let line_height = f32::from(editor.line_height()?);
         let rows = editor.text().lines_len().max(1) as f32;
-        let visible = editor.visible_row_range().map_or(1, |r| r.len().max(1)) as f32;
+        // The editor is as high as the minimap, and scrolls past its last
+        // line by half its height, at least three lines.
         let height = f32::from(self.bounds.get().size.height);
+        let visible = height / line_height;
+        let beyond = (visible / 2.).max(3.);
         let first = -f32::from(editor.scroll_offset().y) / line_height;
-        let max_first = (rows - visible).max(0.);
+        let max_first = (rows + beyond - visible).max(0.);
         let doc = rows * ROW;
         let fits = doc <= height;
         let offset = match fits {
@@ -240,7 +243,9 @@ impl Render for Minimap {
             .style
             .editor_background
             .unwrap_or(theme.background);
-        let slider = theme.scrollbar_thumb.opacity(0.35);
+        let slider = theme
+            .foreground
+            .opacity(if self.grab.is_some() { 0.28 } else { 0.16 });
         let lines = self.lines.clone();
         let bounds = self.bounds.clone();
         let view = cx.entity().downgrade();
