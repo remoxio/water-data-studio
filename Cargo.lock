@@ -7575,6 +7575,7 @@ dependencies = [
  "wds-desktop",
  "wds-jdbc",
  "winresource",
+ "zip",
 ]
 
 [[package]]

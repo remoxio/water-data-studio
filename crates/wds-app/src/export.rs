@@ -1,8 +1,10 @@
-//! A result's rows as a file: delimited text, an Excel workbook, JSON or
-//! XML, each with options of its own, in the encoding and with the line
-//! breaks asked for.
+//! Results' rows as a file: delimited text, an Excel workbook, JSON, XML or
+//! text as the Text tab shows them, each with options of its own, in the
+//! encoding and with the line breaks asked for. Several results go in one
+//! file, or as CSV in a zip of a file each.
 
 use std::collections::HashSet;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use encoding_rs::{EncoderResult, Encoding};
@@ -28,10 +30,17 @@ pub enum Format {
     Excel,
     Json,
     Xml,
+    Text,
 }
 
 impl Listed for Format {
-    const ALL: &'static [Self] = &[Format::Csv, Format::Excel, Format::Json, Format::Xml];
+    const ALL: &'static [Self] = &[
+        Format::Csv,
+        Format::Excel,
+        Format::Json,
+        Format::Xml,
+        Format::Text,
+    ];
 
     fn label(self) -> &'static str {
         match self {
@@ -39,6 +48,7 @@ impl Listed for Format {
             Format::Excel => "Excel Workbook",
             Format::Json => "JSON",
             Format::Xml => "XML",
+            Format::Text => "Text",
         }
     }
 }
@@ -50,11 +60,28 @@ impl Format {
             Format::Excel => "xlsx",
             Format::Json => "json",
             Format::Xml => "xml",
+            Format::Text => "txt",
+        }
+    }
+
+    /// Several results as CSV go in a zip.
+    pub fn zipped(self, results: usize) -> bool {
+        self == Format::Csv && results > 1
+    }
+
+    /// The file's extension for so many results.
+    pub fn extension_for(self, results: usize) -> &'static str {
+        match self.zipped(results) {
+            true => "zip",
+            false => self.extension(),
         }
     }
 
     pub fn of_path(path: &Path) -> Option<Self> {
         let extension = path.extension()?.to_str()?;
+        if extension.eq_ignore_ascii_case("zip") {
+            return Some(Format::Csv);
+        }
         Self::ALL
             .iter()
             .copied()
@@ -422,29 +449,130 @@ fn legacy(text: &str, encoding: &'static Encoding) -> (Vec<u8>, bool) {
     }
 }
 
-/// The first `limit` rows shown as text; none for a workbook.
-pub fn text(grid: &ResultGrid, settings: &Settings, limit: usize) -> Option<String> {
-    let rows = grid.counts().0.min(limit);
+/// The first `limit` rows of each result as text; none for a workbook.
+/// `page` is the Text tab as it shows them all, for text.
+pub fn text(
+    grids: &[&ResultGrid],
+    page: Option<&str>,
+    settings: &Settings,
+    limit: usize,
+) -> Option<String> {
     let end = settings.line_break.text();
+    let rows = |grid: &ResultGrid| grid.counts().0.min(limit);
     Some(match settings.format {
-        Format::Csv => csv(grid, &settings.csv, rows, end),
         Format::Excel => return None,
-        Format::Json => json(grid, &settings.json, rows, end),
-        Format::Xml => xml(grid, &settings.xml, rows, end, charset(&settings.encoding)),
+        // A blank line between results.
+        Format::Csv => grids
+            .iter()
+            .map(|grid| csv(grid, &settings.csv, rows(grid), end))
+            .collect::<Vec<_>>()
+            .join(end),
+        Format::Json => {
+            let parts: Vec<String> = grids
+                .iter()
+                .map(|grid| json(grid, &settings.json, rows(grid), end))
+                .collect();
+            let joined = match (parts.as_slice(), settings.json.indent) {
+                ([one], _) => one.clone(),
+                (many, true) => {
+                    let indented: Vec<String> = many
+                        .iter()
+                        .map(|part| {
+                            part.split(end)
+                                .map(|line| format!("  {line}"))
+                                .collect::<Vec<_>>()
+                                .join(end)
+                        })
+                        .collect();
+                    format!("[{end}{}{end}]", indented.join(&format!(",{end}")))
+                }
+                (many, false) => format!("[{}]", many.join(",")),
+            };
+            joined + end
+        }
+        Format::Xml => xml(
+            grids,
+            &settings.xml,
+            &rows,
+            end,
+            charset(&settings.encoding),
+        ),
+        Format::Text => {
+            let lines: Vec<String> = match page {
+                Some(page) => page.lines().take(limit).map(str::to_owned).collect(),
+                None => grids
+                    .iter()
+                    .flat_map(|grid| {
+                        let table = grid.shown_table(limit);
+                        crate::output_text::table_lines(&table)
+                            .into_iter()
+                            .chain([String::new()])
+                    })
+                    .collect(),
+            };
+            lines.join(end) + end
+        }
     })
 }
 
 /// The rows shown, written to `path`; true when some characters had no
 /// place in the encoding.
-pub fn save(grid: &ResultGrid, settings: &Settings, path: &Path) -> Result<bool, String> {
-    match text(grid, settings, usize::MAX) {
-        None => write_xlsx(grid, &settings.excel, path).map(|()| false),
-        Some(text) => {
-            let (bytes, lost) = encode(&text, &settings.encoding);
-            std::fs::write(path, bytes).map_err(|err| err.to_string())?;
-            Ok(lost)
-        }
+pub fn save(
+    grids: &[&ResultGrid],
+    page: Option<&str>,
+    settings: &Settings,
+    path: &Path,
+) -> Result<bool, String> {
+    if settings.format == Format::Excel {
+        return write_xlsx(grids, &settings.excel, path).map(|()| false);
     }
+    if settings.format.zipped(grids.len()) {
+        return zip_csv(grids, settings, path).map_err(|err| err.to_string());
+    }
+    let text = text(grids, page, settings, usize::MAX).unwrap_or_default();
+    let (bytes, lost) = encode(&text, &settings.encoding);
+    std::fs::write(path, bytes).map_err(|err| err.to_string())?;
+    Ok(lost)
+}
+
+/// A CSV file a result, named after the zip: `results-1.csv`.
+fn zip_csv(
+    grids: &[&ResultGrid],
+    settings: &Settings,
+    path: &Path,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    use chrono::{Datelike, Timelike};
+    use zip::write::SimpleFileOptions;
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("result");
+    let now = chrono::Local::now();
+    let time = zip::DateTime::from_date_and_time(
+        now.year() as u16,
+        now.month() as u8,
+        now.day() as u8,
+        now.hour() as u8,
+        now.minute() as u8,
+        now.second() as u8,
+    )?;
+    let options = SimpleFileOptions::default().last_modified_time(time);
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path)?);
+    let mut lost = false;
+    for (ix, grid) in grids.iter().enumerate() {
+        zip.start_file(format!("{stem}-{}.csv", ix + 1), options)?;
+        let text = csv(
+            grid,
+            &settings.csv,
+            grid.counts().0,
+            settings.line_break.text(),
+        );
+        let (bytes, missing) = encode(&text, &settings.encoding);
+        lost |= missing;
+        zip.write_all(&bytes)?;
+    }
+    zip.finish()?;
+    Ok(lost)
 }
 
 /// A line a row, after the column names; a value with the delimiter, the
@@ -568,7 +696,7 @@ fn json(grid: &ResultGrid, options: &Json, rows: usize, end: &str) -> String {
             brackets[1]
         )
     };
-    let text = match options.rows {
+    match options.rows {
         JsonRows::Objects => list(
             (0..rows)
                 .map(|row| {
@@ -598,8 +726,7 @@ fn json(grid: &ResultGrid, options: &Json, rows: usize, end: &str) -> String {
                 ["{", "}"],
             )
         }
-    };
-    text + end
+    }
 }
 
 /// XML 1.0 takes no control characters but tab and line breaks.
@@ -637,10 +764,38 @@ fn xml_name(name: &str, otherwise: &str) -> String {
     }
 }
 
-fn xml(grid: &ResultGrid, options: &Xml, rows: usize, end: &str, charset: &str) -> String {
-    let (line, row_pad, value_pad) = match options.indent {
-        true => (end, "  ", "    "),
-        false => ("", "", ""),
+/// Several results go under one `results` element.
+fn xml(
+    grids: &[&ResultGrid],
+    options: &Xml,
+    rows: &dyn Fn(&ResultGrid) -> usize,
+    end: &str,
+    charset: &str,
+) -> String {
+    let line = if options.indent { end } else { "" };
+    let mut out = format!("<?xml version=\"1.0\" encoding=\"{charset}\"?>{end}");
+    match grids {
+        [one] => out.push_str(&xml_rows(one, options, rows(one), line, "")),
+        many => {
+            let pad = if options.indent { "  " } else { "" };
+            out.push_str(&format!("<results>{line}"));
+            for grid in many {
+                out.push_str(&xml_rows(grid, options, rows(grid), line, pad));
+            }
+            out.push_str(&format!("</results>{line}"));
+        }
+    }
+    if !out.ends_with(end) {
+        out.push_str(end);
+    }
+    out
+}
+
+/// One result's rows, each line after `pad`.
+fn xml_rows(grid: &ResultGrid, options: &Xml, rows: usize, line: &str, pad: &str) -> String {
+    let (row_pad, value_pad) = match options.indent {
+        true => (format!("{pad}  "), format!("{pad}    ")),
+        false => (String::new(), String::new()),
     };
     let root = xml_name(&options.root, "rows");
     let row_name = xml_name(&options.row, "row");
@@ -651,7 +806,7 @@ fn xml(grid: &ResultGrid, options: &Xml, rows: usize, end: &str, charset: &str) 
             XmlValues::Attributed => xml_escape(name),
         })
         .collect();
-    let mut out = format!("<?xml version=\"1.0\" encoding=\"{charset}\"?>{end}<{root}>{line}");
+    let mut out = format!("{pad}<{root}>{line}");
     for row in 0..rows {
         out.push_str(&format!("{row_pad}<{row_name}>{line}"));
         for (col, name) in names.iter().enumerate() {
@@ -670,19 +825,40 @@ fn xml(grid: &ResultGrid, options: &Xml, rows: usize, end: &str, charset: &str) 
         }
         out.push_str(&format!("{row_pad}</{row_name}>{line}"));
     }
-    out.push_str(&format!("</{root}>{end}"));
+    out.push_str(&format!("{pad}</{root}>{line}"));
     out
 }
 
-/// The column names in bold, numbers of numeric columns as numbers.
-fn write_xlsx(grid: &ResultGrid, options: &Excel, path: &Path) -> Result<(), String> {
-    use rust_xlsxwriter::{Format, Workbook};
+/// A sheet a result: the column names in bold, numbers of numeric columns
+/// as numbers. Several sheets are numbered after the name.
+fn write_xlsx(grids: &[&ResultGrid], options: &Excel, path: &Path) -> Result<(), String> {
+    use rust_xlsxwriter::Workbook;
     let mut workbook = Workbook::new();
-    let sheet = workbook.add_worksheet();
     let failed = |err: rust_xlsxwriter::XlsxError| err.to_string();
-    if !options.sheet.trim().is_empty() {
-        sheet.set_name(options.sheet.trim()).map_err(failed)?;
+    let base: String = options.sheet.trim().chars().take(27).collect();
+    for (ix, grid) in grids.iter().enumerate() {
+        let sheet = workbook.add_worksheet();
+        let name = match (grids.len(), base.is_empty()) {
+            (1, false) => base.clone(),
+            (1, true) => String::new(),
+            (_, false) => format!("{base} {}", ix + 1),
+            (_, true) => format!("Sheet{}", ix + 1),
+        };
+        if !name.is_empty() {
+            sheet.set_name(&name).map_err(failed)?;
+        }
+        write_sheet(sheet, grid, options).map_err(failed)?;
     }
+    workbook.save(path).map_err(failed)
+}
+
+fn write_sheet(
+    sheet: &mut rust_xlsxwriter::Worksheet,
+    grid: &ResultGrid,
+    options: &Excel,
+) -> Result<(), rust_xlsxwriter::XlsxError> {
+    use rust_xlsxwriter::Format;
+    let failed = |err: rust_xlsxwriter::XlsxError| err;
     let bold = Format::new().set_bold();
     let first = options.row_numbers as u16;
     let top = options.column_names as u32;
@@ -722,7 +898,7 @@ fn write_xlsx(grid: &ResultGrid, options: &Excel, path: &Path) -> Result<(), Str
     if options.fit_columns {
         sheet.autofit();
     }
-    workbook.save(path).map_err(failed)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -760,7 +936,84 @@ mod tests {
     }
 
     fn text_of(settings: &Settings) -> String {
-        text(&grid(), settings, usize::MAX).expect("text")
+        text(&[&grid()], None, settings, usize::MAX).expect("text")
+    }
+
+    /// The second result: one row of other columns.
+    fn other() -> ResultGrid {
+        ResultGrid::new(ResultTable {
+            columns: vec![Column {
+                name: "total".into(),
+                sql_type: 4,
+                ..Column::default()
+            }],
+            rows: vec![vec![Some("7".into())]],
+            truncated: false,
+        })
+    }
+
+    fn two(format: Format) -> String {
+        let (first, second) = (grid(), other());
+        text(&[&first, &second], None, &settings(format), usize::MAX).expect("text")
+    }
+
+    #[test]
+    fn several_results_go_in_one_document() {
+        let json: serde_json::Value = serde_json::from_str(&two(Format::Json)).expect("JSON");
+        assert_eq!(json[0][1]["name"], "Tisza");
+        assert_eq!(json[1][0]["total"], 7);
+        let xml = two(Format::Xml);
+        assert!(xml.contains("<results>\r\n  <rows>\r\n    <row>"), "{xml}");
+        assert_eq!(xml.matches("<rows>").count(), 2);
+        assert!(xml.ends_with("</results>\r\n"));
+        let csv = two(Format::Csv);
+        assert!(csv.ends_with("962\r\n\r\ntotal\r\n7\r\n"), "{csv}");
+    }
+
+    #[test]
+    fn text_is_as_the_text_tab_shows_it() {
+        let text_tab = two(Format::Text);
+        assert!(text_tab.starts_with("name "), "{text_tab}");
+        assert!(text_tab.contains("Tisza"));
+        assert!(text_tab.contains("total"));
+        let page = "first line\nsecond line";
+        let mut settings = settings(Format::Text);
+        settings.line_break = LineBreak::Lf;
+        let shown = text(&[&grid()], Some(page), &settings, usize::MAX).expect("text");
+        assert_eq!(shown, "first line\nsecond line\n");
+    }
+
+    #[test]
+    fn several_csv_files_go_in_a_zip() {
+        let dir = std::env::temp_dir().join(format!("wds-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("results.zip");
+        let (first, second) = (grid(), other());
+        save(&[&first, &second], None, &settings(Format::Csv), &path).unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let names: Vec<String> = zip
+            .file_names()
+            .map(|name| name.unwrap().into_owned())
+            .collect();
+        assert_eq!(names, ["results-1.csv", "results-2.csv"]);
+        let mut second_file = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("results-2.csv").unwrap(), &mut second_file)
+            .unwrap();
+        assert_eq!(second_file, "total\r\n7\r\n");
+        let workbook = dir.join("results.xlsx");
+        save(
+            &[&first, &second],
+            None,
+            &settings(Format::Excel),
+            &workbook,
+        )
+        .unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&workbook).unwrap()).unwrap();
+        let mut sheets = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("xl/workbook.xml").unwrap(), &mut sheets)
+            .unwrap();
+        assert!(sheets.contains("name=\"Results 1\"") && sheets.contains("name=\"Results 2\""));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -793,7 +1046,7 @@ mod tests {
         let mut grid = grid();
         grid.set_filter("BLUE");
         assert_eq!(grid.counts(), (1, 2));
-        let csv = text(&grid, &settings(Format::Csv), usize::MAX).expect("text");
+        let csv = text(&[&grid], None, &settings(Format::Csv), usize::MAX).expect("text");
         assert_eq!(
             csv,
             "name,note,km\r\nDuna,\"long, \"\"blue\"\"\",2850.5\r\n"

@@ -3568,7 +3568,9 @@ impl Render for Workspace {
             // Without focus in a Query Analyzer, the one showing.
             .on_action(cx.listener(|this, _: &SaveResults, window, cx| {
                 match this.work_area().read(cx).current::<QueryWindow>() {
-                    Some(query) => query.update(cx, |query, cx| query.save_results(0, window, cx)),
+                    Some(query) => {
+                        query.update(cx, |query, cx| query.save_results(None, window, cx))
+                    }
                     None => window.push_notification(
                         Notification::info("Open a Query Analyzer window with results to save."),
                         cx,

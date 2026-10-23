@@ -29,8 +29,8 @@ use wds_jdbc::{Connection, ResultTable, StatementResult};
 use crate::completion::{Location, SqlCompletions};
 use crate::icons::AppIcon;
 use crate::menus::{
-    CopyWithHeaders, Execute, Pending, QUERY_WINDOW, RefreshAutoSchema, ResultsGrid, ResultsHidden,
-    ResultsText, ResultsToggle, SaveResults, ToLowerCase, ToUpperCase, ToggleAutoComplete,
+    CopyWithHeaders, Execute, Pending, QUERY_WINDOW, RefreshAutoSchema, ResultsGrid, ResultsText,
+    ResultsToggle, SaveResults, ToLowerCase, ToUpperCase, ToggleAutoComplete,
 };
 use crate::options::{self, Options};
 use crate::output_text::{self, OutputText};
@@ -269,15 +269,15 @@ enum Outcome {
 }
 
 /// A result's Save Results.
-fn export_button(ix: usize, window: WeakEntity<QueryWindow>, cx: &App) -> impl IntoElement {
+fn export_button(ix: usize, window: WeakEntity<QueryWindow>) -> impl IntoElement {
     let button = px((toolbar::ICON / 0.75).round());
     Button::new(("export", ix))
         .ghost()
         .with_size(gpui_kit::component::Size::Size(button))
-        .icon(tinted(AppIcon::FileDown, Tint::Cyan, cx))
-        .tooltip("Save Results")
+        .icon(Icon::new(AppIcon::FileExport))
+        .tooltip("Export")
         .on_click(move |_, win, cx| {
-            let _ = window.update(cx, |this, cx| this.save_results(ix, win, cx));
+            let _ = window.update(cx, |this, cx| this.save_results(Some(ix), win, cx));
         })
 }
 
@@ -869,7 +869,7 @@ impl QueryWindow {
                                 .w(px(200.))
                                 .child(Input::new(&result.filter).small().cleanable(true)),
                         )
-                        .child(export_button(ix, cx.entity().downgrade(), cx)),
+                        .child(export_button(ix, cx.entity().downgrade())),
                 )
                 .child(if alone {
                     grid.into_any_element()
@@ -1094,26 +1094,39 @@ impl QueryWindow {
     }
 
     /// Save Results on result `ix`.
-    pub fn save_results(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Save Results on the results of the run, or on result `ix` alone.
+    pub fn save_results(&mut self, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         if self.results.is_empty() {
             window.push_notification(Notification::info("There are no results to save."), cx);
             return;
         }
+        let records = |result: &ResultView| result.grid.read(cx).delegate().counts().0;
         let several = self.results.len() > 1;
-        let results = self
-            .results
-            .iter()
-            .enumerate()
-            .map(|(n, result)| {
-                let (shown, _) = result.grid.read(cx).delegate().counts();
-                let label = match several {
-                    true => format!("Result {}: {shown} record(s)", n + 1),
-                    false => format!("{shown} record(s)"),
-                };
-                (label, result.grid.clone())
-            })
-            .collect();
-        save_results::open(results, ix, window, cx);
+        let saved = match ix.and_then(|ix| self.results.get(ix).map(|result| (ix, result))) {
+            Some((ix, result)) => save_results::Saved {
+                grids: vec![result.grid.clone()],
+                label: match several {
+                    true => format!("Result {}: {} record(s)", ix + 1, records(result)),
+                    false => format!("{} record(s)", records(result)),
+                },
+                page: None,
+                number: several.then_some(ix + 1),
+            },
+            None => save_results::Saved {
+                grids: self
+                    .results
+                    .iter()
+                    .map(|result| result.grid.clone())
+                    .collect(),
+                label: match several {
+                    true => format!("All {} results", self.results.len()),
+                    false => format!("{} record(s)", records(&self.results[0])),
+                },
+                page: Some(self.results_text.editor.read(cx).value().to_string()),
+                number: None,
+            },
+        };
+        save_results::open(saved, window, cx);
     }
 
     /// At the caret; the caret and the top of the view go to the script's
@@ -1417,9 +1430,6 @@ impl Render for QueryWindow {
             .size_full()
             .key_context(QUERY_WINDOW)
             .on_action(
-                cx.listener(|this, _: &ResultsHidden, _, cx| this.show_output(Output::Hidden, cx)),
-            )
-            .on_action(
                 cx.listener(|this, _: &ResultsGrid, _, cx| this.show_output(Output::Grid, cx)),
             )
             .on_action(
@@ -1427,7 +1437,9 @@ impl Render for QueryWindow {
             )
             .on_action(cx.listener(|this, _: &ResultsToggle, _, cx| this.toggle_output(cx)))
             .on_action(
-                cx.listener(|this, _: &SaveResults, window, cx| this.save_results(0, window, cx)),
+                cx.listener(|this, _: &SaveResults, window, cx| {
+                    this.save_results(None, window, cx)
+                }),
             )
             .on_action(cx.listener(Self::execute))
             .on_action(

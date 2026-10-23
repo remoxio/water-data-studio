@@ -30,12 +30,19 @@ const KEPT: &str = "save_results";
 const PREVIEW_ROWS: usize = 100;
 const TABS: [&str; 2] = ["Options", "Preview"];
 
-/// A result to save: its label and its grid.
-pub type Shown = (String, Entity<TableState<ResultGrid>>);
+/// The results to save, and what the dialog tells of them.
+pub struct Saved {
+    pub grids: Vec<Entity<TableState<ResultGrid>>>,
+    pub label: String,
+    /// The Text tab as it shows them all; none for a single grid.
+    pub page: Option<String>,
+    /// A grid's place among several: its file is named for it.
+    pub number: Option<usize>,
+}
 
-/// Opens on result `selected`, as last saved.
-pub fn open(results: Vec<Shown>, selected: usize, window: &mut Window, cx: &mut App) {
-    let view = cx.new(|cx| SaveResults::new(results, selected, window, cx));
+/// Opens with the choices last saved with.
+pub fn open(saved: Saved, window: &mut Window, cx: &mut App) {
+    let view = cx.new(|cx| SaveResults::new(saved, window, cx));
     window.open_dialog(cx, move |dialog, window, _| {
         let free = window.viewport_size().height - px(BODY_HEIGHT + 80.);
         dialog
@@ -48,8 +55,7 @@ pub fn open(results: Vec<Shown>, selected: usize, window: &mut Window, cx: &mut 
 }
 
 struct SaveResults {
-    results: Vec<Shown>,
-    result: Choice,
+    saved: Saved,
     tab: usize,
     format: Choice,
     file: Entity<InputState>,
@@ -83,10 +89,12 @@ fn chosen<T: Listed>(state: &Choice, otherwise: T, cx: &App) -> T {
     T::of_label(&picked(state, cx)).unwrap_or(otherwise)
 }
 
-fn default_name(ix: usize, count: usize, format: Format) -> String {
-    match count {
-        1 => format!("result.{}", format.extension()),
-        _ => format!("result-{}.{}", ix + 1, format.extension()),
+fn default_name(saved: &Saved, format: Format) -> String {
+    let extension = format.extension_for(saved.grids.len());
+    match (saved.number, saved.grids.len()) {
+        (Some(n), _) => format!("result-{n}.{extension}"),
+        (None, 1) => format!("result.{extension}"),
+        (None, _) => format!("results.{extension}"),
     }
 }
 
@@ -111,45 +119,24 @@ fn keep(settings: &Settings, cx: &mut App) {
 }
 
 impl SaveResults {
-    fn new(
-        results: Vec<Shown>,
-        selected: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(saved: Saved, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings: Settings = cx
             .global::<Options>()
             .kept(KEPT)
             .and_then(|value| serde_json::from_value(value.clone()).ok())
             .unwrap_or_default();
-        let selected = selected.min(results.len().saturating_sub(1));
-        let labels: Vec<SharedString> = results
-            .iter()
-            .map(|(label, _)| label.clone().into())
-            .collect();
-        let current = labels.get(selected).cloned().unwrap_or_default();
-        let result = choice(&labels, &current, window, cx);
-        let path = folder(&settings).join(default_name(selected, results.len(), settings.format));
+        let path = folder(&settings).join(default_name(&saved, settings.format));
         let encodings: Vec<SharedString> = ENCODINGS.iter().map(|name| (*name).into()).collect();
         let format = listed(settings.format, window, cx);
-        let subscriptions = vec![
-            cx.subscribe_in(
-                &format,
-                window,
-                |this, _, _: &SelectEvent<Vec<SharedString>>, window, cx| {
-                    this.format_changed(window, cx)
-                },
-            ),
-            cx.subscribe_in(
-                &result,
-                window,
-                |this, _, _: &SelectEvent<Vec<SharedString>>, window, cx| {
-                    this.result_changed(window, cx)
-                },
-            ),
-        ];
+        let subscriptions = vec![cx.subscribe_in(
+            &format,
+            window,
+            |this, _, _: &SelectEvent<Vec<SharedString>>, window, cx| {
+                this.format_changed(window, cx)
+            },
+        )];
         Self {
-            result,
+            saved,
             tab: 0,
             format,
             file: input(&path.display().to_string(), window, cx),
@@ -172,22 +159,17 @@ impl SaveResults {
                     .folding(false)
             }),
             preview_note: None,
-            results,
             settings,
             _subscriptions: subscriptions,
         }
     }
 
-    fn selected(&self, cx: &App) -> usize {
-        self.result
-            .read(cx)
-            .selected_index(cx)
-            .map_or(0, |ix| ix.row)
-    }
-
-    fn grid(&self, cx: &App) -> Entity<TableState<ResultGrid>> {
-        let ix = self.selected(cx).min(self.results.len() - 1);
-        self.results[ix].1.clone()
+    fn grids<'a>(&self, cx: &'a App) -> Vec<&'a ResultGrid> {
+        self.saved
+            .grids
+            .iter()
+            .map(|grid| grid.read(cx).delegate())
+            .collect()
     }
 
     fn settings(&self, cx: &App) -> Settings {
@@ -235,26 +217,8 @@ impl SaveResults {
         let format = chosen(&self.format, Format::Csv, cx);
         let path = PathBuf::from(self.file.read(cx).value().trim());
         if Format::of_path(&path).is_some() {
-            self.set_file(&path.with_extension(format.extension()), window, cx);
-        }
-        cx.notify();
-    }
-
-    /// A file named for its result is named for the new one.
-    fn result_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let path = PathBuf::from(self.file.read(cx).value().trim());
-        let stem = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or_default();
-        let named = stem == "result"
-            || stem
-                .strip_prefix("result-")
-                .is_some_and(|n| n.parse::<usize>().is_ok());
-        if named {
-            let format = chosen(&self.format, Format::Csv, cx);
-            let name = default_name(self.selected(cx), self.results.len(), format);
-            self.set_file(&path.with_file_name(name), window, cx);
+            let extension = format.extension_for(self.saved.grids.len());
+            self.set_file(&path.with_extension(extension), window, cx);
         }
         cx.notify();
     }
@@ -271,9 +235,7 @@ impl SaveResults {
             .as_deref()
             .and_then(Path::file_name)
             .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| {
-                default_name(self.selected(cx), self.results.len(), settings.format)
-            });
+            .unwrap_or_else(|| default_name(&self.saved, settings.format));
         let picked = cx.prompt_for_new_path(&folder, Some(&name));
         cx.spawn_in(window, async move |this, cx| {
             let path = match picked.await {
@@ -329,8 +291,13 @@ impl SaveResults {
 
     fn write(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let mut settings = self.settings(cx);
-        let grid = self.grid(cx);
-        match export::save(grid.read(cx).delegate(), &settings, &path) {
+        let saved = export::save(
+            &self.grids(cx),
+            self.saved.page.as_deref(),
+            &settings,
+            &path,
+        );
+        match saved {
             Ok(lost) => {
                 settings.folder = path.parent().map(Path::to_path_buf);
                 keep(&settings, cx);
@@ -354,8 +321,8 @@ impl SaveResults {
 
     fn copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.settings(cx);
-        let grid = self.grid(cx);
-        let Some(text) = export::text(grid.read(cx).delegate(), &settings, usize::MAX) else {
+        let page = self.saved.page.as_deref();
+        let Some(text) = export::text(&self.grids(cx), page, &settings, usize::MAX) else {
             return;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -368,11 +335,20 @@ impl SaveResults {
         self.tab = tab;
         if tab == 1 {
             let settings = self.settings(cx);
-            let grid = self.grid(cx);
-            let (rows, _) = grid.read(cx).delegate().counts();
-            self.preview_note = (rows > PREVIEW_ROWS && settings.format != Format::Excel)
-                .then(|| format!("The first {PREVIEW_ROWS} of {rows} rows"));
-            let text = export::text(grid.read(cx).delegate(), &settings, PREVIEW_ROWS)
+            let most = self
+                .grids(cx)
+                .iter()
+                .map(|grid| grid.counts().0)
+                .max()
+                .unwrap_or_default();
+            let several = self.saved.grids.len() > 1;
+            self.preview_note =
+                (most > PREVIEW_ROWS && settings.format != Format::Excel).then(|| match several {
+                    true => format!("The first {PREVIEW_ROWS} rows of each result"),
+                    false => format!("The first {PREVIEW_ROWS} of {most} rows"),
+                });
+            let page = self.saved.page.as_deref();
+            let text = export::text(&self.grids(cx), page, &settings, PREVIEW_ROWS)
                 .map(|text| text.replace("\r\n", "\n"))
                 .unwrap_or_else(|| "An Excel workbook has no text to show.".into());
             self.preview
@@ -453,6 +429,12 @@ impl SaveResults {
                     s.xml.leave_out_nulls,
                     |s, on| s.xml.leave_out_nulls = on,
                 )),
+            Format::Text => options.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("The results as the Text tab shows them."),
+            ),
         }
     }
 
@@ -463,13 +445,16 @@ impl SaveResults {
             Format::Excel => "Excel Options",
             Format::Json => "JSON Options",
             Format::Xml => "XML Options",
+            Format::Text => "Text",
         };
+        let zipped = format.zipped(self.saved.grids.len());
         v_flex()
             .gap_2()
             .child(section("Save To", cx))
-            .when(self.results.len() > 1, |options| {
-                options.child(field("Result:", Select::new(&self.result)))
-            })
+            .child(field(
+                "Results:",
+                div().text_sm().child(self.saved.label.clone()),
+            ))
             .child(field("Format:", Select::new(&self.format)))
             .child(field(
                 "File:",
@@ -491,6 +476,15 @@ impl SaveResults {
                 "Line breaks:",
                 Select::new(&self.line_break).disabled(excel),
             ))
+            .when(zipped, |options| {
+                options.child(field(
+                    "",
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Several results go in a zip, a CSV file each."),
+                ))
+            })
             .child(section(title, cx))
             .child(self.render_format(format, cx))
     }

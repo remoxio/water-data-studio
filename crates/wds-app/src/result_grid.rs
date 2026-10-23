@@ -57,6 +57,20 @@ impl ResultGrid {
         (self.shown.len(), self.table.rows.len())
     }
 
+    /// The first `limit` rows shown, as a table of their own.
+    pub(crate) fn shown_table(&self, limit: usize) -> ResultTable {
+        ResultTable {
+            columns: self.table.columns.clone(),
+            rows: self
+                .shown
+                .iter()
+                .take(limit)
+                .map(|row| self.table.rows[*row].clone())
+                .collect(),
+            truncated: false,
+        }
+    }
+
     pub(crate) fn columns(&self) -> &[wds_jdbc::Column] {
         &self.table.columns
     }

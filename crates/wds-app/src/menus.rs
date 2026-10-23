@@ -52,7 +52,6 @@ actions!(
         DataMasking,
         RandomDataGenerator,
         CopyWithHeaders,
-        ResultsHidden,
         ResultsGrid,
         ResultsText,
         ResultsToggle,
@@ -244,8 +243,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.pending("Save", "secondary-s"),
                 b.pending("Save As...", "secondary-shift-s"),
                 b.pending("Save All", ""),
-                // Ctrl+R shows and hides the results.
-                b.action("Save Results", "secondary-alt-r", SaveResults),
+                b.action("Save Results", "secondary-r", SaveResults),
                 sep(),
                 b.pending("Print", "secondary-p"),
                 sep(),
@@ -353,16 +351,15 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.action("Execute", "secondary-e", Execute),
                 b.submenu("Results", |b| {
                     vec![
-                        b.bind("Hidden", "secondary-h", ResultsHidden, Some(QUERY_WINDOW)),
-                        b.bind("Grid", "secondary-g", ResultsGrid, Some(QUERY_WINDOW)),
-                        b.bind("Text", "secondary-t", ResultsText, Some(QUERY_WINDOW)),
-                        MenuItem::separator(),
                         b.bind(
                             "Show or Hide",
-                            "secondary-r",
+                            "secondary-h",
                             ResultsToggle,
                             Some(QUERY_WINDOW),
                         ),
+                        MenuItem::separator(),
+                        b.bind("Grid", "secondary-g", ResultsGrid, Some(QUERY_WINDOW)),
+                        b.bind("Text", "secondary-t", ResultsText, Some(QUERY_WINDOW)),
                     ]
                 }),
                 b.pending("Execute Current", "secondary-enter"),
@@ -589,10 +586,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-c", Copy, Some("DataTable")),
         KeyBinding::new("secondary-shift-c", CopyWithHeaders, Some("DataTable")),
         // Over the editor's own Ctrl+H (Replace) in a Query Analyzer.
-        KeyBinding::new("secondary-h", ResultsHidden, Some("QueryWindow > Input")),
+        KeyBinding::new("secondary-h", ResultsToggle, Some("QueryWindow > Input")),
         KeyBinding::new("secondary-g", ResultsGrid, Some("QueryWindow > Input")),
         KeyBinding::new("secondary-t", ResultsText, Some("QueryWindow > Input")),
-        KeyBinding::new("secondary-r", ResultsToggle, Some("QueryWindow > Input")),
         KeyBinding::new("secondary-a", SelectAll, Some("DataTable")),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
