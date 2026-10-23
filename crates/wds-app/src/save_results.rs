@@ -1,5 +1,5 @@
-//! Save Results: a result's rows as a file, or onto the clipboard, as CSV,
-//! an Excel workbook, JSON or XML, each with options of its own.
+//! Save Results: results' rows as a file: CSV, an Excel workbook, JSON, XML
+//! or text, each with options of its own.
 
 use std::path::{Path, PathBuf};
 
@@ -10,7 +10,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::{Select, SelectEvent};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::TableState;
-use gpui_kit::component::{ActiveTheme, Disableable, IndexPath, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, IndexPath, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -319,18 +319,6 @@ impl SaveResults {
         }
     }
 
-    fn copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = self.settings(cx);
-        let page = self.saved.page.as_deref();
-        let Some(text) = export::text(&self.grids(cx), page, &settings, usize::MAX) else {
-            return;
-        };
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        keep(&settings, cx);
-        window.close_dialog(cx);
-        window.push_notification(Notification::info("The results are on the clipboard."), cx);
-    }
-
     fn show_tab(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
         if tab == 1 {
@@ -538,13 +526,6 @@ impl Render for SaveResults {
                             .primary()
                             .label("Save to File")
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-                    )
-                    .child(
-                        Button::new("copy")
-                            .outline()
-                            .label("Copy to Clipboard")
-                            .disabled(format == Format::Excel)
-                            .on_click(cx.listener(|this, _, window, cx| this.copy(window, cx))),
                     )
                     .child(
                         Button::new("cancel")
