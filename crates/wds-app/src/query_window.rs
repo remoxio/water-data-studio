@@ -45,6 +45,8 @@ use crate::toolbar::{self, separator, toolbar};
 use crate::tree_row::DraggedObjects;
 use crate::work_area::{Document, DocumentEvent};
 
+mod sql_menu;
+
 enum Tool {
     Button {
         icon: AppIcon,
@@ -178,8 +180,8 @@ fn first_row() -> Vec<Tool> {
         tool(I::Search, "Find", Search),
         tool(I::Replace, "Replace", Replace).tint(Blue),
         Sep,
-        tool(I::CaseLower, "To Lower Case", ToLowerCase).tint(Orange),
-        tool(I::CaseUpper, "To Upper Case", ToUpperCase).tint(Orange),
+        tool(I::CaseLower, "Text to Lower Case", ToLowerCase).tint(Orange),
+        tool(I::CaseUpper, "Text to Upper Case", ToUpperCase).tint(Orange),
     ]
 }
 
@@ -1500,9 +1502,7 @@ impl Render for QueryWindow {
             );
         let body = self.render_split(editor.into_any_element(), results, cx);
         let theme = cx.theme();
-        v_flex()
-            .size_full()
-            .key_context(QUERY_WINDOW)
+        sql_menu::listen(v_flex().size_full().key_context(QUERY_WINDOW), cx)
             .on_action(
                 cx.listener(|this, _: &ResultsGrid, _, cx| this.show_output(Output::Grid, cx)),
             )

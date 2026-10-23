@@ -4,7 +4,7 @@
 //! Refresh Auto Schema.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use anyhow::Result;
@@ -14,7 +14,9 @@ use lsp_types::{
     CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit,
     CompletionTriggerKind, Range, TextEdit,
 };
-use wds_catalog::completion::{Context, TableRef, context_at, in_literal_or_comment, table_refs};
+use wds_catalog::completion::{
+    Context, TableRef, context_at, expects_table, in_literal_or_comment, table_refs,
+};
 use wds_catalog::{Dialect, Quote};
 
 use crate::options::{self, Options};
@@ -65,6 +67,12 @@ struct Inner {
 
 pub struct SqlCompletions(Rc<Inner>);
 
+/// A table's columns, (name, type), and what qualifies them in the statement.
+pub struct TableColumns {
+    pub qualifier: String,
+    pub columns: Vec<(String, String)>,
+}
+
 impl SqlCompletions {
     pub fn new(servers: WeakEntity<ServersPanel>, dialect: Dialect, location: Location) -> Self {
         Self(Rc::new(Inner {
@@ -95,6 +103,50 @@ impl SqlCompletions {
     pub fn refresh(&self, cx: &mut App) {
         self.0.lists.borrow_mut().clear();
         self.preload(cx);
+    }
+
+    pub fn dialect(&self) -> Dialect {
+        self.0.dialect
+    }
+
+    /// The columns of the tables `refs` name; names that are not tables or
+    /// views are left out.
+    pub fn columns_of(&self, refs: Vec<TableRef>, cx: &mut App) -> Task<Vec<TableColumns>> {
+        let inner = self.0.clone();
+        cx.spawn(async move |cx| {
+            inner.load(inner.base_lists(), cx).await;
+            for _ in 0..3 {
+                let mut wanted = Vec::new();
+                for r in &refs {
+                    if let Some((schema, table)) = inner.table(&r.name, &mut wanted) {
+                        wanted.push(List::Columns(schema, table));
+                    }
+                }
+                let mut seen = HashSet::new();
+                wanted.retain(|list| inner.list(list).is_none() && seen.insert(list.clone()));
+                if wanted.is_empty() {
+                    break;
+                }
+                inner.load(wanted, cx).await;
+            }
+            refs.iter()
+                .filter_map(|r| {
+                    let (schema, table) = inner.table(&r.name, &mut Vec::new())?;
+                    let columns = inner.list(&List::Columns(schema, table))?;
+                    let qualifier = r.alias.clone().or_else(|| r.name.last().cloned())?;
+                    (!columns.is_empty()).then(|| TableColumns {
+                        qualifier,
+                        columns: columns.to_vec(),
+                    })
+                })
+                .collect()
+        })
+    }
+
+    /// A column's name as auto completion writes it.
+    pub fn name_text(&self, name: &str, cx: &App) -> String {
+        let style = Style::new(cx.global::<Options>(), self.0.dialect);
+        style.name(name, style.quote_columns)
     }
 }
 
@@ -233,7 +285,12 @@ impl Inner {
     }
 
     /// The offers for `context`, and the lists they need that are not read.
-    fn offers(&self, context: &Context, refs: &[TableRef]) -> (Vec<Offer>, Vec<List>) {
+    fn offers(
+        &self,
+        context: &Context,
+        refs: &[TableRef],
+        tables_only: bool,
+    ) -> (Vec<Offer>, Vec<List>) {
         let mut wanted = Vec::new();
         let mut offers = Vec::new();
         let mut add = |list: &List, kind: Kind, wanted: &mut Vec<List>| {
@@ -257,7 +314,9 @@ impl Inner {
         };
         match context.qualifiers.as_slice() {
             [] => {
-                add(&List::Keywords, Kind::Keyword, &mut wanted);
+                if !tables_only {
+                    add(&List::Keywords, Kind::Keyword, &mut wanted);
+                }
                 add(&List::Schemas, Kind::Schema, &mut wanted);
                 for schema in self.search_schemas() {
                     add(&List::Objects(schema), Kind::Object, &mut wanted);
@@ -370,6 +429,7 @@ impl CompletionProvider for SqlCompletions {
             return none();
         }
         let refs = table_refs(&source, offset);
+        let tables_only = expects_table(&source, offset);
         let range = Range::new(
             text.offset_to_position(context.start),
             text.offset_to_position(offset),
@@ -381,7 +441,7 @@ impl CompletionProvider for SqlCompletions {
             // Each list read can resolve a name that needs another one.
             let mut offers = Vec::new();
             for _ in 0..3 {
-                let (found, wanted) = inner.offers(&context, &refs);
+                let (found, wanted) = inner.offers(&context, &refs, tables_only);
                 offers = found;
                 if wanted.is_empty() {
                     break;

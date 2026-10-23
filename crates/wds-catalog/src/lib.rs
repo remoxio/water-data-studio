@@ -24,6 +24,7 @@ pub mod schema_script;
 pub mod schema_sync;
 pub mod scripts;
 pub mod server_script;
+pub mod sql_edit;
 pub mod sqlite;
 pub mod table;
 pub mod tree;

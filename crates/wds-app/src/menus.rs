@@ -40,6 +40,20 @@ actions!(
         Execute,
         ToLowerCase,
         ToUpperCase,
+        NewSelect,
+        NewInsert,
+        NewUpdate,
+        NewDelete,
+        FillInColumns,
+        FillInAliasedColumns,
+        FillInValues,
+        ToggleLineComment,
+        ToggleBlockComment,
+        ToggleStatementComment,
+        SqlToUpperCase,
+        SqlToLowerCase,
+        KeywordsUpperNamesLower,
+        ConvertToValueList,
         ToggleAutoComplete,
         RefreshAutoSchema,
         ToggleServerPanel,
@@ -144,6 +158,16 @@ impl Builder {
         let menu = self.menu.clone();
         let item = label.into();
         self.action(label, keys, Pending { menu, item })
+    }
+
+    /// A Query Analyzer command; its keys edit text, so they work only there.
+    fn query_action<A: Action + Clone>(
+        &mut self,
+        label: &'static str,
+        keys: &str,
+        action: A,
+    ) -> MenuItem {
+        self.bind(label, keys, action, Some(QUERY_WINDOW))
     }
 
     /// Keys of an editor's own, which the panels' F-keys leave to it.
@@ -342,8 +366,8 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.pending("Previous Bookmark", "secondary-shift-up"),
                 b.pending("Next Bookmark", "secondary-shift-down"),
                 sep(),
-                b.action("To Lower Case", "secondary-l", ToLowerCase),
-                b.action("To Upper Case", "secondary-u", ToUpperCase),
+                b.query_action("Text to Lower Case", "secondary-l", ToLowerCase),
+                b.query_action("Text to Upper Case", "secondary-u", ToUpperCase),
                 sep(),
                 b.submenu("Folding", |b| {
                     vec![
@@ -444,27 +468,59 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.pending("Show Client Statistics", "alt-f12"),
             ]
         }),
-        menu(b, "Automate", |b| {
+        menu(b, "SQL", |b| {
             vec![
-                b.pending("Introduce INSERT Statement", "secondary-alt-i"),
-                b.pending("Introduce UPDATE Statement", "secondary-alt-u"),
-                b.pending("Introduce DELETE Statement", "secondary-alt-d"),
-                b.pending("Introduce SELECT Statement", "secondary-alt-s"),
+                b.submenu("New Statement", |b| {
+                    vec![
+                        b.query_action("SELECT", "secondary-alt-s", NewSelect),
+                        b.query_action("INSERT", "secondary-alt-i", NewInsert),
+                        b.query_action("UPDATE", "secondary-alt-u", NewUpdate),
+                        b.query_action("DELETE", "secondary-alt-d", NewDelete),
+                    ]
+                }),
                 sep(),
-                b.pending("Introduce Columns", "secondary-alt-c"),
-                b.pending("Introduce Qualified Columns", "secondary-alt-x"),
-                b.pending("Introduce Value Stubs", "secondary-alt-v"),
+                b.query_action("Fill In Columns", "secondary-alt-c", FillInColumns),
+                b.query_action(
+                    "Fill In Columns with Aliases",
+                    "secondary-alt-x",
+                    FillInAliasedColumns,
+                ),
+                b.query_action(
+                    "Fill In Value Placeholders",
+                    "secondary-alt-v",
+                    FillInValues,
+                ),
                 sep(),
-                b.pending("Toggle Statement Comment", "secondary-alt-/"),
-                b.pending("Toggle // Line Comment", "secondary-/"),
-                b.pending("Toggle -- Line Comment", "secondary--"),
-                b.pending("Toggle /* Block Comment", "secondary-shift-/"),
+                b.query_action("Toggle Line Comment", "secondary-/", ToggleLineComment),
+                b.query_action(
+                    "Toggle Block Comment",
+                    "secondary-shift-/",
+                    ToggleBlockComment,
+                ),
+                b.query_action(
+                    "Toggle Statement Comment",
+                    "secondary-alt-/",
+                    ToggleStatementComment,
+                ),
                 sep(),
-                b.pending("Morph To Upper Case", "secondary-alt-p"),
-                b.pending("Morph To Lower Case", "secondary-alt-l"),
-                b.pending("Morph To Delimited List", "secondary-alt-o"),
+                b.query_action(
+                    "Keywords and Names to Upper Case",
+                    "secondary-alt-p",
+                    SqlToUpperCase,
+                ),
+                b.query_action(
+                    "Keywords and Names to Lower Case",
+                    "secondary-alt-l",
+                    SqlToLowerCase,
+                ),
+                b.query_action("Keywords Upper, Names Lower", "", KeywordsUpperNamesLower),
+                b.query_action(
+                    "Convert to Value List...",
+                    "secondary-alt-o",
+                    ConvertToValueList,
+                ),
                 sep(),
-                b.pending("Format Current Statement", "secondary-b"),
+                b.pending("Format Statement", "secondary-b"),
                 b.pending("Format Script", "secondary-shift-b"),
             ]
         }),
@@ -608,6 +664,12 @@ pub fn init(cx: &mut App) {
     let menus = build(&mut builder);
     // Before the menus' own, which they show.
     cx.bind_keys([KeyBinding::new("secondary-f4", CloseTab, None)]);
+    // Ctrl+Shift+/ arrives as Ctrl+?, without the Shift.
+    cx.bind_keys([KeyBinding::new(
+        "secondary-?",
+        ToggleBlockComment,
+        Some(QUERY_WINDOW),
+    )]);
     cx.bind_keys(builder.bindings);
     // Bound after Server › Execute, so it is tried first: F5 refreshes the
     // server tree when the tree has focus, and runs Execute anywhere else.

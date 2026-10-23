@@ -96,34 +96,34 @@ struct BatchHighlighter {
     keywords: Vec<Range<usize>>,
 }
 
-impl BatchHighlighter {
-    /// Separator lines as `;`, placeholders as ` name `, and where the
-    /// separators are; `None` when there is nothing to mask.
-    fn masked(&self, source: &str) -> Option<(String, Vec<Range<usize>>)> {
-        let mut masked = String::with_capacity(source.len());
-        let mut separators = Vec::new();
-        let mut found = false;
-        for line in source.split_inclusive('\n') {
-            let trimmed = line.trim();
-            if !self.separator.is_empty() && trimmed.eq_ignore_ascii_case(&self.separator) {
-                let start = line.len() - line.trim_start().len();
-                let end = start + trimmed.len();
-                separators.push(masked.len() + start..masked.len() + end);
-                masked.push_str(&line[..start]);
-                masked.push(';');
-                masked.push_str(&" ".repeat(end - start - 1));
-                masked.push_str(&line[end..]);
-                found = true;
-            } else if let Some(line) = without_placeholders(line) {
-                masked.push_str(&line);
-                found = true;
-            } else {
-                masked.push_str(line);
-            }
+/// Separator lines as `;`, placeholders as ` name `, and where the
+/// separators are; `None` when there is nothing to mask.
+fn masked(source: &str, separator: &str) -> Option<(String, Vec<Range<usize>>)> {
+    let mut masked = String::with_capacity(source.len());
+    let mut separators = Vec::new();
+    let mut found = false;
+    for line in source.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if !separator.is_empty() && trimmed.eq_ignore_ascii_case(separator) {
+            let start = line.len() - line.trim_start().len();
+            let end = start + trimmed.len();
+            separators.push(masked.len() + start..masked.len() + end);
+            masked.push_str(&line[..start]);
+            masked.push(';');
+            masked.push_str(&" ".repeat(end - start - 1));
+            masked.push_str(&line[end..]);
+            found = true;
+        } else if let Some(line) = without_placeholders(line) {
+            masked.push_str(&line);
+            found = true;
+        } else {
+            masked.push_str(line);
         }
-        found.then_some((masked, separators))
     }
+    found.then_some((masked, separators))
+}
 
+impl BatchHighlighter {
     /// SQL keywords in `text`, which the grammar saw, that it did not parse
     /// as keywords.
     fn stray_keywords(&mut self, text: &str) -> Vec<Range<usize>> {
@@ -135,6 +135,48 @@ impl BatchHighlighter {
         }
         found
     }
+}
+
+/// Where `source` has keywords, as the editor colors them, and separator lines.
+pub fn keyword_ranges(
+    source: &str,
+    dialect: Option<Dialect>,
+    separator: &str,
+) -> Vec<Range<usize>> {
+    let (text, mut found) =
+        masked(source, separator).unwrap_or_else(|| (source.to_owned(), vec![]));
+    let mut parser = Parser::new();
+    if text.len() <= MAX_REPARSE
+        && parser
+            .set_language(&tree_sitter_sequel::LANGUAGE.into())
+            .is_ok()
+        && let Some(tree) = parser.parse(&text, None)
+    {
+        let mut cursor = tree.walk();
+        'walk: loop {
+            let node = cursor.node();
+            if node.child_count() == 0 && node.kind().starts_with("keyword_") {
+                found.push(node.byte_range());
+            }
+            if cursor.goto_first_child() {
+                continue;
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    break 'walk;
+                }
+            }
+        }
+        visit(
+            &mut tree.walk(),
+            &text,
+            false,
+            reserved(dialect),
+            &mut found,
+        );
+    }
+    found.sort_by_key(|range| range.start);
+    found
 }
 
 /// Beyond this size, keywords the grammar misses stay plain.
@@ -437,7 +479,7 @@ impl InputHighlighter for BatchHighlighter {
         // A separator changes the text around an edit too, so the parser
         // starts over.
         let source = text.to_string();
-        let (parsed, mut keywords) = match self.masked(&source) {
+        let (parsed, mut keywords) = match masked(&source, &self.separator) {
             Some((masked, separators)) => {
                 self.inner
                     .update(None, &Rope::from(masked.as_str()), folding, window, cx);
@@ -470,7 +512,7 @@ impl InputHighlighter for BatchHighlighter {
     }
 
     fn fold_ranges(&self, text: &Rope) -> Vec<FoldRange> {
-        match self.masked(&text.to_string()) {
+        match masked(&text.to_string(), &self.separator) {
             Some((masked, _)) => self.inner.fold_ranges(&Rope::from(masked.as_str())),
             None => self.inner.fold_ranges(text),
         }
@@ -479,7 +521,7 @@ impl InputHighlighter for BatchHighlighter {
 
 #[cfg(test)]
 mod tests {
-    use super::{KEYWORDS, RESERVED, keywords_in, overlay, without_placeholders};
+    use super::{KEYWORDS, RESERVED, keyword_ranges, keywords_in, overlay, without_placeholders};
     use gpui_kit::HighlightStyle;
     use tree_sitter::Parser;
 
@@ -542,5 +584,15 @@ mod tests {
                 (8..10, plain)
             ]
         );
+    }
+
+    #[test]
+    fn keywords_are_the_words_colored_as_keywords() {
+        let text = "select s.Code, count(*) from stations s\nwhere s.status = 'active'\nGO\n";
+        let words: Vec<&str> = keyword_ranges(text, None, "GO")
+            .into_iter()
+            .map(|r| &text[r])
+            .collect();
+        assert_eq!(words, ["select", "from", "where", "GO"]);
     }
 }

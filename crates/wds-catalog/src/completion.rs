@@ -26,7 +26,7 @@ pub struct Context {
 }
 
 /// A table the statement names, with its alias when it has one.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TableRef {
     /// The name, optionally with its schema first.
     pub name: Vec<String>,
@@ -103,6 +103,8 @@ enum Token {
     Dot,
     Comma,
     Semicolon,
+    Open,
+    Close,
     Other,
 }
 
@@ -157,6 +159,8 @@ fn tokens(text: &str) -> Vec<(usize, Token)> {
             '.' => tokens.push((ix, Token::Dot)),
             ',' => tokens.push((ix, Token::Comma)),
             ';' => tokens.push((ix, Token::Semicolon)),
+            '(' => tokens.push((ix, Token::Open)),
+            ')' => tokens.push((ix, Token::Close)),
             c if is_ident(c) => {
                 let mut name = c.to_string();
                 while let Some(&(_, c)) = chars.peek() {
@@ -214,10 +218,8 @@ const NOT_ALIASES: &[&str] = &[
     "go",
 ];
 
-/// The tables named after FROM, JOIN, UPDATE and INTO in the statement at
-/// `offset`; statements end at semicolons.
-pub fn table_refs(text: &str, offset: usize) -> Vec<TableRef> {
-    let tokens = tokens(text);
+/// The tokens of the statement at `offset`; statements end at semicolons.
+fn statement_at(tokens: &[(usize, Token)], offset: usize) -> &[(usize, Token)] {
     let begin = tokens
         .iter()
         .rposition(|(ix, token)| *ix < offset && *token == Token::Semicolon)
@@ -226,7 +228,17 @@ pub fn table_refs(text: &str, offset: usize) -> Vec<TableRef> {
         .iter()
         .position(|(ix, token)| *ix >= offset && *token == Token::Semicolon)
         .map_or(tokens.len(), |ix| begin + ix);
-    let statement: Vec<&Token> = tokens[begin..end].iter().map(|(_, token)| token).collect();
+    &tokens[begin..end]
+}
+
+/// The tables named after FROM, JOIN, UPDATE and INTO in the statement at
+/// `offset`.
+pub fn table_refs(text: &str, offset: usize) -> Vec<TableRef> {
+    let tokens = tokens(text);
+    let statement: Vec<&Token> = statement_at(&tokens, offset)
+        .iter()
+        .map(|(_, token)| token)
+        .collect();
     let word = |ix: usize| match statement.get(ix) {
         Some(Token::Ident { text, quoted }) => Some((text.clone(), *quoted)),
         _ => None,
@@ -278,6 +290,94 @@ pub fn table_refs(text: &str, offset: usize) -> Vec<TableRef> {
         }
     }
     refs
+}
+
+/// The INSERT of the statement at `offset`.
+#[derive(Debug, PartialEq)]
+pub struct Insert {
+    pub table: Vec<String>,
+    pub columns: Vec<String>,
+    /// The caret is in the column list.
+    pub in_columns: bool,
+}
+
+pub fn insert_at(text: &str, offset: usize) -> Option<Insert> {
+    let tokens = tokens(text);
+    let statement = statement_at(&tokens, offset);
+    let word = |ix: usize| match statement.get(ix) {
+        Some((_, Token::Ident { text, quoted })) => Some((text.clone(), *quoted)),
+        _ => None,
+    };
+    let keyword = |ix: usize, words: &[&str]| {
+        word(ix)
+            .is_some_and(|(w, quoted)| !quoted && words.iter().any(|k| w.eq_ignore_ascii_case(k)))
+    };
+    let mut ix = (0..statement.len()).find(|ix| keyword(*ix, &["insert"]))? + 1;
+    while keyword(
+        ix,
+        &["into", "ignore", "low_priority", "high_priority", "delayed"],
+    ) {
+        ix += 1;
+    }
+    let mut table = Vec::new();
+    while let Some((part, _)) = word(ix) {
+        table.push(part);
+        ix += 1;
+        if !matches!(statement.get(ix), Some((_, Token::Dot))) {
+            break;
+        }
+        ix += 1;
+    }
+    if table.is_empty() {
+        return None;
+    }
+    let mut columns = Vec::new();
+    let mut in_columns = false;
+    if let Some((open, Token::Open)) = statement.get(ix) {
+        let mut depth = 0;
+        let mut close = None;
+        for (at, token) in &statement[ix..] {
+            match token {
+                Token::Open => depth += 1,
+                Token::Close => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(*at);
+                        break;
+                    }
+                }
+                Token::Ident { text, .. } if depth == 1 => columns.push(text.clone()),
+                _ => {}
+            }
+        }
+        // INSERT INTO t (SELECT …) has a query there.
+        if columns
+            .first()
+            .is_some_and(|c| c.eq_ignore_ascii_case("select"))
+        {
+            columns.clear();
+        } else {
+            in_columns = *open < offset && close.is_none_or(|close| offset <= close);
+        }
+    }
+    Some(Insert {
+        table,
+        columns,
+        in_columns,
+    })
+}
+
+/// The word at `offset` follows FROM, JOIN, INTO, UPDATE or TABLE.
+pub fn expects_table(text: &str, offset: usize) -> bool {
+    let context = context_at(text, offset);
+    if !context.qualifiers.is_empty() {
+        return false;
+    }
+    let before = text[..context.start].trim_end();
+    let word = &before[before.len() - ident_suffix(before)..];
+    ["from", "join", "into", "update", "table"]
+        .iter()
+        .any(|k| word.eq_ignore_ascii_case(k))
 }
 
 #[cfg(test)]
@@ -360,5 +460,30 @@ mod tests {
         let last = table_refs(text, text.len());
         assert_eq!(last[0].name, strings(&["hydro", "stations"]));
         assert_eq!(last[0].alias, None);
+    }
+
+    #[test]
+    fn finds_the_insert_and_its_columns() {
+        let text = "select 1;\ninsert into hydro.rivers (river_id, \"Name\") values (1, 'x')";
+        let at = |needle: &str| text.find(needle).unwrap();
+        let insert = insert_at(text, at("river_id")).unwrap();
+        assert_eq!(insert.table, strings(&["hydro", "rivers"]));
+        assert_eq!(insert.columns, strings(&["river_id", "Name"]));
+        assert!(insert.in_columns);
+        assert!(!insert_at(text, at("1, ")).unwrap().in_columns);
+        assert_eq!(insert_at(text, 3), None);
+        let empty = "INSERT INTO t () VALUES ()";
+        assert!(insert_at(empty, 15).unwrap().in_columns);
+        let bare = insert_at("insert t values (1)", 5).unwrap();
+        assert_eq!((bare.table, bare.columns), (strings(&["t"]), vec![]));
+    }
+
+    #[test]
+    fn tables_follow_from_join_into_and_update() {
+        assert!(expects_table("SELECT * FROM ", 14));
+        assert!(expects_table("select * from riv", 17));
+        assert!(expects_table("update ", 7));
+        assert!(!expects_table("select ", 7));
+        assert!(!expects_table("select * from hydro.", 20));
     }
 }
