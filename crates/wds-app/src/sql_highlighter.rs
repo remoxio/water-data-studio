@@ -478,8 +478,10 @@ impl HighlightStyleResolver for SqlStyles<'_> {
                 "keyword"
             }
             "float" => "number",
-            // Tables, aliases, columns and parameters are plain text, as in VS Code.
-            "type" | "variable" | "parameter" | "field" => return None,
+            // As VS Code: `schema.table` names as constants; aliases, columns
+            // and parameters plain.
+            "type" => "constant",
+            "variable" | "parameter" | "field" => return None,
             name => name,
         };
         self.0.style(name)

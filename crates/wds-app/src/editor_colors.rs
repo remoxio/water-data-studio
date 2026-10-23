@@ -1,4 +1,4 @@
-//! The SQL editor's colours: VS Code's Dark Modern and Light Modern themes
+//! The SQL editor's colours: VS Code's default Dark 2026 and Light 2026 themes
 //! (github.com/microsoft/vscode, extensions/theme-defaults; MIT, © Microsoft).
 
 use std::sync::Arc;
@@ -11,7 +11,7 @@ struct Colors {
     foreground: &'static str,
     line_number: &'static str,
     active_line_number: &'static str,
-    /// VS Code's border around the current line.
+    /// The current line.
     active_line: &'static str,
     keyword: &'static str,
     string: &'static str,
@@ -19,40 +19,47 @@ struct Colors {
     number: &'static str,
     function: &'static str,
     operator: &'static str,
+    /// `schema.table` names.
+    constant: &'static str,
 }
 
+// The background is the theme's panel colour; its editor.background, #121314, is darker
+// than VS Code shows the editor.
 const DARK: Colors = Colors {
-    background: "#1F1F1F",
-    foreground: "#CCCCCC",
-    line_number: "#6E7681",
-    active_line_number: "#CCCCCC",
-    active_line: "#282828",
-    keyword: "#569CD6",
-    string: "#CE9178",
-    comment: "#6A9955",
+    background: "#191A1B",
+    foreground: "#BBBEBF",
+    line_number: "#858889",
+    active_line_number: "#BBBEBF",
+    active_line: "#242526",
+    keyword: "#FF7B72",
+    string: "#A5D6FF",
+    comment: "#8B949E",
     number: "#B5CEA8",
     function: "#DCDCAA",
     operator: "#D4D4D4",
+    constant: "#79C0FF",
 };
 
 const LIGHT: Colors = Colors {
     background: "#FFFFFF",
-    foreground: "#3B3B3B",
-    line_number: "#6E7681",
-    active_line_number: "#171184",
-    active_line: "#EEEEEE",
-    keyword: "#0000FF",
-    string: "#A31515",
-    comment: "#008000",
+    foreground: "#202020",
+    line_number: "#606060",
+    active_line_number: "#202020",
+    // #EAEAEA at 25% on white.
+    active_line: "#FAFAFA",
+    keyword: "#CF222E",
+    string: "#0A3069",
+    comment: "#6E7781",
     number: "#098658",
     function: "#795E26",
     operator: "#000000",
+    constant: "#0550AE",
 };
 
 pub fn theme(dark: bool) -> Arc<HighlightTheme> {
     let (name, appearance, c) = match dark {
-        true => ("VS Code Dark Modern", "dark", DARK),
-        false => ("VS Code Light Modern", "light", LIGHT),
+        true => ("VS Code Dark 2026", "dark", DARK),
+        false => ("VS Code Light 2026", "light", LIGHT),
     };
     let color = |color: &str| json!({ "color": color });
     let theme = json!({
@@ -72,6 +79,7 @@ pub fn theme(dark: bool) -> Arc<HighlightTheme> {
                 "number": color(c.number),
                 "function": color(c.function),
                 "operator": color(c.operator),
+                "constant": color(c.constant),
             }
         }
     });
