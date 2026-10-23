@@ -1,3 +1,6 @@
+// Modified for Water Data Studio (Apache-2.0, section 4b): a multi-line
+// input's placeholder wraps at its width. Changes are marked "WDS patch".
+
 use crate::input::{InputExtras as _, InputModeKind};
 use gpui::Corners;
 use gpui::Half;
@@ -2031,15 +2034,39 @@ impl<M: InputModeKind> TextElement<M> {
             let mut placeholder_lines = SmallVec::new();
             let mut line_has_background = false;
 
+            // WDS patch: a placeholder wraps at the input's width, as text does.
+            let mut wrapper = match (last_layout.wrap_width, runs.first()) {
+                (Some(width), Some(run)) => Some((
+                    window.text_system().line_wrapper(run.font.clone(), font_size),
+                    width,
+                )),
+                _ => None,
+            };
             for (line, line_runs) in placeholder_line_runs(&placeholder_text, runs) {
-                let shaped_line = window.text_system().shape_line(
-                    line.to_string().into(),
-                    font_size,
-                    &line_runs,
-                    None,
-                );
-                line_has_background |= has_background(&line_runs);
-                placeholder_lines.push(shaped_line);
+                let ends: Vec<usize> = match &mut wrapper {
+                    Some((wrapper, width)) => wrapper
+                        .wrap_line(
+                            &[gpui::LineFragment::text(line)],
+                            *width,
+                            gpui::IndentAdjustment::SameIndent,
+                        )
+                        .map(|boundary| boundary.ix)
+                        .collect(),
+                    None => Vec::new(),
+                };
+                let mut start = 0;
+                for end in ends.into_iter().chain([line.len()]) {
+                    let part_runs = runs_for_range(&line_runs, 0, &(start..end));
+                    let shaped_line = window.text_system().shape_line(
+                        line[start..end].to_string().into(),
+                        font_size,
+                        &part_runs,
+                        None,
+                    );
+                    line_has_background |= has_background(&part_runs);
+                    placeholder_lines.push(shaped_line);
+                    start = end;
+                }
             }
 
             // Keep placeholder lines in a single layout to stay parallel with visible_* metadata.

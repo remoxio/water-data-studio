@@ -20,6 +20,15 @@ a notice, and every change is marked `WDS patch`.
 | `src/table/data_table.rs` | `DataTable::column_lines` draws lines between columns; shift and an arrow extends a range of cells; no focus ring, the selected cell shows where the keys go |
 | `src/table/state.rs` | in cell selection, the row header shows row numbers, and the selected cell's row number and column header are highlighted; the selected cell gets a background instead of an overlay, which hid the text under an opaque `table_active`; a range of cells is selected by dragging or a shift click (`selected_range`, `set_selected_range`), and right-clicking outside it selects that cell; a right-clicked cell gets its row's context menu, whose actions go to the table; column lines |
 
+## gpui-base
+
+`gpui-base/` is GPUI Kit's base crate, patched the same way.
+
+| File | Change |
+|---|---|
+| `src/input/base/state.rs` | moving and deleting by words stops at a `.` between names, as code has them |
+| `src/input/base/element.rs` | a multi-line input's placeholder wraps at the input's width instead of running past it |
+
 ### Upgrading GPUI Kit
 
 `gpui-component.patch` holds the full diff against upstream 0.7.3. For a new
