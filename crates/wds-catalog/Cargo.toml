@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+# Execution plans: SQL Server tells them as XML, PostgreSQL as JSON. Both
+# are built for other crates already.
+roxmltree = "0.21"
+serde_json = "1"
 
 [dev-dependencies]
 wds-jdbc.workspace = true

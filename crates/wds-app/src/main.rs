@@ -46,6 +46,7 @@ mod options_dialog;
 mod output_text;
 mod permissions;
 mod pick_dialog;
+mod plan_view;
 mod properties_dialog;
 mod property_grid;
 mod query_builder_dialogs;

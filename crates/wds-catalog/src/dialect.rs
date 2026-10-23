@@ -70,6 +70,15 @@ impl Dialect {
         }
     }
 
+    /// How the server tells execution plans, where WDS reads them.
+    pub fn explain(self) -> Option<&'static crate::plan::Explain> {
+        match self {
+            Dialect::Postgres => Some(&postgres::plan::EXPLAIN),
+            Dialect::SqlServer => Some(&mssql::plan::EXPLAIN),
+            _ => None,
+        }
+    }
+
     /// Users and roles, where the Security forms edit them.
     pub fn accounts(self) -> Option<&'static dyn crate::accounts::Accounts> {
         match self {

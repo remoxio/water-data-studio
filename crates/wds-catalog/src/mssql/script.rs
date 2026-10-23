@@ -764,8 +764,13 @@ pub fn create_index(index: &Index, o: &ScriptOptions, full: bool) -> Vec<String>
             sql
         }
         method => {
-            let unique = if def.unique { "UNIQUE " } else { "" };
-            format!("CREATE {unique}{method} INDEX {name}\n{indent}ON {table}({keys})")
+            let unique = if def.unique { "UNIQUE" } else { "" };
+            let create = ["CREATE", unique, method, "INDEX"]
+                .into_iter()
+                .filter(|word| !word.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("{create} {name}\n{indent}ON {table}({keys})")
         }
     };
     if !def.include.is_empty() {

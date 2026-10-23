@@ -88,6 +88,7 @@ mod domain;
 mod forms;
 pub mod index;
 mod operator;
+pub(crate) mod plan;
 mod routine;
 pub mod script;
 mod scripting;

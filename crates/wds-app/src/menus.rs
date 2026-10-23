@@ -38,6 +38,7 @@ actions!(
         QueryAnalyzerAs,
         QueryBuilder,
         Execute,
+        ExecuteExplain,
         Describe,
         FindNext,
         FindPrevious,
@@ -430,7 +431,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                     ]
                 }),
                 b.pending("Execute Current", "secondary-enter"),
-                b.pending("Execute Explain", "secondary-shift-enter"),
+                b.query_action("Execute Explain", "secondary-shift-enter", ExecuteExplain),
                 b.pending("Stop", "secondary-alt-backspace"),
                 sep(),
                 b.query_action("Describe", "secondary-d", Describe),

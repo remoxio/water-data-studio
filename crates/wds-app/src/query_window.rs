@@ -26,6 +26,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::completion::table_refs;
 use wds_catalog::index::IndexDef;
+use wds_catalog::plan::Explain;
 use wds_catalog::scripts::Reads;
 use wds_catalog::{Dialect, Row, ServerOutput, TablePart, describe, sql_edit};
 use wds_jdbc::{Connection, ResultTable, StatementResult};
@@ -34,13 +35,14 @@ use crate::completion::{Location, SqlCompletions};
 use crate::find_bar::FindBar;
 use crate::icons::AppIcon;
 use crate::menus::{
-    CopyWithHeaders, Describe, Execute, FindNext, FindPrevious, FindWordAtCaret, Pending,
-    QUERY_WINDOW, RefreshAutoSchema, ResultsGrid, ResultsText, ResultsToggle, SaveResults,
+    CopyWithHeaders, Describe, Execute, ExecuteExplain, FindNext, FindPrevious, FindWordAtCaret,
+    Pending, QUERY_WINDOW, RefreshAutoSchema, ResultsGrid, ResultsText, ResultsToggle, SaveResults,
     ToLowerCase, ToUpperCase, ToggleAutoComplete,
 };
 use crate::minimap::Minimap;
 use crate::options::{self, Options};
 use crate::output_text::{self, OutputText};
+use crate::plan_view::{Entry, PlanView};
 use crate::result_grid::{self, ResultGrid};
 use crate::save_results;
 use crate::servers::Registration;
@@ -205,7 +207,7 @@ fn second_row(auto_complete: bool) -> Vec<Tool> {
             "Execute Current",
         )
         .tint(Green),
-        pending(I::BinaryTree, "Execute Explain", "Query", "Execute Explain").tint(Cyan),
+        tool(I::BinaryTree, "Execute Explain", ExecuteExplain).tint(Cyan),
         pending(I::PlayerStop, "Stop", "Query", "Stop").tint(Red),
         Sep,
         pending(I::Bolt, "Auto Commit", "Query", "Auto Commit").tint(BlueGreen),
@@ -408,8 +410,8 @@ pub struct QueryWindow {
     results_gone: bool,
     messages_text: OutputText,
     results_text: OutputText,
-    /// Describe's text, shown instead of the results till the next run.
-    description: Option<OutputText>,
+    /// What shows instead of the results till the next run.
+    sheet: Option<Sheet>,
     /// Results (0) or Messages (1).
     result_tab: usize,
     /// The server's SQL; `None` for servers WDS cannot browse yet.
@@ -529,7 +531,7 @@ impl QueryWindow {
             results_gone: false,
             messages_text: OutputText::new(window, cx),
             results_text: OutputText::new(window, cx),
-            description: None,
+            sheet: None,
             result_tab: 0,
             dialect,
             completions,
@@ -627,11 +629,9 @@ impl QueryWindow {
         self.execute(&Execute, window, cx);
     }
 
-    /// Runs the selection, or the whole script, batch by batch.
-    fn execute(&mut self, _: &Execute, window: &mut Window, cx: &mut Context<Self>) {
-        if self.running {
-            return;
-        }
+    /// The selection's batches, or the whole script's; each statement on
+    /// its own with `statements`.
+    fn batches(&self, statements: bool, cx: &App) -> Vec<String> {
         let editor = self.editor.read(cx);
         let text = editor.value();
         let selected = editor.selected_range();
@@ -640,21 +640,21 @@ impl QueryWindow {
             _ => text.to_string(),
         };
         let separator = cx.global::<Options>().separator_for(self.dialect);
-        let mut batches = wds_catalog::batches(&script, &separator);
-        if let Some(dialect) = self.dialect {
-            batches = batches.iter().flat_map(|b| dialect.statements(b)).collect();
+        let batches = wds_catalog::batches(&script, &separator);
+        match (statements, self.dialect) {
+            (true, Some(dialect)) => batches.iter().flat_map(|b| dialect.statements(b)).collect(),
+            _ => batches,
         }
-        if batches.is_empty() {
-            return;
-        }
-        let max_rows = self
-            .max_results
-            .read(cx)
-            .value()
-            .trim()
-            .parse::<usize>()
-            .ok()
-            .filter(|rows| *rows > 0);
+    }
+
+    /// The login the window runs as; without one yet, asks for it and then
+    /// does `then`.
+    fn registration(
+        &mut self,
+        then: Then,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Registration> {
         let (server, database) = (self.server.clone(), self.database.clone());
         let reg = self
             .servers
@@ -666,10 +666,32 @@ impl QueryWindow {
             })
             .ok()
             .flatten();
-        // Without a login yet, asked for, then run.
-        let Some(reg) = reg else {
-            let run: Then = Box::new(|this, window, cx| this.execute(&Execute, window, cx));
-            return self.load_databases(true, Some(run), window, cx);
+        if reg.is_none() {
+            self.load_databases(true, Some(then), window, cx);
+        }
+        reg
+    }
+
+    /// Runs the selection, or the whole script, batch by batch.
+    fn execute(&mut self, _: &Execute, window: &mut Window, cx: &mut Context<Self>) {
+        if self.running {
+            return;
+        }
+        let batches = self.batches(true, cx);
+        if batches.is_empty() {
+            return;
+        }
+        let max_rows = self
+            .max_results
+            .read(cx)
+            .value()
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|rows| *rows > 0);
+        let run: Then = Box::new(|this, window, cx| this.execute(&Execute, window, cx));
+        let Some(reg) = self.registration(run, window, cx) else {
+            return;
         };
         let started = chrono::Local::now();
         let output = self.dialect.and_then(Dialect::server_output);
@@ -715,7 +737,7 @@ impl QueryWindow {
             Some(format!("[{stamp}] Script executed - {summary} [Time: {total}ms]").into());
         self.results.clear();
         self.messages.clear();
-        self.description = None;
+        self.sheet = None;
         // The text page: each result as text, between the messages.
         let mut text: Vec<(String, bool)> = Vec::new();
         for outcome in outcomes {
@@ -815,7 +837,11 @@ impl QueryWindow {
                 .child(Editor::new(&output.editor).readonly(true).size_full())
                 .into_any_element()
         };
-        if let Some(description) = &self.description {
+        if let Some(sheet) = &self.sheet {
+            let (label, page) = match sheet {
+                Sheet::Description(description) => ("Describe", text(description)),
+                Sheet::Plan(plan) => ("Plan", plan.clone().into_any_element()),
+            };
             return v_flex()
                 .size_full()
                 .child(
@@ -824,9 +850,9 @@ impl QueryWindow {
                         .small()
                         .px_2()
                         .selected_index(0)
-                        .child(Tab::new().label("Describe")),
+                        .child(Tab::new().label(label)),
                 )
-                .child(text(description))
+                .child(v_flex().flex_1().min_h_0().child(page))
                 .into_any_element();
         }
         if self.messages.is_empty() {
@@ -1260,11 +1286,90 @@ impl QueryWindow {
             .editor
             .update(cx, |editor, cx| editor.set_soft_wrap(false, window, cx));
         description.set(&lines, window, cx);
-        self.description = Some(description);
+        self.show_sheet(Sheet::Description(description), cx);
         self.tell(told, cx);
+    }
+
+    fn show_sheet(&mut self, sheet: Sheet, cx: &mut Context<Self>) {
+        self.sheet = Some(sheet);
         if self.output == Output::Hidden {
             self.show_output(self.shown, cx);
         }
+        cx.notify();
+    }
+
+    /// Execute Explain: the plan of the selection, or of the whole script,
+    /// without running it.
+    fn explain(&mut self, _: &ExecuteExplain, window: &mut Window, cx: &mut Context<Self>) {
+        if self.running {
+            return;
+        }
+        let Some(dialect) = self.dialect else {
+            return self.tell("Execute Explain needs a server WDS can browse.".into(), cx);
+        };
+        let Some(explain) = dialect.explain() else {
+            return self.tell("WDS does not read this server's plans yet.".into(), cx);
+        };
+        let syntax = sql_edit::Syntax::of(Some(dialect));
+        let units: Vec<String> = match explain.statements {
+            true => self
+                .batches(false, cx)
+                .iter()
+                .flat_map(|batch| sql_edit::statements(batch, syntax))
+                .collect(),
+            false => self.batches(false, cx),
+        };
+        if units.is_empty() {
+            return;
+        }
+        let then: Then = Box::new(|this, window, cx| this.explain(&ExecuteExplain, window, cx));
+        let Some(reg) = self.registration(then, window, cx) else {
+            return;
+        };
+        let done = self
+            .session
+            .get_or_insert_with(Session::new)
+            .run(move |conn| run_explain(conn, &reg, units, explain));
+        self.running = true;
+        self.status = Some("Explaining…".into());
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let plans = done.await.unwrap_or_else(|_| {
+                vec![(
+                    String::new(),
+                    Err("The connection thread stopped unexpectedly.".into()),
+                )]
+            });
+            let mut entries = Vec::new();
+            for (sql, plans) in plans {
+                let parsed = plans.and_then(|plans| {
+                    let mut statements = Vec::new();
+                    for plan in plans {
+                        statements.extend((explain.parse)(&sql, &plan)?);
+                    }
+                    Ok(statements)
+                });
+                match parsed {
+                    Ok(statements) => entries.extend(statements.into_iter().map(Entry::Plan)),
+                    Err(message) => entries.push(Entry::Failed { sql, message }),
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.running = false;
+                let failed = entries
+                    .iter()
+                    .filter(|e| matches!(e, Entry::Failed { .. }))
+                    .count();
+                let plan = cx.new(|_| PlanView::new(dialect, entries));
+                this.show_sheet(Sheet::Plan(plan), cx);
+                let told = match failed {
+                    0 => "Plan explained".to_owned(),
+                    n => format!("Plan explained - {n} Error(s)"),
+                };
+                this.tell(told, cx);
+            });
+        })
+        .detach();
     }
 
     /// A line in the status bar, stamped.
@@ -1426,6 +1531,74 @@ fn tinted(icon: AppIcon, tint: Tint, cx: &App) -> Icon {
     match tint.color(cx) {
         Some(color) => icon.text_color(color),
         None => icon,
+    }
+}
+
+/// What shows instead of the results.
+enum Sheet {
+    Description(OutputText),
+    Plan(Entity<PlanView>),
+}
+
+/// Runs on the window's session thread: the plan texts of each statement
+/// or batch, or why there are none.
+#[allow(clippy::type_complexity)]
+fn run_explain(
+    conn: &mut Option<Connection>,
+    reg: &Registration,
+    units: Vec<String>,
+    explain: &Explain,
+) -> Vec<(String, Result<Vec<String>, String>)> {
+    if let Err(err) = session::connect(conn, reg) {
+        return vec![(String::new(), Err(error_text(&err.to_string())))];
+    }
+    let connection = conn.as_ref().expect("connected above");
+    for sql in explain.before {
+        if let Err(err) = connection.execute(sql, None) {
+            return vec![(sql.to_string(), Err(error_text(&err.to_string())))];
+        }
+    }
+    let mut lost = false;
+    let plans = units
+        .into_iter()
+        .map(|sql| {
+            let texts = match connection.execute(&(explain.wrap)(&sql), None) {
+                Ok(results) => plan_texts(results),
+                Err(err) => {
+                    lost |= matches!(&err, wds_jdbc::Error::Java { sql_state: Some(state), .. } if state.starts_with("08"));
+                    Err(error_text(&err.to_string()))
+                }
+            };
+            (sql, texts)
+        })
+        .collect();
+    for sql in explain.after {
+        let _ = connection.execute(sql, None);
+    }
+    if lost {
+        *conn = None;
+    }
+    plans
+}
+
+/// The first column of each row the statement returned.
+fn plan_texts(results: Vec<StatementResult>) -> Result<Vec<String>, String> {
+    let mut texts = Vec::new();
+    for result in results {
+        match result {
+            StatementResult::Rows(table) => texts.extend(
+                table
+                    .rows
+                    .into_iter()
+                    .filter_map(|row| row.into_iter().next().flatten()),
+            ),
+            StatementResult::Error(message) => return Err(error_text(&message)),
+            _ => {}
+        }
+    }
+    match texts.is_empty() {
+        true => Err("The server returned no plan.".into()),
+        false => Ok(texts),
     }
 }
 
@@ -1776,6 +1949,7 @@ impl Render for QueryWindow {
             )
             .on_action(cx.listener(Self::refresh_auto_schema))
             .on_action(cx.listener(Self::describe))
+            .on_action(cx.listener(Self::explain))
             .on_action(cx.listener(|this, _: &Search, window, cx| {
                 this.find_bar
                     .update(cx, |bar, cx| bar.toggle(false, window, cx))

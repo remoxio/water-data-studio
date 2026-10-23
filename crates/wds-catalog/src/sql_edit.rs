@@ -47,6 +47,41 @@ fn skip_to(text: &str, chars: &mut Chars, end: &str) {
 
 pub fn words(text: &str, syntax: Syntax) -> Vec<Range<usize>> {
     let mut words = Vec::new();
+    scan(text, syntax, |found| {
+        if let Scanned::Word(word) = found {
+            words.push(word);
+        }
+    });
+    words
+}
+
+/// The statements of `text`, split at the semicolons outside strings,
+/// quoted names and comments; those of comments only are left out.
+pub fn statements(text: &str, syntax: Syntax) -> Vec<String> {
+    let mut ends = Vec::new();
+    scan(text, syntax, |found| {
+        if let Scanned::Semicolon(at) = found {
+            ends.push(at);
+        }
+    });
+    let mut start = 0;
+    let mut statements = Vec::new();
+    for end in ends.into_iter().chain([text.len()]) {
+        let statement = text[start..end].trim();
+        if !words(statement, syntax).is_empty() {
+            statements.push(statement.to_owned());
+        }
+        start = end + 1;
+    }
+    statements
+}
+
+enum Scanned {
+    Word(Range<usize>),
+    Semicolon(usize),
+}
+
+fn scan(text: &str, syntax: Syntax, mut found: impl FnMut(Scanned)) {
     let mut chars = text.char_indices().peekable();
     while let Some((ix, c)) = chars.next() {
         let next = chars.peek().map(|(_, c)| *c);
@@ -104,12 +139,12 @@ pub fn words(text: &str, syntax: Syntax) -> Vec<Range<usize>> {
                 while let Some((at, d)) = chars.next_if(|(_, d)| is_word(*d)) {
                     end = at + d.len_utf8();
                 }
-                words.push(ix..end);
+                found(Scanned::Word(ix..end));
             }
+            ';' => found(Scanned::Semicolon(ix)),
             _ => {}
         }
     }
-    words
 }
 
 /// `text[within]` with each word in upper case where `upper` says so, in
@@ -560,6 +595,19 @@ pub fn star_at(text: &str, offset: usize) -> Option<(Range<usize>, Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn statements_split_outside_quotes() {
+        let syntax = Syntax::of(Some(Dialect::Postgres));
+        let text = "select ';' as a; -- one; two\ncreate function f() returns int as $$ select 1; $$ language sql;\n-- only a comment;";
+        assert_eq!(
+            statements(text, syntax),
+            [
+                "select ';' as a",
+                "-- one; two\ncreate function f() returns int as $$ select 1; $$ language sql",
+            ]
+        );
+    }
 
     fn word_texts(text: &str, syntax: Syntax) -> Vec<&str> {
         words(text, syntax).into_iter().map(|r| &text[r]).collect()

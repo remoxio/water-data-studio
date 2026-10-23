@@ -7608,6 +7608,8 @@ dependencies = [
 name = "wds-catalog"
 version = "0.1.0"
 dependencies = [
+ "roxmltree 0.21.1",
+ "serde_json",
  "wds-jdbc",
 ]
 
