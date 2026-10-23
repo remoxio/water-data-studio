@@ -125,18 +125,21 @@ impl Minimap {
         let beyond = (visible / 2.).max(3.);
         let first = -f32::from(editor.scroll_offset().y) / line_height;
         let max_first = (rows + beyond - visible).max(0.);
-        let doc = rows * ROW;
-        let fits = doc <= height;
-        let offset = match fits {
-            true => 0.,
-            false => (first / max_first.max(1.)).clamp(0., 1.) * (doc - height),
+        let slider_height = visible * ROW;
+        // All the editor scrolls through, the room past the end included.
+        let fits = (max_first + visible) * ROW <= height;
+        // Else the marked part moves as far through the minimap as the
+        // editor through the script, and the minimap scrolls under it.
+        let slider_top = match fits {
+            true => first * ROW,
+            false => (first / max_first.max(1.)).clamp(0., 1.) * (height - slider_height),
         };
         Some(Geometry {
             line_height,
             max_first,
-            offset,
-            slider_top: first * ROW - offset,
-            slider_height: visible * ROW,
+            offset: (first * ROW - slider_top).max(0.),
+            slider_top,
+            slider_height,
             height,
             fits,
         })
@@ -281,7 +284,8 @@ impl Render for Minimap {
                         let Some(g) = view.upgrade().and_then(|v| v.read(cx).geometry(cx)) else {
                             return;
                         };
-                        window.paint_layer(area, |window| {
+                        let mask = ContentMask { bounds: area };
+                        window.with_content_mask(Some(mask), |window| {
                             let first = (g.offset / ROW) as usize;
                             let last =
                                 ((g.offset + f32::from(area.size.height)) / ROW) as usize + 1;
