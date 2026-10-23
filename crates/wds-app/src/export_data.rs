@@ -39,11 +39,25 @@ const KEPT: &str = "export_data";
 const CHUNK: usize = 5000;
 
 /// The choices kept for the next export.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Kept {
     pub settings: export::Settings,
     pub one_file: bool,
+    pub to_query: bool,
+}
+
+impl Default for Kept {
+    fn default() -> Self {
+        Self {
+            settings: export::Settings {
+                format: Format::Sql,
+                ..export::Settings::default()
+            },
+            one_file: false,
+            to_query: false,
+        }
+    }
 }
 
 pub fn kept(cx: &App) -> Kept {
@@ -57,6 +71,7 @@ fn keep(settings: &Settings, cx: &mut App) {
     let kept = Kept {
         settings: settings.export.clone(),
         one_file: settings.one_file,
+        to_query: settings.to_query,
     };
     if let Ok(value) = serde_json::to_value(&kept) {
         cx.update_global::<Options, _>(|options, _| {
@@ -127,8 +142,12 @@ fn one_file_name(settings: &Settings, objects: usize) -> String {
     }
 }
 
-/// The files the export writes: one an object, or the one.
+/// The files the export writes: one an object, or the one; none for a
+/// Query Analyzer.
 pub fn targets(settings: &Settings, objects: &[Scripted]) -> Vec<PathBuf> {
+    if settings.to_query {
+        return Vec::new();
+    }
     let folder = folder(&settings.export);
     if settings.one_file {
         return vec![folder.join(one_file_name(settings, objects.len()))];
@@ -196,10 +215,12 @@ enum Failure {
 enum Event {
     Started(usize),
     Rows(usize, usize),
-    Done(usize, PathBuf),
+    Done(usize, Option<PathBuf>),
     Failed(usize, Failure),
     /// True when some characters had no place in the encoding.
     Finished(Result<bool, String>),
+    /// The INSERTs, for a new Query Analyzer.
+    Query(String),
 }
 
 /// What the export thread needs.
@@ -312,7 +333,16 @@ impl ExportView {
         let sql = settings.export.format == Format::Sql;
         let scripts = (sql && settings.export.sql.create && !tables.is_empty())
             .then(|| read_scripts(&self.services, &settings, tables, dialect, &options, cx));
-        let (quote, separator) = (options.quote(dialect), options.separator(dialect));
+        let quote = options.quote(dialect);
+        // A Query Analyzer splits a script as Options say.
+        let separator = match settings.to_query {
+            true => options.separator(dialect),
+            false => settings
+                .export
+                .sql
+                .separator
+                .text(options.separator(dialect)),
+        };
         cx.spawn_in(window, async move |this, cx| {
             let scripts = match scripts {
                 Some(read) => match read.await {
@@ -381,7 +411,8 @@ impl ExportView {
             })
             .detach();
             while let Some(event) = events.next().await {
-                if this.update(cx, |this, cx| this.event(event, cx)).is_err() {
+                let heard = this.update_in(cx, |this, window, cx| this.event(event, window, cx));
+                if heard.is_err() {
                     cancel.store(true, Ordering::Relaxed);
                     break;
                 }
@@ -391,13 +422,21 @@ impl ExportView {
         cx.notify();
     }
 
-    fn event(&mut self, event: Event, cx: &mut Context<Self>) {
+    fn event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            Event::Query(text) => {
+                let settings = &self.settings;
+                let (server, database) = (settings.server.clone(), settings.database.clone());
+                let schema = settings.schema.clone();
+                let _ = self.services.workspace.update(cx, |workspace, cx| {
+                    workspace.open_query(&server, database, schema, &text, window, cx)
+                });
+            }
             Event::Started(ix) => self.objects[ix].state = State::Exporting,
             Event::Rows(ix, rows) => self.objects[ix].rows = rows,
             Event::Done(ix, file) => {
                 self.objects[ix].state = State::Done;
-                self.objects[ix].file = Some(file);
+                self.objects[ix].file = file;
             }
             Event::Failed(ix, Failure::Stopped) => self.objects[ix].state = State::Stopped,
             Event::Failed(ix, Failure::Error(err)) => self.objects[ix].state = State::Failed(err),
@@ -529,6 +568,7 @@ impl ExportView {
                 tool_button("folder", AppIcon::FolderOpen, "Open Folder")
                     .ghost()
                     .small()
+                    .disabled(self.settings.to_query)
                     .on_click(cx.listener(|this, _, _, cx| this.open_folder(cx))),
             )
             .child(
@@ -569,11 +609,11 @@ impl ExportView {
                     State::Failed(err) => format!("Failed: {}", err.lines().next().unwrap_or("")),
                     State::Stopped => "Stopped".to_owned(),
                 };
-                let file = exported
-                    .file
-                    .as_ref()
-                    .map(|f| f.display().to_string())
-                    .unwrap_or_default();
+                let file = match (&exported.file, self.settings.to_query) {
+                    (Some(file), _) => file.display().to_string(),
+                    (None, true) if exported.state == State::Done => "Query Analyzer".into(),
+                    (None, _) => String::new(),
+                };
                 vec![
                     Cell::text(kind),
                     Cell::text(label(&exported.object, several)),
@@ -683,22 +723,26 @@ fn export_all(
         None => (&[][..], &[][..]),
     };
     let mut lost = false;
-    let mut one = match (job.settings.one_file, job.targets.first()) {
-        (true, Some(path)) => {
-            let several = job.objects.len() > 1;
-            let mut writer = TableWriter::create(path, &job.settings.export, several)?;
-            if sql {
-                let own: Vec<String> = preamble
-                    .iter()
-                    .cloned()
-                    .chain(parts.iter().flat_map(|p| p.own.clone()))
-                    .collect();
-                writer.statements(&own, separator)?;
-            }
-            Some(writer)
+    let several = job.objects.len() > 1;
+    let mut one = match (
+        job.settings.to_query,
+        job.settings.one_file,
+        job.targets.first(),
+    ) {
+        (true, ..) => Some(TableWriter::in_memory(&job.settings.export, several)),
+        (false, true, Some(path)) => {
+            Some(TableWriter::create(path, &job.settings.export, several)?)
         }
         _ => None,
     };
+    if let (true, Some(writer)) = (sql, &mut one) {
+        let own: Vec<String> = preamble
+            .iter()
+            .cloned()
+            .chain(parts.iter().flat_map(|p| p.own.clone()))
+            .collect();
+        writer.statements(&own, separator)?;
+    }
     for (ix, object) in job.objects.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -713,7 +757,9 @@ fn export_all(
                 lost |= missing;
                 send(Event::Done(
                     ix,
-                    job.targets[ix.min(job.targets.len() - 1)].clone(),
+                    job.targets
+                        .get(ix.min(job.targets.len().saturating_sub(1)))
+                        .cloned(),
                 ));
             }
             Err(failure) => send(Event::Failed(ix, failure)),
@@ -724,7 +770,15 @@ fn export_all(
             let linked: Vec<String> = parts.iter().flat_map(|p| p.linked.clone()).collect();
             writer.statements(&linked, separator)?;
         }
-        lost |= writer.finish()?;
+        match job.settings.to_query {
+            true => {
+                let text = writer.finish_text()?;
+                if !cancel.load(Ordering::Relaxed) {
+                    send(Event::Query(text));
+                }
+            }
+            false => lost |= writer.finish()?,
+        }
     }
     Ok(lost)
 }

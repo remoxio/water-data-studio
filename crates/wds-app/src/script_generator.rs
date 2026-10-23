@@ -21,7 +21,7 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{Select, SelectEvent};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, Sizable, StyledExt, WindowExt, h_flex, v_flex,
+    ActiveTheme, Disableable, Icon, IndexPath, Sizable, StyledExt, WindowExt, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -124,6 +124,8 @@ pub struct Settings {
     pub one_file: bool,
     /// The one file's name; empty names it after the database.
     pub file_name: String,
+    /// The INSERTs go in a new Query Analyzer, not a file.
+    pub to_query: bool,
 }
 
 impl Settings {
@@ -157,6 +159,7 @@ impl Settings {
             export: export::Settings::default(),
             one_file: false,
             file_name: String::new(),
+            to_query: false,
         }
     }
 
@@ -200,6 +203,7 @@ impl Settings {
             folders: vec![Folder::Tables, Folder::Views],
             export: kept.settings,
             one_file: kept.one_file,
+            to_query: kept.to_query,
             ..Self::new(server, database, schema, dialect, cx)
         }
     }
@@ -704,8 +708,11 @@ impl GeneratorDialog {
         };
         let role = choice(&roles(&services, &settings.server, cx), role, window, cx);
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
-        let export = (settings.generator == Generator::Data)
-            .then(|| FormatOptions::new(settings.export.clone(), Format::ALL, window, cx));
+        let export = (settings.generator == Generator::Data).then(|| {
+            let mut options = FormatOptions::new(settings.export.clone(), Format::ALL, window, cx);
+            options.query = settings.to_query;
+            options
+        });
         let folder = export_data::folder(&settings.export);
         let folder = input(&folder.display().to_string(), window, cx);
         let file_name = cx.new(|cx| {
@@ -990,6 +997,9 @@ impl GeneratorDialog {
             export = options.read(cx);
             let folder = self.folder.read(cx).value().trim().to_owned();
             export.folder = (!folder.is_empty()).then(|| export_data::expand(&folder));
+            if self.settings.to_query {
+                export.format = Format::Sql;
+            }
         }
         Settings {
             export,
@@ -1226,12 +1236,16 @@ impl GeneratorDialog {
             let text = "Check the tables and views to export.";
             return Message::warning(title, text).show(window, cx);
         }
-        let Some(folder) = settings.export.folder.clone() else {
-            return Message::warning(title, "Choose the folder to export to.").show(window, cx);
-        };
-        if folder.exists() && !folder.is_dir() {
-            let text = format!("{} is not a folder.", folder.display());
-            return Message::warning(title, text).show(window, cx);
+        let folder = settings.export.folder.clone().unwrap_or_default();
+        if !settings.to_query {
+            if folder.as_os_str().is_empty() {
+                let text = "Choose the folder to export to.";
+                return Message::warning(title, text).show(window, cx);
+            }
+            if folder.exists() && !folder.is_dir() {
+                let text = format!("{} is not a folder.", folder.display());
+                return Message::warning(title, text).show(window, cx);
+            }
         }
         let existing: Vec<PathBuf> = export_data::targets(&settings, &objects)
             .into_iter()
@@ -1315,12 +1329,27 @@ impl GeneratorDialog {
         .detach();
     }
 
+    /// A Query Analyzer takes INSERT statements only.
+    fn set_destination(&mut self, to_query: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.to_query = to_query;
+        if let Some(options) = &mut self.export {
+            options.query = to_query;
+            if to_query {
+                let ix = Format::ALL.iter().position(|f| *f == Format::Sql);
+                options.format.update(cx, |select, cx| {
+                    select.set_selected_index(ix.map(IndexPath::new), window, cx)
+                });
+            }
+        }
+        cx.notify();
+    }
+
     fn render_export(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(options) = &self.export else {
             return div().into_any_element();
         };
         let format = options.format(cx);
-        let one_file = self.settings.one_file;
+        let (one_file, to_query) = (self.settings.one_file, self.settings.to_query);
         let note = match (format, one_file) {
             (Format::Csv, true) => Some("All in one file is a zip of a CSV file each table."),
             (Format::Excel, true) => Some("A sheet each table."),
@@ -1331,13 +1360,8 @@ impl GeneratorDialog {
             _ => None,
         };
         let muted = cx.theme().muted_foreground;
-        v_flex()
-            .id("export-options")
-            .size_full()
+        let files = v_flex()
             .gap_2()
-            .overflow_y_scrollbar()
-            .child(section("Save To", cx))
-            .child(field("Format:", Select::new(&options.format)))
             .child(field(
                 "Files:",
                 RadioGroup::horizontal("export-files")
@@ -1369,7 +1393,38 @@ impl GeneratorDialog {
             .when_some(note, |options, note| {
                 options.child(field("", div().text_sm().text_color(muted).child(note)))
             })
-            .child(options.render_encoding(format))
+            .child(options.render_encoding(format));
+        let query = format!(
+            "The INSERT statements open in a new Query Analyzer on {} › {}.",
+            self.server,
+            picked(&self.database, cx)
+        );
+        v_flex()
+            .id("export-options")
+            .size_full()
+            // Clear of the scrollbar.
+            .pr_4()
+            .gap_2()
+            .overflow_y_scrollbar()
+            .child(section("Save To", cx))
+            .child(field(
+                "Destination:",
+                RadioGroup::horizontal("export-destination")
+                    .child(Radio::new("files").label("Files"))
+                    .child(Radio::new("query").label("A new Query Analyzer"))
+                    .selected_index(Some(to_query as usize))
+                    .on_click(cx.listener(|this, ix: &usize, window, cx| {
+                        this.set_destination(*ix == 1, window, cx)
+                    })),
+            ))
+            .child(field(
+                "Format:",
+                Select::new(&options.format).disabled(to_query),
+            ))
+            .map(|page| match to_query {
+                true => page.child(field("", div().text_sm().text_color(muted).child(query))),
+                false => page.child(files),
+            })
             .child(section(format_options::title(format), cx))
             .child(options.render(format, true, cx, |this: &mut Self| {
                 this.export.as_mut().expect("Export Data's options")

@@ -12,13 +12,16 @@ use std::path::{Path, PathBuf};
 use encoding_rs::{EncoderResult, Encoding};
 use serde::{Deserialize, Serialize};
 use wds_catalog::data_compare::DataColumn;
-use wds_catalog::{Dialect, Quote, data_export};
+use wds_catalog::{Dialect, Quote, Row, data_export};
 use wds_jdbc::{Column, ResultTable};
 
 use crate::result_grid::ResultGrid;
+use crate::value_format::{self, Values};
 
 /// The most rows an Excel sheet holds, its header among them.
 const SHEET_ROWS: usize = 1_048_576;
+/// The most text a Query Analyzer is given.
+const QUERY_TEXT: usize = 32 << 20;
 
 /// A choice the dialog lists by label.
 pub trait Listed: Copy + PartialEq + Sized + 'static {
@@ -339,6 +342,47 @@ impl Default for Xml {
     }
 }
 
+/// What ends a statement in a script.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Separator {
+    /// As File › Options › Scripts has it for the dialect.
+    #[default]
+    Options,
+    Semicolon,
+    Go,
+    Slash,
+}
+
+impl Listed for Separator {
+    const ALL: &'static [Self] = &[
+        Separator::Options,
+        Separator::Semicolon,
+        Separator::Go,
+        Separator::Slash,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Separator::Options => "As File › Options › Scripts sets it",
+            Separator::Semicolon => "Semicolon ( ; )",
+            Separator::Go => "GO on a line of its own",
+            Separator::Slash => "Slash ( / ) on a line of its own",
+        }
+    }
+}
+
+impl Separator {
+    /// The separator line, empty for `;`; `options` is the dialect's own.
+    pub fn text(self, options: String) -> String {
+        match self {
+            Separator::Options => options,
+            Separator::Semicolon => String::new(),
+            Separator::Go => "GO".into(),
+            Separator::Slash => "/".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Sql {
@@ -348,6 +392,9 @@ pub struct Sql {
     /// Names with their schema.
     pub qualify: bool,
     pub rows_per_insert: usize,
+    pub separator: Separator,
+    /// Rows in a transaction of their own, and a batch; none for 0.
+    pub commit_every: usize,
 }
 
 impl Default for Sql {
@@ -356,6 +403,8 @@ impl Default for Sql {
             create: true,
             qualify: true,
             rows_per_insert: 1,
+            separator: Separator::Options,
+            commit_every: 0,
         }
     }
 }
@@ -374,6 +423,8 @@ pub struct Settings {
     pub json: Json,
     pub xml: Xml,
     pub sql: Sql,
+    /// How CSV, text and workbooks write dates, times and decimals.
+    pub values: Values,
 }
 
 impl Default for Settings {
@@ -388,6 +439,7 @@ impl Default for Settings {
             json: Json::default(),
             xml: Xml::default(),
             sql: Sql::default(),
+            values: Values::default(),
         }
     }
 }
@@ -509,6 +561,23 @@ fn legacy(text: &str, encoding: &'static Encoding) -> (Vec<u8>, bool) {
     }
 }
 
+/// The grids' first `limit` rows with dates, times and decimals as
+/// `settings` write them, when not as the database gives them: CSV and
+/// text only.
+fn formatted(grids: &[&ResultGrid], settings: &Settings, limit: usize) -> Option<Vec<ResultGrid>> {
+    let own = matches!(settings.format, Format::Csv | Format::Text);
+    (own && !settings.values.as_given()).then(|| {
+        grids
+            .iter()
+            .map(|grid| {
+                let mut table = grid.shown_table(limit);
+                value_format::apply(&mut table, &settings.values);
+                ResultGrid::new(table)
+            })
+            .collect()
+    })
+}
+
 /// The first `limit` rows of each result as text; none for a workbook.
 /// `page` is the Text tab as it shows them all, for text.
 pub fn text(
@@ -517,6 +586,15 @@ pub fn text(
     settings: &Settings,
     limit: usize,
 ) -> Option<String> {
+    let owned = formatted(grids, settings, limit);
+    let refs: Vec<&ResultGrid>;
+    let (grids, page) = match &owned {
+        Some(owned) => {
+            refs = owned.iter().collect();
+            (&refs[..], None)
+        }
+        None => (grids, page),
+    };
     let end = settings.line_break.text();
     let rows = |grid: &ResultGrid| grid.counts().0.min(limit);
     Some(match settings.format {
@@ -584,9 +662,12 @@ pub fn save(
     path: &Path,
 ) -> Result<bool, String> {
     if settings.format == Format::Excel {
-        return write_xlsx(grids, &settings.excel, path).map(|()| false);
+        return write_xlsx(grids, &settings.excel, &settings.values, path).map(|()| false);
     }
     if settings.format.zipped(grids.len()) {
+        let owned = formatted(grids, settings, usize::MAX);
+        let refs: Vec<&ResultGrid> = owned.iter().flatten().collect();
+        let grids = if owned.is_some() { &refs[..] } else { grids };
         return zip_csv(grids, settings, path).map_err(|err| err.to_string());
     }
     let text = text(grids, page, settings, usize::MAX).unwrap_or_default();
@@ -989,7 +1070,12 @@ fn xml_rows(grid: &ResultGrid, options: &Xml, rows: usize, line: &str, pad: &str
 
 /// A sheet a result: the column names in bold, numbers of numeric columns
 /// as numbers. Several sheets are numbered after the name.
-fn write_xlsx(grids: &[&ResultGrid], options: &Excel, path: &Path) -> Result<(), String> {
+fn write_xlsx(
+    grids: &[&ResultGrid],
+    options: &Excel,
+    values: &Values,
+    path: &Path,
+) -> Result<(), String> {
     use rust_xlsxwriter::Workbook;
     let mut workbook = Workbook::new();
     let failed = |err: rust_xlsxwriter::XlsxError| err.to_string();
@@ -1007,7 +1093,7 @@ fn write_xlsx(grids: &[&ResultGrid], options: &Excel, path: &Path) -> Result<(),
         }
         sheet_header(sheet, grid.columns(), options).map_err(failed)?;
         let top = options.column_names as u32;
-        sheet_rows(sheet, grid, options, top, 1).map_err(failed)?;
+        sheet_rows(sheet, grid, options, values, top, 1).map_err(failed)?;
         if options.fit_columns {
             sheet.autofit();
         }
@@ -1036,28 +1122,37 @@ fn sheet_header(
     Ok(())
 }
 
-/// The rows from sheet row `top` on, numbered from `first`.
+/// The rows from sheet row `top` on, numbered from `first`; dates and
+/// times as such, in the form `values` ask for.
 fn sheet_rows(
     sheet: &mut rust_xlsxwriter::Worksheet,
     grid: &ResultGrid,
     options: &Excel,
+    values: &Values,
     top: u32,
     first: usize,
 ) -> Result<(), rust_xlsxwriter::XlsxError> {
     let left = options.row_numbers as u16;
+    let kinds: Vec<value_format::Kind> = grid.columns().iter().map(value_format::kind).collect();
     for row in 0..grid.counts().0 {
         let at = top + row as u32;
         if options.row_numbers {
             sheet.write_number(at, 0, (first + row) as f64)?;
         }
-        for col in 0..grid.columns().len() {
+        for (col, kind) in kinds.iter().enumerate() {
             let to = left + col as u16;
             match grid.shown_value(row, col) {
                 None if options.null.is_empty() => continue,
                 None => sheet.write_string(at, to, &options.null),
-                Some(value) => match value.parse::<f64>() {
-                    Ok(number) if grid.numeric(col) => sheet.write_number(at, to, number),
-                    _ => sheet.write_string(at, to, value),
+                Some(value) => match value_format::excel(value, *kind, values) {
+                    Some((moment, pattern)) => {
+                        let format = rust_xlsxwriter::Format::new().set_num_format(pattern);
+                        sheet.write_datetime_with_format(at, to, &moment, &format)
+                    }
+                    None => match value.parse::<f64>() {
+                        Ok(number) if grid.numeric(col) => sheet.write_number(at, to, number),
+                        _ => sheet.write_string(at, to, value),
+                    },
                 },
             }?;
         }
@@ -1113,6 +1208,8 @@ enum Out {
         workbook: Box<rust_xlsxwriter::Workbook>,
         path: PathBuf,
     },
+    /// Text for a Query Analyzer.
+    Memory(Vec<u8>),
 }
 
 /// The zip's entries are dated now.
@@ -1157,6 +1254,23 @@ fn sheet_name(name: &str, taken: &HashSet<String>) -> String {
 }
 
 impl TableWriter {
+    /// Writes text for a Query Analyzer: UTF-8, its lines ending in LF.
+    pub fn in_memory(settings: &Settings, several: bool) -> Self {
+        Self {
+            settings: Settings {
+                encoding: ENCODINGS[0].into(),
+                line_break: LineBreak::Lf,
+                ..settings.clone()
+            },
+            out: Out::Memory(Vec::new()),
+            several,
+            tables: 0,
+            table: None,
+            sheets: HashSet::new(),
+            lost: false,
+        }
+    }
+
     /// Writes to `path`; `several` tables go in it, or one.
     pub fn create(path: &Path, settings: &Settings, several: bool) -> Result<Self, String> {
         let failed = |err: std::io::Error| format!("{}: {err}", path.display());
@@ -1216,6 +1330,16 @@ impl TableWriter {
             Out::Text { file, started } => (file, started),
             Out::Zip { zip, started, .. } => (zip.as_mut(), started),
             Out::Workbook { .. } => return Ok(()),
+            Out::Memory(text) => {
+                if text.len() + bytes.len() > QUERY_TEXT {
+                    return Err(format!(
+                        "More than {} MB is too much for a Query Analyzer; export to a file.",
+                        QUERY_TEXT >> 20
+                    ));
+                }
+                text.extend_from_slice(&bytes);
+                return Ok(());
+            }
         };
         let bytes = match *started {
             true => &bytes[bom(&encoding).min(bytes.len())..],
@@ -1342,26 +1466,42 @@ impl TableWriter {
         let written = table.rows;
         table.rows += count;
         if let (Format::Sql, Some(sql)) = (self.settings.format, &table.sql) {
-            let statements = data_export::inserts(
-                sql.dialect,
-                &sql.table,
-                &sql.columns,
-                &rows,
-                self.settings.sql.rows_per_insert,
-                sql.quote,
-            );
-            let separator = sql.separator.clone();
-            return self.statements(&statements, &separator);
-        }
-        if self.settings.format == Format::Text {
-            table.kept.extend(rows);
+            let every = self.settings.sql.commit_every;
+            if every == 0 {
+                let statements = data_export::inserts(
+                    sql.dialect,
+                    &sql.table,
+                    &sql.columns,
+                    &rows,
+                    self.settings.sql.rows_per_insert,
+                    sql.quote,
+                );
+                let separator = sql.separator.clone();
+                return self.statements(&statements, &separator);
+            }
+            // Transactions of `every` rows, whichever chunk they come in.
+            let (mut rest, mut done) = (&rows[..], written);
+            while !rest.is_empty() {
+                let into = done % every;
+                let (part, more) = rest.split_at((every - into).min(rest.len()));
+                self.commit_group(sql, part, into == 0, into + part.len() == every)?;
+                (rest, done) = (more, done + part.len());
+            }
             return Ok(());
         }
-        let grid = ResultGrid::new(ResultTable {
+        let mut chunk = ResultTable {
             columns: table.columns.clone(),
             rows,
             truncated: false,
-        });
+        };
+        if matches!(self.settings.format, Format::Csv | Format::Text) {
+            value_format::apply(&mut chunk, &self.settings.values);
+        }
+        if self.settings.format == Format::Text {
+            table.kept.extend(chunk.rows);
+            return Ok(());
+        }
+        let grid = ResultGrid::new(chunk);
         let text = match self.settings.format {
             Format::Csv => csv_rows(&grid, &self.settings.csv, count, written + 1, end),
             Format::Json => {
@@ -1382,11 +1522,12 @@ impl TableWriter {
                         table.name
                     ));
                 }
+                let values = self.settings.values.clone();
                 if let Out::Workbook { workbook, .. } = &mut self.out {
                     let sheet = workbook
                         .worksheet_from_index(self.tables - 1)
                         .map_err(|err| err.to_string())?;
-                    sheet_rows(sheet, &grid, &options, top as u32, written + 1)
+                    sheet_rows(sheet, &grid, &options, &values, top as u32, written + 1)
                         .map_err(|err| err.to_string())?;
                 }
                 String::new()
@@ -1394,6 +1535,52 @@ impl TableWriter {
             Format::Text | Format::Sql => String::new(),
         };
         self.write(&text)
+    }
+
+    /// Rows of a transaction: it starts with them when `open`, and ends,
+    /// with the batch, when `close`. Oracle's go in a block to be one batch.
+    fn commit_group(
+        &mut self,
+        sql: &SqlTable,
+        rows: &[Row],
+        open: bool,
+        close: bool,
+    ) -> Result<(), String> {
+        let lines = !sql.separator.is_empty();
+        let block = lines && sql.dialect == Dialect::Oracle;
+        let (begin, commit) = data_export::transaction(sql.dialect);
+        let pad = if block { "  " } else { "" };
+        let mut text = String::new();
+        if open {
+            match (block, begin) {
+                (true, _) => text.push_str("BEGIN\n"),
+                (false, Some(begin)) => text.push_str(&format!("{begin};\n")),
+                (false, None) => {}
+            }
+        }
+        let statements = data_export::inserts(
+            sql.dialect,
+            &sql.table,
+            &sql.columns,
+            rows,
+            self.settings.sql.rows_per_insert,
+            sql.quote,
+        );
+        for statement in statements {
+            let statement = statement.replace('\n', &format!("\n{pad}"));
+            text.push_str(&format!("{pad}{statement};\n"));
+        }
+        if close {
+            text.push_str(&format!("{pad}{commit};\n"));
+            if block {
+                text.push_str("END;\n");
+            }
+            if lines {
+                text.push_str(&format!("{}\n", sql.separator));
+            }
+        }
+        let end = self.end();
+        self.write(&text.replace('\n', end))
     }
 
     /// Ends the table; `linked` are SQL's statements that follow its rows.
@@ -1438,11 +1625,17 @@ impl TableWriter {
                 self.write(&text)?;
             }
             Format::Sql => {
-                if let Some(sql) = &table.sql
-                    && let Some((_, off)) =
+                let every = self.settings.sql.commit_every;
+                if let Some(sql) = &table.sql {
+                    // The last transaction, short of its rows.
+                    if every > 0 && table.rows % every != 0 {
+                        self.commit_group(sql, &[], false, true)?;
+                    }
+                    if let Some((_, off)) =
                         data_export::identity_around(sql.dialect, &sql.table, &sql.columns)
-                {
-                    self.statements(&[off], separator)?;
+                    {
+                        self.statements(&[off], separator)?;
+                    }
                 }
                 self.statements(linked, separator)?;
             }
@@ -1450,9 +1643,35 @@ impl TableWriter {
         Ok(())
     }
 
+    /// The text for a Query Analyzer.
+    pub fn finish_text(mut self) -> Result<String, String> {
+        self.close()?;
+        match self.out {
+            Out::Memory(text) => String::from_utf8(text).map_err(|err| err.to_string()),
+            _ => Err("The export was not to a Query Analyzer.".into()),
+        }
+    }
+
     /// Ends the file; true when some characters had no place in the
     /// encoding.
     pub fn finish(mut self) -> Result<bool, String> {
+        self.close()?;
+        let lost = self.lost;
+        match self.out {
+            Out::Text { mut file, .. } => file.flush().map_err(|err| err.to_string())?,
+            Out::Zip { zip, .. } => {
+                zip.finish().map_err(|err| err.to_string())?;
+            }
+            Out::Workbook { mut workbook, path } => {
+                workbook.save(&path).map_err(|err| err.to_string())?;
+            }
+            Out::Memory(_) => {}
+        }
+        Ok(lost)
+    }
+
+    /// What follows the last table.
+    fn close(&mut self) -> Result<(), String> {
         let end = self.end();
         match self.settings.format {
             Format::Json => {
@@ -1475,17 +1694,7 @@ impl TableWriter {
             }
             _ => {}
         }
-        let lost = self.lost;
-        match self.out {
-            Out::Text { mut file, .. } => file.flush().map_err(|err| err.to_string())?,
-            Out::Zip { zip, .. } => {
-                zip.finish().map_err(|err| err.to_string())?;
-            }
-            Out::Workbook { mut workbook, path } => {
-                workbook.save(&path).map_err(|err| err.to_string())?;
-            }
-        }
-        Ok(lost)
+        Ok(())
     }
 }
 
@@ -1820,6 +2029,102 @@ mod tests {
              SET IDENTITY_INSERT hydro.rivers OFF\nGO\nALTER TABLE x\nGO\n"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Five rows into hydro.rivers, `chunk` at a time, as SQL in memory.
+    fn committed(dialect: Dialect, separator: &str, every: usize, chunk: usize) -> String {
+        use wds_catalog::data_compare::ValueKind;
+        let mut settings = settings(Format::Sql);
+        settings.sql.commit_every = every;
+        let columns = vec![Column {
+            name: "id".into(),
+            sql_type: 4,
+            ..Column::default()
+        }];
+        let sql = SqlTable {
+            dialect,
+            table: "rivers".into(),
+            columns: vec![DataColumn {
+                name: "id".into(),
+                kind: ValueKind::Number,
+                identity: false,
+                generated: false,
+            }],
+            quote: Quote::Needed,
+            separator: separator.into(),
+        };
+        let mut writer = TableWriter::in_memory(&settings, false);
+        writer.begin("rivers", &columns, Some(sql)).unwrap();
+        let rows: Vec<Row> = (1..=5).map(|n| vec![Some(n.to_string())]).collect();
+        for part in rows.chunks(chunk) {
+            writer.rows(part.to_vec()).unwrap();
+        }
+        writer.end_table(&[], separator).unwrap();
+        writer.finish_text().unwrap()
+    }
+
+    #[test]
+    fn commits_group_rows_into_batches() {
+        let insert = |n: u8| format!("INSERT INTO rivers (id) VALUES ({n});\n");
+        let batch = |rows: &[u8]| {
+            let inserts: String = rows.iter().map(|n| insert(*n)).collect();
+            format!("BEGIN TRANSACTION;\n{inserts}COMMIT TRANSACTION;\nGO\n")
+        };
+        let expected = batch(&[1, 2]) + &batch(&[3, 4]) + &batch(&[5]);
+        // Batches cross the chunks the rows come in.
+        assert_eq!(committed(Dialect::SqlServer, "GO", 2, 3), expected);
+        assert_eq!(committed(Dialect::SqlServer, "GO", 2, 1), expected);
+        let postgres = committed(Dialect::Postgres, "", 10, 2);
+        assert!(postgres.starts_with("BEGIN;\nINSERT"), "{postgres}");
+        assert!(postgres.ends_with("VALUES (5);\nCOMMIT;\n"), "{postgres}");
+        let oracle = committed(Dialect::Oracle, "/", 5, 5);
+        assert_eq!(
+            oracle,
+            // Oracle quotes a lowercase name.
+            "BEGIN\n  INSERT INTO rivers (\"id\") VALUES (1);\n  \
+             INSERT INTO rivers (\"id\") VALUES (2);\n  INSERT INTO rivers (\"id\") VALUES (3);\n  \
+             INSERT INTO rivers (\"id\") VALUES (4);\n  INSERT INTO rivers (\"id\") VALUES (5);\n  \
+             COMMIT;\nEND;\n/\n"
+        );
+        // Without commits, each statement is followed by its separator.
+        assert_eq!(
+            committed(Dialect::SqlServer, "GO", 0, 5)
+                .matches("\nGO\n")
+                .count(),
+            5
+        );
+    }
+
+    #[test]
+    fn dates_and_decimals_take_their_form_in_csv() {
+        use crate::value_format::{DateStyle, Decimal, TimeStyle};
+        let grid = ResultGrid::new(ResultTable {
+            columns: vec![
+                Column {
+                    name: "at".into(),
+                    sql_type: 93,
+                    ..Column::default()
+                },
+                Column {
+                    name: "km".into(),
+                    sql_type: 3,
+                    ..Column::default()
+                },
+            ],
+            rows: vec![vec![
+                Some("2026-09-30 20:05:00".into()),
+                Some("2850.5".into()),
+            ]],
+            truncated: false,
+        });
+        let mut settings = settings(Format::Csv);
+        settings.values = Values {
+            date: DateStyle::DayDots,
+            time: TimeStyle::Minutes,
+            decimal: Decimal::Comma,
+        };
+        let text = text(&[&grid], None, &settings, usize::MAX).unwrap();
+        assert_eq!(text, "at,km\r\n30.09.2026 20:05,\"2850,5\"\r\n");
     }
 
     #[test]

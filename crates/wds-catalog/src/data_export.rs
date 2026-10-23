@@ -15,6 +15,17 @@ pub fn rows_per_insert(dialect: Dialect, wanted: usize) -> usize {
     }
 }
 
+/// What starts a transaction, and what ends it; Oracle's start on their
+/// own.
+pub fn transaction(dialect: Dialect) -> (Option<&'static str>, &'static str) {
+    match dialect {
+        Dialect::Postgres | Dialect::Sqlite => (Some("BEGIN"), "COMMIT"),
+        Dialect::SqlServer => (Some("BEGIN TRANSACTION"), "COMMIT TRANSACTION"),
+        Dialect::MySql | Dialect::MariaDb => (Some("START TRANSACTION"), "COMMIT"),
+        Dialect::Oracle => (None, "COMMIT"),
+    }
+}
+
 /// What goes before and after a table's INSERTs so its identity column
 /// takes the values given: SQL Server's IDENTITY_INSERT.
 pub fn identity_around(

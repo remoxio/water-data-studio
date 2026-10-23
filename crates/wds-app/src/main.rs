@@ -70,6 +70,7 @@ mod toolbar;
 mod tree_menu;
 mod tree_row;
 mod trigger_form;
+mod value_format;
 mod view_form;
 mod work_area;
 mod workspace;

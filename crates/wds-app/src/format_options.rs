@@ -10,13 +10,22 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::export::{
-    Delimiter, ENCODINGS, Format, JsonRows, LineBreak, Listed, QuoteMark, Settings, XmlValues,
+    Delimiter, ENCODINGS, Format, JsonRows, LineBreak, Listed, QuoteMark, Separator, Settings,
+    XmlValues,
 };
 use crate::register_dialog::field;
 use crate::table_form::{Choice, choice, input, picked};
+use crate::value_format::{DateStyle, Decimal, TimeStyle};
 
 /// What one INSERT can take.
 const ROWS_PER_INSERT: [&str; 4] = ["1", "10", "100", "1000"];
+/// How many rows a transaction takes; none for 0.
+const COMMIT_EVERY: [(usize, &str); 4] = [
+    (0, "Not at all: each statement as it comes"),
+    (100, "100 rows"),
+    (1000, "1000 rows"),
+    (10000, "10000 rows"),
+];
 
 pub fn listed<T: Listed>(items: &[T], current: T, window: &mut Window, cx: &mut App) -> Choice {
     let labels: Vec<SharedString> = items.iter().map(|item| item.label().into()).collect();
@@ -41,8 +50,15 @@ pub struct FormatOptions {
     row: Entity<InputState>,
     xml_values: Choice,
     rows_per_insert: Choice,
+    commit_every: Choice,
+    separator: Choice,
+    date: Choice,
+    time: Choice,
+    decimal: Choice,
     /// What the checkboxes set; the rest is read from the controls.
     pub settings: Settings,
+    /// They go in a Query Analyzer, which splits scripts as Options say.
+    pub query: bool,
 }
 
 impl FormatOptions {
@@ -51,6 +67,11 @@ impl FormatOptions {
         let encodings: Vec<SharedString> = ENCODINGS.iter().map(|name| (*name).into()).collect();
         let rows: Vec<SharedString> = ROWS_PER_INSERT.iter().map(|n| (*n).into()).collect();
         let per_insert = settings.sql.rows_per_insert.to_string();
+        let commits: Vec<SharedString> = COMMIT_EVERY.iter().map(|(_, l)| (*l).into()).collect();
+        let commit = COMMIT_EVERY
+            .iter()
+            .find(|(n, _)| *n == settings.sql.commit_every)
+            .map_or(COMMIT_EVERY[0].1, |(_, l)| l);
         Self {
             format: listed(formats, settings.format, window, cx),
             encoding: choice(&encodings, &settings.encoding, window, cx),
@@ -65,7 +86,13 @@ impl FormatOptions {
             row: input(&settings.xml.row, window, cx),
             xml_values: listed(XmlValues::ALL, settings.xml.values, window, cx),
             rows_per_insert: choice(&rows, &per_insert, window, cx),
+            commit_every: choice(&commits, commit, window, cx),
+            separator: listed(Separator::ALL, settings.sql.separator, window, cx),
+            date: listed(DateStyle::ALL, settings.values.date, window, cx),
+            time: listed(TimeStyle::ALL, settings.values.time, window, cx),
+            decimal: listed(Decimal::ALL, settings.values.decimal, window, cx),
             settings,
+            query: false,
         }
     }
 
@@ -90,7 +117,27 @@ impl FormatOptions {
         settings.xml.row = text(&self.row);
         settings.xml.values = chosen(&self.xml_values, XmlValues::Attributed, cx);
         settings.sql.rows_per_insert = picked(&self.rows_per_insert, cx).parse().unwrap_or(1);
+        let commit = picked(&self.commit_every, cx);
+        settings.sql.commit_every = COMMIT_EVERY
+            .iter()
+            .find(|(_, label)| *label == commit)
+            .map_or(0, |(n, _)| *n);
+        settings.sql.separator = chosen(&self.separator, Separator::Options, cx);
+        settings.values.date = chosen(&self.date, DateStyle::Given, cx);
+        settings.values.time = chosen(&self.time, TimeStyle::Given, cx);
+        settings.values.decimal = chosen(&self.decimal, Decimal::Point, cx);
         settings
+    }
+
+    /// Dates, times and, in text, decimals.
+    fn values(&self, decimals: bool) -> Div {
+        v_flex()
+            .gap_2()
+            .child(field("Dates:", Select::new(&self.date)))
+            .child(field("Times:", Select::new(&self.time)))
+            .when(decimals, |values| {
+                values.child(field("Decimal symbol:", Select::new(&self.decimal)))
+            })
     }
 
     pub fn render_encoding(&self, format: Format) -> impl IntoElement {
@@ -136,6 +183,7 @@ impl FormatOptions {
                 .child(field("Delimiter:", Select::new(&self.delimiter)))
                 .child(field("Quote:", Select::new(&self.quote)))
                 .child(field("NULL as:", Input::new(&self.csv_null)))
+                .child(self.values(true))
                 .child(check(
                     "csv-names",
                     "Column names as the first row",
@@ -153,6 +201,7 @@ impl FormatOptions {
                     options.child(field("Sheet name:", Input::new(&self.sheet)))
                 })
                 .child(field("NULL as:", Input::new(&self.excel_null)))
+                .child(self.values(false))
                 .child(check(
                     "excel-names",
                     "Column names as the first row",
@@ -189,19 +238,26 @@ impl FormatOptions {
                     s.xml.leave_out_nulls,
                     |s, on| s.xml.leave_out_nulls = on,
                 )),
-            Format::Text => options.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(match tables {
-                        true => "The rows as the Text tab shows them.",
-                        false => "The results as the Text tab shows them.",
-                    }),
-            ),
+            Format::Text => options
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(match tables {
+                            true => "The rows as the Text tab shows them.",
+                            false => "The results as the Text tab shows them.",
+                        }),
+                )
+                .child(self.values(true)),
             Format::Sql => options
                 .child(field(
                     "Rows per INSERT:",
                     Select::new(&self.rows_per_insert),
+                ))
+                .child(field("Commit every:", Select::new(&self.commit_every)))
+                .child(field(
+                    "Statement end:",
+                    Select::new(&self.separator).disabled(self.query),
                 ))
                 .child(check(
                     "sql-create",
@@ -220,10 +276,18 @@ impl FormatOptions {
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child(
-                            "Names are quoted, and statements end, as File › Options › \
-                             Scripts set them. Oracle takes a row per INSERT.",
-                        ),
+                        .child(match self.query {
+                            true => {
+                                "A Query Analyzer ends statements as File › Options › Scripts \
+                                 set them. Names are quoted as they set them; Oracle takes a \
+                                 row per INSERT."
+                            }
+                            false => {
+                                "Names are quoted as File › Options › Scripts set them; Oracle \
+                                 takes a row per INSERT. Commits end each batch too, so a \
+                                 script runs in fewer round trips."
+                            }
+                        }),
                 )),
         }
     }

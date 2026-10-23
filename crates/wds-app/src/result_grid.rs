@@ -25,6 +25,14 @@ const NUMERIC: &[&str] = &[
     "oid",
 ];
 
+/// By the JDBC type, as every driver gives it, or PostgreSQL's name.
+pub(crate) fn is_numeric(column: &wds_jdbc::Column) -> bool {
+    // TINYINT, SMALLINT, INTEGER, BIGINT, FLOAT, REAL, DOUBLE, NUMERIC,
+    // DECIMAL.
+    matches!(column.sql_type, -6 | 5 | 4 | -5 | 6 | 7 | 8 | 2 | 3)
+        || NUMERIC.contains(&column.type_name.as_str())
+}
+
 pub struct ResultGrid {
     table: ResultTable,
     /// The rows the filter lets through, by their place in the table.
@@ -90,13 +98,8 @@ impl ResultGrid {
         })
     }
 
-    /// By the JDBC type, as every driver gives it, or PostgreSQL's name.
     pub(crate) fn numeric(&self, col: usize) -> bool {
-        let column = &self.table.columns[col];
-        // TINYINT, SMALLINT, INTEGER, BIGINT, FLOAT, REAL, DOUBLE, NUMERIC,
-        // DECIMAL.
-        matches!(column.sql_type, -6 | 5 | 4 | -5 | 6 | 7 | 8 | 2 | 3)
-            || NUMERIC.contains(&column.type_name.as_str())
+        is_numeric(&self.table.columns[col])
     }
 
     /// Wide enough for the header and the first rows.
