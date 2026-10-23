@@ -121,6 +121,7 @@ icons! {
     ScrollText => "tabler/script.svg",
     Search => "tabler/search.svg",
     SelectAll => "tabler/select-all.svg",
+    Send => "tabler/send.svg",
     Server => "tabler/server.svg",
     ServerCog => "tabler/server-cog.svg",
     Settings => "tabler/settings.svg",

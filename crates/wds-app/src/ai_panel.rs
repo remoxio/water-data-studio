@@ -8,7 +8,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{
+    InputEvent, InputGroup, InputGroupAddon, InputGroupAddonAlignment, InputGroupButton, Textarea,
+    TextareaState,
+};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
@@ -102,6 +105,8 @@ pub struct AiPanel {
     /// The question waiting for Allow or Deny.
     answer: Option<oneshot::Sender<bool>>,
     rounds: usize,
+    /// Counts the requests sent; what a stopped one still sends is dropped.
+    turns: usize,
     scroll: ScrollHandle,
     _input: Subscription,
 }
@@ -115,8 +120,11 @@ impl AiPanel {
                 .placeholder("Ask about your servers, or ask for something to be done")
         });
         let subscription = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
-            if let InputEvent::PressEnter { shift: false, .. } = event {
-                this.send(window, cx);
+            match event {
+                InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
+                // Send follows whether there is text.
+                InputEvent::Change => cx.notify(),
+                _ => {}
             }
         });
         Self {
@@ -129,6 +137,7 @@ impl AiPanel {
             stopped: false,
             answer: None,
             rounds: 0,
+            turns: 0,
             scroll: ScrollHandle::new(),
             _input: subscription,
         }
@@ -208,6 +217,8 @@ impl AiPanel {
         let request = chat.request(&key);
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
+        self.turns += 1;
+        let turn = self.turns;
         self.entries.push(Entry::Assistant(String::new()));
         let (sent, mut received) = mpsc::unbounded();
         std::thread::spawn(move || {
@@ -219,10 +230,14 @@ impl AiPanel {
         });
         cx.spawn_in(window, async move |this, cx| {
             while let Some(msg) = received.next().await {
-                if this
-                    .update_in(cx, |this, window, cx| this.received(msg, window, cx))
-                    .is_err()
-                {
+                let current = this.update_in(cx, |this, window, cx| {
+                    let current = this.turns == turn;
+                    if current {
+                        this.received(msg, window, cx);
+                    }
+                    current
+                });
+                if !current.unwrap_or(false) {
                     break;
                 }
             }
@@ -264,10 +279,6 @@ impl AiPanel {
                             self.call(reply.calls, window, cx);
                         }
                     },
-                    Err(wds_ai::Error::Cancelled) => {
-                        chat.retract();
-                        self.note("Stopped.", false);
-                    }
                     Err(err) => {
                         chat.retract();
                         self.note(err.to_string(), true);
@@ -368,9 +379,21 @@ impl AiPanel {
         .detach();
     }
 
+    /// Stops at once: a request still waiting for the server is left to
+    /// end on its own.
     fn stop(&mut self, cx: &mut Context<Self>) {
-        if let Some(cancel) = &self.cancel {
+        if let Some(cancel) = self.cancel.take() {
             cancel.store(true, Ordering::Relaxed);
+            self.turns += 1;
+            if matches!(self.entries.last(), Some(Entry::Assistant(text)) if text.trim().is_empty())
+            {
+                self.entries.pop();
+            }
+            if let Some(chat) = &mut self.chat {
+                chat.retract();
+            }
+            self.note("Stopped.", false);
+            cx.notify();
         }
         self.stopped = self.calling;
         self.reply(false, cx);
@@ -517,6 +540,7 @@ impl AiPanel {
 impl Render for AiPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.busy();
+        let has_text = !self.input.read(cx).value().trim().is_empty();
         let configured = configured(cx);
         let model = match &configured {
             Ok((_, model, _)) => model.clone(),
@@ -593,28 +617,32 @@ impl Render for AiPanel {
                     ),
             )
             .child(
-                v_flex()
+                div()
                     .flex_none()
                     .p_2()
-                    .gap_2()
                     .border_t_1()
                     .border_color(theme.border)
-                    .child(Textarea::new(&self.input))
                     .child(
-                        h_flex().justify_end().child(match busy {
-                            true => Button::new("ai-stop")
-                                .outline()
-                                .small()
-                                .icon(AppIcon::PlayerStop)
-                                .label("Stop")
-                                .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
-                            false => Button::new("ai-send")
-                                .primary()
-                                .small()
-                                .label("Send")
-                                .disabled(configured.is_err())
-                                .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
-                        }),
+                        InputGroup::new("ai-input")
+                            .input(Textarea::new(&self.input))
+                            .addon(
+                                InputGroupAddon::new("ai-actions")
+                                    .align(InputGroupAddonAlignment::BlockEnd)
+                                    .justify_end()
+                                    .child(match busy {
+                                        true => InputGroupButton::new("ai-stop")
+                                            .icon(AppIcon::PlayerStop)
+                                            .tooltip("Stop")
+                                            .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+                                        false => InputGroupButton::new("ai-send")
+                                            .icon(AppIcon::Send)
+                                            .tooltip("Send")
+                                            .disabled(configured.is_err() || !has_text)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.send(window, cx)
+                                            })),
+                                    }),
+                            ),
                     ),
             )
     }
