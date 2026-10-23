@@ -129,6 +129,8 @@ pub const AI_ASSISTANT: usize = 9;
 /// Off, or the provider the AI Assist panel talks with.
 pub const AI_PROVIDER: &str = "ai.provider";
 pub const AI_OFF: &str = "Off";
+/// The side the AI Assist panel's tab is on.
+pub const AI_SIDE: &str = "ai.panel_side";
 pub const TAB_POSITION: &str = "documents.tab_position";
 /// "Follow system" follows the desktop's light or dark mode.
 pub const THEME: &str = "appearance.theme";
@@ -420,6 +422,11 @@ pub const PAGES: &[Page] = &[
                 key: AI_PROVIDER,
                 label: "Provider",
                 kind: Kind::Choice(&[AI_OFF, "Claude (Anthropic)", "OpenAI"], AI_OFF),
+            },
+            Setting {
+                key: AI_SIDE,
+                label: "Panel Side",
+                kind: Kind::Choice(&["Right", "Left"], "Right"),
             },
             Setting {
                 key: "ai.claude.key",

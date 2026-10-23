@@ -143,6 +143,13 @@ impl Builder {
         self.action(label, keys, Pending { menu, item })
     }
 
+    /// Keys of an editor's own, which the panels' F-keys leave to it.
+    fn editor_pending(&mut self, label: &'static str, keys: &str) -> MenuItem {
+        let menu = self.menu.clone();
+        let item = label.into();
+        self.bind(label, keys, Pending { menu, item }, Some("Input"))
+    }
+
     /// A command on the server tree's selection. Its keys (Delete, Insert, …)
     /// also edit text, so they work only while the tree has focus.
     fn tree_action<A: Action + Clone>(
@@ -322,7 +329,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.action("Select All", "", SelectAll),
                 sep(),
                 b.action("Find", "secondary-f", Search),
-                b.pending("Find Next", "f3"),
+                b.editor_pending("Find Next", "f3"),
                 b.pending("Find Previous", "shift-f3"),
                 b.action("Replace", "secondary-h", Replace),
                 b.pending("Find Word at Caret", "secondary-f3"),
@@ -347,7 +354,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                     ]
                 }),
                 sep(),
-                b.pending("Next Highlighted Error", "f2"),
+                b.editor_pending("Next Highlighted Error", "f2"),
                 b.pending("Previous Highlighted Error", "shift-f2"),
                 sep(),
                 b.pending("Next Change", "secondary-alt-shift-down"),
@@ -538,23 +545,11 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                     "secondary-alt-f12",
                     ToggleAllPanels,
                 ),
-                b.action(
-                    "Show/Hide Server Panel",
-                    "secondary-alt-f1",
-                    ToggleServerPanel,
-                ),
-                b.action("Show/Hide File Panel", "secondary-alt-f2", ToggleFilePanel),
-                b.action(
-                    "Show/Hide Project Panel",
-                    "secondary-alt-f3",
-                    ToggleProjectPanel,
-                ),
+                b.action("Show/Hide Server Panel", "f1", ToggleServerPanel),
+                b.action("Show/Hide File Panel", "f2", ToggleFilePanel),
+                b.action("Show/Hide Project Panel", "f3", ToggleProjectPanel),
+                b.action("Show/Hide AI Assist Panel", "f4", ToggleAiPanel),
                 b.pending("Show/Hide Detail Panel", "secondary-alt-f5"),
-                b.action(
-                    "Show/Hide AI Assist Panel",
-                    "secondary-alt-f9",
-                    ToggleAiPanel,
-                ),
                 b.action("Restore Default Panel Layout", "", RestorePanelLayout),
                 sep(),
                 b.action("Next Tab", "ctrl-tab", NextTab),

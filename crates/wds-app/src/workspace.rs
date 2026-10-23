@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme, Icon, ResizablePanelEvent, ResizableState, Sizable, WindowExt, h_flex,
     h_resizable, resizable_panel, v_flex,
@@ -91,13 +92,67 @@ enum SidePanel {
     Servers,
     Files,
     Projects,
+    /// When Options put its tab on the left.
+    Ai,
 }
 
-const SIDE_TABS: [(SidePanel, &str, AppIcon); 3] = [
-    (SidePanel::Servers, "Servers", AppIcon::Server),
-    (SidePanel::Files, "Files", AppIcon::Files),
-    (SidePanel::Projects, "Projects", AppIcon::FolderKanban),
+/// Each panel's tab, title and key.
+const SIDE_TABS: [(SidePanel, &str, AppIcon, &str); 4] = [
+    (SidePanel::Servers, "Servers", AppIcon::Server, "F1"),
+    (SidePanel::Files, "Files", AppIcon::Files, "F2"),
+    (SidePanel::Projects, "Projects", AppIcon::FolderKanban, "F3"),
+    (SidePanel::Ai, "AI Assist", AppIcon::Sparkles, "F4"),
 ];
+
+/// Where the AI Assist tab is: nowhere until a provider and its key are set.
+#[derive(Clone, Copy, PartialEq)]
+enum AiPlace {
+    Left,
+    Right,
+}
+
+fn ai_place(cx: &App) -> Option<AiPlace> {
+    if !ai_panel::enabled(cx) {
+        return None;
+    }
+    Some(
+        match cx.global::<Options>().text(options::AI_SIDE).as_str() {
+            "Left" => AiPlace::Left,
+            _ => AiPlace::Right,
+        },
+    )
+}
+
+/// A panel's tab on the edge strips.
+fn side_tab(
+    id: &'static str,
+    label: &'static str,
+    key: &'static str,
+    icon: AppIcon,
+    active: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let tip: SharedString = format!("{label} ({key})").into();
+    v_flex()
+        .id(id)
+        .mx_1()
+        .py_2()
+        .gap_1()
+        .items_center()
+        .rounded(theme.radius)
+        .cursor_pointer()
+        .text_xs()
+        .when(active, |el| el.bg(appearance::highlight(cx)))
+        .when(!active, |el| el.text_color(theme.muted_foreground))
+        .child(
+            Icon::new(icon)
+                .large()
+                .when(active, |icon| icon.text_color(theme.primary)),
+        )
+        .child(label)
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+}
 
 pub struct Workspace {
     focus: FocusHandle,
@@ -190,8 +245,8 @@ impl Workspace {
         let options = cx.observe_global_in::<Options>(window, |this, window, cx| {
             appearance::apply(window, cx);
             this.menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx));
-            // The AI Assist tab shows once a provider is chosen.
-            cx.notify();
+            // The AI Assist tab shows once a provider is chosen, on its side.
+            this.follow_ai_side(cx);
         });
         let area = Self::new_area(&registry, cx);
         let side_split = cx.new(|_| ResizableState::default());
@@ -420,10 +475,29 @@ impl Workspace {
 
     /// Without a provider, opens the settings that choose one.
     fn toggle_ai_panel(&mut self, _: &ToggleAiPanel, window: &mut Window, cx: &mut Context<Self>) {
-        if !ai_panel::enabled(cx) {
-            return options_dialog::open(options::AI_ASSISTANT, window, cx);
+        match ai_place(cx) {
+            None => options_dialog::open(options::AI_ASSISTANT, window, cx),
+            Some(AiPlace::Left) => self.toggle(SidePanel::Ai, cx),
+            Some(AiPlace::Right) => {
+                self.ai_shown = !self.ai_shown;
+                cx.notify();
+            }
         }
-        self.ai_shown = !self.ai_shown;
+    }
+
+    /// An open AI Assist panel stays open on the side Settings moved it to.
+    fn follow_ai_side(&mut self, cx: &mut Context<Self>) {
+        match ai_place(cx) {
+            Some(AiPlace::Left) if self.ai_shown => {
+                self.ai_shown = false;
+                self.side = Some(SidePanel::Ai);
+            }
+            Some(AiPlace::Right) if self.side == Some(SidePanel::Ai) => {
+                self.side = None;
+                self.ai_shown = true;
+            }
+            _ => return,
+        }
         cx.notify();
     }
 
@@ -464,7 +538,6 @@ impl Workspace {
     /// The right edge's tab, as the left edge has its panels'.
     fn render_right_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let active = self.ai_shown;
         v_flex()
             .w(px(68.))
             .flex_none()
@@ -475,27 +548,18 @@ impl Workspace {
             .border_color(theme.border)
             .bg(theme.muted)
             .child(
-                v_flex()
-                    .id("ai-assist-tab")
-                    .mx_1()
-                    .py_2()
-                    .gap_1()
-                    .items_center()
-                    .rounded(theme.radius)
-                    .cursor_pointer()
-                    .text_xs()
-                    .when(active, |el| el.bg(appearance::highlight(cx)))
-                    .when(!active, |el| el.text_color(theme.muted_foreground))
-                    .child(
-                        Icon::new(AppIcon::Sparkles)
-                            .large()
-                            .when(active, |icon| icon.text_color(theme.primary)),
-                    )
-                    .child("AI Assist")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.ai_shown = !this.ai_shown;
-                        cx.notify();
-                    })),
+                side_tab(
+                    "ai-assist-tab",
+                    "AI Assist",
+                    "F4",
+                    AppIcon::Sparkles,
+                    self.ai_shown,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.ai_shown = !this.ai_shown;
+                    cx.notify();
+                })),
             )
     }
 
@@ -844,6 +908,7 @@ impl Workspace {
     }
 
     fn render_side_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let ai_left = ai_place(cx) == Some(AiPlace::Left);
         let theme = cx.theme();
         v_flex()
             .w(px(68.))
@@ -855,34 +920,22 @@ impl Workspace {
             .border_r_1()
             .border_color(theme.border)
             .bg(theme.muted)
-            .children(SIDE_TABS.map(|(panel, label, icon)| {
-                let active = self.side == Some(panel);
-                v_flex()
-                    .id(label)
-                    .mx_1()
-                    .py_2()
-                    .gap_1()
-                    .items_center()
-                    .rounded(theme.radius)
-                    .cursor_pointer()
-                    .text_xs()
-                    .when(active, |el| el.bg(appearance::highlight(cx)))
-                    .when(!active, |el| el.text_color(theme.muted_foreground))
-                    .child(
-                        Icon::new(icon)
-                            .large()
-                            .when(active, |icon| icon.text_color(theme.primary)),
-                    )
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(panel, cx)))
-            }))
+            .children(
+                SIDE_TABS
+                    .into_iter()
+                    .filter(|(panel, ..)| *panel != SidePanel::Ai || ai_left)
+                    .map(|(panel, label, icon, key)| {
+                        side_tab(label, label, key, icon, self.side == Some(panel), cx)
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle(panel, cx)))
+                    }),
+            )
     }
 
     /// The panel under its title; closing it gives its room to the work area.
     fn render_side_panel(&self, panel: SidePanel, cx: &mut Context<Self>) -> impl IntoElement {
-        let (_, title, _) = SIDE_TABS
+        let (_, title, _, _) = SIDE_TABS
             .into_iter()
-            .find(|(side, _, _)| *side == panel)
+            .find(|(side, ..)| *side == panel)
             .expect("every panel has a tab");
         let content = match panel {
             SidePanel::Servers => self.servers.clone().into_any_element(),
@@ -890,6 +943,7 @@ impl Workspace {
                 placeholder_panel("Browsing local SQL files is not available yet.", cx)
             }
             SidePanel::Projects => placeholder_panel("Projects are not available yet.", cx),
+            SidePanel::Ai => self.ai.clone().into_any_element(),
         };
         let theme = cx.theme();
         v_flex()
@@ -3441,10 +3495,13 @@ impl Render for Workspace {
             self.side_shown = self.side.is_some();
             self.refit_areas(cx);
         }
-        let ai_enabled = ai_panel::enabled(cx);
-        let ai_shown = self.ai_shown && ai_enabled;
         let theme = cx.theme();
-        let side = self.side;
+        let ai = ai_place(cx);
+        // The AI panel only where its tab is.
+        let side = self
+            .side
+            .filter(|side| *side != SidePanel::Ai || ai == Some(AiPlace::Left));
+        let ai_right = ai == Some(AiPlace::Right);
         v_flex()
             .size_full()
             .bg(theme.background)
@@ -3667,14 +3724,14 @@ impl Render for Workspace {
                                         .size(px(400.))
                                         .flex_none()
                                         .size_range(px(280.)..Pixels::MAX)
-                                        .visible(ai_shown)
-                                        .when(ai_shown, |panel| {
+                                        .visible(self.ai_shown && ai_right)
+                                        .when(self.ai_shown && ai_right, |panel| {
                                             panel.child(self.render_ai_panel(cx))
                                         }),
                                 ),
                         ),
                     )
-                    .when(ai_enabled, |row| row.child(self.render_right_tabs(cx))),
+                    .when(ai_right, |el| el.child(self.render_right_tabs(cx))),
             )
     }
 }
