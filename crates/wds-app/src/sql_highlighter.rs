@@ -36,6 +36,7 @@ pub fn install(editor: &mut EditorState, dialect: Option<Dialect>, cx: &mut Cont
                 was_masked: false,
                 parser,
                 keywords: Vec::new(),
+                numbers: Vec::new(),
             }) as Box<dyn InputHighlighter>)
         }),
         cx,
@@ -63,7 +64,7 @@ pub fn runs(
     let resolver = SqlStyles(theme);
     let runs = highlighter.styles(&(0..source.len()), &resolver);
     let mut parser = Parser::new();
-    let mut keywords = Vec::new();
+    let (mut keywords, mut numbers) = (Vec::new(), Vec::new());
     if source.len() <= MAX_REPARSE
         && parser
             .set_language(&tree_sitter_sequel::LANGUAGE.into())
@@ -77,11 +78,53 @@ pub fn runs(
             reserved(dialect),
             &mut keywords,
         );
+        numbers_in(&mut tree.walk(), source, &mut numbers);
     }
     keywords.sort_by_key(|range| range.start);
-    match resolver.style("keyword") {
-        Some(keyword) if !keywords.is_empty() => overlay(runs, &keywords, keyword),
+    with_overlays(runs, &keywords, &numbers, &resolver)
+}
+
+/// `runs` with keyword and number colours over the ranges found apart.
+fn with_overlays(
+    runs: Vec<(Range<usize>, HighlightStyle)>,
+    keywords: &[Range<usize>],
+    numbers: &[Range<usize>],
+    resolver: &dyn HighlightStyleResolver,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let runs = match resolver.style("keyword") {
+        Some(keyword) if !keywords.is_empty() => overlay(runs, keywords, keyword),
         _ => runs,
+    };
+    match resolver.style("number") {
+        Some(number) if !numbers.is_empty() => overlay(runs, numbers, number),
+        _ => runs,
+    }
+}
+
+/// Number literals, which the grammar's query colours as strings: its
+/// pattern for them is written for Lua, not for Rust's regex.
+fn numbers_in(cursor: &mut TreeCursor, text: &str, found: &mut Vec<Range<usize>>) {
+    let node = cursor.node();
+    if node.kind() == "literal" {
+        let literal = &text[node.byte_range()];
+        if literal.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '+'))
+            && literal
+                .trim_start_matches(['-', '+'])
+                .parse::<f64>()
+                .is_ok()
+        {
+            found.push(node.byte_range());
+        }
+        return;
+    }
+    if cursor.goto_first_child() {
+        loop {
+            numbers_in(cursor, text, found);
+            if !cursor.goto_next_sibling() {
+                break;
+            }
+        }
+        cursor.goto_parent();
     }
 }
 
@@ -94,6 +137,7 @@ struct BatchHighlighter {
     parser: Parser,
     /// Separators and unparsed keywords, sorted.
     keywords: Vec<Range<usize>>,
+    numbers: Vec<Range<usize>>,
 }
 
 /// Separator lines as `;`, placeholders as ` name `, and where the
@@ -128,10 +172,12 @@ impl BatchHighlighter {
     /// as keywords.
     fn stray_keywords(&mut self, text: &str) -> Vec<Range<usize>> {
         let mut found = Vec::new();
+        self.numbers.clear();
         if text.len() <= MAX_REPARSE
             && let Some(tree) = self.parser.parse(text, None)
         {
             visit(&mut tree.walk(), text, false, self.reserved, &mut found);
+            numbers_in(&mut tree.walk(), text, &mut self.numbers);
         }
         found
     }
@@ -428,8 +474,12 @@ struct SqlStyles<'a>(&'a dyn HighlightStyleResolver);
 impl HighlightStyleResolver for SqlStyles<'_> {
     fn style(&self, name: &str) -> Option<HighlightStyle> {
         let name = match name {
-            "storageclass" | "conditional" | "type.qualifier" | "attribute" => "keyword",
+            "storageclass" | "conditional" | "type.qualifier" | "attribute" | "type.builtin" => {
+                "keyword"
+            }
             "float" => "number",
+            // Tables, aliases, columns and parameters are plain text, as in VS Code.
+            "type" | "variable" | "parameter" | "field" => return None,
             name => name,
         };
         self.0.style(name)
@@ -505,10 +555,7 @@ impl InputHighlighter for BatchHighlighter {
     ) -> Vec<(Range<usize>, HighlightStyle)> {
         let resolver = SqlStyles(resolver);
         let runs = self.inner.styles(range, &resolver);
-        match resolver.style("keyword") {
-            Some(keyword) if !self.keywords.is_empty() => overlay(runs, &self.keywords, keyword),
-            _ => runs,
-        }
+        with_overlays(runs, &self.keywords, &self.numbers, &resolver)
     }
 
     fn fold_ranges(&self, text: &Rope) -> Vec<FoldRange> {
@@ -521,7 +568,9 @@ impl InputHighlighter for BatchHighlighter {
 
 #[cfg(test)]
 mod tests {
-    use super::{KEYWORDS, RESERVED, keyword_ranges, keywords_in, overlay, without_placeholders};
+    use super::{
+        KEYWORDS, RESERVED, keyword_ranges, keywords_in, numbers_in, overlay, without_placeholders,
+    };
     use gpui_kit::HighlightStyle;
     use tree_sitter::Parser;
 
@@ -594,5 +643,19 @@ mod tests {
             .map(|r| &text[r])
             .collect();
         assert_eq!(words, ["select", "from", "where", "GO"]);
+    }
+
+    #[test]
+    fn numbers_are_found_apart_from_strings() {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_sequel::LANGUAGE.into())
+            .unwrap();
+        let text = "select 1, 'x', -2.5, '42' from t where a > 150 limit 1000";
+        let tree = parser.parse(text, None).unwrap();
+        let mut found = Vec::new();
+        numbers_in(&mut tree.walk(), text, &mut found);
+        let numbers: Vec<&str> = found.iter().map(|r| &text[r.clone()]).collect();
+        assert_eq!(numbers, ["1", "-2.5", "150", "1000"]);
     }
 }

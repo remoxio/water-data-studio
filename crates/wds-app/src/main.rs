@@ -23,6 +23,7 @@ mod debug_setup;
 mod debugger_window;
 mod desktop_entry;
 mod domain_form;
+mod editor_colors;
 mod er_view;
 mod event_form;
 mod export;

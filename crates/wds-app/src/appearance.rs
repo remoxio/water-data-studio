@@ -79,6 +79,7 @@ pub fn apply(window: &mut Window, cx: &mut App) {
         theme.tab_active = highlight;
         theme.accent = highlight;
         theme.scrollbar_mode = ScrollbarMode::Always;
+        theme.highlight_theme = crate::editor_colors::theme(dark);
     });
 }
 
