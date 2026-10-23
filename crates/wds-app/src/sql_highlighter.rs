@@ -1,16 +1,18 @@
 //! SQL highlighting that copes with separator lines (GO) and `<name>`
 //! placeholders: the grammar gets them masked to the same length. Keywords
-//! in what the grammar cannot parse, such as GRANT, are colored too.
+//! in what the grammar cannot parse, such as GRANT, are colored too. Each
+//! edit reparses incrementally.
 
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::component::highlighter::{SyntaxHighlighter, input_highlighter_factory};
 use gpui_kit::component::input::{
-    EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope,
+    EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter,
+    Point as TextPoint, Rope,
 };
 use gpui_kit::*;
-use tree_sitter::{Parser, TreeCursor};
+use tree_sitter::{Parser, Tree, TreeCursor};
 
 use wds_catalog::Dialect;
 
@@ -25,18 +27,12 @@ pub fn install(editor: &mut EditorState, dialect: Option<Dialect>, cx: &mut Cont
     editor.set_highlighter_factory(
         Rc::new(move |language| {
             let inner = stock(language)?;
-            let mut parser = Parser::new();
-            parser
-                .set_language(&tree_sitter_sequel::LANGUAGE.into())
-                .ok()?;
             Some(Box::new(BatchHighlighter {
                 inner,
                 separator: separator.clone(),
-                reserved,
-                was_masked: false,
-                parser,
+                view: None,
+                extras: Extras::new(reserved)?,
                 keywords: Vec::new(),
-                numbers: Vec::new(),
             }) as Box<dyn InputHighlighter>)
         }),
         cx,
@@ -76,9 +72,10 @@ pub fn runs(
             source,
             false,
             reserved(dialect),
+            &EVERYWHERE,
             &mut keywords,
         );
-        numbers_in(&mut tree.walk(), source, &mut numbers);
+        numbers_in(&mut tree.walk(), source, &EVERYWHERE, &mut numbers);
     }
     keywords.sort_by_key(|range| range.start);
     with_overlays(runs, &keywords, &numbers, &resolver)
@@ -103,8 +100,16 @@ fn with_overlays(
 
 /// Number literals, which the grammar's query colours as strings: its
 /// pattern for them is written for Lua, not for Rust's regex.
-fn numbers_in(cursor: &mut TreeCursor, text: &str, found: &mut Vec<Range<usize>>) {
+fn numbers_in(
+    cursor: &mut TreeCursor,
+    text: &str,
+    within: &Range<usize>,
+    found: &mut Vec<Range<usize>>,
+) {
     let node = cursor.node();
+    if !touches(&node.byte_range(), within) {
+        return;
+    }
     if node.kind() == "literal" {
         let literal = &text[node.byte_range()];
         if literal.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '+'))
@@ -119,7 +124,7 @@ fn numbers_in(cursor: &mut TreeCursor, text: &str, found: &mut Vec<Range<usize>>
     }
     if cursor.goto_first_child() {
         loop {
-            numbers_in(cursor, text, found);
+            numbers_in(cursor, text, within, found);
             if !cursor.goto_next_sibling() {
                 break;
             }
@@ -128,24 +133,183 @@ fn numbers_in(cursor: &mut TreeCursor, text: &str, found: &mut Vec<Range<usize>>
     }
 }
 
+const EVERYWHERE: Range<usize> = 0..usize::MAX;
+
+fn touches(node: &Range<usize>, within: &Range<usize>) -> bool {
+    node.start < within.end && within.start < node.end
+        || (node.is_empty() && within.contains(&node.start))
+}
+
 struct BatchHighlighter {
     inner: Box<dyn InputHighlighter>,
     separator: String,
-    reserved: &'static [&'static str],
-    /// The last text the parser saw was masked.
-    was_masked: bool,
+    /// The text as the grammar saw it last.
+    view: Option<String>,
+    extras: Extras,
+    /// Separators and the keywords the grammar missed, sorted.
+    keywords: Vec<Range<usize>>,
+}
+
+/// What the grammar's query misses, kept up to date edit by edit: keywords
+/// it took for names or could not parse, and number literals.
+struct Extras {
     parser: Parser,
-    /// Separators and unparsed keywords, sorted.
+    tree: Option<Tree>,
+    reserved: &'static [&'static str],
     keywords: Vec<Range<usize>>,
     numbers: Vec<Range<usize>>,
 }
 
-/// Separator lines as `;`, placeholders as ` name `, and where the
-/// separators are; `None` when there is nothing to mask.
+impl Extras {
+    fn new(reserved: &'static [&'static str]) -> Option<Self> {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_sequel::LANGUAGE.into())
+            .ok()?;
+        Some(Self {
+            parser,
+            tree: None,
+            reserved,
+            keywords: Vec::new(),
+            numbers: Vec::new(),
+        })
+    }
+
+    /// `text` after `edit`; without one, read anew.
+    fn update(&mut self, text: &str, edit: Option<InputEdit>) {
+        let changed = match (self.tree.take(), edit) {
+            (Some(mut old), Some(edit)) => {
+                old.edit(&tree_sitter::InputEdit {
+                    start_byte: edit.start_byte,
+                    old_end_byte: edit.old_end_byte,
+                    new_end_byte: edit.new_end_byte,
+                    start_position: ts_point(edit.start_position),
+                    old_end_position: ts_point(edit.old_end_position),
+                    new_end_position: ts_point(edit.new_end_position),
+                });
+                self.tree = self.parser.parse(text, Some(&old));
+                self.tree.as_ref().map(|new| {
+                    let shift = edit.new_end_byte as isize - edit.old_end_byte as isize;
+                    for found in [&mut self.keywords, &mut self.numbers] {
+                        found.retain(|r| r.end <= edit.start_byte || r.start >= edit.old_end_byte);
+                        for r in found.iter_mut().filter(|r| r.start >= edit.old_end_byte) {
+                            *r = (r.start as isize + shift) as usize
+                                ..(r.end as isize + shift) as usize;
+                        }
+                    }
+                    let mut ranges: Vec<Range<usize>> = old
+                        .changed_ranges(new)
+                        .map(|r| r.start_byte..r.end_byte)
+                        .collect();
+                    // A word next to the edit may have grown into it.
+                    ranges.push(edit.start_byte.saturating_sub(1)..edit.new_end_byte + 1);
+                    merged(ranges)
+                })
+            }
+            _ => {
+                self.tree = self.parser.parse(text, None);
+                None
+            }
+        };
+        let Some(tree) = &self.tree else {
+            self.keywords.clear();
+            self.numbers.clear();
+            return;
+        };
+        let ranges = match changed {
+            Some(ranges) => ranges,
+            None => {
+                self.keywords.clear();
+                self.numbers.clear();
+                vec![EVERYWHERE]
+            }
+        };
+        for within in &ranges {
+            let (mut keywords, mut numbers) = (Vec::new(), Vec::new());
+            visit(
+                &mut tree.walk(),
+                text,
+                false,
+                self.reserved,
+                within,
+                &mut keywords,
+            );
+            numbers_in(&mut tree.walk(), text, within, &mut numbers);
+            for (kept, found) in [(&mut self.keywords, keywords), (&mut self.numbers, numbers)] {
+                kept.retain(|r| !touches(r, within));
+                kept.extend(found.into_iter().filter(|r| touches(r, within)));
+            }
+        }
+        for found in [&mut self.keywords, &mut self.numbers] {
+            found.sort_by_key(|r| (r.start, r.end));
+            found.dedup();
+        }
+    }
+}
+
+fn ts_point(point: TextPoint) -> tree_sitter::Point {
+    tree_sitter::Point::new(point.row, point.column)
+}
+
+/// Sorted, with overlapping ranges joined.
+fn merged(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    ranges.sort_by_key(|r| r.start);
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for range in ranges {
+        match out.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => out.push(range),
+        }
+    }
+    out
+}
+
+/// The edit that turns `old` into `new`: what lies between their common
+/// start and end.
+fn edit_between(old: &str, new: &str) -> InputEdit {
+    let mut start = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !new.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut same_end = old[start..]
+        .bytes()
+        .rev()
+        .zip(new[start..].bytes().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !new.is_char_boundary(new.len() - same_end) || !old.is_char_boundary(old.len() - same_end)
+    {
+        same_end -= 1;
+    }
+    let point = |text: &str, at: usize| {
+        let before = &text[..at];
+        let row = before.bytes().filter(|b| *b == b'\n').count();
+        TextPoint::new(row, at - before.rfind('\n').map_or(0, |ix| ix + 1))
+    };
+    let (old_end, new_end) = (old.len() - same_end, new.len() - same_end);
+    InputEdit {
+        start_byte: start,
+        old_end_byte: old_end,
+        new_end_byte: new_end,
+        start_position: point(new, start),
+        old_end_position: point(old, old_end),
+        new_end_position: point(new, new_end),
+    }
+}
+
+/// Separator lines as `;`, or as spaces after a statement's own `;` (an
+/// empty statement is an error, and errors everywhere stop the parser from
+/// reusing its tree); placeholders as ` name `; and where the separators
+/// are. `None` when there is nothing to mask.
 fn masked(source: &str, separator: &str) -> Option<(String, Vec<Range<usize>>)> {
     let mut masked = String::with_capacity(source.len());
     let mut separators = Vec::new();
     let mut found = false;
+    let mut ended = true;
     for line in source.split_inclusive('\n') {
         let trimmed = line.trim();
         if !separator.is_empty() && trimmed.eq_ignore_ascii_case(separator) {
@@ -153,34 +317,31 @@ fn masked(source: &str, separator: &str) -> Option<(String, Vec<Range<usize>>)> 
             let end = start + trimmed.len();
             separators.push(masked.len() + start..masked.len() + end);
             masked.push_str(&line[..start]);
-            masked.push(';');
+            masked.push(if ended { ' ' } else { ';' });
             masked.push_str(&" ".repeat(end - start - 1));
             masked.push_str(&line[end..]);
             found = true;
-        } else if let Some(line) = without_placeholders(line) {
-            masked.push_str(&line);
-            found = true;
-        } else {
-            masked.push_str(line);
+            ended = true;
+            continue;
+        }
+        let start = masked.len();
+        match without_placeholders(line) {
+            Some(line) => {
+                masked.push_str(&line);
+                found = true;
+            }
+            None => masked.push_str(line),
+        }
+        let code = masked[start..]
+            .split("--")
+            .next()
+            .unwrap_or_default()
+            .trim();
+        if !code.is_empty() {
+            ended = code.ends_with(';');
         }
     }
     found.then_some((masked, separators))
-}
-
-impl BatchHighlighter {
-    /// SQL keywords in `text`, which the grammar saw, that it did not parse
-    /// as keywords.
-    fn stray_keywords(&mut self, text: &str) -> Vec<Range<usize>> {
-        let mut found = Vec::new();
-        self.numbers.clear();
-        if text.len() <= MAX_REPARSE
-            && let Some(tree) = self.parser.parse(text, None)
-        {
-            visit(&mut tree.walk(), text, false, self.reserved, &mut found);
-            numbers_in(&mut tree.walk(), text, &mut self.numbers);
-        }
-        found
-    }
 }
 
 /// Where `source` has keywords, as the editor colors them, and separator lines.
@@ -218,6 +379,7 @@ pub fn keyword_ranges(
             &text,
             false,
             reserved(dialect),
+            &EVERYWHERE,
             &mut found,
         );
     }
@@ -233,9 +395,13 @@ fn visit(
     text: &str,
     in_error: bool,
     reserved: &[&str],
+    within: &Range<usize>,
     found: &mut Vec<Range<usize>>,
 ) {
     let node = cursor.node();
+    if !touches(&node.byte_range(), within) {
+        return;
+    }
     let in_error = in_error || node.is_error();
     if node.child_count() == 0 {
         let quoted = text[node.byte_range()].starts_with(['"', '`', '[']);
@@ -256,7 +422,7 @@ fn visit(
     }
     if cursor.goto_first_child() {
         loop {
-            visit(cursor, text, in_error, reserved, found);
+            visit(cursor, text, in_error, reserved, within, found);
             if !cursor.goto_next_sibling() {
                 break;
             }
@@ -522,32 +688,33 @@ impl InputHighlighter for BatchHighlighter {
 
     fn update(
         &mut self,
-        edit: Option<InputEdit>,
+        _: Option<InputEdit>,
         text: &Rope,
         folding: bool,
         window: &mut Window,
         cx: &mut Context<EditorState>,
     ) {
-        // A separator changes the text around an edit too, so the parser
-        // starts over.
+        // The grammar sees the text masked, and the edit as it changed that.
         let source = text.to_string();
-        let (parsed, mut keywords) = match masked(&source, &self.separator) {
-            Some((masked, separators)) => {
-                self.inner
-                    .update(None, &Rope::from(masked.as_str()), folding, window, cx);
-                self.was_masked = true;
-                (masked, separators)
-            }
-            None => {
-                let edit = if self.was_masked { None } else { edit };
-                self.inner.update(edit, text, folding, window, cx);
-                self.was_masked = false;
-                (source, Vec::new())
-            }
+        let (parsed, separators) = match masked(&source, &self.separator) {
+            Some((masked, separators)) => (Some(masked), separators),
+            None => (None, Vec::new()),
         };
-        keywords.extend(self.stray_keywords(&parsed));
+        let is_masked = parsed.is_some();
+        let view = parsed.unwrap_or(source);
+        let edit = self.view.as_deref().map(|old| edit_between(old, &view));
+        match is_masked {
+            true => self
+                .inner
+                .update(edit, &Rope::from(view.as_str()), folding, window, cx),
+            false => self.inner.update(edit, text, folding, window, cx),
+        }
+        self.extras.update(&view, edit);
+        let mut keywords = separators;
+        keywords.extend(self.extras.keywords.iter().cloned());
         keywords.sort_by_key(|range| range.start);
         self.keywords = keywords;
+        self.view = Some(view);
     }
 
     fn styles(
@@ -557,7 +724,7 @@ impl InputHighlighter for BatchHighlighter {
     ) -> Vec<(Range<usize>, HighlightStyle)> {
         let resolver = SqlStyles(resolver);
         let runs = self.inner.styles(range, &resolver);
-        with_overlays(runs, &self.keywords, &self.numbers, &resolver)
+        with_overlays(runs, &self.keywords, &self.extras.numbers, &resolver)
     }
 
     fn fold_ranges(&self, text: &Rope) -> Vec<FoldRange> {
@@ -571,7 +738,8 @@ impl InputHighlighter for BatchHighlighter {
 #[cfg(test)]
 mod tests {
     use super::{
-        KEYWORDS, RESERVED, keyword_ranges, keywords_in, numbers_in, overlay, without_placeholders,
+        EVERYWHERE, Extras, InputEdit, KEYWORDS, RESERVED, TextPoint, edit_between, keyword_ranges,
+        keywords_in, numbers_in, overlay, without_placeholders,
     };
     use gpui_kit::HighlightStyle;
     use tree_sitter::Parser;
@@ -586,7 +754,14 @@ mod tests {
                     SELECT data, \"on\" FROM t;\nREVOKE ALL ON a.b FROM c;\n";
         let tree = parser.parse(text, None).unwrap();
         let mut found = Vec::new();
-        super::visit(&mut tree.walk(), text, false, RESERVED, &mut found);
+        super::visit(
+            &mut tree.walk(),
+            text,
+            false,
+            RESERVED,
+            &EVERYWHERE,
+            &mut found,
+        );
         let words: Vec<&str> = found.iter().map(|range| &text[range.clone()]).collect();
         assert_eq!(words, ["MATERIALIZED", "GRANT", "ON", "REVOKE"]);
     }
@@ -656,8 +831,97 @@ mod tests {
         let text = "select 1, 'x', -2.5, '42' from t where a > 150 limit 1000";
         let tree = parser.parse(text, None).unwrap();
         let mut found = Vec::new();
-        numbers_in(&mut tree.walk(), text, &mut found);
+        numbers_in(&mut tree.walk(), text, &EVERYWHERE, &mut found);
         let numbers: Vec<&str> = found.iter().map(|r| &text[r.clone()]).collect();
         assert_eq!(numbers, ["1", "-2.5", "150", "1000"]);
+    }
+
+    /// `text` with `start..old_end` replaced, and the edit as the editor tells it.
+    fn edit(text: &mut String, start: usize, old_end: usize, insert: &str) -> InputEdit {
+        let point = |t: &str, at: usize| {
+            let row = t[..at].matches('\n').count();
+            TextPoint::new(row, at - t[..at].rfind('\n').map_or(0, |ix| ix + 1))
+        };
+        let (start_position, old_end_position) = (point(text, start), point(text, old_end));
+        text.replace_range(start..old_end, insert);
+        let new_end = start + insert.len();
+        InputEdit {
+            start_byte: start,
+            old_end_byte: old_end,
+            new_end_byte: new_end,
+            start_position,
+            old_end_position,
+            new_end_position: point(text, new_end),
+        }
+    }
+
+    #[test]
+    fn edits_find_what_a_new_parse_finds() {
+        let mut text = String::from(
+            "select 1 from t;\nGRANT SELECT ON a.b TO c;\nselect 'x', 22 from u where a > 3;\n",
+        );
+        let mut extras = Extras::new(RESERVED).unwrap();
+        extras.update(&text, None);
+        let at = |text: &str, needle: &str| text.find(needle).unwrap();
+        type Step<'a> = dyn Fn(&String) -> (usize, usize, &'static str) + 'a;
+        let steps: [&Step; 6] = [
+            &|t| (at(t, "1 ") + 1, at(t, "1 ") + 1, "0"),
+            &|t| (t.len(), t.len(), "DROP MATERIALIZED VIEW v;\n"),
+            &|t| (at(t, "GRANT"), at(t, "select 'x'"), ""),
+            &|_| (0, 0, "select data from t where 5 < x;\n"),
+            &|t| (at(t, "22"), at(t, "22") + 2, "'22'"),
+            &|t| (at(t, "where a"), at(t, "where a"), "GRANT ALL ON a TO b; "),
+        ];
+        for step in steps {
+            let (start, old_end, insert) = step(&text);
+            let old = text.clone();
+            edit(&mut text, start, old_end, insert);
+            extras.update(&text, Some(edit_between(&old, &text)));
+            let mut fresh = Extras::new(RESERVED).unwrap();
+            fresh.update(&text, None);
+            assert_eq!(extras.keywords, fresh.keywords, "keywords of {text:?}");
+            assert_eq!(extras.numbers, fresh.numbers, "numbers of {text:?}");
+        }
+        assert!(!extras.numbers.is_empty() && !extras.keywords.is_empty());
+    }
+
+    #[test]
+    fn separators_end_statements_without_errors() {
+        let (masked, separators) =
+            super::masked("select 1;\nGO\nselect 2 -- x\n  go\nGO", "GO").unwrap();
+        assert_eq!(masked, "select 1;\n  \nselect 2 -- x\n  ; \n  ");
+        assert_eq!(separators, [10..12, 29..31, 32..34]);
+        let edit = edit_between("ab\ncd", "ab\ncXd");
+        assert_eq!(
+            (edit.start_byte, edit.old_end_byte, edit.new_end_byte),
+            (4, 4, 5)
+        );
+        assert_eq!(
+            (edit.start_position.row, edit.start_position.column),
+            (1, 1)
+        );
+    }
+
+    #[test]
+    fn separators_typed_letter_by_letter() {
+        let view = |text: &str| super::masked(text, "GO").map_or(text.to_owned(), |m| m.0);
+        let mut text = String::from("select 1 from t\n\nselect 2 from u");
+        let mut extras = Extras::new(RESERVED).unwrap();
+        extras.update(&view(&text), None);
+        for (offset, letter) in [(16, "G"), (17, "O"), (18, "\n"), (17, "")] {
+            let end = if letter.is_empty() {
+                offset + 1
+            } else {
+                offset
+            };
+            let old = view(&text);
+            edit(&mut text, offset, end, letter);
+            let masked = view(&text);
+            extras.update(&masked, Some(edit_between(&old, &masked)));
+            let mut fresh = Extras::new(RESERVED).unwrap();
+            fresh.update(&masked, None);
+            assert_eq!(extras.numbers, fresh.numbers, "numbers of {text:?}");
+            assert_eq!(extras.keywords, fresh.keywords, "keywords of {text:?}");
+        }
     }
 }
