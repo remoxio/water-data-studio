@@ -38,12 +38,13 @@ use crate::icons::AppIcon;
 use crate::index_form::{self, IndexForm};
 use crate::login_dialog::{self, Login};
 use crate::menus::{
-    About, CloseTab, CloseWindow, Connect, DataCompare, DataMasking, Disconnect,
-    ErDiagramGenerator, Execute, ExportData, ImportFromAds, NextTab, Pending, PreviousTab,
-    QueryAnalyzer, QueryAnalyzerAs, QueryBuilder, RandomDataGenerator, Reconnect, RegisterServer,
-    RegisterServerClone, RestorePanelLayout, SaveResults, SchemaScriptGenerator, ServerProperties,
-    ServerScriptGenerator, ServerSupportInformation, ShowSettings, ToggleAiPanel, ToggleAllPanels,
-    ToggleFilePanel, ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
+    About, CloseTab, CloseWindow, Connect, DataCompare, DataMasking, DatabaseSynchronization,
+    Disconnect, ErDiagramGenerator, Execute, ExportData, ImportFromAds, NextTab, Pending,
+    PreviousTab, QueryAnalyzer, QueryAnalyzerAs, QueryBuilder, RandomDataGenerator, Reconnect,
+    RegisterServer, RegisterServerClone, RestorePanelLayout, SaveResults, SchemaCompare,
+    SchemaScriptGenerator, ServerProperties, ServerScriptGenerator, ServerSupportInformation,
+    ShowSettings, ToggleAiPanel, ToggleAllPanels, ToggleFilePanel, ToggleProjectPanel,
+    ToggleServerPanel, UnregisterServer,
 };
 use crate::message::{Message, SQL_FAILED};
 use crate::name_dialog;
@@ -182,6 +183,7 @@ pub struct Workspace {
     last_server_script: Option<script_generator::Settings>,
     last_diagram: Option<script_generator::Settings>,
     last_export: Option<script_generator::Settings>,
+    last_schema_compare: Option<crate::schema_compare::Settings>,
     /// Where Script Object to File last saved.
     last_script_folder: Option<PathBuf>,
     /// Re-applies the desktop's look when it switches between light and dark.
@@ -282,6 +284,7 @@ impl Workspace {
             last_server_script: None,
             last_diagram: None,
             last_export: None,
+            last_schema_compare: None,
             last_script_folder: None,
             _appearance: appearance,
             _options: options,
@@ -2963,6 +2966,64 @@ impl Workspace {
         script_generator::open(services, settings, chosen, None, window, cx);
     }
 
+    pub(crate) fn remember_compare(&mut self, settings: crate::schema_compare::Settings) {
+        self.last_schema_compare = Some(settings);
+    }
+
+    fn schema_compare(&mut self, _: &SchemaCompare, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_compare(crate::schema_compare::Tool::Compare, window, cx);
+    }
+
+    fn database_synchronization(
+        &mut self,
+        _: &DatabaseSynchronization,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_compare(crate::schema_compare::Tool::Synchronize, window, cx);
+    }
+
+    /// Schema Compare or Database Synchronization, the source being the
+    /// database or schema chosen in the tree; else as it was last.
+    fn open_compare(
+        &mut self,
+        tool: crate::schema_compare::Tool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::schema_compare::Settings;
+        let mut settings = match self.last_schema_compare.clone() {
+            Some(last) => Settings { tool, ..last },
+            None => Settings::new(tool),
+        };
+        if let Some(target) = self.servers.read(cx).selected_target(cx) {
+            let place = match target.node {
+                Node::Database { db } => Some((db, None)),
+                Node::Schema { db, schema } => Some((db, Some(schema))),
+                _ => None,
+            };
+            if let Some((db, schema)) = place {
+                if settings.source.server != target.server || settings.source.database != db {
+                    settings.source.schemas.clear();
+                }
+                if settings.target.server.is_empty() {
+                    settings.target.server = target.server.clone();
+                }
+                settings.source.server = target.server;
+                settings.source.database = db;
+                if let Some(schema) = schema {
+                    settings.source.schemas = vec![schema];
+                }
+            }
+        }
+        let services = data_compare::Services {
+            servers: self.servers.downgrade(),
+            workspace: cx.entity().downgrade(),
+            registry: self.registry.clone(),
+        };
+        crate::schema_compare::open(services, settings, None, window, cx);
+    }
+
     /// Tools › Data Masking, at the rules of the server chosen in the tree.
     fn data_masking(&mut self, _: &DataMasking, window: &mut Window, cx: &mut Context<Self>) {
         let (server, near) = self.chosen_place(cx);
@@ -3589,6 +3650,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::er_diagram_generator))
             .on_action(cx.listener(Self::data_masking))
             .on_action(cx.listener(Self::export_data))
+            .on_action(cx.listener(Self::schema_compare))
+            .on_action(cx.listener(Self::database_synchronization))
             .on_action(cx.listener(Self::random_data_generator))
             .on_action(cx.listener(Self::drop_schema))
             .on_action(cx.listener(Self::schema_properties))

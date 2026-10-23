@@ -1074,7 +1074,7 @@ fn tools(
     let dba_path: SharedString = format!("DBA Tools › {}", target.server_type).into();
     let postgres = crate::servers::is_postgres(&target.server_type);
     let compare = !matches!(target.node, Node::Server | Node::Database { .. });
-    let synchronize = matches!(target.node, Node::Database { .. });
+    let synchronize = matches!(target.node, Node::Database { .. } | Node::Schema { .. });
     menu.separator()
         .submenu("Tools", window, cx, move |menu, _, _| {
             menu.menu_icon(
@@ -1112,9 +1112,14 @@ fn tools(
             .separator()
             .when(synchronize, |menu| {
                 menu.menu_icon(
+                    "Schema Compare",
+                    AppIcon::GitCompareArrows,
+                    Box::new(crate::menus::SchemaCompare),
+                )
+                .menu_icon(
                     "Database Synchronization",
                     AppIcon::GitCompareArrows,
-                    pending("Tools › Compare Tools", "Database Synchronization"),
+                    Box::new(crate::menus::DatabaseSynchronization),
                 )
             })
             .when(compare, |menu| {

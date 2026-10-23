@@ -7591,6 +7591,7 @@ dependencies = [
  "rust_xlsxwriter",
  "serde",
  "serde_json",
+ "similar",
  "tree-sitter",
  "tree-sitter-sequel",
  "wds-ai",

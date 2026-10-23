@@ -68,13 +68,13 @@ fn rank(dialect: Dialect, folder: Folder) -> u8 {
 /// Where a statement goes: with its object, after every table (foreign
 /// keys, a sequence's owning column), or last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Phase {
+pub(crate) enum Phase {
     Object,
     Linked,
     Trigger,
 }
 
-fn phase(sql: &str) -> Phase {
+pub(crate) fn phase(sql: &str) -> Phase {
     let words: Vec<String> = leading(sql)
         .split_whitespace()
         .take(8)
@@ -106,7 +106,7 @@ fn phase(sql: &str) -> Phase {
 
 /// A GRANT or DENY, which a full table brings even when the options leave
 /// them out.
-fn granted(sql: &str) -> bool {
+pub(crate) fn granted(sql: &str) -> bool {
     let first = leading(sql).split_whitespace().next().unwrap_or_default();
     first.eq_ignore_ascii_case("GRANT") || first.eq_ignore_ascii_case("DENY")
 }
@@ -388,7 +388,10 @@ fn base(name: &str) -> &str {
 /// (object, what it needs), both among `objects`, from rows of (schema,
 /// name, referenced schema, referenced name, kind); and the objects that
 /// come with another of them, with kind `part`.
-fn edges(objects: &[Scripted], rows: &[Vec<Row>]) -> (Vec<(usize, usize)>, BTreeSet<usize>) {
+pub(crate) fn edges(
+    objects: &[Scripted],
+    rows: &[Vec<Row>],
+) -> (Vec<(usize, usize)>, BTreeSet<usize>) {
     let mut named: HashMap<(String, String), Vec<usize>> = HashMap::new();
     for (ix, object) in objects.iter().enumerate() {
         let key = (
@@ -426,7 +429,11 @@ fn edges(objects: &[Scripted], rows: &[Vec<Row>]) -> (Vec<(usize, usize)>, BTree
 
 /// The objects in creation order: by kind, then their place in `objects`,
 /// moved after what they need. A cycle is broken where the kinds say.
-fn order(dialect: Dialect, objects: &[Scripted], edges: &[(usize, usize)]) -> Vec<usize> {
+pub(crate) fn order(
+    dialect: Dialect,
+    objects: &[Scripted],
+    edges: &[(usize, usize)],
+) -> Vec<usize> {
     let key = |ix: usize| (objects[ix].folder.map_or(7, |f| rank(dialect, f)), ix);
     let mut needs: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); objects.len()];
     for &(user, needed) in edges {

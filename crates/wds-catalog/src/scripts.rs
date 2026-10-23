@@ -66,7 +66,7 @@ pub struct ScriptOptions {
 
 /// A schema (`folder` is `None`), or an object of a folder; `table` is the
 /// table of an index or constraint.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Scripted {
     pub folder: Option<Folder>,
     pub schema: String,
@@ -145,6 +145,11 @@ pub trait Scripts: Sync {
     /// every schema.
     fn dependency_reads(&self, _database: &str, _schema: Option<&str>) -> Reads {
         Vec::new()
+    }
+    /// Objects that come with what is not compared, such as PostgreSQL's
+    /// extensions: rows of (schema, name). No parameters.
+    fn member_objects(&self) -> Option<&'static str> {
+        None
     }
     /// What a generated script starts with.
     fn generator_preamble(&self) -> &'static [&'static str] {

@@ -271,7 +271,32 @@ impl Scripts for Postgres {
     fn generator_preamble(&self) -> &'static [&'static str] {
         &["SET check_function_bodies = false"]
     }
+
+    fn member_objects(&self) -> Option<&'static str> {
+        Some(EXTENSION_MEMBERS)
+    }
 }
+
+/// The relations, routines, types and operators extensions made.
+const EXTENSION_MEMBERS: &str = "select n.nspname, c.relname from pg_catalog.pg_depend d
+join pg_catalog.pg_class c on c.oid = d.objid
+join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+where d.classid = 'pg_class'::regclass and d.deptype = 'e'
+union all
+select n.nspname, p.proname from pg_catalog.pg_depend d
+join pg_catalog.pg_proc p on p.oid = d.objid
+join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+where d.classid = 'pg_proc'::regclass and d.deptype = 'e'
+union all
+select n.nspname, t.typname from pg_catalog.pg_depend d
+join pg_catalog.pg_type t on t.oid = d.objid
+join pg_catalog.pg_namespace n on n.oid = t.typnamespace
+where d.classid = 'pg_type'::regclass and d.deptype = 'e'
+union all
+select n.nspname, o.oprname from pg_catalog.pg_depend d
+join pg_catalog.pg_operator o on o.oid = d.objid
+join pg_catalog.pg_namespace n on n.oid = o.oprnamespace
+where d.classid = 'pg_operator'::regclass and d.deptype = 'e'";
 
 /// What each object uses, from pg_depend: a view's rule, a column's default
 /// and a constraint stand for their table or domain, an array type for its

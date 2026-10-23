@@ -57,6 +57,8 @@ actions!(
         ErDiagramGenerator,
         DataMasking,
         ExportData,
+        SchemaCompare,
+        DatabaseSynchronization,
         RandomDataGenerator,
         CopyWithHeaders,
         ResultsGrid,
@@ -498,8 +500,8 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.submenu("Compare Tools", |b| {
                     vec![
                         b.action("Data Compare", "", DataCompare),
-                        b.pending("Schema Compare", ""),
-                        b.pending("Database Synchronization", ""),
+                        b.action("Schema Compare", "", SchemaCompare),
+                        b.action("Database Synchronization", "", DatabaseSynchronization),
                         MenuItem::separator(),
                         b.pending("Tab Compare", ""),
                         b.pending("Directory Compare", ""),

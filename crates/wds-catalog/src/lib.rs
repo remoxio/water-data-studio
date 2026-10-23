@@ -21,6 +21,7 @@ pub mod postgres;
 pub mod query_builder;
 pub mod random_data;
 pub mod schema_script;
+pub mod schema_sync;
 pub mod scripts;
 pub mod server_script;
 pub mod sqlite;
