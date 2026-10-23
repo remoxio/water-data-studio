@@ -33,6 +33,7 @@ use crate::menus::{
     CopyWithHeaders, Execute, Pending, QUERY_WINDOW, RefreshAutoSchema, ResultsGrid, ResultsText,
     ResultsToggle, SaveResults, ToLowerCase, ToUpperCase, ToggleAutoComplete,
 };
+use crate::minimap::Minimap;
 use crate::options::{self, Options};
 use crate::output_text::{self, OutputText};
 use crate::result_grid::{self, ResultGrid};
@@ -408,6 +409,7 @@ pub struct QueryWindow {
     /// The server's SQL; `None` for servers WDS cannot browse yet.
     dialect: Option<Dialect>,
     completions: Option<Rc<SqlCompletions>>,
+    minimap: Entity<Minimap>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -440,8 +442,10 @@ impl QueryWindow {
                 .unwrap_or_else(|| own_database(dialect).to_owned()),
         };
         let editor = cx.new(|cx| {
+            // Unwrapped, as SQL editors are: the minimap places lines by their number.
             let mut editor = EditorState::new(window, cx)
                 .language("sql")
+                .soft_wrap(false)
                 .default_value(text.to_owned());
             sql_highlighter::install(&mut editor, dialect, cx);
             editor.set_cursor_position(Position::new(0, 0), window, cx);
@@ -470,6 +474,7 @@ impl QueryWindow {
             });
             completions
         });
+        let minimap = cx.new(|cx| Minimap::new(editor.clone(), dialect, cx));
         let options = cx.observe_global::<Options>(|_, cx| cx.notify());
         let current: SharedString = database.clone().into();
         let databases = cx
@@ -511,6 +516,7 @@ impl QueryWindow {
             result_tab: 0,
             dialect,
             completions,
+            minimap,
             _subscriptions: [changes, picked, options],
         }
     }
@@ -1472,7 +1478,18 @@ impl Render for QueryWindow {
                     .flex_1()
                     .min_h_0()
                     .on_drop(cx.listener(Self::drop_objects))
-                    .child(Editor::new(&self.editor).bordered(false).size_full()),
+                    .child(
+                        h_flex()
+                            .size_full()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .child(Editor::new(&self.editor).bordered(false).size_full()),
+                            )
+                            .child(self.minimap.clone()),
+                    ),
             )
             .child(
                 h_flex()

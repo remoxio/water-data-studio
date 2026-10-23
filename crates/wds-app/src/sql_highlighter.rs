@@ -717,6 +717,20 @@ impl InputHighlighter for BatchHighlighter {
         self.view = Some(view);
     }
 
+    /// Typing fast hands over several edits at once; the last text is all
+    /// it takes, as the edit is found by comparing.
+    fn update_batch(
+        &mut self,
+        edits: &[(InputEdit, Rope)],
+        folding: bool,
+        window: &mut Window,
+        cx: &mut Context<EditorState>,
+    ) {
+        if let Some((edit, text)) = edits.last() {
+            self.update(Some(*edit), text, folding, window, cx);
+        }
+    }
+
     fn styles(
         &self,
         range: &Range<usize>,

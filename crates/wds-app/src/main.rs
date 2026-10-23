@@ -36,6 +36,7 @@ mod index_form;
 mod login_dialog;
 mod menus;
 mod message;
+mod minimap;
 mod name_dialog;
 mod operator_form;
 mod options;
