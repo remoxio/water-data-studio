@@ -1,17 +1,26 @@
-//! `wds`: connect to a database through a JDBC driver and run SQL.
+//! `wds`: connect to a database through a JDBC driver and run SQL, and
+//! manage the connections WDS has registered.
+
+mod conn;
+mod prompt;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use wds_jdbc::{ConnectOptions, JvmOptions, ResultTable, StatementResult, drivers, jvm};
 
 #[derive(Parser)]
 #[command(
     version,
-    about = "Run SQL through a JDBC driver hosted in an embedded JVM"
+    about = "Run SQL through a JDBC driver hosted in an embedded JVM, and manage WDS's connections",
+    args_conflicts_with_subcommands = true,
+    subcommand_negates_reqs = true
 )]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     /// JDBC URL, e.g. jdbc:postgresql://localhost:5432/postgres
     #[arg(long, required_unless_present = "list_drivers")]
     url: Option<String>,
@@ -54,14 +63,50 @@ struct Args {
     sql: Vec<String>,
 }
 
-fn parse_property(s: &str) -> Result<(String, String), String> {
+#[derive(Subcommand)]
+enum Command {
+    /// The connections WDS has registered: list, show, add, edit, del, test
+    #[command(
+        visible_alias = "connection",
+        long_flag = "conn",
+        long_flag_alias = "connection",
+        after_help = CONN_EXAMPLES
+    )]
+    Conn(conn::Conn),
+}
+
+const CONN_EXAMPLES: &str = "Examples:
+  wds conn list
+  wds conn add --name \"VM PostgreSQL\" --type postgresql --host 192.168.122.60 \\
+      --database postgres --user postgres --remember-password
+  wds conn edit 3f2a --port 5433
+  wds conn test 3f2a
+  wds conn del 3f2a
+
+A connection is found by its ID, or the first characters of it (at least 4).";
+
+pub(crate) fn parse_property(s: &str) -> Result<(String, String), String> {
     s.split_once('=')
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .ok_or_else(|| format!("expected key=value, got `{s}`"))
 }
 
 fn main() -> ExitCode {
+    #[cfg(unix)]
+    // SAFETY: before any other thread or output.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let args = Args::parse();
+    if let Some(Command::Conn(conn)) = args.command {
+        return match conn::run(conn) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args.list_drivers {
         for d in drivers::BUILTIN {
             println!("{:<13} {:<46} {}", d.id, d.class, d.example_url);
@@ -71,16 +116,20 @@ fn main() -> ExitCode {
     match run(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("error: {err}");
-            if let wds_jdbc::Error::Java {
-                sql_state: Some(state),
-                ..
-            } = &err
-            {
-                eprintln!("SQLState: {state}");
-            }
+            eprintln!("error: {}", jdbc_error(err));
             ExitCode::FAILURE
         }
+    }
+}
+
+/// The error, with its SQLState when it has one.
+pub(crate) fn jdbc_error(err: wds_jdbc::Error) -> String {
+    match &err {
+        wds_jdbc::Error::Java {
+            sql_state: Some(state),
+            ..
+        } => format!("{err}\nSQLState: {state}"),
+        _ => err.to_string(),
     }
 }
 

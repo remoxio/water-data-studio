@@ -8,7 +8,7 @@ use gpui_kit::Global;
 use serde_json::Value;
 use wds_catalog::{Dialect, Quote};
 
-use crate::registry::config_dir;
+use wds_servers::registry::config_dir;
 
 pub enum Kind {
     Check(bool),
@@ -544,7 +544,8 @@ impl Options {
     /// A secret setting as it was entered.
     pub fn secret(&self, key: &str) -> Option<String> {
         let sealed = self.text(key);
-        crate::secret::open(&crate::registry::config_dir(), &sealed).filter(|text| !text.is_empty())
+        wds_servers::secret::open(&wds_servers::registry::config_dir(), &sealed)
+            .filter(|text| !text.is_empty())
     }
 
     /// Settings of WDS's own kept as one value, as a dialog's.

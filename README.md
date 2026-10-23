@@ -33,7 +33,8 @@ Java exceptions come back as `Error::Java`, carrying the cause chain and SQLStat
 | Path | What |
 |---|---|
 | `crates/wds-jdbc` | Library: JVM bootstrap, driver loading, connections, query execution |
-| `crates/wds-cli` | `wds` binary, a command-line harness for the library |
+| `crates/wds-cli` | `wds` binary: runs SQL through a driver, and manages the registered connections |
+| `crates/wds-servers` | Registered servers: the server types, the connection files and the passwords sealed in them; UI-free |
 | `crates/wds-catalog` | The server tree, scripts and object forms for each SQL dialect (PostgreSQL, SQL Server, MySQL, MariaDB, Oracle, SQLite); UI-free |
 | `crates/wds-desktop` | Reads the desktop's fonts, accent colour and palette (KDE, GNOME, Windows, macOS); UI-free |
 | `crates/wds-app` | `waterdatastudio`, the desktop app ([GPUI Kit](https://github.com/longbridge/gpui-kit)) |
@@ -90,6 +91,30 @@ cargo run -p wds-cli -- --url jdbc:sqlite:/tmp/test.db "select sqlite_version()"
 
 Each SQL argument is executed as one batch; every result set and update count
 it produces is printed. `--max-rows` (default 100) caps the rows fetched per result set.
+
+### Connections
+
+`wds conn` (or `wds --conn`, `wds connection`) manages the connections the
+desktop app has registered, in `connections/` of the settings folder
+(`WDS_CONFIG_DIR`, else `~/.waterdatastudio`). Each has an ID that stays when it
+is renamed or moved, shown in Server Properties; commands take the ID or its
+first characters (at least 4). A running app follows the changes.
+
+```sh
+wds conn list                     # --group VM, --json
+wds conn add --name "VM PostgreSQL" --type postgresql --host 192.168.122.60 \
+  --database postgres --user postgres --remember-password
+wds conn add                      # on a terminal: asks for each detail
+wds conn show 3f2a
+wds conn edit 3f2a --port 5433    # without options: asks for each detail
+wds conn test 3f2a
+wds conn del 3f2a                 # --yes to skip the question
+wds conn types
+```
+
+Passwords are never options: `--remember-password` asks for one (or takes
+`WDS_PASSWORD`), `--password-stdin` reads it from standard input, and it is
+kept encrypted, as the app keeps it.
 
 ## Desktop app
 

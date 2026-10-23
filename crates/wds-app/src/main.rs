@@ -47,14 +47,12 @@ mod query_builder_view;
 mod query_window;
 mod random_data_view;
 mod register_dialog;
-mod registry;
 mod result_grid;
 mod routine_form;
 mod save_results;
 mod schema_forms;
 mod script_generator;
 mod script_generator_view;
-mod secret;
 mod sequence_form;
 mod server_info;
 mod server_tree;
@@ -75,10 +73,13 @@ mod work_area;
 mod workspace;
 
 use std::borrow::Cow;
+use std::path::Path;
+use std::time::Duration;
 
-use gpui_kit::{AppContext, AssetSource, Result, SharedString};
+use futures::StreamExt;
+use gpui_kit::{App, AppContext, AssetSource, Entity, Result, SharedString};
 
-use crate::registry::ServerRegistry;
+use wds_servers::registry::{self, ServerRegistry};
 
 /// The app's icons, then the component library's own.
 struct AppAssets;
@@ -130,6 +131,47 @@ fn main() {
             let registry = registry.clone();
             move |_: &menus::NewWindow, cx| workspace::open(registry.clone(), None, cx)
         });
+        watch_connections(&registry, cx);
         workspace::open(registry, load_error, cx);
     });
+}
+
+/// Reloads the servers when their files change on disk, as `wds conn` does.
+fn watch_connections(registry: &Entity<ServerRegistry>, cx: &mut App) {
+    use notify::{RecursiveMode, Watcher};
+    const SETTLE: Duration = Duration::from_millis(300);
+
+    let Ok(folder) = registry.read(cx).folder().map(Path::to_owned) else {
+        return;
+    };
+    let (tx, mut rx) = futures::channel::mpsc::unbounded();
+    let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if event.is_ok_and(|e| !e.kind.is_access()) {
+            let _ = tx.unbounded_send(());
+        }
+    });
+    let Ok(mut watcher) = watcher else {
+        return;
+    };
+    if watcher.watch(&folder, RecursiveMode::Recursive).is_err() {
+        return;
+    }
+    let registry = registry.downgrade();
+    cx.spawn(async move |cx| {
+        let _watcher = watcher;
+        while rx.next().await.is_some() {
+            // A save is several events.
+            cx.background_executor().timer(SETTLE).await;
+            while rx.try_recv().is_ok() {}
+            let reloaded = registry.update(cx, |registry, cx| {
+                if registry.reload().unwrap_or(false) {
+                    cx.notify();
+                }
+            });
+            if reloaded.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
 }

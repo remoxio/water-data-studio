@@ -213,7 +213,10 @@ impl OptionsDialog {
                     }
                     match text.is_empty() {
                         true => Value::String(text),
-                        false => match crate::secret::seal(&crate::registry::config_dir(), &text) {
+                        false => match wds_servers::secret::seal(
+                            &wds_servers::registry::config_dir(),
+                            &text,
+                        ) {
                             Ok(sealed) => Value::String(sealed),
                             Err(err) => {
                                 let text = format!("{} could not be kept: {err}", setting.label);

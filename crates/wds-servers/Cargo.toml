@@ -1,0 +1,20 @@
+[package]
+name = "wds-servers"
+description = "Registered servers: their types, connection files and sealed passwords"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Moves passwords earlier versions kept in the system keychain into the files.
+keychain = ["dep:keyring"]
+
+[dependencies]
+aes-gcm = "0.10"
+dirs = "6"
+keyring = { version = "4.2.0", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+wds-catalog.workspace = true
+wds-jdbc.workspace = true

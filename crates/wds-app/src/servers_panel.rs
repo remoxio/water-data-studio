@@ -17,11 +17,11 @@ use crate::login_dialog::{self, Login};
 use crate::menus::{self, Refresh};
 use crate::message::Message;
 use crate::options::Options;
-use crate::registry::ServerRegistry;
 use crate::servers::Registration;
 use crate::session::{self, Session};
 use crate::tree_menu::{self, Target};
 use crate::tree_row::{Click, DraggedObjects, OnDrop, tree_row};
+use wds_servers::registry::ServerRegistry;
 
 const ROOT_ID: &str = "root";
 /// Joins tree ids; cannot appear in a server or object name typed by a person.

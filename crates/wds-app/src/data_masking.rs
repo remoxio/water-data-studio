@@ -12,12 +12,12 @@ use gpui_kit::component::select::{Select, SelectEvent};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use serde::{Deserialize, Serialize};
 use wds_catalog::masking::{self, Target, Told};
 use wds_catalog::scripts::Scripted;
 use wds_catalog::tree::Layout;
 use wds_catalog::{Dialect, Folder};
 use wds_jdbc::StatementResult;
+pub use wds_servers::masking::{MaskRule, Masking};
 
 use crate::data_compare::Services;
 use crate::er_view;
@@ -37,43 +37,6 @@ const ADD_WIDTH: f32 = 760.;
 const ADD_HEIGHT: f32 = 500.;
 /// What a masked column's header gets.
 const MASKED: &str = " (masked)";
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Masking {
-    pub enabled: bool,
-    /// Masked columns' headers say so.
-    pub mark_headers: bool,
-    pub rules: Vec<MaskRule>,
-}
-
-impl Masking {
-    pub fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct MaskRule {
-    pub enabled: bool,
-    pub database: String,
-    pub schema: String,
-    pub table: String,
-    pub column: String,
-    /// Shown instead of the values; empty shows NULL.
-    pub with: String,
-}
-
-impl MaskRule {
-    pub(crate) fn same_column(&self, other: &MaskRule) -> bool {
-        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
-        same(&self.database, &other.database)
-            && same(&self.schema, &other.schema)
-            && same(&self.table, &other.table)
-            && same(&self.column, &other.column)
-    }
-}
 
 /// Masks what `sql` gave on the server of `reg`, as its rules say.
 pub fn apply(reg: &Registration, sql: &str, results: &mut [StatementResult]) {

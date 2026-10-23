@@ -25,11 +25,11 @@ use crate::message::Message;
 use crate::options::Options;
 use crate::pick_dialog::{self, Pick};
 use crate::register_dialog::{field, section};
-use crate::registry::ServerRegistry;
 use crate::servers_panel::ServersPanel;
 use crate::sql_highlighter;
 use crate::table_form::{Choice, choice, picked};
 use crate::workspace::Workspace;
+use wds_servers::registry::ServerRegistry;
 
 const WIDTH: f32 = 1040.;
 const BODY_HEIGHT: f32 = 600.;

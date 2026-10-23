@@ -13,7 +13,7 @@ use crate::ads_import::{self, AdsConnection, Status};
 use crate::grid::{Cell, EditGrid, GridState};
 use crate::message::Message;
 use crate::register_dialog::field;
-use crate::registry::ServerRegistry;
+use wds_servers::registry::ServerRegistry;
 
 const TITLE: &str = "Import from Aqua Data Studio";
 const WIDTH: f32 = 1080.;

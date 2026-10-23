@@ -8,9 +8,9 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex};
 use gpui_kit::*;
 
 use crate::icons::AppIcon;
-use crate::registry::ServerRegistry;
 use crate::servers::Registration;
 use crate::tree_row::{Click, tree_row};
+use wds_servers::registry::ServerRegistry;
 
 const ROOT: &str = "Local Database Servers";
 

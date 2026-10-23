@@ -12,8 +12,8 @@ use des::Des;
 use des::cipher::generic_array::GenericArray;
 use des::cipher::{BlockDecrypt, KeyInit};
 
-use crate::registry::ServerRegistry;
 use crate::servers::{self, DriverSetting, Registration};
+use wds_servers::registry::ServerRegistry;
 
 /// One server registered in ADS.
 #[derive(Debug, Clone, PartialEq)]
@@ -375,6 +375,7 @@ pub fn registration(
         .iter()
         .find(|reg| reg.imported_from == connection.path);
     let reg = Registration {
+        id: previous.map(|p| p.id.clone()).unwrap_or_default(),
         name: previous.map_or_else(|| connection.name.clone(), |p| p.name.clone()),
         group: previous.map_or_else(|| connection.group.clone(), |p| p.group.clone()),
         server_type: connection.server_type.unwrap_or_default().to_owned(),

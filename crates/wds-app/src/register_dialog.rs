@@ -23,9 +23,11 @@ use crate::grid::{self, Cell, EditGrid, GridState};
 use crate::icons::AppIcon;
 use crate::message::Message;
 use crate::pick_dialog::{self, Pick};
-use crate::registry::ServerRegistry;
-use crate::servers::{self, DriverSetting, Location, Registration, SERVER_TYPES, ServerType};
+use crate::servers::{
+    self, DriverSetting, ENVIRONMENTS, Location, Registration, SERVER_TYPES, ServerType,
+};
 use crate::session::Session;
+use wds_servers::registry::ServerRegistry;
 
 const TABS: [&str; 8] = [
     "General",
@@ -40,8 +42,6 @@ const TABS: [&str; 8] = [
 const GENERAL_TAB: usize = 0;
 const DRIVER_TAB: usize = 3;
 
-const ENVIRONMENTS: [&str; 4] = ["Production", "Development", "Test", "Staging"];
-const DEFAULT_TITLE_FORMAT: &str = "{0}@{1}";
 const LABEL_WIDTH: f32 = 140.;
 
 type Choice = Entity<SelectState<SearchableVec<&'static str>>>;
@@ -87,6 +87,8 @@ pub struct RegisterDialog {
     registry: Entity<ServerRegistry>,
     /// Name of the registration being edited; `None` when registering.
     editing: Option<String>,
+    /// The edited registration's ID; a new one gets its own when saved.
+    id: String,
     /// The masking rules of the server edited or cloned, kept as they are.
     masking: Masking,
     type_ix: usize,
@@ -144,13 +146,8 @@ impl RegisterDialog {
         });
         let reg = existing.unwrap_or_else(|| Registration {
             group,
-            properties: servers::default_properties("PostgreSQL"),
-            server_type: "PostgreSQL".into(),
-            tab_color: servers::suggested_tab_color("PostgreSQL").into(),
-            environment: ENVIRONMENTS[0].into(),
-            tab_title_format: DEFAULT_TITLE_FORMAT.into(),
             remember_password: true,
-            ..Default::default()
+            ..Registration::of_type("PostgreSQL")
         });
         let type_ix = SERVER_TYPES
             .iter()
@@ -202,6 +199,10 @@ impl RegisterDialog {
             properties_grid: cx.new(GridState::new),
             group: reg.group,
             masking: reg.masking,
+            id: match editing {
+                Some(_) => reg.id,
+                None => String::new(),
+            },
             registry,
             editing,
             type_ix,
@@ -275,6 +276,7 @@ impl RegisterDialog {
             ),
         };
         Ok(Registration {
+            id: self.id.clone(),
             name: text(&self.name),
             server_type: self.server_type().name.into(),
             environment: choice(&self.environment),
@@ -605,6 +607,7 @@ impl RegisterDialog {
                             .flex_1()
                             .gap_2()
                             .child(field("Name:", Input::new(&self.name)))
+                            .when(!self.id.is_empty(), |form| form.child(self.id_field(cx)))
                             .child(field("Type:", Select::new(&self.environment)))
                             .child(field("Tab Color:", Select::new(&self.tab_color)))
                             .child(field(
@@ -795,6 +798,33 @@ impl RegisterDialog {
         pick_dialog::open(pick, names, window, cx, move |picked, window, cx| {
             database.update(cx, |input, cx| input.set_value(picked, window, cx));
         });
+    }
+
+    /// What `wds conn` finds the server by.
+    fn id_field(&self, cx: &App) -> Div {
+        let id = self.id.clone();
+        field(
+            "ID:",
+            h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .text_sm()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .child(id.clone()),
+                )
+                .child(
+                    Button::new("copy-id")
+                        .outline()
+                        .small()
+                        .icon(AppIcon::Copy)
+                        .label("Copy")
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(id.clone()))
+                        }),
+                ),
+        )
     }
 
     fn render_driver(&self, cx: &mut Context<Self>) -> impl IntoElement {

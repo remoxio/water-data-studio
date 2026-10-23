@@ -18,8 +18,8 @@ use gpui_kit::*;
 use crate::icons::AppIcon;
 use crate::message::Message;
 use crate::options::{Options, TAB_POSITION};
-use crate::registry::ServerRegistry;
 use crate::servers;
+use wds_servers::registry::ServerRegistry;
 
 const STRIPE: Pixels = px(6.);
 

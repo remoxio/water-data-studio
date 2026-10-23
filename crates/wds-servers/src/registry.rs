@@ -2,15 +2,19 @@
 //! the settings folder; a server group is a folder there, and may hold groups
 //! of its own. With "Remember Password" the file keeps the password too,
 //! encrypted with the folder's own key (see [`crate::secret`]): copying the
-//! settings folder to another machine takes everything along.
+//! settings folder to another machine takes everything along. Each server
+//! has an ID of its own, which stays when it is renamed or moved.
 
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 
-use crate::secret;
-use crate::servers::Registration;
+use crate::{Registration, secret};
+
+/// The fewest characters of an ID that find a server.
+pub const ID_PREFIX_MIN: usize = 4;
 
 /// Where earlier versions kept remembered passwords.
+#[cfg(feature = "keychain")]
 const KEYRING_SERVICE: &str = "Water Data Studio";
 /// WDS's own connection files, JSON inside.
 const EXTENSION: &str = "conn";
@@ -32,7 +36,7 @@ impl ServerRegistry {
         Self::load_from(&config_dir())
     }
 
-    fn load_from(config: &Path) -> io::Result<Self> {
+    pub fn load_from(config: &Path) -> io::Result<Self> {
         let dir = config.join("connections");
         let old = config.join("servers.json");
         if !dir.exists() && old.exists() {
@@ -52,9 +56,34 @@ impl ServerRegistry {
         if registry.dir.exists() {
             registry.read_folder("")?;
         }
+        #[cfg(feature = "keychain")]
         registry.take_keychain_passwords();
         registry.sort();
+        registry.give_ids();
         Ok(registry)
+    }
+
+    /// Reads the folder again for what another program changed in it, such
+    /// as `wds conn`; whether anything did. Passwords given but not
+    /// remembered stay.
+    pub fn reload(&mut self) -> io::Result<bool> {
+        let mut fresh = Self::load_from(&settings_of(&self.dir))?;
+        for reg in fresh.servers.iter_mut().filter(|s| s.password.is_empty()) {
+            if let Some(known) = self.servers.iter().find(|s| s.id == reg.id) {
+                reg.password = known.password.clone();
+            }
+        }
+        if (&fresh.servers, &fresh.groups) == (&self.servers, &self.groups) {
+            return Ok(false);
+        }
+        (self.servers, self.groups) = (fresh.servers, fresh.groups);
+        Ok(true)
+    }
+
+    /// The `connections` folder, made when missing.
+    pub fn folder(&self) -> io::Result<&Path> {
+        fs::create_dir_all(&self.dir)?;
+        Ok(&self.dir)
     }
 
     /// A registry that is never written, used when loading failed.
@@ -100,10 +129,10 @@ impl ServerRegistry {
                 let has_properties = json.get("properties").is_some();
                 let mut reg: Registration = serde_json::from_value(json).map_err(invalid)?;
                 if !has_properties {
-                    reg.properties = crate::servers::default_properties(&reg.server_type);
+                    reg.properties = crate::default_properties(&reg.server_type);
                 }
                 // A type renamed since.
-                if let Some(ty) = crate::servers::by_name(&reg.server_type) {
+                if let Some(ty) = crate::by_name(&reg.server_type) {
                     reg.server_type = ty.name.to_owned();
                 }
                 for property in reg.properties.iter_mut().filter(|p| p.is_secret()) {
@@ -123,6 +152,7 @@ impl ServerRegistry {
 
     /// Earlier versions kept remembered passwords in the system keychain:
     /// moved into the files, once.
+    #[cfg(feature = "keychain")]
     fn take_keychain_passwords(&mut self) {
         for ix in 0..self.servers.len() {
             let reg = &self.servers[ix];
@@ -139,6 +169,27 @@ impl ServerRegistry {
             if self.write(&self.servers[ix]).is_ok() {
                 let _ = entry.delete_credential();
             }
+        }
+    }
+
+    /// Files from before IDs get one, and so does a copy of another's file:
+    /// the older file keeps it.
+    fn give_ids(&mut self) {
+        let modified = |reg: &Registration| {
+            fs::metadata(file_of(&self.dir, reg))
+                .and_then(|m| m.modified())
+                .ok()
+        };
+        let mut order: Vec<usize> = (0..self.servers.len()).collect();
+        order.sort_by_key(|&ix| modified(&self.servers[ix]));
+        let mut seen = std::collections::HashSet::new();
+        for ix in order {
+            if seen.insert(self.servers[ix].id.clone()) && !self.servers[ix].id.is_empty() {
+                continue;
+            }
+            self.servers[ix].id = new_id();
+            seen.insert(self.servers[ix].id.clone());
+            let _ = self.write(&self.servers[ix]);
         }
     }
 
@@ -159,6 +210,36 @@ impl ServerRegistry {
         self.servers.iter().find(|s| s.name == name)
     }
 
+    /// The server with the ID, or the only one whose ID starts with it.
+    pub fn find_id(&self, id: &str) -> Result<&Registration, String> {
+        let id = id.trim().to_lowercase();
+        if let Some(reg) = self.servers.iter().find(|s| s.id == id) {
+            return Ok(reg);
+        }
+        if id.len() < ID_PREFIX_MIN {
+            return Err(format!(
+                "\"{id}\" is too short: give the ID, or at least {ID_PREFIX_MIN} characters of it."
+            ));
+        }
+        let found: Vec<&Registration> = self
+            .servers
+            .iter()
+            .filter(|s| s.id.starts_with(&id))
+            .collect();
+        match found[..] {
+            [reg] => Ok(reg),
+            [] => Err(format!("No connection has the ID \"{id}\".")),
+            _ => Err(format!(
+                "Several connections' IDs start with \"{id}\":\n{}",
+                found
+                    .iter()
+                    .map(|s| format!("  {}  {}", s.id, s.name))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )),
+        }
+    }
+
     /// Adds `reg` to its group, or replaces the registration called
     /// `previous_name`, and writes its file, with the password when
     /// `reg.remember_password` is set.
@@ -175,11 +256,26 @@ impl ServerRegistry {
             return Err(format!("A server named \"{name}\" is already registered."));
         }
 
-        let reg = Registration {
+        let previous = previous_name.and_then(|p| self.servers.iter().position(|s| s.name == p));
+        let mut reg = Registration {
             name: name.to_owned(),
             ..reg
         };
-        let previous = previous_name.and_then(|p| self.servers.iter().position(|s| s.name == p));
+        if let Some(ix) = previous
+            && reg.id.is_empty()
+        {
+            reg.id = self.servers[ix].id.clone();
+        }
+        // A clone's is another's.
+        let taken = |id: &str| {
+            self.servers
+                .iter()
+                .enumerate()
+                .any(|(ix, s)| s.id == id && Some(ix) != previous)
+        };
+        if reg.id.is_empty() || taken(&reg.id) {
+            reg.id = new_id();
+        }
         self.write(&reg)?;
         self.add_group(&reg.group);
         if let Some(ix) = previous {
@@ -328,6 +424,10 @@ impl ServerRegistry {
     }
 }
 
+fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
 fn write_server(dir: &Path, reg: &Registration) -> io::Result<()> {
     let path = file_of(dir, reg);
     if let Some(parent) = path.parent() {
@@ -385,6 +485,22 @@ fn join(parent: &str, name: &str) -> String {
     }
 }
 
+/// The group path `path`, "/" between nested groups, as it is kept: groups
+/// that are there already in another case are those.
+pub fn group_path(registry: &ServerRegistry, path: &str) -> Result<String, String> {
+    let mut kept = String::new();
+    for part in path.split('/').filter(|p| !p.trim().is_empty()) {
+        let next = join(&kept, &group_name(part)?);
+        kept = registry
+            .groups
+            .iter()
+            .find(|g| g.eq_ignore_ascii_case(&next))
+            .cloned()
+            .unwrap_or(next);
+    }
+    Ok(kept)
+}
+
 /// A group's name, which is a folder's.
 fn group_name(name: &str) -> Result<String, String> {
     let name = name.trim();
@@ -406,7 +522,7 @@ fn group_name(name: &str) -> Result<String, String> {
 
 /// The settings folder: `WDS_CONFIG_DIR`, else `.waterdatastudio` in the
 /// home folder; the old one until [`move_old_settings`] has moved it.
-pub(crate) fn config_dir() -> PathBuf {
+pub fn config_dir() -> PathBuf {
     if let Some(dir) = env::var_os("WDS_CONFIG_DIR") {
         return PathBuf::from(dir);
     }
@@ -559,8 +675,76 @@ mod tests {
     }
 
     #[test]
+    fn ids_are_given_once_and_kept() {
+        let config = scratch("ids");
+        let dir = config.join("connections");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("Old.conn"),
+            r#"{"name": "Old", "server_type": "MySQL"}"#,
+        )
+        .unwrap();
+        let registry = ServerRegistry::load_from(&config).unwrap();
+        let id = registry.find("Old").unwrap().id.clone();
+        assert_eq!(id.len(), 36);
+        let loaded = ServerRegistry::load_from(&config).unwrap();
+        assert_eq!(loaded.find("Old").unwrap().id, id, "written back");
+
+        // A copy of the file is another server.
+        let text = fs::read_to_string(dir.join("Old.conn")).unwrap();
+        fs::write(dir.join("Copy.conn"), text.replace("\"Old\"", "\"Copy\"")).unwrap();
+        // File times are coarse: made later, as a copy would be.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+        let copy = fs::File::options().write(true).open(dir.join("Copy.conn"));
+        copy.unwrap().set_modified(later).unwrap();
+        let mut registry = ServerRegistry::load_from(&config).unwrap();
+        let copy = registry.find("Copy").unwrap().id.clone();
+        assert!(copy != id && !copy.is_empty());
+        assert_eq!(registry.find("Old").unwrap().id, id);
+
+        // Edited without one, it keeps its own; a clone gets one.
+        registry
+            .save(
+                Some("Old"),
+                Registration {
+                    name: "Renamed".into(),
+                    ..server("", "")
+                },
+            )
+            .unwrap();
+        assert_eq!(registry.find("Renamed").unwrap().id, id);
+        let clone = Registration {
+            name: "Clone".into(),
+            ..registry.find("Renamed").unwrap().clone()
+        };
+        registry.save(None, clone).unwrap();
+        let clone = registry.find("Clone").unwrap().id.clone();
+        assert!(clone != id && clone != copy);
+
+        assert_eq!(
+            registry.find_id(&id.to_uppercase()).unwrap().name,
+            "Renamed"
+        );
+        assert_eq!(registry.find_id(&clone[..8]).unwrap().name, "Clone");
+        assert!(registry.find_id(&id[..3]).is_err());
+        assert!(registry.find_id("zzzz").is_err());
+        fs::remove_dir_all(&config).unwrap();
+    }
+
+    #[test]
+    fn group_paths_take_the_kept_case() {
+        let config = scratch("group-paths");
+        let mut registry = ServerRegistry::load_from(&config).unwrap();
+        registry.create_group("", "VM").unwrap();
+        assert_eq!(group_path(&registry, "/vm//New/").unwrap(), "VM/New");
+        assert_eq!(group_path(&registry, "").unwrap(), "");
+        assert!(group_path(&registry, "a/b:c").is_err());
+        fs::remove_dir_all(&config).unwrap();
+    }
+
+    #[test]
     fn driver_properties_keep_secrets_sealed() {
-        use crate::servers::{DriverSetting, default_properties};
+        use crate::{DriverSetting, default_properties};
         let config = scratch("properties");
         let mut registry = ServerRegistry::load_from(&config).unwrap();
         let mut reg = server("VM SQL Server", "");

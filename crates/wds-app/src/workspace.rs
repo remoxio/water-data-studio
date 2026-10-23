@@ -52,7 +52,6 @@ use crate::options_dialog;
 use crate::pick_dialog::{self, Pick};
 use crate::query_window::QueryWindow;
 use crate::register_dialog::{self, Opening};
-use crate::registry::ServerRegistry;
 use crate::routine_form::{self, RoutineTarget};
 use crate::schema_forms;
 use crate::script_generator;
@@ -86,6 +85,7 @@ use crate::tree_menu::{AlterWithFields, CreateWithFields, DropWithFields, Fields
 use crate::trigger_form::{self, TriggerTarget};
 use crate::view_form::{self, ViewForm};
 use crate::work_area::{self, Document, WorkArea};
+use wds_servers::registry::ServerRegistry;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SidePanel {
