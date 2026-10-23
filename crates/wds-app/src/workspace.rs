@@ -15,6 +15,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use wds_catalog::scripts::{ScriptOptions, Scripted, Verb};
+use wds_catalog::tree::Layout;
 use wds_catalog::{Dialect, Folder, Kind, Node, TablePart};
 
 use crate::account_form::{self, AccountForm, Place as AccountPlace};
@@ -38,8 +39,8 @@ use crate::index_form::{self, IndexForm};
 use crate::login_dialog::{self, Login};
 use crate::menus::{
     About, CloseTab, CloseWindow, Connect, DataCompare, DataMasking, Disconnect,
-    ErDiagramGenerator, Execute, ImportFromAds, NextTab, Pending, PreviousTab, QueryAnalyzer,
-    QueryAnalyzerAs, QueryBuilder, RandomDataGenerator, Reconnect, RegisterServer,
+    ErDiagramGenerator, Execute, ExportData, ImportFromAds, NextTab, Pending, PreviousTab,
+    QueryAnalyzer, QueryAnalyzerAs, QueryBuilder, RandomDataGenerator, Reconnect, RegisterServer,
     RegisterServerClone, RestorePanelLayout, SaveResults, SchemaScriptGenerator, ServerProperties,
     ServerScriptGenerator, ServerSupportInformation, ShowSettings, ToggleAiPanel, ToggleAllPanels,
     ToggleFilePanel, ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
@@ -180,6 +181,7 @@ pub struct Workspace {
     last_script: Option<script_generator::Settings>,
     last_server_script: Option<script_generator::Settings>,
     last_diagram: Option<script_generator::Settings>,
+    last_export: Option<script_generator::Settings>,
     /// Where Script Object to File last saved.
     last_script_folder: Option<PathBuf>,
     /// Re-applies the desktop's look when it switches between light and dark.
@@ -279,6 +281,7 @@ impl Workspace {
             last_script: None,
             last_server_script: None,
             last_diagram: None,
+            last_export: None,
             last_script_folder: None,
             _appearance: appearance,
             _options: options,
@@ -2904,6 +2907,62 @@ impl Workspace {
         (target.map(|t| t.server), near)
     }
 
+    /// Tools › Export Data, at the tables and views of what is chosen in
+    /// the tree: a table or view alone, a folder's kind, or a schema's or
+    /// database's; else as it was last.
+    fn export_data(&mut self, _: &ExportData, window: &mut Window, cx: &mut Context<Self>) {
+        use script_generator::Settings;
+        let target = self.servers.read(cx).selected_target(cx);
+        let place = target.map(|t| match t.node {
+            Node::Database { db } => (t.server, db, None, None),
+            Node::Schema { db, schema } => (t.server, db, Some(schema), None),
+            Node::Folder { db, schema, folder } => {
+                (t.server, db, Some(schema), Some((folder, None)))
+            }
+            Node::Object {
+                db,
+                schema,
+                folder,
+                name,
+                ..
+            } => (t.server, db, Some(schema), Some((folder, Some(name)))),
+            _ => (t.server, String::new(), None, None),
+        });
+        let chosen = place.is_some();
+        let settings = match (place, self.last_export.clone()) {
+            (Some((server, db, schema, kind)), _) => {
+                let found = self
+                    .registry
+                    .read(cx)
+                    .find(&server)
+                    .and_then(|reg| crate::servers::dialect(&reg.server_type));
+                // SQL Server's folders hold every schema's objects.
+                let every = found.is_some_and(|d| d.layout() == Layout::Folders);
+                let schema = match kind {
+                    Some((_, None)) if every => None,
+                    _ => schema,
+                };
+                let mut settings = Settings::of_export(server, db, schema, found, cx);
+                if let Some((folder @ (Folder::Tables | Folder::Views), name)) = kind {
+                    settings.folders = vec![folder];
+                    settings.only = name.map(|name| (folder, name));
+                }
+                settings
+            }
+            (None, Some(last)) => Settings {
+                excluded: Default::default(),
+                ..last
+            },
+            (None, None) => Settings::of_export(String::new(), String::new(), None, None, cx),
+        };
+        let services = data_compare::Services {
+            servers: self.servers.downgrade(),
+            workspace: cx.entity().downgrade(),
+            registry: self.registry.clone(),
+        };
+        script_generator::open(services, settings, chosen, None, window, cx);
+    }
+
     /// Tools › Data Masking, at the rules of the server chosen in the tree.
     fn data_masking(&mut self, _: &DataMasking, window: &mut Window, cx: &mut Context<Self>) {
         let (server, near) = self.chosen_place(cx);
@@ -2920,6 +2979,7 @@ impl Workspace {
             script_generator::Generator::Schema => self.last_script = Some(settings),
             script_generator::Generator::Server => self.last_server_script = Some(settings),
             script_generator::Generator::Er => self.last_diagram = Some(settings),
+            script_generator::Generator::Data => self.last_export = Some(settings),
         }
     }
 
@@ -3528,6 +3588,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::server_script_generator))
             .on_action(cx.listener(Self::er_diagram_generator))
             .on_action(cx.listener(Self::data_masking))
+            .on_action(cx.listener(Self::export_data))
             .on_action(cx.listener(Self::random_data_generator))
             .on_action(cx.listener(Self::drop_schema))
             .on_action(cx.listener(Self::schema_properties))

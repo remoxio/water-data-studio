@@ -241,16 +241,22 @@ pub fn plan(
     }
 }
 
+/// One object's statements in a script: its own, and those that need
+/// other objects there first (foreign keys, triggers).
+pub struct Scripts {
+    pub object: Scripted,
+    pub own: Vec<String>,
+    pub linked: Vec<String>,
+}
+
 impl Plan {
-    /// The statements, from the rows of [`Plan::reads`]: the dialect's
-    /// preamble, the DROPs, then the objects, their foreign keys and
-    /// triggers. An object that cannot be scripted gets a comment.
-    pub fn statements(
+    /// Each object's CREATE and DROP statements, and the order they run in.
+    fn scripted(
         &self,
         dialect: Dialect,
         options: &ScriptOptions,
         rows: &[Vec<Row>],
-    ) -> Vec<String> {
+    ) -> (Vec<Vec<String>>, Vec<Vec<String>>, Vec<usize>) {
         let objects = &self.objects;
         let scripts = dialect.scripts();
         let o = object_options(options);
@@ -272,6 +278,58 @@ impl Plan {
             .into_iter()
             .filter(|ix| !parts.contains(ix))
             .collect();
+        (created, dropped, order)
+    }
+
+    /// The CREATE statements object by object, in an order that runs, and
+    /// the dialect's preamble before them all.
+    pub fn by_object(
+        &self,
+        dialect: Dialect,
+        options: &ScriptOptions,
+        rows: &[Vec<Row>],
+    ) -> (Vec<String>, Vec<Scripts>) {
+        let (created, _, order) = self.scripted(dialect, options, rows);
+        let preamble = dialect
+            .scripts()
+            .generator_preamble()
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        let objects = order
+            .into_iter()
+            .map(|ix| {
+                let (mut own, mut linked) = (Vec::new(), Vec::new());
+                for statement in &created[ix] {
+                    if !options.grants && granted(statement) {
+                        continue;
+                    }
+                    match phase(statement) {
+                        Phase::Object => own.push(statement.clone()),
+                        Phase::Linked | Phase::Trigger => linked.push(statement.clone()),
+                    }
+                }
+                Scripts {
+                    object: self.objects[ix].clone(),
+                    own,
+                    linked,
+                }
+            })
+            .collect();
+        (preamble, objects)
+    }
+
+    /// The statements, from the rows of [`Plan::reads`]: the dialect's
+    /// preamble, the DROPs, then the objects, their foreign keys and
+    /// triggers. An object that cannot be scripted gets a comment.
+    pub fn statements(
+        &self,
+        dialect: Dialect,
+        options: &ScriptOptions,
+        rows: &[Vec<Row>],
+    ) -> Vec<String> {
+        let scripts = dialect.scripts();
+        let (created, dropped, order) = self.scripted(dialect, options, rows);
 
         let mut out: Vec<String> = scripts
             .generator_preamble()

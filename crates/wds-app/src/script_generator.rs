@@ -1,11 +1,13 @@
-//! Tools › Schema Script Generator, Server Script Generator and ER Diagram
-//! Generator: steps that choose a database's objects, or the server's own,
-//! and how they are scripted or drawn. The script or diagram opens in a tab
-//! of its own, which opens the steps again to change them and make it anew.
+//! Tools › Schema Script Generator, Server Script Generator, ER Diagram
+//! Generator and Export Data: steps that choose a database's objects, or
+//! the server's own, and how they are scripted, drawn or exported. The
+//! script, diagram or export opens in a tab of its own, which opens the
+//! steps again to change them and make it anew.
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::future::Future;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -30,15 +32,18 @@ use wds_catalog::{Row, schema_script, server_script};
 
 use crate::data_compare::Services;
 use crate::er_view::{self, ErView};
+use crate::export::{self, Format, Listed as _};
+use crate::export_data::{self, ExportView};
+use crate::format_options::{self, FormatOptions};
 use crate::grid::{Cell, EditGrid, GridState, tool_button};
 use crate::icons::AppIcon;
 use crate::message::Message;
 use crate::options::Options;
-use crate::register_dialog::section;
+use crate::register_dialog::{field, section};
 use crate::script_generator_view::ScriptView;
 use crate::server_tree::{Picked, ServerTree};
 use crate::servers_panel::LoginAs;
-use crate::table_form::{Choice, choice, picked};
+use crate::table_form::{Choice, choice, input, picked};
 
 const WIDTH: f32 = 960.;
 const BODY_HEIGHT: f32 = 630.;
@@ -71,12 +76,13 @@ pub(crate) fn report(report: &Report, doing: impl Into<String>, percent: f32, cx
 pub type Key = (Folder, String, String);
 
 /// What the steps make: a script of a database's objects or of the
-/// server's own, or a diagram of a database's tables.
+/// server's own, a diagram of a database's tables, or files of their rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Generator {
     Schema,
     Server,
     Er,
+    Data,
 }
 
 /// The tab Generate shows its work in again.
@@ -84,6 +90,7 @@ pub enum Generator {
 pub enum Tab {
     Script(WeakEntity<ScriptView>),
     Diagram(WeakEntity<ErView>),
+    Export(WeakEntity<ExportView>),
 }
 
 /// What a script is of and holds.
@@ -112,6 +119,11 @@ pub struct Settings {
     /// The one object of its kind checked when the steps open, the rest of
     /// the kind left out.
     pub only: Option<(Folder, String)>,
+    /// Export Data's: how rows are written, and into what.
+    pub export: export::Settings,
+    pub one_file: bool,
+    /// The one file's name; empty names it after the database.
+    pub file_name: String,
 }
 
 impl Settings {
@@ -142,6 +154,9 @@ impl Settings {
             keys_only: false,
             login: None,
             only: None,
+            export: export::Settings::default(),
+            one_file: false,
+            file_name: String::new(),
         }
     }
 
@@ -170,11 +185,31 @@ impl Settings {
         }
     }
 
+    /// The rows of the tables and views of `server`'s `database`, written
+    /// as they were last.
+    pub fn of_export(
+        server: String,
+        database: String,
+        schema: Option<String>,
+        dialect: Option<Dialect>,
+        cx: &App,
+    ) -> Self {
+        let kept = export_data::kept(cx);
+        Self {
+            generator: Generator::Data,
+            folders: vec![Folder::Tables, Folder::Views],
+            export: kept.settings,
+            one_file: kept.one_file,
+            ..Self::new(server, database, schema, dialect, cx)
+        }
+    }
+
     pub fn title(&self) -> &'static str {
         match self.generator {
             Generator::Schema => "Schema Script Generator",
             Generator::Server => "Server Script Generator",
             Generator::Er => "ER Diagram Generator",
+            Generator::Data => "Export Data",
         }
     }
 
@@ -338,8 +373,8 @@ pub fn generate<F: Fn(Progress, &mut AsyncApp) + 'static>(
         let (Some(dialect), Some(listed)) = (dialect, listed) else {
             return Err(format!("{} cannot be scripted yet.", settings.server));
         };
-        if settings.generator == Generator::Er {
-            return Err("A diagram is not a script.".into());
+        if matches!(settings.generator, Generator::Er | Generator::Data) {
+            return Err("Only scripts are generated here.".into());
         }
         let objects: Vec<Scripted> = listed
             .await?
@@ -383,7 +418,7 @@ pub fn generate<F: Fn(Progress, &mut AsyncApp) + 'static>(
                     Box::new(move |rows| plan.statements(dialect, &objects, &generate, &o, rows)),
                 )
             }
-            Generator::Er => unreachable!("a diagram is read by er_view"),
+            Generator::Er | Generator::Data => unreachable!("not a script"),
         };
         let doing = format!("Reading the definitions of {} objects…", objects.len());
         let total = reads.len().max(1) as f32;
@@ -406,7 +441,7 @@ pub fn generate<F: Fn(Progress, &mut AsyncApp) + 'static>(
         let mut text = String::new();
         if settings.header {
             let (of, kinds): (&str, Vec<&str>) = match settings.generator {
-                Generator::Schema | Generator::Er => (
+                Generator::Schema | Generator::Er | Generator::Data => (
                     "Schema",
                     settings.folders.iter().map(|f| f.label()).collect(),
                 ),
@@ -447,7 +482,7 @@ pub fn generate<F: Fn(Progress, &mut AsyncApp) + 'static>(
 /// objects the one the server is registered with.
 fn source_database(services: &Services, settings: &Settings, cx: &App) -> String {
     match settings.generator {
-        Generator::Schema | Generator::Er => settings.database.clone(),
+        Generator::Schema | Generator::Er | Generator::Data => settings.database.clone(),
         Generator::Server => services
             .registry
             .read(cx)
@@ -481,9 +516,12 @@ fn step_index(step: Step) -> usize {
 fn about(step: Step, generator: Generator) -> (&'static str, AppIcon) {
     match (step, generator) {
         (Step::Server, _) => ("Select the database server", AppIcon::Database),
-        (Step::Objects, Generator::Er) => ("Choose tables and views", AppIcon::Layers),
+        (Step::Objects, Generator::Er | Generator::Data) => {
+            ("Choose tables and views", AppIcon::Layers)
+        }
         (Step::Objects, _) => ("Choose the objects to script", AppIcon::Layers),
         (Step::Options, Generator::Er) => ("Set what the boxes show", AppIcon::Settings),
+        (Step::Options, Generator::Data) => ("Set where and how rows go", AppIcon::FileOutput),
         (Step::Options, _) => ("Set how the script is written", AppIcon::Settings),
     }
 }
@@ -604,6 +642,10 @@ struct GeneratorDialog {
     progress: Option<Progress>,
     /// See [`Settings::only`]; applied once the objects are read.
     only: Option<(Folder, String)>,
+    /// Export Data's choices of the file.
+    export: Option<FormatOptions>,
+    folder: Entity<InputState>,
+    file_name: Entity<InputState>,
     /// The step left last, and how many moves there were: each move
     /// slides the highlight over and the page in.
     moved_from: Step,
@@ -622,7 +664,7 @@ impl GeneratorDialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let offered: fn(&crate::servers::Registration) -> bool = match settings.generator {
-            Generator::Schema | Generator::Er => {
+            Generator::Schema | Generator::Er | Generator::Data => {
                 |reg| crate::servers::dialect(&reg.server_type).is_some()
             }
             Generator::Server => |reg| {
@@ -662,7 +704,16 @@ impl GeneratorDialog {
         };
         let role = choice(&roles(&services, &settings.server, cx), role, window, cx);
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
-        let subscriptions = vec![
+        let export = (settings.generator == Generator::Data)
+            .then(|| FormatOptions::new(settings.export.clone(), Format::ALL, window, cx));
+        let folder = export_data::folder(&settings.export);
+        let folder = input(&folder.display().to_string(), window, cx);
+        let file_name = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Named after the database")
+                .default_value(settings.file_name.clone())
+        });
+        let mut subscriptions = vec![
             cx.subscribe_in(&servers, window, |this, _, picked: &Picked, window, cx| {
                 if this.server != picked.0 {
                     this.server = picked.0.clone();
@@ -694,6 +745,15 @@ impl GeneratorDialog {
             ),
             cx.subscribe(&filter, |_, _, _: &InputEvent, cx| cx.notify()),
         ];
+        if let Some(export) = &export {
+            subscriptions.push(cx.subscribe_in(
+                &export.format,
+                window,
+                |this, _, _: &SelectEvent<Vec<SharedString>>, window, cx| {
+                    this.format_changed(window, cx)
+                },
+            ));
+        }
         let mut this = Self {
             services,
             step: Step::Server,
@@ -716,6 +776,9 @@ impl GeneratorDialog {
             settings,
             progress: None,
             only,
+            export,
+            folder,
+            file_name,
             moved_from: Step::Server,
             moves: 0,
             into,
@@ -758,7 +821,7 @@ impl GeneratorDialog {
                 .iter()
                 .map(|k| k.folder)
                 .collect(),
-            Generator::Er => schema_script::folders(dialect)
+            Generator::Er | Generator::Data => schema_script::folders(dialect)
                 .into_iter()
                 .filter(|f| matches!(f, Folder::Tables | Folder::Views))
                 .collect(),
@@ -922,7 +985,15 @@ impl GeneratorDialog {
                 excluded.insert(key);
             }
         }
+        let mut export = self.settings.export.clone();
+        if let Some(options) = &self.export {
+            export = options.read(cx);
+            let folder = self.folder.read(cx).value().trim().to_owned();
+            export.folder = (!folder.is_empty()).then(|| export_data::expand(&folder));
+        }
         Settings {
+            export,
+            file_name: self.file_name.read(cx).value().trim().to_owned(),
             server: self.server.clone(),
             database: if self.server_objects() {
                 String::new()
@@ -1086,6 +1157,9 @@ impl GeneratorDialog {
             }
             return self.draw(settings, window, cx);
         }
+        if settings.generator == Generator::Data {
+            return self.export(settings, window, cx);
+        }
         if settings.folders.is_empty() || !(settings.create || settings.drop) {
             let text = "Choose what to script: a kind of object, and CREATE or DROP.";
             return Message::warning(self.settings.title(), text).show(window, cx);
@@ -1127,6 +1201,180 @@ impl GeneratorDialog {
             });
         })
         .detach();
+    }
+
+    /// The checked objects of the checked kinds, as listed.
+    fn chosen_objects(&self, settings: &Settings) -> Vec<Scripted> {
+        self.listed
+            .iter()
+            .filter(|row| row.checked)
+            .filter(|row| {
+                row.object
+                    .folder
+                    .is_some_and(|f| settings.folders.contains(&f))
+            })
+            .map(|row| row.object.clone())
+            .collect()
+    }
+
+    /// Starts the export in its tab, once replacing the files there is
+    /// agreed to.
+    fn export(&mut self, settings: Settings, window: &mut Window, cx: &mut Context<Self>) {
+        let title = settings.title();
+        let objects = self.chosen_objects(&settings);
+        if objects.is_empty() {
+            let text = "Check the tables and views to export.";
+            return Message::warning(title, text).show(window, cx);
+        }
+        let Some(folder) = settings.export.folder.clone() else {
+            return Message::warning(title, "Choose the folder to export to.").show(window, cx);
+        };
+        if folder.exists() && !folder.is_dir() {
+            let text = format!("{} is not a folder.", folder.display());
+            return Message::warning(title, text).show(window, cx);
+        }
+        let existing: Vec<PathBuf> = export_data::targets(&settings, &objects)
+            .into_iter()
+            .filter(|path| path.exists())
+            .collect();
+        let (services, into) = (self.services.clone(), self.into.clone());
+        let start = move |window: &mut Window, cx: &mut App| {
+            window.close_dialog(cx);
+            let into = match into {
+                Some(Tab::Export(view)) => Some(view),
+                _ => None,
+            };
+            export_data::start(services, settings, objects, into, window, cx);
+        };
+        match existing.as_slice() {
+            [] => start(window, cx),
+            [one] => Message::question(
+                title,
+                format!("{} already exists. Replace it?", one.display()),
+            )
+            .buttons(&["Replace", "Cancel"], 1)
+            .ask(window, cx, move |answer, window, cx| {
+                if answer == Some(0) {
+                    start(window, cx);
+                }
+            }),
+            many => Message::question(
+                title,
+                format!(
+                    "{} of the files already exist in {}. Replace them?",
+                    many.len(),
+                    folder.display()
+                ),
+            )
+            .buttons(&["Replace", "Cancel"], 1)
+            .ask(window, cx, move |answer, window, cx| {
+                if answer == Some(0) {
+                    start(window, cx);
+                }
+            }),
+        }
+    }
+
+    /// A file name typed with the format's extension takes the new one's.
+    fn format_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(options) = &self.export else {
+            return;
+        };
+        let format = options.format(cx);
+        let name = self.file_name.read(cx).value().trim().to_owned();
+        let path = PathBuf::from(&name);
+        if !name.is_empty() && Format::of_path(&path).is_some() {
+            let renamed = path
+                .with_extension(format.extension_for(2))
+                .display()
+                .to_string();
+            self.file_name
+                .update(cx, |input, cx| input.set_value(renamed, window, cx));
+        }
+        cx.notify();
+    }
+
+    fn browse_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Select".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let text = path.display().to_string();
+                    this.folder
+                        .update(cx, |input, cx| input.set_value(text, window, cx));
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn render_export(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(options) = &self.export else {
+            return div().into_any_element();
+        };
+        let format = options.format(cx);
+        let one_file = self.settings.one_file;
+        let note = match (format, one_file) {
+            (Format::Csv, true) => Some("All in one file is a zip of a CSV file each table."),
+            (Format::Excel, true) => Some("A sheet each table."),
+            (Format::Sql, true) => {
+                Some("The tables in an order that runs: CREATE first, rows next, keys last.")
+            }
+            (_, false) => Some("Each file is named after its table."),
+            _ => None,
+        };
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .id("export-options")
+            .size_full()
+            .gap_2()
+            .overflow_y_scrollbar()
+            .child(section("Save To", cx))
+            .child(field("Format:", Select::new(&options.format)))
+            .child(field(
+                "Files:",
+                RadioGroup::horizontal("export-files")
+                    .child(Radio::new("each").label("A file each table"))
+                    .child(Radio::new("one").label("All in one file"))
+                    .selected_index(Some(one_file as usize))
+                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                        this.settings.one_file = *ix == 1;
+                        cx.notify();
+                    })),
+            ))
+            .child(field(
+                "Folder:",
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.folder)))
+                    .child(
+                        Button::new("browse-folder")
+                            .outline()
+                            .label("Browse…")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.browse_folder(window, cx)),
+                            ),
+                    ),
+            ))
+            .when(one_file, |options| {
+                options.child(field("File name:", Input::new(&self.file_name)))
+            })
+            .when_some(note, |options, note| {
+                options.child(field("", div().text_sm().text_color(muted).child(note)))
+            })
+            .child(options.render_encoding(format))
+            .child(section(format_options::title(format), cx))
+            .child(options.render(format, true, cx, |this: &mut Self| {
+                this.export.as_mut().expect("Export Data's options")
+            }))
+            .into_any_element()
     }
 
     /// Reads the diagram of `settings` and shows it.
@@ -1604,6 +1852,9 @@ impl GeneratorDialog {
                     }))
             };
         let s = &self.settings;
+        if s.generator == Generator::Data {
+            return self.render_export(cx);
+        }
         if s.generator == Generator::Er {
             let schemas = self.has_schemas(cx);
             return v_flex()
@@ -1790,7 +2041,10 @@ impl Render for GeneratorDialog {
                     .child(
                         Button::new("generate")
                             .primary()
-                            .label("Generate")
+                            .label(match self.settings.generator {
+                                Generator::Data => "Export",
+                                _ => "Generate",
+                            })
                             .min_w(px(80.))
                             .loading(busy)
                             .on_click(cx.listener(|this, _, window, cx| this.generate(window, cx))),

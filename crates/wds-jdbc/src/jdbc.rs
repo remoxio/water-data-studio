@@ -613,6 +613,39 @@ impl Connection {
         })
     }
 
+    /// Runs a query and hands its rows to `rows` as they are fetched,
+    /// `chunk` at a time, with the columns; `rows` returns false to stop.
+    /// Some drivers fetch that way only in a transaction (PostgreSQL), or
+    /// not at all (MySQL reads every row first).
+    pub fn query_chunks(
+        &self,
+        sql: &str,
+        chunk: usize,
+        mut rows: impl FnMut(&[Column], Vec<Vec<Option<String>>>) -> bool,
+    ) -> Result<()> {
+        let chunk = chunk.max(1);
+        with_env(|env| {
+            use_loader(env, &self.loader)?;
+            let stmt = env
+                .call_method(
+                    &self.inner,
+                    jni_str!("createStatement"),
+                    jni_sig!("()Ljava/sql/Statement;"),
+                    &[],
+                )?
+                .l()?;
+            let done = run_chunks(env, &stmt, sql, chunk, &mut rows)
+                .map_err(|err| take_exception(env, err));
+            if env
+                .call_method(&stmt, jni_str!("close"), jni_sig!("()V"), &[])
+                .is_err()
+            {
+                env.exception_clear();
+            }
+            done
+        })
+    }
+
     /// Runs one query whose `?` placeholders are bound, in order, to
     /// `params` as strings, and returns all its rows. Use this whenever
     /// values come from outside the SQL text.
@@ -927,6 +960,30 @@ fn read_source(env: &mut Env, md: &JObject, i: i32, driver: &str) -> Source {
 }
 
 fn read_result_set(env: &mut Env, rs: &JObject, max_rows: Option<usize>) -> Result<ResultTable> {
+    let (columns, spatial) = read_columns(env, rs)?;
+    let mut rows = Vec::new();
+    let mut truncated = false;
+    while env
+        .call_method(rs, jni_str!("next"), jni_sig!("()Z"), &[])?
+        .z()?
+    {
+        if max_rows.is_some_and(|max| rows.len() >= max) {
+            truncated = true;
+            break;
+        }
+        rows.push(read_row(env, rs, &spatial)?);
+    }
+
+    env.call_method(rs, jni_str!("close"), jni_sig!("()V"), &[])?;
+    Ok(ResultTable {
+        columns,
+        rows,
+        truncated,
+    })
+}
+
+/// The result set's columns, and how each spatial one is read.
+fn read_columns(env: &mut Env, rs: &JObject) -> Result<(Vec<Column>, Vec<Option<Spatial>>)> {
     let md = env
         .call_method(
             rs,
@@ -971,34 +1028,69 @@ fn read_result_set(env: &mut Env, rs: &JObject, max_rows: Option<usize>) -> Resu
         .iter()
         .map(|column| spatial::spatial(&driver, &column.type_name))
         .collect();
+    Ok((columns, spatial))
+}
 
-    let mut rows = Vec::new();
-    let mut truncated = false;
-    while env
-        .call_method(rs, jni_str!("next"), jni_sig!("()Z"), &[])?
-        .z()?
-    {
-        if max_rows.is_some_and(|max| rows.len() >= max) {
-            truncated = true;
-            break;
-        }
-        // A frame per row keeps the per-cell local references from piling up.
-        let row =
-            env.with_local_frame(columns.len() + 8, |env| -> Result<Vec<Option<String>>> {
-                (1..=column_count)
-                    .map(|i| match spatial[(i - 1) as usize] {
-                        Some(kind) => read_spatial(env, rs, i, kind),
-                        None => read_string(env, rs, i),
-                    })
-                    .collect()
-            })?;
-        rows.push(row);
-    }
-
-    env.call_method(rs, jni_str!("close"), jni_sig!("()V"), &[])?;
-    Ok(ResultTable {
-        columns,
-        rows,
-        truncated,
+/// The current row's values.
+fn read_row(
+    env: &mut Env,
+    rs: &JObject,
+    spatial: &[Option<Spatial>],
+) -> Result<Vec<Option<String>>> {
+    // A frame per row keeps the per-cell local references from piling up.
+    env.with_local_frame(spatial.len() + 8, |env| -> Result<Vec<Option<String>>> {
+        (1..=spatial.len() as i32)
+            .map(|i| match spatial[(i - 1) as usize] {
+                Some(kind) => read_spatial(env, rs, i, kind),
+                None => read_string(env, rs, i),
+            })
+            .collect()
     })
+}
+
+/// Rows as [`ResultTable`] holds them.
+type Rows = Vec<Vec<Option<String>>>;
+
+/// Runs the query, handing its rows on `chunk` at a time.
+fn run_chunks(
+    env: &mut Env,
+    stmt: &JObject,
+    sql: &str,
+    chunk: usize,
+    rows: &mut dyn FnMut(&[Column], Rows) -> bool,
+) -> Result<()> {
+    env.call_method(
+        stmt,
+        jni_str!("setFetchSize"),
+        jni_sig!("(I)V"),
+        &[JValue::Int(chunk.min(i32::MAX as usize) as i32)],
+    )?;
+    let sql = env.new_string(sql)?;
+    let rs = env
+        .call_method(
+            stmt,
+            jni_str!("executeQuery"),
+            jni_sig!("(Ljava/lang/String;)Ljava/sql/ResultSet;"),
+            &[JValue::Object(&sql)],
+        )?
+        .l()?;
+    let (columns, spatial) = read_columns(env, &rs)?;
+    let mut fetched = Vec::with_capacity(chunk);
+    let mut more = true;
+    while more
+        && env
+            .call_method(&rs, jni_str!("next"), jni_sig!("()Z"), &[])?
+            .z()?
+    {
+        fetched.push(read_row(env, &rs, &spatial)?);
+        if fetched.len() >= chunk {
+            more = rows(&columns, std::mem::take(&mut fetched));
+        }
+    }
+    if more {
+        // The last rows, or none: the columns are told either way.
+        rows(&columns, fetched);
+    }
+    env.call_method(&rs, jni_str!("close"), jni_sig!("()V"), &[])?;
+    Ok(())
 }

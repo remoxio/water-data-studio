@@ -1,16 +1,24 @@
 //! Results' rows as a file: delimited text, an Excel workbook, JSON, XML or
 //! text as the Text tab shows them, each with options of its own, in the
 //! encoding and with the line breaks asked for. Several results go in one
-//! file, or as CSV in a zip of a file each.
+//! file, or as CSV in a zip of a file each. Export Data writes tables the
+//! same ways, and as INSERT statements, a chunk of rows at a time.
 
 use std::collections::HashSet;
-use std::io::Write;
+use std::fs::File;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use encoding_rs::{EncoderResult, Encoding};
 use serde::{Deserialize, Serialize};
+use wds_catalog::data_compare::DataColumn;
+use wds_catalog::{Dialect, Quote, data_export};
+use wds_jdbc::{Column, ResultTable};
 
 use crate::result_grid::ResultGrid;
+
+/// The most rows an Excel sheet holds, its header among them.
+const SHEET_ROWS: usize = 1_048_576;
 
 /// A choice the dialog lists by label.
 pub trait Listed: Copy + PartialEq + Sized + 'static {
@@ -31,6 +39,8 @@ pub enum Format {
     Json,
     Xml,
     Text,
+    /// Export Data's own.
+    Sql,
 }
 
 impl Listed for Format {
@@ -40,6 +50,7 @@ impl Listed for Format {
         Format::Json,
         Format::Xml,
         Format::Text,
+        Format::Sql,
     ];
 
     fn label(self) -> &'static str {
@@ -49,11 +60,21 @@ impl Listed for Format {
             Format::Json => "JSON",
             Format::Xml => "XML",
             Format::Text => "Text",
+            Format::Sql => "SQL INSERT Statements",
         }
     }
 }
 
 impl Format {
+    /// What Save Results offers.
+    pub const SAVED: &'static [Self] = &[
+        Format::Csv,
+        Format::Excel,
+        Format::Json,
+        Format::Xml,
+        Format::Text,
+    ];
+
     pub fn extension(self) -> &'static str {
         match self {
             Format::Csv => "csv",
@@ -61,6 +82,7 @@ impl Format {
             Format::Json => "json",
             Format::Xml => "xml",
             Format::Text => "txt",
+            Format::Sql => "sql",
         }
     }
 
@@ -317,6 +339,27 @@ impl Default for Xml {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sql {
+    /// Each table's CREATE first, its foreign keys and triggers after its
+    /// rows.
+    pub create: bool,
+    /// Names with their schema.
+    pub qualify: bool,
+    pub rows_per_insert: usize,
+}
+
+impl Default for Sql {
+    fn default() -> Self {
+        Self {
+            create: true,
+            qualify: true,
+            rows_per_insert: 1,
+        }
+    }
+}
+
 /// The dialog's choices, kept for the next save.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -330,6 +373,7 @@ pub struct Settings {
     pub excel: Excel,
     pub json: Json,
     pub xml: Xml,
+    pub sql: Sql,
 }
 
 impl Default for Settings {
@@ -343,7 +387,14 @@ impl Default for Settings {
             excel: Excel::default(),
             json: Json::default(),
             xml: Xml::default(),
+            sql: Sql::default(),
         }
+    }
+}
+
+impl Settings {
+    pub fn end(&self) -> &'static str {
+        self.line_break.text()
     }
 }
 
@@ -379,6 +430,15 @@ fn charset(encoding: &str) -> &str {
         "UTF-8 with BOM" => "UTF-8",
         "UTF-16 LE" | "UTF-16 BE" => "UTF-16",
         other => other.split(" (").next().unwrap_or(other),
+    }
+}
+
+/// The byte order mark `encode` starts a text in `encoding` with.
+fn bom(encoding: &str) -> usize {
+    match encoding {
+        "UTF-8 with BOM" => 3,
+        "UTF-16 LE" | "UTF-16 BE" => 2,
+        _ => 0,
     }
 }
 
@@ -460,7 +520,7 @@ pub fn text(
     let end = settings.line_break.text();
     let rows = |grid: &ResultGrid| grid.counts().0.min(limit);
     Some(match settings.format {
-        Format::Excel => return None,
+        Format::Excel | Format::Sql => return None,
         // A blank line between results.
         Format::Csv => grids
             .iter()
@@ -541,23 +601,13 @@ fn zip_csv(
     settings: &Settings,
     path: &Path,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    use chrono::{Datelike, Timelike};
     use zip::write::SimpleFileOptions;
     let stem = path
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("result");
-    let now = chrono::Local::now();
-    let time = zip::DateTime::from_date_and_time(
-        now.year() as u16,
-        now.month() as u8,
-        now.day() as u8,
-        now.hour() as u8,
-        now.minute() as u8,
-        now.second() as u8,
-    )?;
-    let options = SimpleFileOptions::default().last_modified_time(time);
-    let mut zip = zip::ZipWriter::new(std::fs::File::create(path)?);
+    let options = SimpleFileOptions::default().last_modified_time(zip_now());
+    let mut zip = zip::ZipWriter::new(File::create(path)?);
     let mut lost = false;
     for (ix, grid) in grids.iter().enumerate() {
         zip.start_file(format!("{stem}-{}.csv", ix + 1), options)?;
@@ -575,52 +625,60 @@ fn zip_csv(
     Ok(lost)
 }
 
-/// A line a row, after the column names; a value with the delimiter, the
-/// quote or a line break quoted.
-fn csv(grid: &ResultGrid, options: &Csv, rows: usize, end: &str) -> String {
-    let delimiter = options.delimiter.char();
-    let quote = options.quote.char();
-    let field = |value: &str| match quote {
+/// A value as a field; one with the delimiter, the quote or a line break
+/// quoted.
+fn csv_field(value: &str, delimiter: char, quote: Option<char>) -> String {
+    match quote {
         Some(q) if value.contains([delimiter, q, '\n', '\r']) => {
             format!("{q}{}{q}", value.replace(q, &format!("{q}{q}")))
         }
         _ => value.to_owned(),
-    };
-    let columns = grid.columns();
-    let mut lines: Vec<Vec<String>> = Vec::new();
-    if options.column_names {
-        let numbers = options.row_numbers.then(|| "#".to_owned());
-        lines.push(
-            numbers
-                .into_iter()
-                .chain(columns.iter().map(|column| field(&column.name)))
-                .collect(),
-        );
     }
-    for row in 0..rows {
-        let number = options.row_numbers.then(|| (row + 1).to_string());
-        lines.push(
-            number
-                .into_iter()
-                .chain(
-                    (0..columns.len())
-                        .map(|col| field(grid.shown_value(row, col).unwrap_or(&options.null))),
-                )
-                .collect(),
-        );
+}
+
+/// The line of column names, when the options want one.
+fn csv_header(columns: &[Column], options: &Csv, end: &str) -> String {
+    if !options.column_names {
+        return String::new();
     }
+    let (delimiter, quote) = (options.delimiter.char(), options.quote.char());
+    let names: Vec<String> = options
+        .row_numbers
+        .then(|| "#".to_owned())
+        .into_iter()
+        .chain(columns.iter().map(|c| csv_field(&c.name, delimiter, quote)))
+        .collect();
+    names.join(&delimiter.to_string()) + end
+}
+
+/// A line a row; their numbers count on from `first`.
+fn csv_rows(grid: &ResultGrid, options: &Csv, rows: usize, first: usize, end: &str) -> String {
+    let (delimiter, quote) = (options.delimiter.char(), options.quote.char());
     let mut text = String::new();
-    for line in lines {
+    for row in 0..rows {
+        let number = options.row_numbers.then(|| (first + row).to_string());
+        let line: Vec<String> = number
+            .into_iter()
+            .chain((0..grid.columns().len()).map(|col| {
+                let value = grid.shown_value(row, col).unwrap_or(&options.null);
+                csv_field(value, delimiter, quote)
+            }))
+            .collect();
         text.push_str(&line.join(&delimiter.to_string()));
         text.push_str(end);
     }
     text
 }
 
+/// A line a row, after the column names.
+fn csv(grid: &ResultGrid, options: &Csv, rows: usize, end: &str) -> String {
+    csv_header(grid.columns(), options, end) + &csv_rows(grid, options, rows, 1, end)
+}
+
 /// Column names that are each another's: a second `name` is `name_2`.
-fn unique_names(grid: &ResultGrid) -> Vec<String> {
+fn unique_names(columns: &[Column]) -> Vec<String> {
     let mut seen = HashSet::new();
-    grid.columns()
+    columns
         .iter()
         .map(|column| {
             let mut name = column.name.clone();
@@ -666,67 +724,145 @@ fn json_number(text: &str) -> bool {
         && exponent.is_none_or(|e| digits(e.strip_prefix(['+', '-']).unwrap_or(e)))
 }
 
-fn json(grid: &ResultGrid, options: &Json, rows: usize, end: &str) -> String {
-    let string = |text: &str| serde_json::to_string(text).unwrap_or_default();
-    let names: Vec<String> = unique_names(grid).iter().map(|name| string(name)).collect();
-    let cols = 0..names.len();
-    // Each level of a list: its opening, what goes between items, its close.
-    let (open, between, colon) = match options.indent {
-        true => (end.to_owned(), format!(",{end}"), ": "),
-        false => (String::new(), ",".to_owned(), ":"),
-    };
-    let pad = |level: usize| match options.indent {
-        true => "  ".repeat(level),
-        false => String::new(),
-    };
-    let list = |items: Vec<String>, level: usize, brackets: [&str; 2]| -> String {
-        if items.is_empty() {
-            return format!("{}{}", brackets[0], brackets[1]);
-        }
-        let inner = pad(level + 1);
-        let items: Vec<String> = items
-            .into_iter()
-            .map(|item| format!("{inner}{item}"))
-            .collect();
-        format!(
-            "{}{open}{}{open}{}{}",
-            brackets[0],
-            items.join(&between),
-            pad(level),
-            brackets[1]
-        )
-    };
-    match options.rows {
-        JsonRows::Objects => list(
-            (0..rows)
-                .map(|row| {
-                    let fields = cols
-                        .clone()
-                        .map(|col| format!("{}{colon}{}", names[col], json_value(grid, row, col)))
-                        .collect();
-                    list(fields, 1, ["{", "}"])
-                })
-                .collect(),
-            0,
-            ["[", "]"],
-        ),
-        // The rows' values on a line each.
-        JsonRows::Arrays => {
-            let comma = if options.indent { ", " } else { "," };
-            let line = |values: Vec<String>| format!("[{}]", values.join(comma));
-            let rows: Vec<String> = (0..rows)
-                .map(|row| line(cols.clone().map(|col| json_value(grid, row, col)).collect()))
-                .collect();
-            list(
-                vec![
-                    format!("\"columns\"{colon}{}", line(names.clone())),
-                    format!("\"rows\"{colon}{}", list(rows, 1, ["[", "]"])),
-                ],
-                0,
-                ["{", "}"],
-            )
+/// How JSON lists are laid out: an item a line, indented a level deeper
+/// than the list, or all on one line.
+#[derive(Clone, Copy)]
+struct JsonLayout<'a> {
+    indent: bool,
+    end: &'a str,
+}
+
+impl JsonLayout<'_> {
+    fn pad(self, level: usize) -> String {
+        match self.indent {
+            true => "  ".repeat(level),
+            false => String::new(),
         }
     }
+
+    /// What goes before the item at `index` of a list at `level`.
+    fn item(self, index: usize, level: usize) -> String {
+        let line = if self.indent { self.end } else { "" };
+        let comma = if index == 0 { "" } else { "," };
+        format!("{comma}{line}{}", self.pad(level + 1))
+    }
+
+    /// A list's closing bracket, after `items` items.
+    fn close(self, items: usize, level: usize, bracket: &str) -> String {
+        match items > 0 && self.indent {
+            true => format!("{}{}{bracket}", self.end, self.pad(level)),
+            false => bracket.to_owned(),
+        }
+    }
+
+    fn colon(self) -> &'static str {
+        if self.indent { ": " } else { ":" }
+    }
+
+    fn comma(self) -> &'static str {
+        if self.indent { ", " } else { "," }
+    }
+}
+
+/// The column names as JSON strings.
+fn json_names(columns: &[Column]) -> Vec<String> {
+    unique_names(columns)
+        .iter()
+        .map(|name| serde_json::to_string(name).unwrap_or_default())
+        .collect()
+}
+
+/// A row at `level`: an object of its values by column name, or an array
+/// of them on one line.
+fn json_row(
+    grid: &ResultGrid,
+    row: usize,
+    rows_as: JsonRows,
+    names: &[String],
+    layout: JsonLayout,
+    level: usize,
+) -> String {
+    match rows_as {
+        JsonRows::Objects => {
+            let mut out = "{".to_owned();
+            for (col, name) in names.iter().enumerate() {
+                out.push_str(&layout.item(col, level));
+                out.push_str(&format!(
+                    "{name}{}{}",
+                    layout.colon(),
+                    json_value(grid, row, col)
+                ));
+            }
+            out + &layout.close(names.len(), level, "}")
+        }
+        JsonRows::Arrays => {
+            let values: Vec<String> = (0..names.len())
+                .map(|col| json_value(grid, row, col))
+                .collect();
+            format!("[{}]", values.join(layout.comma()))
+        }
+    }
+}
+
+/// The level a table's rows are listed at, the table being at `level`.
+fn json_list_level(options: &Json, level: usize) -> usize {
+    match options.rows {
+        JsonRows::Objects => level,
+        JsonRows::Arrays => level + 1,
+    }
+}
+
+/// A table at `level` up to its first row: an array of objects, or the
+/// column names and the array of rows.
+fn json_open(columns: &[Column], options: &Json, layout: JsonLayout, level: usize) -> String {
+    match options.rows {
+        JsonRows::Objects => "[".into(),
+        JsonRows::Arrays => format!(
+            "{{{}\"columns\"{colon}[{}]{}\"rows\"{colon}[",
+            layout.item(0, level),
+            json_names(columns).join(layout.comma()),
+            layout.item(1, level),
+            colon = layout.colon(),
+        ),
+    }
+}
+
+/// Rows of a table at `level`, `written` of its rows written before them.
+fn json_rows(
+    grid: &ResultGrid,
+    options: &Json,
+    rows: usize,
+    layout: JsonLayout,
+    level: usize,
+    written: usize,
+) -> String {
+    let names = json_names(grid.columns());
+    let list = json_list_level(options, level);
+    let mut out = String::new();
+    for row in 0..rows {
+        out.push_str(&layout.item(written + row, list));
+        out.push_str(&json_row(grid, row, options.rows, &names, layout, list + 1));
+    }
+    out
+}
+
+/// The end of a table at `level` of `written` rows.
+fn json_close(options: &Json, layout: JsonLayout, level: usize, written: usize) -> String {
+    let rows = layout.close(written, json_list_level(options, level), "]");
+    match options.rows {
+        JsonRows::Objects => rows,
+        JsonRows::Arrays => rows + &layout.close(2, level, "}"),
+    }
+}
+
+fn json(grid: &ResultGrid, options: &Json, rows: usize, end: &str) -> String {
+    let layout = JsonLayout {
+        indent: options.indent,
+        end,
+    };
+    json_open(grid.columns(), options, layout, 0)
+        + &json_rows(grid, options, rows, layout, 0, 0)
+        + &json_close(options, layout, 0, rows)
 }
 
 /// XML 1.0 takes no control characters but tab and line breaks.
@@ -764,6 +900,10 @@ fn xml_name(name: &str, otherwise: &str) -> String {
     }
 }
 
+fn xml_declaration(charset: &str, end: &str) -> String {
+    format!("<?xml version=\"1.0\" encoding=\"{charset}\"?>{end}")
+}
+
 /// Several results go under one `results` element.
 fn xml(
     grids: &[&ResultGrid],
@@ -773,14 +913,14 @@ fn xml(
     charset: &str,
 ) -> String {
     let line = if options.indent { end } else { "" };
-    let mut out = format!("<?xml version=\"1.0\" encoding=\"{charset}\"?>{end}");
+    let mut out = xml_declaration(charset, end);
     match grids {
-        [one] => out.push_str(&xml_rows(one, options, rows(one), line, "")),
+        [one] => out.push_str(&xml_table(one, options, rows(one), line, "")),
         many => {
             let pad = if options.indent { "  " } else { "" };
             out.push_str(&format!("<results>{line}"));
             for grid in many {
-                out.push_str(&xml_rows(grid, options, rows(grid), line, pad));
+                out.push_str(&xml_table(grid, options, rows(grid), line, pad));
             }
             out.push_str(&format!("</results>{line}"));
         }
@@ -791,22 +931,41 @@ fn xml(
     out
 }
 
+/// A table's root element, after `pad`; it names the table it holds.
+fn xml_open(options: &Xml, table: Option<&str>, line: &str, pad: &str) -> String {
+    let root = xml_name(&options.root, "rows");
+    match table {
+        Some(table) => format!("{pad}<{root} table=\"{}\">{line}", xml_escape(table)),
+        None => format!("{pad}<{root}>{line}"),
+    }
+}
+
+fn xml_close(options: &Xml, line: &str, pad: &str) -> String {
+    format!("{pad}</{}>{line}", xml_name(&options.root, "rows"))
+}
+
 /// One result's rows, each line after `pad`.
+fn xml_table(grid: &ResultGrid, options: &Xml, rows: usize, line: &str, pad: &str) -> String {
+    xml_open(options, None, line, pad)
+        + &xml_rows(grid, options, rows, line, pad)
+        + &xml_close(options, line, pad)
+}
+
+/// The rows' elements, inside a root element after `pad`.
 fn xml_rows(grid: &ResultGrid, options: &Xml, rows: usize, line: &str, pad: &str) -> String {
     let (row_pad, value_pad) = match options.indent {
         true => (format!("{pad}  "), format!("{pad}    ")),
         false => (String::new(), String::new()),
     };
-    let root = xml_name(&options.root, "rows");
     let row_name = xml_name(&options.row, "row");
-    let names: Vec<String> = unique_names(grid)
+    let names: Vec<String> = unique_names(grid.columns())
         .iter()
         .map(|name| match options.values {
             XmlValues::Named => xml_name(name, "value"),
             XmlValues::Attributed => xml_escape(name),
         })
         .collect();
-    let mut out = format!("{pad}<{root}>{line}");
+    let mut out = String::new();
     for row in 0..rows {
         out.push_str(&format!("{row_pad}<{row_name}>{line}"));
         for (col, name) in names.iter().enumerate() {
@@ -825,7 +984,6 @@ fn xml_rows(grid: &ResultGrid, options: &Xml, rows: usize, line: &str, pad: &str
         }
         out.push_str(&format!("{row_pad}</{row_name}>{line}"));
     }
-    out.push_str(&format!("{pad}</{root}>{line}"));
     out
 }
 
@@ -847,43 +1005,53 @@ fn write_xlsx(grids: &[&ResultGrid], options: &Excel, path: &Path) -> Result<(),
         if !name.is_empty() {
             sheet.set_name(&name).map_err(failed)?;
         }
-        write_sheet(sheet, grid, options).map_err(failed)?;
+        sheet_header(sheet, grid.columns(), options).map_err(failed)?;
+        let top = options.column_names as u32;
+        sheet_rows(sheet, grid, options, top, 1).map_err(failed)?;
+        if options.fit_columns {
+            sheet.autofit();
+        }
     }
     workbook.save(path).map_err(failed)
 }
 
-fn write_sheet(
+/// The column names in bold, the first row kept in view.
+fn sheet_header(
+    sheet: &mut rust_xlsxwriter::Worksheet,
+    columns: &[Column],
+    options: &Excel,
+) -> Result<(), rust_xlsxwriter::XlsxError> {
+    if !options.column_names {
+        return Ok(());
+    }
+    let bold = rust_xlsxwriter::Format::new().set_bold();
+    let first = options.row_numbers as u16;
+    if options.row_numbers {
+        sheet.write_string_with_format(0, 0, "#", &bold)?;
+    }
+    for (col, column) in columns.iter().enumerate() {
+        sheet.write_string_with_format(0, first + col as u16, &column.name, &bold)?;
+    }
+    sheet.set_freeze_panes(1, 0)?;
+    Ok(())
+}
+
+/// The rows from sheet row `top` on, numbered from `first`.
+fn sheet_rows(
     sheet: &mut rust_xlsxwriter::Worksheet,
     grid: &ResultGrid,
     options: &Excel,
+    top: u32,
+    first: usize,
 ) -> Result<(), rust_xlsxwriter::XlsxError> {
-    use rust_xlsxwriter::Format;
-    let failed = |err: rust_xlsxwriter::XlsxError| err;
-    let bold = Format::new().set_bold();
-    let first = options.row_numbers as u16;
-    let top = options.column_names as u32;
-    if options.column_names {
-        if options.row_numbers {
-            sheet
-                .write_string_with_format(0, 0, "#", &bold)
-                .map_err(failed)?;
-        }
-        for (col, column) in grid.columns().iter().enumerate() {
-            sheet
-                .write_string_with_format(0, first + col as u16, &column.name, &bold)
-                .map_err(failed)?;
-        }
-        sheet.set_freeze_panes(1, 0).map_err(failed)?;
-    }
+    let left = options.row_numbers as u16;
     for row in 0..grid.counts().0 {
         let at = top + row as u32;
         if options.row_numbers {
-            sheet
-                .write_number(at, 0, (row + 1) as f64)
-                .map_err(failed)?;
+            sheet.write_number(at, 0, (first + row) as f64)?;
         }
         for col in 0..grid.columns().len() {
-            let to = first + col as u16;
+            let to = left + col as u16;
             match grid.shown_value(row, col) {
                 None if options.null.is_empty() => continue,
                 None => sheet.write_string(at, to, &options.null),
@@ -891,14 +1059,434 @@ fn write_sheet(
                     Ok(number) if grid.numeric(col) => sheet.write_number(at, to, number),
                     _ => sheet.write_string(at, to, value),
                 },
-            }
-            .map_err(failed)?;
+            }?;
         }
     }
-    if options.fit_columns {
-        sheet.autofit();
-    }
     Ok(())
+}
+
+/// What a table's rows become as SQL: INSERTs into `table`, as the dialect
+/// writes its name.
+pub struct SqlTable {
+    pub dialect: Dialect,
+    pub table: String,
+    pub columns: Vec<DataColumn>,
+    pub quote: Quote,
+    /// Ends each statement: a line of its own, else `;`.
+    pub separator: String,
+}
+
+/// Export Data's tables as they are read, into a file each or into one.
+pub struct TableWriter {
+    settings: Settings,
+    out: Out,
+    /// More than one table goes in the file.
+    several: bool,
+    /// The tables begun.
+    tables: usize,
+    table: Option<Table>,
+    sheets: HashSet<String>,
+    lost: bool,
+}
+
+struct Table {
+    name: String,
+    columns: Vec<Column>,
+    rows: usize,
+    /// Text lines its columns up over all the rows, so they are kept.
+    kept: Vec<Vec<Option<String>>>,
+    sql: Option<SqlTable>,
+}
+
+enum Out {
+    Text {
+        file: BufWriter<File>,
+        started: bool,
+    },
+    /// CSV, a file a table.
+    Zip {
+        zip: Box<zip::ZipWriter<File>>,
+        options: zip::write::SimpleFileOptions,
+        started: bool,
+    },
+    Workbook {
+        workbook: Box<rust_xlsxwriter::Workbook>,
+        path: PathBuf,
+    },
+}
+
+/// The zip's entries are dated now.
+fn zip_now() -> zip::DateTime {
+    use chrono::{Datelike, Timelike};
+    let now = chrono::Local::now();
+    zip::DateTime::from_date_and_time(
+        now.year() as u16,
+        now.month() as u8,
+        now.day() as u8,
+        now.hour() as u8,
+        now.minute() as u8,
+        now.second() as u8,
+    )
+    .unwrap_or_default()
+}
+
+/// `name` as an Excel sheet takes it: without `[]:*?/\`, at most 31
+/// characters, and not one of `taken`.
+fn sheet_name(name: &str, taken: &HashSet<String>) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| match c {
+            '[' | ']' | ':' | '*' | '?' | '/' | '\\' => '_',
+            c => c,
+        })
+        .collect();
+    let clean = match clean.trim().trim_matches('\'') {
+        "" => "Sheet".to_owned(),
+        clean => clean.to_owned(),
+    };
+    let base: String = clean.chars().take(31).collect();
+    let mut name = base.clone();
+    let mut n = 1;
+    while taken.contains(&name.to_lowercase()) {
+        n += 1;
+        let suffix = format!(" {n}");
+        let kept: String = base.chars().take(31 - suffix.len()).collect();
+        name = format!("{kept}{suffix}");
+    }
+    name
+}
+
+impl TableWriter {
+    /// Writes to `path`; `several` tables go in it, or one.
+    pub fn create(path: &Path, settings: &Settings, several: bool) -> Result<Self, String> {
+        let failed = |err: std::io::Error| format!("{}: {err}", path.display());
+        let out = match settings.format {
+            Format::Excel => Out::Workbook {
+                workbook: Box::new(rust_xlsxwriter::Workbook::new()),
+                path: path.to_owned(),
+            },
+            Format::Csv if several => Out::Zip {
+                zip: Box::new(zip::ZipWriter::new(File::create(path).map_err(failed)?)),
+                options: zip::write::SimpleFileOptions::default().last_modified_time(zip_now()),
+                started: false,
+            },
+            _ => Out::Text {
+                file: BufWriter::new(File::create(path).map_err(failed)?),
+                started: false,
+            },
+        };
+        Ok(Self {
+            settings: settings.clone(),
+            out,
+            several,
+            tables: 0,
+            table: None,
+            sheets: HashSet::new(),
+            lost: false,
+        })
+    }
+
+    fn end(&self) -> &'static str {
+        self.settings.end()
+    }
+
+    fn json_layout(&self) -> JsonLayout<'static> {
+        JsonLayout {
+            indent: self.settings.json.indent,
+            end: self.end(),
+        }
+    }
+
+    /// An XML line's end, and the pad of a table's root element.
+    fn xml_line(&self) -> (&'static str, &'static str) {
+        let indent = self.settings.xml.indent;
+        let line = if indent { self.end() } else { "" };
+        let pad = if indent && self.several { "  " } else { "" };
+        (line, pad)
+    }
+
+    fn write(&mut self, text: &str) -> Result<(), String> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        let encoding = self.settings.encoding.clone();
+        let (bytes, lost) = encode(text, &encoding);
+        self.lost |= lost;
+        let (writer, started): (&mut dyn Write, &mut bool) = match &mut self.out {
+            Out::Text { file, started } => (file, started),
+            Out::Zip { zip, started, .. } => (zip.as_mut(), started),
+            Out::Workbook { .. } => return Ok(()),
+        };
+        let bytes = match *started {
+            true => &bytes[bom(&encoding).min(bytes.len())..],
+            false => &bytes[..],
+        };
+        *started = true;
+        writer.write_all(bytes).map_err(|err| err.to_string())
+    }
+
+    /// Whole statements, as a script writes them: SQL only.
+    pub fn statements(&mut self, statements: &[String], separator: &str) -> Result<(), String> {
+        if statements.is_empty() {
+            return Ok(());
+        }
+        let text = wds_catalog::script(statements, separator).replace('\n', self.end());
+        self.write(&text)
+    }
+
+    /// Starts the table called `name`, of these columns; as SQL, with
+    /// what its INSERTs need.
+    pub fn begin(
+        &mut self,
+        name: &str,
+        columns: &[Column],
+        sql: Option<SqlTable>,
+    ) -> Result<(), String> {
+        let end = self.end();
+        let first = self.tables == 0;
+        self.tables += 1;
+        match self.settings.format {
+            Format::Csv => {
+                if let Out::Zip {
+                    zip,
+                    options,
+                    started,
+                } = &mut self.out
+                {
+                    zip.start_file(format!("{name}.csv"), *options)
+                        .map_err(|err| err.to_string())?;
+                    *started = false;
+                }
+                let header = csv_header(columns, &self.settings.csv, end);
+                self.write(&header)?;
+            }
+            Format::Excel => {
+                let name = sheet_name(name, &self.sheets);
+                self.sheets.insert(name.to_lowercase());
+                let options = self.settings.excel.clone();
+                if let Out::Workbook { workbook, .. } = &mut self.out {
+                    let sheet = workbook.add_worksheet();
+                    sheet.set_name(&name).map_err(|err| err.to_string())?;
+                    sheet_header(sheet, columns, &options).map_err(|err| err.to_string())?;
+                }
+            }
+            Format::Json => {
+                let layout = self.json_layout();
+                let mut text = String::new();
+                if self.several {
+                    if first {
+                        text.push('{');
+                    }
+                    text.push_str(&layout.item(self.tables - 1, 0));
+                    text.push_str(&serde_json::to_string(name).unwrap_or_default());
+                    text.push_str(layout.colon());
+                }
+                let level = self.several as usize;
+                text.push_str(&json_open(columns, &self.settings.json, layout, level));
+                self.write(&text)?;
+            }
+            Format::Xml => {
+                let (line, pad) = self.xml_line();
+                let mut text = String::new();
+                if first {
+                    text.push_str(&xml_declaration(charset(&self.settings.encoding), end));
+                    if self.several {
+                        text.push_str(&format!("<tables>{line}"));
+                    }
+                }
+                text.push_str(&xml_open(&self.settings.xml, Some(name), line, pad));
+                self.write(&text)?;
+            }
+            Format::Text => {
+                if self.several {
+                    self.write(&format!("{name}{end}"))?;
+                }
+            }
+            Format::Sql => {
+                if let Some(sql) = &sql
+                    && let Some((on, _)) =
+                        data_export::identity_around(sql.dialect, &sql.table, &sql.columns)
+                {
+                    let separator = sql.separator.clone();
+                    self.statements(&[on], &separator)?;
+                }
+            }
+        }
+        self.table = Some(Table {
+            name: name.to_owned(),
+            columns: columns.to_vec(),
+            rows: 0,
+            kept: Vec::new(),
+            sql,
+        });
+        Ok(())
+    }
+
+    /// The table's next rows.
+    pub fn rows(&mut self, rows: Vec<Vec<Option<String>>>) -> Result<(), String> {
+        let Some(mut table) = self.table.take() else {
+            return Err("No table was begun.".into());
+        };
+        let result = self.write_rows(&mut table, rows);
+        self.table = Some(table);
+        result
+    }
+
+    fn write_rows(
+        &mut self,
+        table: &mut Table,
+        rows: Vec<Vec<Option<String>>>,
+    ) -> Result<(), String> {
+        let end = self.end();
+        let count = rows.len();
+        let written = table.rows;
+        table.rows += count;
+        if let (Format::Sql, Some(sql)) = (self.settings.format, &table.sql) {
+            let statements = data_export::inserts(
+                sql.dialect,
+                &sql.table,
+                &sql.columns,
+                &rows,
+                self.settings.sql.rows_per_insert,
+                sql.quote,
+            );
+            let separator = sql.separator.clone();
+            return self.statements(&statements, &separator);
+        }
+        if self.settings.format == Format::Text {
+            table.kept.extend(rows);
+            return Ok(());
+        }
+        let grid = ResultGrid::new(ResultTable {
+            columns: table.columns.clone(),
+            rows,
+            truncated: false,
+        });
+        let text = match self.settings.format {
+            Format::Csv => csv_rows(&grid, &self.settings.csv, count, written + 1, end),
+            Format::Json => {
+                let level = self.several as usize;
+                let layout = self.json_layout();
+                json_rows(&grid, &self.settings.json, count, layout, level, written)
+            }
+            Format::Xml => {
+                let (line, pad) = self.xml_line();
+                xml_rows(&grid, &self.settings.xml, count, line, pad)
+            }
+            Format::Excel => {
+                let options = self.settings.excel.clone();
+                let top = options.column_names as usize + written;
+                if top + count > SHEET_ROWS {
+                    return Err(format!(
+                        "An Excel sheet holds at most {SHEET_ROWS} rows; {} has more.",
+                        table.name
+                    ));
+                }
+                if let Out::Workbook { workbook, .. } = &mut self.out {
+                    let sheet = workbook
+                        .worksheet_from_index(self.tables - 1)
+                        .map_err(|err| err.to_string())?;
+                    sheet_rows(sheet, &grid, &options, top as u32, written + 1)
+                        .map_err(|err| err.to_string())?;
+                }
+                String::new()
+            }
+            Format::Text | Format::Sql => String::new(),
+        };
+        self.write(&text)
+    }
+
+    /// Ends the table; `linked` are SQL's statements that follow its rows.
+    pub fn end_table(&mut self, linked: &[String], separator: &str) -> Result<(), String> {
+        let Some(table) = self.table.take() else {
+            return Ok(());
+        };
+        let end = self.end();
+        match self.settings.format {
+            Format::Csv => {}
+            Format::Excel => {
+                if self.settings.excel.fit_columns
+                    && let Out::Workbook { workbook, .. } = &mut self.out
+                {
+                    let sheet = workbook
+                        .worksheet_from_index(self.tables - 1)
+                        .map_err(|err| err.to_string())?;
+                    sheet.autofit();
+                }
+            }
+            Format::Json => {
+                let level = self.several as usize;
+                let layout = self.json_layout();
+                let text = json_close(&self.settings.json, layout, level, table.rows);
+                self.write(&text)?;
+            }
+            Format::Xml => {
+                let (line, pad) = self.xml_line();
+                let text = xml_close(&self.settings.xml, line, pad);
+                self.write(&text)?;
+            }
+            Format::Text => {
+                let lines = crate::output_text::table_lines(&ResultTable {
+                    columns: table.columns,
+                    rows: table.kept,
+                    truncated: false,
+                });
+                let mut text = lines.join(end) + end;
+                if self.several {
+                    text.push_str(end);
+                }
+                self.write(&text)?;
+            }
+            Format::Sql => {
+                if let Some(sql) = &table.sql
+                    && let Some((_, off)) =
+                        data_export::identity_around(sql.dialect, &sql.table, &sql.columns)
+                {
+                    self.statements(&[off], separator)?;
+                }
+                self.statements(linked, separator)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends the file; true when some characters had no place in the
+    /// encoding.
+    pub fn finish(mut self) -> Result<bool, String> {
+        let end = self.end();
+        match self.settings.format {
+            Format::Json => {
+                let text = match self.several {
+                    true => self.json_layout().close(self.tables, 0, "}") + end,
+                    false => end.to_owned(),
+                };
+                self.write(&text)?;
+            }
+            Format::Xml => {
+                let (line, _) = self.xml_line();
+                let mut text = match self.several {
+                    true => format!("</tables>{line}"),
+                    false => String::new(),
+                };
+                if line.is_empty() {
+                    text.push_str(end);
+                }
+                self.write(&text)?;
+            }
+            _ => {}
+        }
+        let lost = self.lost;
+        match self.out {
+            Out::Text { mut file, .. } => file.flush().map_err(|err| err.to_string())?,
+            Out::Zip { zip, .. } => {
+                zip.finish().map_err(|err| err.to_string())?;
+            }
+            Out::Workbook { mut workbook, path } => {
+                workbook.save(&path).map_err(|err| err.to_string())?;
+            }
+        }
+        Ok(lost)
+    }
 }
 
 #[cfg(test)]
@@ -1114,6 +1702,136 @@ mod tests {
              <_1_river><name>Duna</name><note>long, &quot;blue&quot;</note><km>2850.5</km></_1_river>\
              <_1_river><name>Tisza</name><km>962</km></_1_river></rivers>\r\n"
         );
+    }
+
+    /// The tables written by a [`TableWriter`], a row a chunk; the file's
+    /// text.
+    fn written(settings: &Settings, tables: &[(&str, ResultGrid)], several: bool) -> String {
+        let dir = std::env::temp_dir().join(format!("wds-tables-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("out-{:?}-{several}", settings.format));
+        let mut writer = TableWriter::create(&path, settings, several).unwrap();
+        for (name, grid) in tables {
+            let table = grid.shown_table(usize::MAX);
+            writer.begin(name, &table.columns, None).unwrap();
+            for row in table.rows {
+                writer.rows(vec![row]).unwrap();
+            }
+            writer.end_table(&[], "").unwrap();
+        }
+        writer.finish().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        text
+    }
+
+    #[test]
+    fn a_table_in_chunks_is_written_as_a_whole() {
+        for format in [Format::Csv, Format::Json, Format::Text] {
+            let mut whole = text_of(&settings(format));
+            // Text leaves out the blank line that ends a result there.
+            if format == Format::Text {
+                whole.truncate(whole.len() - 2);
+            }
+            assert_eq!(
+                written(&settings(format), &[("rivers", grid())], false),
+                whole
+            );
+        }
+        let mut arrays = settings(Format::Json);
+        arrays.json.rows = JsonRows::Arrays;
+        assert_eq!(
+            written(&arrays, &[("rivers", grid())], false),
+            text_of(&arrays)
+        );
+        let xml = written(&settings(Format::Xml), &[("hydro.rivers", grid())], false);
+        assert_eq!(
+            xml,
+            text_of(&settings(Format::Xml)).replace("<rows>", "<rows table=\"hydro.rivers\">")
+        );
+    }
+
+    #[test]
+    fn several_tables_go_in_one_file_by_name() {
+        let tables = [("rivers", grid()), ("totals", other())];
+        let json: serde_json::Value =
+            serde_json::from_str(&written(&settings(Format::Json), &tables, true)).expect("JSON");
+        assert_eq!(json["rivers"][1]["name"], "Tisza");
+        assert_eq!(json["totals"][0]["total"], 7);
+        let mut flat = settings(Format::Json);
+        flat.json.indent = false;
+        let json: serde_json::Value =
+            serde_json::from_str(&written(&flat, &tables, true)).expect("JSON");
+        assert_eq!(json["totals"][0]["total"], 7);
+        let xml = written(&settings(Format::Xml), &tables, true);
+        assert!(
+            xml.contains("<tables>\r\n  <rows table=\"rivers\">\r\n    <row>"),
+            "{xml}"
+        );
+        assert!(xml.ends_with("</rows>\r\n</tables>\r\n"), "{xml}");
+        let text = written(&settings(Format::Text), &tables, true);
+        assert!(text.starts_with("rivers\r\nname "), "{text}");
+        assert!(text.contains("\r\n\r\ntotals\r\n"), "{text}");
+    }
+
+    #[test]
+    fn tables_as_sql_are_inserts() {
+        use wds_catalog::data_compare::ValueKind;
+        let dir = std::env::temp_dir().join(format!("wds-sql-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rivers.sql");
+        let mut settings = settings(Format::Sql);
+        settings.line_break = LineBreak::Lf;
+        settings.sql.rows_per_insert = 10;
+        let table = grid().shown_table(usize::MAX);
+        let sql = SqlTable {
+            dialect: Dialect::SqlServer,
+            table: "hydro.rivers".into(),
+            columns: table
+                .columns
+                .iter()
+                .map(|c| DataColumn {
+                    name: c.name.clone(),
+                    kind: ValueKind::of_sql_type(c.sql_type),
+                    identity: c.name == "name",
+                    generated: false,
+                })
+                .collect(),
+            quote: Quote::Needed,
+            separator: "GO".into(),
+        };
+        let mut writer = TableWriter::create(&path, &settings, false).unwrap();
+        writer
+            .statements(
+                &["CREATE TABLE hydro.rivers (name nvarchar(40))".into()],
+                "GO",
+            )
+            .unwrap();
+        writer.begin("rivers", &table.columns, Some(sql)).unwrap();
+        writer.rows(table.rows).unwrap();
+        writer.end_table(&["ALTER TABLE x".into()], "GO").unwrap();
+        writer.finish().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "CREATE TABLE hydro.rivers (name nvarchar(40))\nGO\n\
+             SET IDENTITY_INSERT hydro.rivers ON\nGO\n\
+             INSERT INTO hydro.rivers (name, note, km) VALUES\n  \
+             (N'Duna', N'long, \"blue\"', 2850.5),\n  (N'Tisza', NULL, 962)\nGO\n\
+             SET IDENTITY_INSERT hydro.rivers OFF\nGO\nALTER TABLE x\nGO\n"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sheets_are_named_as_excel_takes_them() {
+        let mut taken = HashSet::new();
+        assert_eq!(sheet_name("a/b:c", &taken), "a_b_c");
+        let long = "x".repeat(40);
+        let first = sheet_name(&long, &taken);
+        assert_eq!(first.len(), 31);
+        taken.insert(first.to_lowercase());
+        let second = sheet_name(&long, &taken);
+        assert!(second.ends_with(" 2") && second.len() == 31, "{second}");
     }
 
     #[test]

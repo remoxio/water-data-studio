@@ -539,7 +539,7 @@ impl ServersPanel {
 
     /// The registration of `server` in `database`, logged in as `login`, else
     /// as the server's own login.
-    fn registration_with(
+    pub(crate) fn registration_with(
         &mut self,
         server: &str,
         database: &str,

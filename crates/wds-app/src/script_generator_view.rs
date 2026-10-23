@@ -137,7 +137,7 @@ impl ScriptView {
                 .find(&server)
                 .map(|reg| reg.database.clone())
                 .unwrap_or_default(),
-            Generator::Schema | Generator::Er => self.settings.database.clone(),
+            Generator::Schema | Generator::Er | Generator::Data => self.settings.database.clone(),
         };
         let schema = self.settings.schema.clone();
         let _ = self.services.workspace.update(cx, |workspace, cx| {

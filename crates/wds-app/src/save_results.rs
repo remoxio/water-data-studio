@@ -4,7 +4,6 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::{Select, SelectEvent};
@@ -14,14 +13,13 @@ use gpui_kit::component::{ActiveTheme, IndexPath, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::export::{
-    self, Delimiter, ENCODINGS, Format, JsonRows, LineBreak, Listed, QuoteMark, Settings, XmlValues,
-};
+use crate::export::{self, Format, Settings};
+use crate::format_options::{self, FormatOptions};
 use crate::message::Message;
 use crate::options::Options;
 use crate::register_dialog::{field, section};
 use crate::result_grid::ResultGrid;
-use crate::table_form::{Choice, choice, input, picked};
+use crate::table_form::input;
 
 const WIDTH: f32 = 640.;
 const BODY_HEIGHT: f32 = 590.;
@@ -57,36 +55,16 @@ pub fn open(saved: Saved, window: &mut Window, cx: &mut App) {
 struct SaveResults {
     saved: Saved,
     tab: usize,
-    format: Choice,
     file: Entity<InputState>,
     /// The file the file chooser gave; it asked about replacing it.
     chosen: Option<PathBuf>,
-    encoding: Choice,
-    line_break: Choice,
-    delimiter: Choice,
-    quote: Choice,
-    csv_null: Entity<InputState>,
-    sheet: Entity<InputState>,
-    excel_null: Entity<InputState>,
-    json_rows: Choice,
-    root: Entity<InputState>,
-    row: Entity<InputState>,
-    xml_values: Choice,
-    /// What the checkboxes set; the rest is read from the controls.
-    settings: Settings,
+    options: FormatOptions,
+    /// The last folder saved to.
+    folder: Option<PathBuf>,
     preview: Entity<EditorState>,
     /// How many of the rows the preview shows, when not all.
     preview_note: Option<String>,
     _subscriptions: Vec<Subscription>,
-}
-
-fn listed<T: Listed>(current: T, window: &mut Window, cx: &mut App) -> Choice {
-    let labels: Vec<SharedString> = T::ALL.iter().map(|item| item.label().into()).collect();
-    choice(&labels, current.label(), window, cx)
-}
-
-fn chosen<T: Listed>(state: &Choice, otherwise: T, cx: &App) -> T {
-    T::of_label(&picked(state, cx)).unwrap_or(otherwise)
 }
 
 fn default_name(saved: &Saved, format: Format) -> String {
@@ -125,11 +103,15 @@ impl SaveResults {
             .kept(KEPT)
             .and_then(|value| serde_json::from_value(value.clone()).ok())
             .unwrap_or_default();
+        let mut settings = settings;
+        if !Format::SAVED.contains(&settings.format) {
+            settings.format = Format::Csv;
+        }
         let path = folder(&settings).join(default_name(&saved, settings.format));
-        let encodings: Vec<SharedString> = ENCODINGS.iter().map(|name| (*name).into()).collect();
-        let format = listed(settings.format, window, cx);
+        let folder = settings.folder.clone();
+        let options = FormatOptions::new(settings, Format::SAVED, window, cx);
         let subscriptions = vec![cx.subscribe_in(
-            &format,
+            &options.format,
             window,
             |this, _, _: &SelectEvent<Vec<SharedString>>, window, cx| {
                 this.format_changed(window, cx)
@@ -138,20 +120,10 @@ impl SaveResults {
         Self {
             saved,
             tab: 0,
-            format,
             file: input(&path.display().to_string(), window, cx),
             chosen: None,
-            encoding: choice(&encodings, &settings.encoding, window, cx),
-            line_break: listed(settings.line_break, window, cx),
-            delimiter: listed(settings.csv.delimiter, window, cx),
-            quote: listed(settings.csv.quote, window, cx),
-            csv_null: input(&settings.csv.null, window, cx),
-            sheet: input(&settings.excel.sheet, window, cx),
-            excel_null: input(&settings.excel.null, window, cx),
-            json_rows: listed(settings.json.rows, window, cx),
-            root: input(&settings.xml.root, window, cx),
-            row: input(&settings.xml.row, window, cx),
-            xml_values: listed(settings.xml.values, window, cx),
+            options,
+            folder,
             preview: cx.new(|cx| {
                 EditorState::new(window, cx)
                     .language("text")
@@ -159,7 +131,6 @@ impl SaveResults {
                     .folding(false)
             }),
             preview_note: None,
-            settings,
             _subscriptions: subscriptions,
         }
     }
@@ -173,21 +144,10 @@ impl SaveResults {
     }
 
     fn settings(&self, cx: &App) -> Settings {
-        let text = |state: &Entity<InputState>| state.read(cx).value().to_string();
-        let mut settings = self.settings.clone();
-        settings.format = chosen(&self.format, Format::Csv, cx);
-        settings.encoding = picked(&self.encoding, cx);
-        settings.line_break = chosen(&self.line_break, LineBreak::default(), cx);
-        settings.csv.delimiter = chosen(&self.delimiter, Delimiter::Comma, cx);
-        settings.csv.quote = chosen(&self.quote, QuoteMark::Double, cx);
-        settings.csv.null = text(&self.csv_null);
-        settings.excel.sheet = text(&self.sheet).trim().to_owned();
-        settings.excel.null = text(&self.excel_null);
-        settings.json.rows = chosen(&self.json_rows, JsonRows::Objects, cx);
-        settings.xml.root = text(&self.root);
-        settings.xml.row = text(&self.row);
-        settings.xml.values = chosen(&self.xml_values, XmlValues::Attributed, cx);
-        settings
+        Settings {
+            folder: self.folder.clone(),
+            ..self.options.read(cx)
+        }
     }
 
     /// The file to save to; a relative one goes in the last folder.
@@ -201,7 +161,7 @@ impl SaveResults {
             _ => PathBuf::from(text),
         };
         Some(match path.is_relative() {
-            true => folder(&self.settings).join(path),
+            true => folder(&self.settings(cx)).join(path),
             false => path,
         })
     }
@@ -214,7 +174,7 @@ impl SaveResults {
 
     /// A file named for its format takes the new one's extension.
     fn format_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let format = chosen(&self.format, Format::Csv, cx);
+        let format = self.options.format(cx);
         let path = PathBuf::from(self.file.read(cx).value().trim());
         if Format::of_path(&path).is_some() {
             let extension = format.extension_for(self.saved.grids.len());
@@ -252,8 +212,8 @@ impl SaveResults {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.set_file(&path, window, cx);
                 if let Some(format) = Format::of_path(&path) {
-                    let ix = Format::ALL.iter().position(|f| *f == format);
-                    this.format.update(cx, |select, cx| {
+                    let ix = Format::SAVED.iter().position(|f| *f == format);
+                    this.options.format.update(cx, |select, cx| {
                         select.set_selected_index(ix.map(IndexPath::new), window, cx)
                     });
                 }
@@ -345,96 +305,7 @@ impl SaveResults {
         cx.notify();
     }
 
-    fn render_format(&self, format: Format, cx: &mut Context<Self>) -> Div {
-        let check =
-            |id: &'static str, label: &'static str, checked: bool, set: fn(&mut Settings, bool)| {
-                field(
-                    "",
-                    Checkbox::new(id)
-                        .label(label)
-                        .checked(checked)
-                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                            set(&mut this.settings, *checked);
-                            cx.notify();
-                        })),
-                )
-            };
-        let s = &self.settings;
-        let options = v_flex().gap_2();
-        match format {
-            Format::Csv => options
-                .child(field("Delimiter:", Select::new(&self.delimiter)))
-                .child(field("Quote:", Select::new(&self.quote)))
-                .child(field("NULL as:", Input::new(&self.csv_null)))
-                .child(check(
-                    "csv-names",
-                    "Column names as the first row",
-                    s.csv.column_names,
-                    |s, on| s.csv.column_names = on,
-                ))
-                .child(check(
-                    "csv-numbers",
-                    "Row numbers as the first column",
-                    s.csv.row_numbers,
-                    |s, on| s.csv.row_numbers = on,
-                )),
-            Format::Excel => options
-                .child(field("Sheet name:", Input::new(&self.sheet)))
-                .child(field("NULL as:", Input::new(&self.excel_null)))
-                .child(check(
-                    "excel-names",
-                    "Column names as the first row",
-                    s.excel.column_names,
-                    |s, on| s.excel.column_names = on,
-                ))
-                .child(check(
-                    "excel-numbers",
-                    "Row numbers as the first column",
-                    s.excel.row_numbers,
-                    |s, on| s.excel.row_numbers = on,
-                ))
-                .child(check(
-                    "excel-fit",
-                    "Columns as wide as their values",
-                    s.excel.fit_columns,
-                    |s, on| s.excel.fit_columns = on,
-                )),
-            Format::Json => options
-                .child(field("Rows as:", Select::new(&self.json_rows)))
-                .child(check("json-indent", "Indented", s.json.indent, |s, on| {
-                    s.json.indent = on
-                })),
-            Format::Xml => options
-                .child(field("Root element:", Input::new(&self.root)))
-                .child(field("Row element:", Input::new(&self.row)))
-                .child(field("Values as:", Select::new(&self.xml_values)))
-                .child(check("xml-indent", "Indented", s.xml.indent, |s, on| {
-                    s.xml.indent = on
-                }))
-                .child(check(
-                    "xml-nulls",
-                    "Leave NULL values out",
-                    s.xml.leave_out_nulls,
-                    |s, on| s.xml.leave_out_nulls = on,
-                )),
-            Format::Text => options.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("The results as the Text tab shows them."),
-            ),
-        }
-    }
-
     fn render_options(&self, format: Format, cx: &mut Context<Self>) -> Div {
-        let excel = format == Format::Excel;
-        let title = match format {
-            Format::Csv => "CSV Options",
-            Format::Excel => "Excel Options",
-            Format::Json => "JSON Options",
-            Format::Xml => "XML Options",
-            Format::Text => "Text",
-        };
         let zipped = format.zipped(self.saved.grids.len());
         v_flex()
             .gap_2()
@@ -443,7 +314,7 @@ impl SaveResults {
                 "Results:",
                 div().text_sm().child(self.saved.label.clone()),
             ))
-            .child(field("Format:", Select::new(&self.format)))
+            .child(field("Format:", Select::new(&self.options.format)))
             .child(field(
                 "File:",
                 h_flex()
@@ -456,14 +327,7 @@ impl SaveResults {
                             .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
                     ),
             ))
-            .child(field(
-                "Encoding:",
-                Select::new(&self.encoding).disabled(excel),
-            ))
-            .child(field(
-                "Line breaks:",
-                Select::new(&self.line_break).disabled(excel),
-            ))
+            .child(self.options.render_encoding(format))
             .when(zipped, |options| {
                 options.child(field(
                     "",
@@ -473,14 +337,17 @@ impl SaveResults {
                         .child("Several results go in a zip, a CSV file each."),
                 ))
             })
-            .child(section(title, cx))
-            .child(self.render_format(format, cx))
+            .child(section(format_options::title(format), cx))
+            .child(
+                self.options
+                    .render(format, false, cx, |this: &mut Self| &mut this.options),
+            )
     }
 }
 
 impl Render for SaveResults {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let format = chosen(&self.format, Format::Csv, cx);
+        let format = self.options.format(cx);
         let page = match self.tab {
             0 => self.render_options(format, cx).into_any_element(),
             _ => v_flex()

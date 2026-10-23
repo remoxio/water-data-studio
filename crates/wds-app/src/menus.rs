@@ -56,6 +56,7 @@ actions!(
         ServerScriptGenerator,
         ErDiagramGenerator,
         DataMasking,
+        ExportData,
         RandomDataGenerator,
         CopyWithHeaders,
         ResultsGrid,
@@ -487,7 +488,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
         menu(b, "Tools", |b| {
             vec![
                 b.pending("Import Data", ""),
-                b.pending("Export Data", ""),
+                b.action("Export Data", "", ExportData),
                 sep(),
                 b.action("Schema Script Generator", "", SchemaScriptGenerator),
                 b.action("Server Script Generator", "", ServerScriptGenerator),

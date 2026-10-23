@@ -1085,7 +1085,7 @@ fn tools(
             .menu_icon(
                 "Export Data",
                 AppIcon::FileOutput,
-                pending("Tools", "Export Data"),
+                Box::new(crate::menus::ExportData),
             )
             .separator()
             .menu_icon(

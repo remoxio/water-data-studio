@@ -7,6 +7,7 @@
 pub mod accounts;
 pub mod completion;
 pub mod data_compare;
+pub mod data_export;
 pub mod debugger;
 mod dialect;
 pub mod er;
