@@ -9,8 +9,8 @@ use gpui_kit::component::animation::ease_in_out_cubic;
 
 use gpui_kit::component::button::{Button, ButtonVariants, Toggle, ToggleVariants};
 use gpui_kit::component::input::{
-    Copy, Cut, Editor, EditorState, Input, InputEvent, InputState, NumberInput, Paste, Position,
-    Redo, Replace, Search, SelectAll, Undo,
+    Copy, Cut, Editor, EditorState, Escape, Input, InputEvent, InputState, NumberInput, Paste,
+    Position, Redo, Replace, Search, SelectAll, Undo,
 };
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement;
@@ -28,10 +28,12 @@ use wds_catalog::{Dialect, ServerOutput};
 use wds_jdbc::{Connection, ResultTable, StatementResult};
 
 use crate::completion::{Location, SqlCompletions};
+use crate::find_bar::FindBar;
 use crate::icons::AppIcon;
 use crate::menus::{
-    CopyWithHeaders, Execute, Pending, QUERY_WINDOW, RefreshAutoSchema, ResultsGrid, ResultsText,
-    ResultsToggle, SaveResults, ToLowerCase, ToUpperCase, ToggleAutoComplete,
+    CopyWithHeaders, Execute, FindNext, FindPrevious, FindWordAtCaret, Pending, QUERY_WINDOW,
+    RefreshAutoSchema, ResultsGrid, ResultsText, ResultsToggle, SaveResults, ToLowerCase,
+    ToUpperCase, ToggleAutoComplete,
 };
 use crate::minimap::Minimap;
 use crate::options::{self, Options};
@@ -200,7 +202,6 @@ fn second_row(auto_complete: bool) -> Vec<Tool> {
             "Execute Current",
         )
         .tint(Green),
-        pending(I::FilePen, "Execute Edit", "Query", "Execute Edit").tint(Green),
         pending(I::BinaryTree, "Execute Explain", "Query", "Execute Explain").tint(Cyan),
         pending(I::PlayerStop, "Stop", "Query", "Stop").tint(Red),
         Sep,
@@ -410,7 +411,8 @@ pub struct QueryWindow {
     dialect: Option<Dialect>,
     completions: Option<Rc<SqlCompletions>>,
     minimap: Entity<Minimap>,
-    _subscriptions: [Subscription; 3],
+    find_bar: Entity<FindBar>,
+    _subscriptions: [Subscription; 4],
 }
 
 impl QueryWindow {
@@ -443,9 +445,11 @@ impl QueryWindow {
         };
         let editor = cx.new(|cx| {
             // Unwrapped, as SQL editors are: the minimap places lines by their number.
+            // Its own search panel gives way to the find bar.
             let mut editor = EditorState::new(window, cx)
                 .language("sql")
                 .soft_wrap(false)
+                .searchable(false)
                 .default_value(text.to_owned());
             sql_highlighter::install(&mut editor, dialect, cx);
             editor.set_cursor_position(Position::new(0, 0), window, cx);
@@ -475,6 +479,13 @@ impl QueryWindow {
             completions
         });
         let minimap = cx.new(|cx| Minimap::new(editor.clone(), dialect, cx));
+        let find_bar = cx.new(|cx| FindBar::new(editor.clone(), window, cx));
+        let found = cx.observe(&find_bar, |this, bar, cx| {
+            let rows = bar.read(cx).rows();
+            this.minimap
+                .update(cx, |minimap, cx| minimap.set_found(rows, cx));
+            cx.notify();
+        });
         let options = cx.observe_global::<Options>(|_, cx| cx.notify());
         let current: SharedString = database.clone().into();
         let databases = cx
@@ -517,7 +528,8 @@ impl QueryWindow {
             dialect,
             completions,
             minimap,
-            _subscriptions: [changes, picked, options],
+            find_bar,
+            _subscriptions: [changes, picked, options, found],
         }
     }
 
@@ -1175,6 +1187,14 @@ impl QueryWindow {
 
     /// Objects dragged from the tree go where they are dropped: a click
     /// there first puts the caret in place, after the drop has finished.
+    /// Escape in the editor closes the find bar first.
+    fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
+        match self.find_bar.read(cx).is_open() {
+            true => self.find_bar.update(cx, |bar, cx| bar.close(window, cx)),
+            false => cx.propagate(),
+        }
+    }
+
     fn drop_objects(
         &mut self,
         objects: &DraggedObjects,
@@ -1470,6 +1490,7 @@ impl Render for QueryWindow {
         )
         .absolute()
         .inset_0();
+        let find_open = self.find_bar.read(cx).is_open();
         let theme = cx.theme();
         let editor = v_flex()
             .size_full()
@@ -1483,10 +1504,21 @@ impl Render for QueryWindow {
                             .size_full()
                             .child(
                                 div()
+                                    .relative()
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
-                                    .child(Editor::new(&self.editor).bordered(false).size_full()),
+                                    .on_action(cx.listener(Self::escape))
+                                    .child(Editor::new(&self.editor).bordered(false).size_full())
+                                    .when(find_open, |el| {
+                                        el.child(
+                                            div()
+                                                .absolute()
+                                                .top_1()
+                                                .right(px(16.))
+                                                .child(self.find_bar.clone()),
+                                        )
+                                    }),
                             )
                             .child(self.minimap.clone()),
                     ),
@@ -1542,6 +1574,26 @@ impl Render for QueryWindow {
                 cx.listener(|this, _: &ToUpperCase, window, cx| this.change_case(true, window, cx)),
             )
             .on_action(cx.listener(Self::refresh_auto_schema))
+            .on_action(cx.listener(|this, _: &Search, window, cx| {
+                this.find_bar
+                    .update(cx, |bar, cx| bar.toggle(false, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &Replace, window, cx| {
+                this.find_bar
+                    .update(cx, |bar, cx| bar.toggle(true, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &FindNext, window, cx| {
+                this.find_bar
+                    .update(cx, |bar, cx| bar.find_again(true, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &FindPrevious, window, cx| {
+                this.find_bar
+                    .update(cx, |bar, cx| bar.find_again(false, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &FindWordAtCaret, window, cx| {
+                this.find_bar
+                    .update(cx, |bar, cx| bar.find_word_at_caret(window, cx))
+            }))
             .child(self.toolbar("query-edit", first_row(), cx))
             .child(
                 self.toolbar(

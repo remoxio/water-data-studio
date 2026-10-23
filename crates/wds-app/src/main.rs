@@ -29,6 +29,8 @@ mod event_form;
 mod export;
 mod export_data;
 mod fields_form;
+mod find;
+mod find_bar;
 mod format_options;
 mod grid;
 mod icons;
@@ -123,6 +125,7 @@ fn main() {
         cx.set_global(options::Options::load());
         menus::init(cx);
         debugger_window::bind_keys(cx);
+        find_bar::bind_keys(cx);
 
         let (registry, mut load_error) = match ServerRegistry::load() {
             Ok(registry) => (registry, None),

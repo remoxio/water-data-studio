@@ -38,6 +38,9 @@ actions!(
         QueryAnalyzerAs,
         QueryBuilder,
         Execute,
+        FindNext,
+        FindPrevious,
+        FindWordAtCaret,
         ToLowerCase,
         ToUpperCase,
         NewSelect,
@@ -356,10 +359,10 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.action("Select All", "", SelectAll),
                 sep(),
                 b.action("Find", "secondary-f", Search),
-                b.editor_pending("Find Next", "f3"),
-                b.pending("Find Previous", "shift-f3"),
+                b.query_action("Find Next", "f3", FindNext),
+                b.query_action("Find Previous", "shift-f3", FindPrevious),
                 b.action("Replace", "secondary-h", Replace),
-                b.pending("Find Word at Caret", "secondary-f3"),
+                b.query_action("Find Word at Caret", "secondary-f3", FindWordAtCaret),
                 b.pending("Go to Line...", "secondary-g"),
                 sep(),
                 b.pending("Toggle Bookmark", "secondary-shift-m"),
@@ -419,19 +422,13 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.action("Execute", "secondary-e", Execute),
                 b.submenu("Results", |b| {
                     vec![
-                        b.bind(
-                            "Show or Hide",
-                            "secondary-h",
-                            ResultsToggle,
-                            Some(QUERY_WINDOW),
-                        ),
+                        b.bind("Show or Hide", "", ResultsToggle, Some(QUERY_WINDOW)),
                         MenuItem::separator(),
                         b.bind("Grid", "secondary-g", ResultsGrid, Some(QUERY_WINDOW)),
                         b.bind("Text", "secondary-t", ResultsText, Some(QUERY_WINDOW)),
                     ]
                 }),
                 b.pending("Execute Current", "secondary-enter"),
-                b.pending("Execute Edit", "secondary-alt-enter"),
                 b.pending("Execute Explain", "secondary-shift-enter"),
                 b.pending("Stop", "secondary-alt-backspace"),
                 sep(),
@@ -682,10 +679,13 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("secondary-c", Copy, Some("DataTable")),
         KeyBinding::new("secondary-shift-c", CopyWithHeaders, Some("DataTable")),
-        // Over the editor's own Ctrl+H (Replace) in a Query Analyzer.
-        KeyBinding::new("secondary-h", ResultsToggle, Some("QueryWindow > Input")),
+        // Over the Edit menu's Ctrl+G (Go to Line), bound app-wide.
         KeyBinding::new("secondary-g", ResultsGrid, Some("QueryWindow > Input")),
         KeyBinding::new("secondary-t", ResultsText, Some("QueryWindow > Input")),
+        // Over the Projects panel's F3.
+        KeyBinding::new("f3", FindNext, Some("QueryWindow > Input")),
+        KeyBinding::new("shift-f3", FindPrevious, Some("QueryWindow > Input")),
+        KeyBinding::new("secondary-f3", FindWordAtCaret, Some("QueryWindow > Input")),
         KeyBinding::new("secondary-a", SelectAll, Some("DataTable")),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());

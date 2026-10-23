@@ -11,7 +11,7 @@ use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::*;
 use wds_catalog::Dialect;
 
-use crate::sql_highlighter;
+use crate::{editor_colors, sql_highlighter};
 
 const WIDTH: f32 = 110.;
 const ROW: f32 = 2.;
@@ -30,6 +30,8 @@ pub struct Minimap {
     editor: Entity<EditorState>,
     dialect: Option<Dialect>,
     lines: Rc<Vec<Vec<Block>>>,
+    /// Lines with a match of Find.
+    found: Rc<Vec<usize>>,
     refresh: Task<()>,
     /// Where in the marked part the pointer holds it, while dragging.
     grab: Option<f32>,
@@ -65,6 +67,7 @@ impl Minimap {
             editor,
             dialect,
             lines: Rc::default(),
+            found: Rc::default(),
             refresh: Task::ready(()),
             grab: None,
             bounds: Rc::default(),
@@ -102,6 +105,13 @@ impl Minimap {
                 cx.notify();
             });
         });
+    }
+
+    pub fn set_found(&mut self, rows: Rc<Vec<usize>>, cx: &mut Context<Self>) {
+        if rows != self.found {
+            self.found = rows;
+            cx.notify();
+        }
     }
 
     fn geometry(&self, cx: &App) -> Option<Geometry> {
@@ -247,6 +257,8 @@ impl Render for Minimap {
             .foreground
             .opacity(if self.grab.is_some() { 0.28 } else { 0.16 });
         let lines = self.lines.clone();
+        let found = self.found.clone();
+        let found_color = editor_colors::find_colors(theme.mode.is_dark()).minimap;
         let bounds = self.bounds.clone();
         let view = cx.entity().downgrade();
         div()
@@ -284,6 +296,17 @@ impl Render for Minimap {
                                         block.color.opacity(0.75),
                                     ));
                                 }
+                            }
+                            let from = found.partition_point(|row| *row < first);
+                            for row in found[from..].iter().take_while(|row| **row < last) {
+                                let y = area.origin.y + px(*row as f32 * ROW - g.offset);
+                                window.paint_quad(fill(
+                                    Bounds {
+                                        origin: point(area.origin.x, y),
+                                        size: size(area.size.width, px(ROW)),
+                                    },
+                                    found_color.opacity(0.8),
+                                ));
                             }
                             let top = area.origin.y + px(g.slider_top);
                             window.paint_quad(fill(

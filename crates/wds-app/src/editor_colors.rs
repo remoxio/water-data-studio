@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use gpui_kit::Hsla;
 use gpui_kit::component::highlighter::HighlightTheme;
 use serde_json::json;
 
@@ -84,6 +85,29 @@ pub fn theme(dark: bool) -> Arc<HighlightTheme> {
         }
     });
     Arc::new(serde_json::from_value(theme).expect("the editor colours are a valid theme"))
+}
+
+/// What Find marks: the current match, the others, the range searched in,
+/// and matches in the minimap.
+pub struct FindColors {
+    pub current: Hsla,
+    pub other: Hsla,
+    pub scope: Hsla,
+    pub minimap: Hsla,
+}
+
+pub fn find_colors(dark: bool) -> FindColors {
+    let (current, other, scope) = match dark {
+        true => (0x27678290, 0x27678280, 0xFFFFFF13),
+        false => (0x0069CC40, 0x0069CC1A, 0x00000015),
+    };
+    let rgba = |c: u32| Hsla::from(gpui_kit::rgba(c));
+    FindColors {
+        current: rgba(current),
+        other: rgba(other),
+        scope: rgba(scope),
+        minimap: rgba(0xD18616FF),
+    }
 }
 
 #[cfg(test)]
