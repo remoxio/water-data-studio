@@ -233,12 +233,19 @@ impl SyncDialog {
             .map(|s| (*s).to_owned())
             .collect();
         text.push_str(&wds_catalog::script(&preamble, &separator));
+        // Comments not yet in a batch with a statement.
+        let mut loose = self.header && preamble.is_empty();
         let mut about = "";
         for step in &plan.steps {
             if self.comments && step.about != about {
                 text.push_str(&format!("\n-- {}\n", step.about));
+                loose = true;
             }
             about = &step.about;
+            if loose && !separator.is_empty() && schema_sync::keeps_comments(d, &step.sql) {
+                text.push_str(&format!("{separator}\n"));
+            }
+            loose = false;
             text.push_str(&wds_catalog::script(
                 std::slice::from_ref(&step.sql),
                 &separator,

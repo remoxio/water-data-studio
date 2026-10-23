@@ -448,8 +448,9 @@ impl CompareView {
                         h_flex()
                             .w_full()
                             .when_some(bg, |row, bg| row.bg(bg))
+                            .items_start()
                             .child(div().w(px(18.)).flex_none().child(mark))
-                            .child(div().whitespace_nowrap().child(line))
+                            .child(div().flex_1().min_w_0().child(line))
                             .into_any_element()
                     })
                     .collect()
@@ -478,7 +479,7 @@ impl CompareView {
                     .p_2()
                     .font_family(theme.mono_font_family.clone())
                     .text_sm()
-                    .overflow_scrollbar()
+                    .overflow_y_scrollbar()
                     .children(lines),
             )
     }

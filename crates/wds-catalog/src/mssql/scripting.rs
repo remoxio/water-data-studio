@@ -252,7 +252,26 @@ impl Scripts for SqlServer {
         let schema = schema.unwrap_or_default().to_owned();
         vec![(DEPENDENCIES, vec![schema.clone(), schema])]
     }
+
+    fn member_objects(&self) -> Option<&'static str> {
+        Some(DROPPED_LEDGER)
+    }
+
+    fn keeps_batch_text(&self) -> bool {
+        true
+    }
 }
+
+/// What a dropped ledger table leaves behind, kept by the server. The
+/// columns came with SQL Server 2022: read through JSON.
+const DROPPED_LEDGER: &str = "\
+select schema_name(t.schema_id), t.name from sys.tables t
+where json_value((select x.* from sys.tables x where x.object_id = t.object_id
+  for json path, without_array_wrapper), '$.is_dropped_ledger_table') = 'true'
+union all
+select schema_name(v.schema_id), v.name from sys.views v
+where json_value((select x.* from sys.views x where x.object_id = v.object_id
+  for json path, without_array_wrapper), '$.is_dropped_ledger_view') = 'true'";
 
 /// What uses what: the expression dependencies, a default or check
 /// constraint standing for its table, and the foreign keys. Then what comes

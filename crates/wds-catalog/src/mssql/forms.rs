@@ -87,6 +87,10 @@ const COLUMN_PRIVILEGES: [Privilege; 3] =
     [Privilege::Select, Privilege::Update, Privilege::References];
 
 impl Forms for SqlServer {
+    fn keys_hold_columns(&self) -> bool {
+        true
+    }
+
     fn prelude(&self, _: &str) -> Option<String> {
         None
     }

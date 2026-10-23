@@ -146,10 +146,16 @@ pub trait Scripts: Sync {
     fn dependency_reads(&self, _database: &str, _schema: Option<&str>) -> Reads {
         Vec::new()
     }
-    /// Objects that come with what is not compared, such as PostgreSQL's
-    /// extensions: rows of (schema, name). No parameters.
+    /// Objects the server made, not compared: PostgreSQL's extension
+    /// members, SQL Server's dropped ledger tables. Rows of (schema, name),
+    /// no parameters.
     fn member_objects(&self) -> Option<&'static str> {
         None
+    }
+    /// Views, routines and triggers keep the text of the batch that made
+    /// them, comments before the CREATE too.
+    fn keeps_batch_text(&self) -> bool {
+        false
     }
     /// What a generated script starts with.
     fn generator_preamble(&self) -> &'static [&'static str] {

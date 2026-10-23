@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::schema_script::{self, Phase};
 use crate::scripts::Scripted;
-use crate::table::{ConstraintDef, ConstraintKind, TableDef};
+use crate::table::{ColumnDef, ConstraintDef, ConstraintKind, TableDef};
 use crate::{Dialect, Folder, Quote};
 
 /// An object as read from one database.
@@ -190,7 +190,7 @@ fn compared_text(statements: &[String], from: &str, to: &str, options: &Options)
     let kept: Vec<String> = statements
         .iter()
         .filter(|sql| kept_statement(sql, options))
-        .map(|sql| renamed(sql, from, to))
+        .map(|sql| renamed(schema_script::leading(sql), from, to))
         .collect();
     let mut text = kept.join("\n");
     if options.ignore_whitespace {
@@ -400,29 +400,101 @@ fn replaces(defined: &Defined) -> bool {
     routine && matches!(words[..], ["CREATE", "OR", "REPLACE" | "ALTER"])
 }
 
+fn same_type(a: &ColumnDef, b: &ColumnDef) -> bool {
+    (
+        &a.data_type,
+        &a.length,
+        &a.precision,
+        &a.scale,
+        &a.array_dimensions,
+    ) == (
+        &b.data_type,
+        &b.length,
+        &b.precision,
+        &b.scale,
+        &b.array_dimensions,
+    )
+}
+
+fn column<'a>(dialect: Dialect, table: &'a TableDef, name: &str) -> Option<&'a ColumnDef> {
+    table
+        .columns
+        .iter()
+        .find(|c| fold(dialect, &c.name) == fold(dialect, name))
+}
+
 /// A table change that leaves what reads the table broken: a column
 /// dropped, renamed or of another type.
 fn breaks_readers(dialect: Dialect, old: &TableDef, new: &TableDef) -> bool {
-    old.columns.iter().any(|o| {
-        new.columns
-            .iter()
-            .find(|c| fold(dialect, &c.name) == fold(dialect, &o.name))
-            .is_none_or(|c| {
-                (
-                    &c.data_type,
-                    &c.length,
-                    &c.precision,
-                    &c.scale,
-                    &c.array_dimensions,
-                ) != (
-                    &o.data_type,
-                    &o.length,
-                    &o.precision,
-                    &o.scale,
-                    &o.array_dimensions,
-                )
-            })
-    })
+    old.columns
+        .iter()
+        .any(|o| column(dialect, new, &o.name).is_none_or(|c| !same_type(c, o)))
+}
+
+/// The columns of `old` that `new` keeps with another type.
+fn retyped(dialect: Dialect, old: &TableDef, new: &TableDef) -> Vec<String> {
+    old.columns
+        .iter()
+        .filter(|o| column(dialect, new, &o.name).is_some_and(|c| !same_type(c, o)))
+        .map(|o| o.name.clone())
+        .collect()
+}
+
+/// Whether `sql` names one of `columns`.
+fn names_any(dialect: Dialect, sql: &str, columns: &[String]) -> bool {
+    let words: HashSet<String> = sql
+        .split(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '$' | '#' | '@')))
+        .map(|word| fold(dialect, word))
+        .collect();
+    columns
+        .iter()
+        .any(|c| words.contains(&fold(dialect, c)) || (c.contains(' ') && sql.contains(c.as_str())))
+}
+
+/// The target's indexes on columns whose type the chosen changes change,
+/// where the dialect's indexes hold their columns.
+fn holding_indexes(
+    dialect: Dialect,
+    chosen: &[Difference],
+    source: &[Defined],
+    target: &[Defined],
+) -> Vec<Dependent> {
+    if !dialect.forms().keys_hold_columns() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for difference in chosen.iter().filter(|d| d.status == Status::Different) {
+        let (Some(s), Some(t)) = (difference.source, difference.target) else {
+            continue;
+        };
+        let (Some(new), Some(old)) = (&source[s].table, &target[t].table) else {
+            continue;
+        };
+        let columns = retyped(dialect, old, new);
+        if columns.is_empty() {
+            continue;
+        }
+        let table = &target[t].object;
+        found.extend(
+            target
+                .iter()
+                .enumerate()
+                .filter(|(_, index)| {
+                    index.object.folder == Some(Folder::Indexes)
+                        && index.object.schema == table.schema
+                        && fold(dialect, &index.object.table) == fold(dialect, &table.name)
+                        && index
+                            .create
+                            .iter()
+                            .any(|sql| names_any(dialect, sql, &columns))
+                })
+                .map(|(ix, _)| Dependent {
+                    target: ix,
+                    because: t,
+                }),
+        );
+    }
+    found
 }
 
 /// The target objects the chosen changes drop or make again.
@@ -457,8 +529,9 @@ fn dropped(
 }
 
 /// The target's views, materialized views and rules that read what the
-/// chosen changes drop or change, and the indexes and triggers of those
-/// made again; each once, with what it is made again for.
+/// chosen changes drop or change, the indexes and triggers of those made
+/// again, and indexes that hold a column whose type changes; each once,
+/// with what it is made again for.
 pub fn dependents(
     dialect: Dialect,
     chosen: &[Difference],
@@ -471,6 +544,14 @@ pub fn dependents(
     let mut found: Vec<Dependent> = Vec::new();
     let mut queue: Vec<usize> = gone.iter().copied().collect();
     let mut seen: HashSet<usize> = gone.clone().into_iter().collect();
+    for held in holding_indexes(dialect, chosen, source, target) {
+        if seen.insert(held.target) {
+            if !chosen_targets.contains(&held.target) {
+                found.push(held.clone());
+            }
+            queue.push(held.target);
+        }
+    }
     while let Some(used) = queue.pop() {
         let readers = target_edges
             .iter()
@@ -638,6 +719,21 @@ impl Sync<'_> {
         def
     }
 
+    /// A source table as it is made in the target.
+    fn made_table(&self, new: &TableDef) -> TableDef {
+        let place = TableDef {
+            schema: mapped(self.schemas, &new.schema).to_owned(),
+            name: new.name.clone(),
+            ..TableDef::default()
+        };
+        let options = self.options_for_create();
+        Sync {
+            options: &options,
+            ..*self
+        }
+        .wanted_table(new, &place)
+    }
+
     /// The statements of `defined`'s CREATE in the target's schema.
     fn created(&self, defined: &Defined, from_source: bool) -> Vec<String> {
         let schema = &defined.object.schema;
@@ -758,14 +854,35 @@ impl Sync<'_> {
         let mut made: Vec<(Scripted, Vec<String>, String)> = Vec::new();
         let mut made_edges: Vec<(usize, usize)> = Vec::new();
         let mut from_source: HashMap<usize, usize> = HashMap::new();
+        // Tables made as their definitions say, foreign keys added last.
+        let mut new_tables: Vec<(TableDef, TableDef)> = Vec::new();
         for c in chosen {
             let (Some(s), status) = (c.source, c.status) else {
                 continue;
             };
-            let is_table = self.source[s].table.is_some();
+            if let (Some(table), Status::OnlyInSource) = (&self.source[s].table, status) {
+                let wanted = self.made_table(table);
+                let keyless = TableDef {
+                    constraints: wanted
+                        .constraints
+                        .iter()
+                        .filter(|c| !foreign_key(c))
+                        .cloned()
+                        .collect(),
+                    ..wanted.clone()
+                };
+                from_source.insert(s, made.len());
+                made.push((
+                    self.source[s].object.clone(),
+                    forms.create_table(&keyless, self.quote),
+                    format!("Create {}", self.kind_name(&self.source[s])),
+                ));
+                new_tables.push((keyless, wanted));
+                continue;
+            }
             let needs = match status {
                 Status::OnlyInSource => true,
-                Status::Different => !is_table,
+                Status::Different => self.source[s].table.is_none(),
                 _ => false,
             };
             if needs {
@@ -899,26 +1016,25 @@ impl Sync<'_> {
                 }
             }
             for o in &old.columns {
-                match wanted.columns.iter().find(|c| fold(d, &c.name) == fold(d, &o.name)) {
+                match wanted
+                    .columns
+                    .iter()
+                    .find(|c| fold(d, &c.name) == fold(d, &o.name))
+                {
                     None => plan.warnings.push(Warning {
                         level: Level::High,
                         object: format!("{}.{}", self.label(defined), o.name),
                         text: "The column is dropped, and its values with it.".into(),
                     }),
-                    Some(c)
-                        if (&c.data_type, &c.length, &c.precision, &c.scale)
-                            != (&o.data_type, &o.length, &o.precision, &o.scale) =>
-                    {
-                        plan.warnings.push(Warning {
-                            level: Level::Medium,
-                            object: format!("{}.{}", self.label(defined), o.name),
-                            text: format!(
-                                "Its type changes ({} to {}): values that do not fit fail or are cut.",
-                                type_text(o),
-                                type_text(c)
-                            ),
-                        })
-                    }
+                    Some(c) if !same_type(c, o) => plan.warnings.push(Warning {
+                        level: Level::Medium,
+                        object: format!("{}.{}", self.label(defined), o.name),
+                        text: format!(
+                            "Its type changes ({} to {}): values that do not fit fail or are cut.",
+                            type_text(o),
+                            type_text(c)
+                        ),
+                    }),
                     _ => {}
                 }
             }
@@ -949,10 +1065,37 @@ impl Sync<'_> {
             };
             let (step_one, done) = (strip(&step_one), strip(&wanted));
             let about = format!("Alter table {}", self.label(defined));
+            // Keys on columns whose type changes go first where they hold them.
+            let columns = match forms.keys_hold_columns() {
+                true => retyped(d, old, &wanted),
+                false => Vec::new(),
+            };
+            let holds = |c: &ConstraintDef| {
+                matches!(c.kind, ConstraintKind::PrimaryKey | ConstraintKind::Unique)
+                    && c.columns
+                        .iter()
+                        .any(|n| columns.iter().any(|r| fold(d, r) == fold(d, n)))
+            };
+            let freed = TableDef {
+                constraints: fewer
+                    .constraints
+                    .iter()
+                    .filter(|c| !holds(c))
+                    .cloned()
+                    .collect(),
+                ..fewer.clone()
+            };
+            if freed != *fewer {
+                push(
+                    &mut plan,
+                    &about,
+                    forms.alter_table(fewer, &linked(d, &freed, fewer), self.quote),
+                );
+            }
             push(
                 &mut plan,
                 &about,
-                forms.alter_table(fewer, &linked(d, &step_one, fewer), self.quote),
+                forms.alter_table(&freed, &linked(d, &step_one, &freed), self.quote),
             );
             if later.is_some() {
                 push(
@@ -978,6 +1121,14 @@ impl Sync<'_> {
                 forms.alter_table(&done, &linked(d, &wanted, &done), self.quote),
             );
         }
+        for (keyless, wanted) in new_tables {
+            let about = format!("Add foreign keys of {}.{}", wanted.schema, wanted.name);
+            push(
+                &mut plan,
+                &about,
+                forms.alter_table(&keyless, &linked(d, &wanted, &keyless), self.quote),
+            );
+        }
         plan.steps.extend(linked_steps);
         plan.steps.extend(trigger_steps);
         // What two objects both make, such as a materialized view's index,
@@ -999,6 +1150,27 @@ impl Sync<'_> {
             .to_lowercase();
         format!("{kind} {}", self.label(defined))
     }
+}
+
+/// Whether what `sql` makes keeps the comments of its batch.
+pub fn keeps_comments(dialect: Dialect, sql: &str) -> bool {
+    let words: Vec<String> = schema_script::leading(sql)
+        .split_whitespace()
+        .take(4)
+        .map(str::to_ascii_uppercase)
+        .collect();
+    let kind = match words.get(1).map(String::as_str) {
+        Some("OR") => words.get(3),
+        _ => words.get(1),
+    };
+    dialect.scripts().keeps_batch_text()
+        && words.first().is_some_and(|w| w == "CREATE" || w == "ALTER")
+        && kind.is_some_and(|k| {
+            matches!(
+                k.as_str(),
+                "VIEW" | "PROC" | "PROCEDURE" | "FUNCTION" | "TRIGGER" | "RULE" | "DEFAULT"
+            )
+        })
 }
 
 /// The index, trigger or rule a statement makes, by kind and name, which
@@ -1090,7 +1262,6 @@ pub fn without_parts<T: Clone>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::table::ColumnDef;
 
     fn column(name: &str, data_type: &str, nullable: bool) -> ColumnDef {
         ColumnDef {
@@ -1130,6 +1301,20 @@ mod tests {
             },
             create: vec![format!("CREATE VIEW hydro.{name} AS {sql}")],
             drop: vec![format!("DROP VIEW hydro.{name}")],
+            table: None,
+        }
+    }
+
+    fn index(name: &str, table: &str, sql: &str) -> Defined {
+        Defined {
+            object: Scripted {
+                folder: Some(Folder::Indexes),
+                schema: "hydro".into(),
+                name: name.into(),
+                table: table.into(),
+            },
+            create: vec![sql.into()],
+            drop: vec![format!("DROP INDEX [{name}] ON [hydro].[{table}]")],
             table: None,
         }
     }
@@ -1367,5 +1552,136 @@ mod tests {
             "{sql:#?}"
         );
         assert!(plan.warnings.iter().any(|w| w.level == Level::High));
+    }
+
+    #[test]
+    fn sql_server_keys_and_indexes_on_a_retyped_column_go_and_come_back() {
+        let mut source = [
+            table(
+                "rivers",
+                vec![
+                    column("name", "nvarchar", false),
+                    column("km", "int", false),
+                ],
+            ),
+            index(
+                "rivers_km",
+                "rivers",
+                "CREATE INDEX [rivers_km] ON [hydro].[rivers]([km])",
+            ),
+            index(
+                "rivers_by_km",
+                "rivers",
+                "CREATE INDEX [rivers_by_km] ON [hydro].[rivers]([km]) INCLUDE ([Name])",
+            ),
+        ];
+        let rivers = source[0].table.as_mut().unwrap();
+        rivers.columns[0].length = "50".into();
+        rivers.constraints.push(ConstraintDef {
+            name: "rivers_name_key".into(),
+            kind: ConstraintKind::Unique,
+            columns: vec!["name".into()],
+            ..ConstraintDef::default()
+        });
+        let mut target = source.clone();
+        target[0].table.as_mut().unwrap().columns[0].length = "80".into();
+        let chosen: Vec<Difference> = compare(
+            Dialect::SqlServer,
+            &source,
+            &target,
+            &schemas(),
+            &Options::default(),
+        )
+        .into_iter()
+        .filter(|d| d.status != Status::Identical)
+        .collect();
+        assert_eq!(chosen.len(), 1);
+        let deps = dependents(Dialect::SqlServer, &chosen, &source, &target, &[]);
+        assert_eq!(
+            deps,
+            [Dependent {
+                target: 2,
+                because: 0
+            }]
+        );
+        let options = Options::default();
+        let sync = Sync {
+            dialect: Dialect::SqlServer,
+            quote: Quote::Needed,
+            source: &source,
+            target: &target,
+            source_edges: &[],
+            target_edges: &[],
+            schemas: &schemas(),
+            options: &options,
+            new_schemas: &[],
+        };
+        let sql: Vec<String> = sync
+            .plan(&chosen, &deps, &[])
+            .steps
+            .into_iter()
+            .map(|s| s.sql)
+            .collect();
+        let at = |part: &str| {
+            sql.iter()
+                .position(|s| s.contains(part))
+                .unwrap_or_else(|| panic!("{part} in {sql:#?}"))
+        };
+        assert!(at("DROP INDEX [rivers_by_km]") < at("DROP CONSTRAINT rivers_name_key"));
+        assert!(at("DROP CONSTRAINT rivers_name_key") < at("ALTER COLUMN name"));
+        assert!(at("ALTER COLUMN name") < at("ADD CONSTRAINT rivers_name_key"));
+        assert!(at("ADD CONSTRAINT rivers_name_key") < at("CREATE INDEX [rivers_by_km]"));
+        assert!(!sql.iter().any(|s| s.contains("[rivers_km]")));
+    }
+
+    #[test]
+    fn new_tables_are_made_from_their_definitions_keys_last() {
+        let mut windows = table("windows", vec![column("station_id", "integer", false)]);
+        windows.create = vec!["CREATE TABLE hydro.windows (...)".into()];
+        windows
+            .table
+            .as_mut()
+            .unwrap()
+            .constraints
+            .push(ConstraintDef {
+                name: "windows_station_fk".into(),
+                kind: ConstraintKind::ForeignKey,
+                columns: vec!["station_id".into()],
+                ref_schema: "hydro".into(),
+                ref_table: "stations".into(),
+                ref_columns: vec!["station_id".into()],
+                ..ConstraintDef::default()
+            });
+        let source = [windows];
+        let chosen: Vec<Difference> = compare(
+            Dialect::Postgres,
+            &source,
+            &[],
+            &schemas(),
+            &Options::default(),
+        );
+        let options = Options::default();
+        let sync = Sync {
+            dialect: Dialect::Postgres,
+            quote: Quote::Needed,
+            source: &source,
+            target: &[],
+            source_edges: &[],
+            target_edges: &[],
+            schemas: &schemas(),
+            options: &options,
+            new_schemas: &[],
+        };
+        let sql: Vec<String> = sync
+            .plan(&chosen, &[], &[])
+            .steps
+            .into_iter()
+            .map(|s| s.sql)
+            .collect();
+        let create = sql.iter().position(|s| s.contains("CREATE TABLE")).unwrap();
+        let key = sql.iter().position(|s| s.contains("FOREIGN KEY")).unwrap();
+        assert!(!sql[create].contains("(...)"));
+        assert!(!sql[create].contains("FOREIGN KEY"));
+        assert!(create < key);
     }
 }

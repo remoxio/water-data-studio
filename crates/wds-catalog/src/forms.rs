@@ -628,6 +628,10 @@ pub trait Forms: Sync {
     fn type_modifiers(&self, data_type: &str) -> TypeModifiers;
     fn create_table(&self, def: &TableDef, quote: Quote) -> Vec<String>;
     fn alter_table(&self, old: &TableDef, new: &TableDef, quote: Quote) -> Vec<String>;
+    /// A column's type change fails while a key or an index uses it.
+    fn keys_hold_columns(&self) -> bool {
+        false
+    }
     fn drop_constraint(&self, schema: &str, table: &str, name: &str, quote: Quote) -> String;
 
     fn index_features(&self) -> IndexFeatures;

@@ -172,7 +172,8 @@ pub fn read(
         let layout = dialect.layout();
         let wanted: HashSet<&str> = schemas.iter().map(String::as_str).collect();
         let scripts = dialect.scripts();
-        // What extensions made comes and goes with them.
+        // What the server made, such as extensions' objects, is left out
+        // with what is on it.
         let members: HashSet<(String, String)> = match scripts.member_objects() {
             Some(sql) => run(vec![(sql, vec![])], &mut cx)?.await?[0]
                 .iter()
@@ -194,6 +195,7 @@ pub fn read(
             .into_iter()
             .filter(|o| layout == Layout::DatabaseIsSchema || wanted.contains(o.schema.as_str()))
             .filter(|o| !members.contains(&(o.schema.clone(), base(&o.name))))
+            .filter(|o| !members.contains(&(o.schema.clone(), o.table.clone())))
             .collect();
         let forms = dialect.forms();
         // Each object's reads: CREATE, DROP, and a table's definition.
