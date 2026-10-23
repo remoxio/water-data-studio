@@ -9,6 +9,7 @@ pub mod completion;
 pub mod data_compare;
 pub mod data_export;
 pub mod debugger;
+pub mod describe;
 mod dialect;
 pub mod er;
 pub mod forms;

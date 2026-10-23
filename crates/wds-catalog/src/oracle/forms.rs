@@ -49,6 +49,16 @@ from all_col_privs
 where table_schema = ? and table_name = ? and grantee = ?
 order by column_name, privilege";
 
+/// Every grantee's privileges on a table's columns: (column, grantee,
+/// privilege, grantable). Takes the schema and table.
+const ALL_COLUMN_GRANTS: &str = "\
+select p.column_name, p.grantee, p.privilege, case p.grantable when 'YES' then '1' else '0' end
+from all_col_privs p
+join all_tab_columns c on c.owner = p.table_schema and c.table_name = p.table_name
+  and c.column_name = p.column_name
+where p.table_schema = ? and p.table_name = ?
+order by c.column_id, 2, 3";
+
 /// The columns of a table: (name, type). Takes the schema and table.
 const TABLE_COLUMNS: &str = "\
 select column_name, data_type from all_tab_columns
@@ -978,6 +988,10 @@ impl Forms for Oracle {
             .into_iter()
             .map(|(column, privileges)| ColumnGrant { column, privileges })
             .collect()
+    }
+
+    fn all_column_grants(&self) -> Option<&'static str> {
+        Some(ALL_COLUMN_GRANTS)
     }
 
     fn alter_column_grants(

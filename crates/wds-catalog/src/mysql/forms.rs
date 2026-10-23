@@ -9,7 +9,7 @@ use crate::forms::{
     ViewDef, exact, sample, sized, timed,
 };
 use crate::index::IndexDef;
-use crate::scripts::Reads;
+use crate::scripts::{ColumnPrivilege, Reads};
 use crate::table::{
     ColumnDef, ColumnGrant, ConstraintKind, Privilege, TableDef, grant_list, privilege_lists,
 };
@@ -651,6 +651,21 @@ impl Forms for MySql {
             .into_iter()
             .map(|(column, privileges)| ColumnGrant { column, privileges })
             .collect()
+    }
+
+    fn all_column_grants(&self) -> Option<&'static str> {
+        Some(match self.maria {
+            true => table::MARIADB_COLUMN_GRANTS,
+            false => table::COLUMN_GRANTS,
+        })
+    }
+
+    fn all_column_grant_list(&self, rows: &[Row]) -> Vec<ColumnPrivilege> {
+        let rows = match self.maria {
+            true => table::privilege_rows(rows, 2),
+            false => rows.to_vec(),
+        };
+        rows.iter().filter_map(ColumnPrivilege::from_row).collect()
     }
 
     fn alter_column_grants(

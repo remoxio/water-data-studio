@@ -719,6 +719,10 @@ impl Forms for SqlServer {
         COLUMN_GRANTS
     }
 
+    fn all_column_grants(&self) -> Option<&'static str> {
+        Some(table::COLUMN_PRIVILEGES)
+    }
+
     fn column_grant_list(&self, rows: &[Row]) -> Vec<ColumnGrant> {
         privilege_lists(rows, &COLUMN_PRIVILEGES)
             .into_iter()

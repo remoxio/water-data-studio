@@ -620,6 +620,10 @@ impl Forms for Postgres {
         table::COLUMN_GRANTS
     }
 
+    fn all_column_grants(&self) -> Option<&'static str> {
+        Some(table::COLUMN_PRIVILEGES)
+    }
+
     fn column_grant_list(&self, rows: &[Row]) -> Vec<ColumnGrant> {
         table::column_grants(rows)
     }

@@ -24,16 +24,19 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use wds_catalog::{Dialect, ServerOutput};
+use wds_catalog::completion::table_refs;
+use wds_catalog::index::IndexDef;
+use wds_catalog::scripts::Reads;
+use wds_catalog::{Dialect, Row, ServerOutput, TablePart, describe, sql_edit};
 use wds_jdbc::{Connection, ResultTable, StatementResult};
 
 use crate::completion::{Location, SqlCompletions};
 use crate::find_bar::FindBar;
 use crate::icons::AppIcon;
 use crate::menus::{
-    CopyWithHeaders, Execute, FindNext, FindPrevious, FindWordAtCaret, Pending, QUERY_WINDOW,
-    RefreshAutoSchema, ResultsGrid, ResultsText, ResultsToggle, SaveResults, ToLowerCase,
-    ToUpperCase, ToggleAutoComplete,
+    CopyWithHeaders, Describe, Execute, FindNext, FindPrevious, FindWordAtCaret, Pending,
+    QUERY_WINDOW, RefreshAutoSchema, ResultsGrid, ResultsText, ResultsToggle, SaveResults,
+    ToLowerCase, ToUpperCase, ToggleAutoComplete,
 };
 use crate::minimap::Minimap;
 use crate::options::{self, Options};
@@ -405,6 +408,8 @@ pub struct QueryWindow {
     results_gone: bool,
     messages_text: OutputText,
     results_text: OutputText,
+    /// Describe's text, shown instead of the results till the next run.
+    description: Option<OutputText>,
     /// Results (0) or Messages (1).
     result_tab: usize,
     /// The server's SQL; `None` for servers WDS cannot browse yet.
@@ -524,6 +529,7 @@ impl QueryWindow {
             results_gone: false,
             messages_text: OutputText::new(window, cx),
             results_text: OutputText::new(window, cx),
+            description: None,
             result_tab: 0,
             dialect,
             completions,
@@ -709,6 +715,7 @@ impl QueryWindow {
             Some(format!("[{stamp}] Script executed - {summary} [Time: {total}ms]").into());
         self.results.clear();
         self.messages.clear();
+        self.description = None;
         // The text page: each result as text, between the messages.
         let mut text: Vec<(String, bool)> = Vec::new();
         for outcome in outcomes {
@@ -801,9 +808,6 @@ impl QueryWindow {
 
     fn render_results(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        if self.messages.is_empty() {
-            return div().size_full().bg(theme.muted).into_any_element();
-        }
         let text = |output: &OutputText| {
             div()
                 .flex_1()
@@ -811,6 +815,23 @@ impl QueryWindow {
                 .child(Editor::new(&output.editor).readonly(true).size_full())
                 .into_any_element()
         };
+        if let Some(description) = &self.description {
+            return v_flex()
+                .size_full()
+                .child(
+                    TabBar::new("results")
+                        .underline()
+                        .small()
+                        .px_2()
+                        .selected_index(0)
+                        .child(Tab::new().label("Describe")),
+                )
+                .child(text(description))
+                .into_any_element();
+        }
+        if self.messages.is_empty() {
+            return div().size_full().bg(theme.muted).into_any_element();
+        }
         let as_text = self.output == Output::Text;
         let page = match (as_text, self.result_tab) {
             (true, _) => text(&self.results_text),
@@ -1187,6 +1208,72 @@ impl QueryWindow {
 
     /// Objects dragged from the tree go where they are dropped: a click
     /// there first puts the caret in place, after the drop has finished.
+    /// Describe: the table or view named at the caret, or selected, as text
+    /// in place of the results.
+    fn describe(&mut self, _: &Describe, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(dialect), Some(completions)) = (self.dialect, self.completions.clone()) else {
+            return self.tell("Describe needs a server WDS can browse.".into(), cx);
+        };
+        let editor = self.editor.read(cx);
+        let text = editor.value().to_string();
+        let selected = editor.selected_range();
+        let name = match text.get(selected.clone()).map(str::trim) {
+            Some(selection) if !selection.is_empty() => sql_edit::name_at(selection, 0),
+            _ => sql_edit::name_at(&text, selected.start),
+        };
+        let Some((_, name)) = name else {
+            return self.tell("Put the caret on a table's or view's name.".into(), cx);
+        };
+        let written = name.join(".");
+        let found = completions.object_at(name, table_refs(&text, selected.start), cx);
+        let place = Place {
+            servers: self.servers.clone(),
+            server: self.server.clone(),
+            database: self.database.clone(),
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let described = match found.await {
+                None => Err(format!("{written} is not a table or view here.")),
+                Some((schema, name, kind)) => {
+                    describe_object(dialect, &place, &schema, &name, &kind, cx).await
+                }
+            };
+            let _ = this.update_in(cx, |this, window, cx| match described {
+                Ok((told, text)) => this.show_description(told, &text, window, cx),
+                Err(err) => this.tell(err, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn show_description(
+        &mut self,
+        told: String,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lines: Vec<(String, bool)> = text.lines().map(|l| (l.to_owned(), false)).collect();
+        let description = OutputText::new(window, cx);
+        // Its tables scroll sideways.
+        description
+            .editor
+            .update(cx, |editor, cx| editor.set_soft_wrap(false, window, cx));
+        description.set(&lines, window, cx);
+        self.description = Some(description);
+        self.tell(told, cx);
+        if self.output == Output::Hidden {
+            self.show_output(self.shown, cx);
+        }
+    }
+
+    /// A line in the status bar, stamped.
+    fn tell(&mut self, text: String, cx: &mut Context<Self>) {
+        let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+        self.status = Some(format!("[{stamp}] {text}").into());
+        cx.notify();
+    }
+
     /// Escape in the editor closes the find bar first.
     fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         match self.find_bar.read(cx).is_open() {
@@ -1340,6 +1427,120 @@ fn tinted(icon: AppIcon, tint: Tint, cx: &App) -> Icon {
         Some(color) => icon.text_color(color),
         None => icon,
     }
+}
+
+/// Where Describe reads: the window's server and database, on the Servers
+/// panel's connection.
+struct Place {
+    servers: WeakEntity<ServersPanel>,
+    server: String,
+    database: String,
+}
+
+impl Place {
+    async fn read(
+        &self,
+        database: &str,
+        reads: Reads,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<Vec<Vec<Row>>, String> {
+        if reads.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.servers
+            .update(cx, |servers, _| {
+                servers.query_all(&self.server, database, reads)
+            })
+            .map_err(|_| "The Servers panel is closed.".to_owned())?
+            .await
+    }
+}
+
+/// Describe's text of `name`, a `kind` as auto completion lists objects,
+/// and the status line that tells of it.
+async fn describe_object(
+    dialect: Dialect,
+    place: &Place,
+    schema: &str,
+    name: &str,
+    kind: &str,
+    cx: &mut AsyncWindowContext,
+) -> Result<(String, String), String> {
+    let database = place.database.as_str();
+    // Named in the heading, unless it is a file (SQLite's).
+    let file = !dialect.has_schemas() && !dialect.completion().default_schema.is_empty();
+    let heading = if file { "" } else { database };
+    let mut label = kind.to_owned();
+    if let Some(first) = label.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    let told = format!("{label} {schema}.{name} described");
+    if kind.eq_ignore_ascii_case("table") {
+        let forms = dialect.forms();
+        let pair = vec![schema.to_owned(), name.to_owned()];
+        let mut reads = forms.table_reads(schema, name);
+        let own = reads.len();
+        let indexes = dialect.catalog().part_query(TablePart::Indexes);
+        reads.extend(indexes.map(|sql| (sql, pair.clone())));
+        let grants = forms.all_column_grants();
+        reads.extend(grants.map(|sql| (sql, pair.clone())));
+        let rows = place.read(database, reads, cx).await?;
+        let def = forms.table_def(schema, name, &rows[..own]);
+        if def.columns.is_empty() {
+            return Err(format!("{schema}.{name} is not there any more."));
+        }
+        let mut rest = rows[own..].iter();
+        let index_names: Vec<String> = match indexes {
+            Some(_) => rest
+                .next()
+                .map(|rows| rows.iter().map(|row| text_of(row, 0)).collect())
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let column_grants = match grants {
+            Some(_) => rest
+                .next()
+                .map(|rows| forms.all_column_grant_list(rows))
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        // Each index's own reads, all in one go.
+        let mut reads = Vec::new();
+        let mut counts = Vec::new();
+        for index in &index_names {
+            let own = forms.index_reads(schema, name, index);
+            counts.push(own.len());
+            reads.extend(own);
+        }
+        let rows = place.read(database, reads, cx).await?;
+        let mut at = 0;
+        let mut indexes: Vec<IndexDef> = Vec::new();
+        for (index, count) in index_names.iter().zip(counts) {
+            if count > 0 {
+                indexes.extend(forms.index_def(schema, name, index, &rows[at..at + count]));
+            }
+            at += count;
+        }
+        let text = describe::table(dialect, heading, &def, &indexes, &column_grants);
+        return Ok((told, text));
+    }
+    let has_columns = ["view", "materialized view", "foreign table", "system view"]
+        .iter()
+        .any(|k| kind.eq_ignore_ascii_case(k));
+    if !has_columns {
+        return Err(format!(
+            "{schema}.{name} is a {kind}; Describe shows tables and views."
+        ));
+    }
+    let (in_database, reads) = crate::er_view::columns_read(dialect, database, schema, name);
+    let rows = place.read(&in_database, reads, cx).await?;
+    let columns = crate::er_view::columns_of(dialect, database, schema, name, &rows);
+    let text = describe::columns(&label, heading, schema, name, &columns);
+    Ok((told, text))
+}
+
+fn text_of(row: &Row, ix: usize) -> String {
+    row.get(ix).cloned().flatten().unwrap_or_default()
 }
 
 /// Runs on the window's session thread; stops at the first error.
@@ -1574,6 +1775,7 @@ impl Render for QueryWindow {
                 cx.listener(|this, _: &ToUpperCase, window, cx| this.change_case(true, window, cx)),
             )
             .on_action(cx.listener(Self::refresh_auto_schema))
+            .on_action(cx.listener(Self::describe))
             .on_action(cx.listener(|this, _: &Search, window, cx| {
                 this.find_bar
                     .update(cx, |bar, cx| bar.toggle(false, window, cx))

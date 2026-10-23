@@ -143,6 +143,32 @@ impl SqlCompletions {
         })
     }
 
+    /// What `name` stands for in a statement naming `refs`: (schema, name,
+    /// kind) of a table, a view, a routine, … or `None`. An alias stands
+    /// for its table, and so does a column's qualifier.
+    pub fn object_at(
+        &self,
+        name: Vec<String>,
+        refs: Vec<TableRef>,
+        cx: &mut App,
+    ) -> Task<Option<(String, String, String)>> {
+        let inner = self.0.clone();
+        cx.spawn(async move |cx| {
+            inner.load(inner.base_lists(), cx).await;
+            // Read every list a reading of the name needs, then pick.
+            for _ in 0..3 {
+                let mut wanted = Vec::new();
+                let found = inner.object_at(&name, &refs, &mut wanted);
+                wanted.retain(|list| inner.list(list).is_none());
+                if wanted.is_empty() {
+                    return found;
+                }
+                inner.load(wanted, cx).await;
+            }
+            inner.object_at(&name, &refs, &mut Vec::new())
+        })
+    }
+
     /// A column's name as auto completion writes it.
     pub fn name_text(&self, name: &str, cx: &App) -> String {
         let style = Style::new(cx.global::<Options>(), self.0.dialect);
@@ -155,10 +181,14 @@ impl Inner {
     /// dialect's default one; the window's database where databases are
     /// schemas.
     fn search_schemas(&self) -> Vec<String> {
-        if !self.dialect.has_schemas() {
-            return vec![self.location.borrow().database.clone()];
-        }
         let default = self.dialect.completion().default_schema;
+        if !self.dialect.has_schemas() {
+            // SQLite's database is a file; its schema is "main".
+            return match default {
+                "" => vec![self.location.borrow().database.clone()],
+                default => vec![default.into()],
+            };
+        }
         let current = self.location.borrow().schema.clone();
         let mut schemas = vec![current.unwrap_or_else(|| default.into())];
         if schemas[0] != default {
@@ -282,6 +312,50 @@ impl Inner {
             Some(r) => self.table(&r.name, wanted),
             None => self.table(&[qualifier.to_owned()], wanted),
         }
+    }
+
+    /// See [`SqlCompletions::object_at`].
+    fn object_at(
+        &self,
+        name: &[String],
+        refs: &[TableRef],
+        wanted: &mut Vec<List>,
+    ) -> Option<(String, String, String)> {
+        let named = refs
+            .iter()
+            .find(|r| {
+                r.alias
+                    .as_deref()
+                    .is_some_and(|a| a.eq_ignore_ascii_case(&name[0]))
+            })
+            .or_else(|| {
+                refs.iter().find(|r| {
+                    r.alias.is_none()
+                        && r.name
+                            .last()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(&name[0]))
+                })
+            });
+        let mut readings: Vec<&[String]> = Vec::new();
+        if let Some(r) = named.filter(|_| name.len() <= 2) {
+            readings.push(&r.name);
+        }
+        // schema.table, database.schema.table, then table.column and
+        // schema.table.column.
+        match name.len() {
+            1 => readings.push(name),
+            2 => readings.extend([name, &name[..1]]),
+            _ => readings.extend([&name[name.len() - 2..], &name[..2]]),
+        }
+        let (schema, object) = readings
+            .into_iter()
+            .find_map(|reading| self.table(reading, wanted))?;
+        let kind = self
+            .list(&List::Objects(schema.clone()))?
+            .iter()
+            .find(|(name, _)| *name == object)
+            .map(|(_, kind)| kind.clone())?;
+        Some((schema, object, kind))
     }
 
     /// The offers for `context`, and the lists they need that are not read.

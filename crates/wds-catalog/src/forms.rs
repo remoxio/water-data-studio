@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use crate::index::IndexDef;
-use crate::scripts::Reads;
+use crate::scripts::{ColumnPrivilege, Reads};
 use crate::table::{ColumnDef, ColumnGrant, ConstraintKind, Privilege, TableDef};
 use crate::{Folder, Kind, Quote, Row};
 
@@ -1139,6 +1139,14 @@ pub trait Forms: Sync {
         new: &[ColumnGrant],
         quote: Quote,
     ) -> Vec<String>;
+    /// (column, grantee, privilege, grantable) of every grantee. Takes the
+    /// schema and table; `None` where columns have no privileges.
+    fn all_column_grants(&self) -> Option<&'static str> {
+        None
+    }
+    fn all_column_grant_list(&self, rows: &[Row]) -> Vec<ColumnPrivilege> {
+        rows.iter().filter_map(ColumnPrivilege::from_row).collect()
+    }
 }
 
 #[cfg(test)]
