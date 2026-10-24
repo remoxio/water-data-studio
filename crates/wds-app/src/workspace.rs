@@ -964,12 +964,7 @@ impl Workspace {
     }
 
     fn about(&mut self, _: &About, window: &mut Window, cx: &mut Context<Self>) {
-        window.push_notification(
-            Notification::new()
-                .title("Water Data Studio")
-                .message(concat!("Version ", env!("CARGO_PKG_VERSION"))),
-            cx,
-        );
+        crate::about_dialog::open(window, cx);
     }
 
     fn render_side_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {

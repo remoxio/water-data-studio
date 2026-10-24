@@ -22,6 +22,15 @@ macro_rules! icons {
 /// The icon in each size the desktop may want, as the packages install it.
 const ICONS: &[(u32, &[u8])] = icons!(16, 22, 24, 32, 36, 48, 64, 72, 96, 128, 192, 256, 512);
 
+/// The app's icon for the About box.
+pub fn logo() -> &'static [u8] {
+    ICONS
+        .iter()
+        .find(|(size, _)| *size == 128)
+        .map(|(_, png)| *png)
+        .expect("the 128 px icon")
+}
+
 /// The window's icon, for X11.
 pub fn window_icon() -> Option<Arc<image::RgbaImage>> {
     let (_, png) = ICONS.iter().find(|(size, _)| *size == 256)?;

@@ -98,6 +98,7 @@ actions!(
         Save,
         SaveAs,
         ResultsForm,
+        OnlineDocumentation,
         NewWindow,
         CloseWindow,
         Quit,
@@ -599,11 +600,11 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.action("Execute", "mac:cmd-enter | f5 | pc:secondary-e", Execute),
                 b.submenu("Results", |b| {
                     vec![
-                        b.query_action("Show or Hide", "", ResultsToggle),
+                        b.query_action("Show or Hide", "secondary-shift-h", ResultsToggle),
                         MenuItem::separator(),
                         b.query_action("Grid", "pc:secondary-shift-g | mac:cmd-alt-g", ResultsGrid),
-                        b.query_action("Form", "", ResultsForm),
-                        b.query_action("Text", "secondary-t", ResultsText),
+                        b.query_action("Form", "secondary-shift-f", ResultsForm),
+                        b.query_action("Text", "secondary-shift-t", ResultsText),
                     ]
                 }),
                 b.pending("Execute Current", "pc:secondary-enter | mac:ctrl-enter"),
@@ -632,7 +633,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                     RefreshAutoSchema,
                 ),
                 sep(),
-                b.pending("SQL History", "secondary-shift-h"),
+                b.pending("SQL History", "secondary-k h"),
                 sep(),
                 b.pending("Show Text", "secondary-shift-f7"),
                 b.pending("Show Text History", "secondary-shift-f8"),
@@ -792,18 +793,13 @@ fn build(b: &mut Builder) -> Vec<Menu> {
             vec![
                 b.action("Keyboard shortcuts", "secondary-shift-l", KeyboardShortcuts),
                 sep(),
-                b.pending("Technical Support", ""),
-                b.pending("Online Documentation", "shift-f1"),
+                b.action("Online Documentation", "shift-f1", OnlineDocumentation),
                 sep(),
                 b.pending("SQL Log", ""),
                 b.pending("View Log", ""),
-                b.pending("Memory Monitor", ""),
-                sep(),
-                b.pending("License", ""),
-                b.pending("Support Information", ""),
-                b.pending("Kerberos Information", ""),
             ]
             .into_iter()
+            .chain((!mac).then(sep))
             .chain((!mac).then(|| b.action("About Water Data Studio", "", About)))
             .collect()
         }),
@@ -849,6 +845,7 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &ClearRecent, cx| crate::recent::clear(cx));
+    cx.on_action(|_: &OnlineDocumentation, cx| cx.open_url(crate::about_dialog::HOME));
     cx.on_action(|_: &ToggleAutoComplete, cx| {
         let on = !cx.global::<Options>().check(options::AUTO_COMPLETE);
         cx.global_mut::<Options>()
