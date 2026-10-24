@@ -38,6 +38,7 @@ mod icons;
 mod index_form;
 mod keymap;
 mod keys_dialog;
+mod large_values;
 mod login_dialog;
 mod menus;
 mod message;

@@ -6,7 +6,10 @@
 
 use std::env;
 
-use wds_jdbc::{ConnectOptions, JvmOptions, StatementResult, drivers, jvm};
+use wds_jdbc::{
+    ConnectOptions, Connection, JvmOptions, StatementResult, ValueAt, ValueData, Values, drivers,
+    jvm,
+};
 
 fn host() -> String {
     env::var("WDS_TESTENV_HOST").unwrap_or_else(|_| "192.168.122.60".into())
@@ -47,7 +50,58 @@ fn expect(url: String, user: Option<&str>, password: Option<String>, checks: &[(
                 }
             });
         assert!(matches, "{sql}: {row:?}, expected {expected:?}");
+        if sql.starts_with("select photo") {
+            large_values(&conn, sql);
+        }
     }
+}
+
+/// The first photo summed up, read again whole and in part, and saved.
+fn large_values(conn: &Connection, sql: &str) {
+    let results = conn
+        .execute_as(sql, Some(1), Values::Summary)
+        .unwrap_or_else(|err| panic!("{sql}: {err}"));
+    let Some(StatementResult::Rows(table)) = results.first() else {
+        panic!("{sql}: expected rows, got {results:?}");
+    };
+    assert!(table.columns[0].summarized, "{sql}: {:?}", table.columns[0]);
+    let summary = table.rows[0][0].clone().unwrap_or_default();
+    let size: i64 = summary
+        .strip_prefix("binary:")
+        .and_then(|rest| rest.split(':').next()?.parse().ok())
+        .unwrap_or_else(|| panic!("{sql}: summary {summary}"));
+    assert!(summary.contains(":89504E470D0A1A0A"), "{sql}: {summary}");
+    let at = ValueAt {
+        sql: sql.to_owned(),
+        result: 0,
+        row: 0,
+        column: 0,
+    };
+    let value = conn.read_value(&at, 1 << 20).unwrap().expect("not NULL");
+    assert!(
+        value.whole() && value.size == size,
+        "{sql}: {} of {size}",
+        value.size
+    );
+    let ValueData::Bytes(bytes) = &value.data else {
+        panic!("{sql}: not bytes");
+    };
+    assert!(bytes.starts_with(b"\x89PNG") && bytes.len() as i64 == size);
+    let part = conn.read_value(&at, 8).unwrap().expect("not NULL");
+    assert!(
+        !part.whole() && part.size == size,
+        "{sql}: part {:?}",
+        part.size
+    );
+    let path = env::temp_dir().join(format!("wds-photo-{}.png", std::process::id()));
+    let written = conn.save_value(&at, &path).unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(
+        (written, saved.as_slice()),
+        (size as u64, bytes.as_slice()),
+        "{sql}"
+    );
 }
 
 macro_rules! sample_test {

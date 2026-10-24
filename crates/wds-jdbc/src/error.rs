@@ -31,4 +31,11 @@ pub enum Error {
 
     #[error("JNI error: {0}")]
     Jni(#[from] jni::errors::Error),
+
+    /// A value read again is no longer where it was.
+    #[error("{0}")]
+    Gone(String),
+
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
 }

@@ -55,6 +55,23 @@ pub fn words(text: &str, syntax: Syntax) -> Vec<Range<usize>> {
     words
 }
 
+/// Whether `text` is a query that only reads, so running it again changes
+/// nothing; a doubt says no.
+pub fn reads_only(text: &str, syntax: Syntax) -> bool {
+    const READING: [&str; 4] = ["select", "with", "values", "table"];
+    const WRITING: [&str; 16] = [
+        "insert", "update", "delete", "merge", "upsert", "into", "create", "drop", "alter",
+        "truncate", "rename", "grant", "revoke", "exec", "execute", "call",
+    ];
+    let words: Vec<&str> = words(text, syntax)
+        .into_iter()
+        .map(|word| &text[word])
+        .collect();
+    let any = |word: &str, of: &[&str]| of.iter().any(|k| word.eq_ignore_ascii_case(k));
+    words.first().is_some_and(|first| any(first, &READING))
+        && !words.iter().any(|word| any(word, &WRITING))
+}
+
 /// The statements of `text`, split at the semicolons outside strings,
 /// quoted names and comments; those of comments only are left out.
 pub fn statements(text: &str, syntax: Syntax) -> Vec<String> {
@@ -780,6 +797,30 @@ mod tests {
             ("double precision", "0"),
         ] {
             assert_eq!(placeholder(ty), value, "{ty}");
+        }
+    }
+
+    #[test]
+    fn queries_that_only_read() {
+        let syntax = Syntax::of(Some(Dialect::Postgres));
+        for sql in [
+            "select * from hydro.rivers",
+            "-- photos\nSELECT photo FROM station_photos WHERE caption = 'insert into'",
+            "with r as (select 1) select * from r",
+            "values (1)",
+        ] {
+            assert!(reads_only(sql, syntax), "{sql}");
+        }
+        for sql in [
+            "insert into t select * from s",
+            "select * into copy from t",
+            "with gone as (delete from t returning *) select * from gone",
+            "update t set a = 1",
+            "exec dbo.report",
+            "/* select */ call report()",
+            "",
+        ] {
+            assert!(!reads_only(sql, syntax), "{sql}");
         }
     }
 

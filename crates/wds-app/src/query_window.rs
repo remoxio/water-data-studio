@@ -31,11 +31,12 @@ use wds_catalog::index::IndexDef;
 use wds_catalog::plan::Explain;
 use wds_catalog::scripts::Reads;
 use wds_catalog::{Dialect, Row, ServerOutput, TablePart, describe, sql_edit};
-use wds_jdbc::{Connection, ResultTable, StatementResult};
+use wds_jdbc::{Connection, ResultTable, StatementResult, Values};
 
 use crate::completion::{Location, SqlCompletions};
 use crate::find_bar::FindBar;
 use crate::icons::AppIcon;
+use crate::large_values::{self, Origin, Request};
 use crate::menus::{
     CopyWithHeaders, Describe, Execute, ExecuteExplain, ExecuteExplainAnalyze, FindNext,
     FindPrevious, FindWordAtCaret, Fold, FoldAll, FoldSelection, Pending, QUERY_WINDOW,
@@ -48,7 +49,7 @@ use crate::options::{self, Options};
 use crate::output_text::{self, OutputText};
 use crate::plan_view::{Entry, PlanView};
 use crate::result_chart::{self, Kind as ChartKind, Total};
-use crate::result_grid::{self, ResultGrid};
+use crate::result_grid::{self, OpenValue, ResultGrid};
 use crate::save_results;
 use crate::servers::Registration;
 use crate::servers_panel::{ServersPanel, error_text};
@@ -56,6 +57,7 @@ use crate::session::{self, Session};
 use crate::sql_highlighter;
 use crate::toolbar::{self, separator, toolbar};
 use crate::tree_row::DraggedObjects;
+use crate::value_viewer::{self, SaveWhole};
 use crate::work_area::{Document, DocumentEvent};
 
 mod code_menu;
@@ -269,6 +271,7 @@ enum Outcome {
     Rows {
         table: ResultTable,
         millis: u128,
+        origin: Origin,
     },
     Count {
         count: i64,
@@ -382,6 +385,8 @@ struct ResultView {
     record_number: Entity<InputState>,
     /// In place of the grid, once turned on.
     chart: Option<ChartView>,
+    /// Where its large values are read again from.
+    origin: Origin,
     _subscriptions: [Subscription; 2],
 }
 
@@ -419,8 +424,11 @@ impl ResultView {
         let count = self.records(cx);
         self.record = record.min(count.saturating_sub(1));
         let shown = (count > 0).then_some(self.record);
-        let table = ResultGrid::record(self.grid.read(cx).delegate(), shown);
+        let mut table = ResultGrid::record(self.grid.read(cx).delegate(), shown);
         self.form.update(cx, |form, cx| {
+            if let Some(open) = form.delegate_mut().take_open() {
+                table.set_open(open);
+            }
             *form.delegate_mut() = table;
             form.refresh(cx);
         });
@@ -827,16 +835,37 @@ impl QueryWindow {
         let mut text: Vec<(String, bool)> = Vec::new();
         for outcome in outcomes {
             match outcome {
-                Outcome::Rows { table, millis } => {
-                    let count = table.rows.len();
-                    let more = if table.truncated {
+                Outcome::Rows {
+                    table,
+                    millis,
+                    origin,
+                } => {
+                    let ix = self.results.len();
+                    let this = cx.entity().downgrade();
+                    // The grid is being updated when it asks: read after.
+                    let opens = move |record: bool| -> OpenValue {
+                        let this = this.clone();
+                        Rc::new(move |row, col, window, cx| {
+                            let this = this.clone();
+                            window.defer(cx, move |window, cx| {
+                                let _ = this.update(cx, |this, cx| match record {
+                                    true => this.read_record_value(ix, row, window, cx),
+                                    false => this.read_value(ix, row, col, window, cx),
+                                });
+                            });
+                        })
+                    };
+                    let mut table = ResultGrid::new(table);
+                    table.set_open(opens(false));
+                    let count = table.table().rows.len();
+                    let more = if table.table().truncated {
                         " (more available)"
                     } else {
                         ""
                     };
                     let told = format!("{count} record(s) selected{more} [Time: {millis}ms]");
                     text.extend(
-                        output_text::table_lines(&table)
+                        output_text::table_lines(table.table())
                             .into_iter()
                             .map(|l| (l, false)),
                     );
@@ -844,17 +873,16 @@ impl QueryWindow {
                     text.push((told.clone(), false));
                     text.push((String::new(), false));
                     self.messages.push((told, false));
-                    let first = (!table.rows.is_empty()).then_some(0);
-                    let grid = cx.new(|cx| {
-                        TableState::new(ResultGrid::new(table), window, cx).cell_selectable(true)
-                    });
+                    let first = (count > 0).then_some(0);
+                    let grid =
+                        cx.new(|cx| TableState::new(table, window, cx).cell_selectable(true));
                     let form = cx.new(|cx| {
-                        let record = ResultGrid::record(grid.read(cx).delegate(), first);
+                        let mut record = ResultGrid::record(grid.read(cx).delegate(), first);
+                        record.set_open(opens(true));
                         TableState::new(record, window, cx)
                             .cell_selectable(true)
                             .row_header(false)
                     });
-                    let ix = self.results.len();
                     let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
                     let filtering =
                         cx.subscribe_in(&filter, window, move |this, filter, event, window, cx| {
@@ -899,6 +927,7 @@ impl QueryWindow {
                         form,
                         record_number,
                         chart: None,
+                        origin,
                         _subscriptions: [filtering, numbering],
                     });
                 }
@@ -946,6 +975,95 @@ impl QueryWindow {
             0
         };
         cx.notify();
+    }
+
+    /// Reads the large value of result `ix`'s row `row` and column `col`
+    /// again, on the window's connection, and opens it.
+    fn read_value(
+        &mut self,
+        ix: usize,
+        row: usize,
+        col: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(result) = self.results.get(ix) else {
+            return;
+        };
+        let grid = result.grid.read(cx).delegate();
+        let Some(summary) = grid.large(row, col).cloned() else {
+            return;
+        };
+        let table = grid.table();
+        let column = &table.columns[col];
+        let (title, type_name) = (column.name.clone(), column.type_name.clone());
+        let values = (0..table.columns.len())
+            .map(|c| match grid.large(row, c) {
+                Some(_) => None,
+                None => table.rows[row][c].clone(),
+            })
+            .collect();
+        let request = Request {
+            origin: result.origin.clone(),
+            row,
+            column: col,
+            summary,
+            columns: table.columns.clone(),
+            values,
+            dialect: self.dialect,
+        };
+        let Some(session) = self.session.clone() else {
+            let text = "The connection the query ran on is closed. Run the query again.";
+            Message::information("View Value", text).show(window, cx);
+            return;
+        };
+        let closed =
+            || "The connection the query ran on is closed. Run the query again.".to_owned();
+        let read = session.run(move |conn| match conn {
+            Some(conn) => large_values::read(conn, &request),
+            None => Err(closed()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let read = read
+                .await
+                .unwrap_or_else(|_| Err("The connection thread stopped unexpectedly.".into()));
+            let _ = this.update_in(cx, |_, window, cx| match read {
+                Ok((Some(value), at)) => {
+                    let save: SaveWhole = Rc::new(move |path| {
+                        let at = at.clone();
+                        session.run(move |conn| match conn {
+                            Some(conn) => conn
+                                .save_value(&at, &path)
+                                .map_err(|err| error_text(&err.to_string())),
+                            None => Err(closed()),
+                        })
+                    });
+                    value_viewer::open_read(title, &type_name, value, save, window, cx);
+                }
+                Ok((None, _)) => {
+                    let text = "The value is NULL now. Run the query again.";
+                    Message::information("View Value", text).show(window, cx);
+                }
+                Err(text) => Message::error("View Value", error_text(&text)).show(window, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Reads the large value in row `row` of result `ix`'s Form view.
+    fn read_record_value(
+        &mut self,
+        ix: usize,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(result) = self.results.get(ix) else {
+            return;
+        };
+        if let Some(record) = result.grid.read(cx).delegate().table_row(result.record) {
+            self.read_value(ix, record, row, window, cx);
+        }
     }
 
     fn render_results(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2383,10 +2501,10 @@ fn run_script(
     }
     for sql in batches {
         let start = Instant::now();
-        let result = conn
-            .as_ref()
-            .expect("connected above")
-            .execute(&sql, max_rows);
+        let result =
+            conn.as_ref()
+                .expect("connected above")
+                .execute_as(&sql, max_rows, Values::Summary);
         let millis = start.elapsed().as_millis();
         // What it printed shows after its results, or before its error.
         let printed: Vec<Outcome> = output
@@ -2401,8 +2519,20 @@ fn run_script(
         match result {
             Ok(mut results) => {
                 crate::data_masking::apply(reg, &sql, &mut results);
+                let mut sets = 0;
                 outcomes.extend(results.into_iter().map(|result| match result {
-                    StatementResult::Rows(table) => Outcome::Rows { table, millis },
+                    StatementResult::Rows(table) => {
+                        let origin = Origin {
+                            sql: sql.clone(),
+                            result: sets,
+                        };
+                        sets += 1;
+                        Outcome::Rows {
+                            table,
+                            millis,
+                            origin,
+                        }
+                    }
                     StatementResult::UpdateCount(count) => Outcome::Count { count, millis },
                     StatementResult::Message(text) => Outcome::Message { text },
                     StatementResult::Error(message) => Outcome::Error {

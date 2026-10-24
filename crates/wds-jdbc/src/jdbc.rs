@@ -7,7 +7,8 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -56,6 +57,55 @@ pub struct Column {
     /// The server numbers it: identity, serial, auto_increment.
     pub auto_increment: bool,
     pub source: Source,
+    /// Its values are summaries, as [`Values::Summary`] reads them.
+    pub summarized: bool,
+}
+
+/// A cell of a statement's results, to read again: its `result`-th result
+/// set's row `row`, column `column`, all counted from 0.
+#[derive(Debug, Clone)]
+pub struct ValueAt {
+    pub sql: String,
+    pub result: usize,
+    pub row: usize,
+    pub column: usize,
+}
+
+#[derive(Debug, Clone)]
+pub enum ValueData {
+    Bytes(Vec<u8>),
+    Text(String),
+}
+
+/// A value read again, up to a limit: what was read, and its whole size
+/// in bytes or characters.
+#[derive(Debug, Clone)]
+pub struct Value {
+    pub data: ValueData,
+    pub size: i64,
+}
+
+impl Value {
+    /// The whole value was read.
+    pub fn whole(&self) -> bool {
+        let read = match &self.data {
+            ValueData::Bytes(bytes) => bytes.len(),
+            ValueData::Text(text) => text.encode_utf16().count(),
+        };
+        read as i64 >= self.size
+    }
+}
+
+/// How a statement's results give binary, LOB and XML values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Values {
+    /// Whole: binary as `0x` and its bytes in hex.
+    #[default]
+    Whole,
+    /// Without reading them whole: `kind:size:start`, the kind `binary`,
+    /// `text` or `xml`, the size in bytes or characters (-1 unknown) and the
+    /// first bytes in hex.
+    Summary,
 }
 
 /// The table column a result column's values come from, as far as the
@@ -506,6 +556,107 @@ impl Connection {
     /// Executes SQL and collects every result it produces. Each result set
     /// keeps at most `max_rows` rows (`None` for all of them).
     pub fn execute(&self, sql: &str, max_rows: Option<usize>) -> Result<Vec<StatementResult>> {
+        self.execute_as(sql, max_rows, Values::Whole)
+    }
+
+    /// Up to `limit` bytes or characters of the value at `at`, read again
+    /// by running its statement; `None` for NULL.
+    pub fn read_value(&self, at: &ValueAt, limit: usize) -> Result<Option<Value>> {
+        self.with_value(at, |env, rs, column, binary| {
+            let stream = value_stream(env, rs, column, binary)?;
+            let Some(stream) = stream else {
+                return Ok(None);
+            };
+            Ok(Some(match (stream, binary) {
+                (Some(stream), true) => {
+                    let (bytes, size) = read_stream(env, &stream, limit)?;
+                    Value {
+                        data: ValueData::Bytes(bytes),
+                        size,
+                    }
+                }
+                (Some(reader), false) => {
+                    let (text, size) = read_reader(env, &reader, limit)?;
+                    Value {
+                        data: ValueData::Text(text),
+                        size,
+                    }
+                }
+                // A driver without streams: the value whole.
+                (None, _) => match read_raw(env, rs, column)? {
+                    Some(Raw::Bytes(bytes)) => Value {
+                        size: bytes.len() as i64,
+                        data: ValueData::Bytes(bytes),
+                    },
+                    Some(Raw::Text(text)) => Value {
+                        size: text.encode_utf16().count() as i64,
+                        data: ValueData::Text(text),
+                    },
+                    None => return Ok(None),
+                },
+            }))
+        })
+    }
+
+    /// Writes the value at `at`, read again, to `path` as it streams;
+    /// its length in bytes.
+    pub fn save_value(&self, at: &ValueAt, path: &Path) -> Result<u64> {
+        let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
+        let written = self.with_value(at, |env, rs, column, binary| {
+            match value_stream(env, rs, column, binary)? {
+                None => Ok(0),
+                Some(Some(stream)) if binary => write_stream(env, &stream, &mut file),
+                Some(Some(reader)) => write_reader(env, &reader, &mut file),
+                Some(None) => {
+                    let bytes = match read_raw(env, rs, column)? {
+                        Some(Raw::Bytes(bytes)) => bytes,
+                        Some(Raw::Text(text)) => text.into_bytes(),
+                        None => Vec::new(),
+                    };
+                    file.write_all(&bytes)?;
+                    Ok(bytes.len() as u64)
+                }
+            }
+        })?;
+        file.flush()?;
+        Ok(written)
+    }
+
+    /// Runs `at`'s statement and hands `f` its result set on `at`'s row,
+    /// the column's number and whether it is binary.
+    fn with_value<T>(
+        &self,
+        at: &ValueAt,
+        f: impl FnOnce(&mut Env, &JObject, i32, bool) -> Result<T>,
+    ) -> Result<T> {
+        with_env(|env| {
+            use_loader(env, &self.loader)?;
+            let stmt = env
+                .call_method(
+                    &self.inner,
+                    jni_str!("createStatement"),
+                    jni_sig!("()Ljava/sql/Statement;"),
+                    &[],
+                )?
+                .l()?;
+            let read = value_at(env, &stmt, at, f).map_err(|err| take_exception(env, err));
+            if env
+                .call_method(&stmt, jni_str!("close"), jni_sig!("()V"), &[])
+                .is_err()
+            {
+                env.exception_clear();
+            }
+            read
+        })
+    }
+
+    /// [`Self::execute`], reading binary, LOB and XML values as `values` says.
+    pub fn execute_as(
+        &self,
+        sql: &str,
+        max_rows: Option<usize>,
+        values: Values,
+    ) -> Result<Vec<StatementResult>> {
         let multiple = self.multiple_results()?;
         with_env(|env| {
             use_loader(env, &self.loader)?;
@@ -517,7 +668,7 @@ impl Connection {
                     &[],
                 )?
                 .l()?;
-            let results = run_statement(env, &stmt, sql, max_rows, multiple)
+            let results = run_statement(env, &stmt, sql, max_rows, multiple, values)
                 .map_err(|err| take_exception(env, err));
             // Release the statement even when execution failed.
             if env
@@ -555,7 +706,7 @@ impl Connection {
             let results = thread::scope(|scope| {
                 let (watched, done) = (&watched, &done);
                 scope.spawn(move || watch(watched, done, heard));
-                let results = run_statement(env, &stmt, sql, max_rows, multiple)
+                let results = run_statement(env, &stmt, sql, max_rows, multiple, Values::Whole)
                     .map_err(|err| take_exception(env, err));
                 done.store(true, Ordering::Release);
                 results
@@ -692,7 +843,7 @@ fn run_prepared(env: &mut Env, stmt: &JObject, params: &[&str]) -> Result<Result
             &[],
         )?
         .l()?;
-    read_result_set(env, &rs, None, false)
+    read_result_set(env, &rs, None, None)
 }
 
 impl Drop for Connection {
@@ -714,6 +865,7 @@ fn run_statement(
     sql: &str,
     max_rows: Option<usize>,
     multiple: bool,
+    values: Values,
 ) -> Result<Vec<StatementResult>> {
     if let Some(max) = max_rows {
         // One extra row tells us whether the result was truncated.
@@ -775,7 +927,7 @@ fn run_statement(
             )
             .and_then(|rs| rs.l())
             .map_err(Error::from)
-            .and_then(|rs| read_result_set(env, &rs, max_rows, true))
+            .and_then(|rs| read_result_set(env, &rs, max_rows, Some(values)))
             .map(|table| Some(StatementResult::Rows(table)))
         } else {
             env.call_method(stmt, jni_str!("getUpdateCount"), jni_sig!("()I"), &[])
@@ -959,21 +1111,29 @@ fn read_source(env: &mut Env, md: &JObject, i: i32, driver: &str) -> Source {
     }
 }
 
-/// The result set's rows; `bytes`, binary values as `0x` and their bytes
-/// in hex, the same from every driver.
+/// The result set's rows. With `values`, binary values are the same from
+/// every driver, and with [`Values::Summary`] large ones are summed up;
+/// without, they are the driver's strings.
 fn read_result_set(
     env: &mut Env,
     rs: &JObject,
     max_rows: Option<usize>,
-    bytes: bool,
+    values: Option<Values>,
 ) -> Result<ResultTable> {
-    let (columns, mut kinds) = read_columns(env, rs)?;
-    if bytes {
-        for (kind, column) in kinds.iter_mut().zip(&columns) {
-            if kind.is_none() && is_binary(column.sql_type) {
-                *kind = Some(Reading::Bytes);
-            }
+    let (mut columns, mut kinds) = read_columns(env, rs)?;
+    for (kind, column) in kinds.iter_mut().zip(columns.iter_mut()) {
+        if kind.is_some() {
+            continue;
         }
+        let large = large_kind(column);
+        *kind = match (values, large) {
+            (Some(Values::Summary), Some(large)) => {
+                column.summarized = true;
+                Some(Reading::Summary(large))
+            }
+            (Some(_), Some(Large::Binary | Large::Blob)) => Some(Reading::Bytes),
+            _ => None,
+        };
     }
     let mut rows = Vec::new();
     let mut truncated = false;
@@ -1001,11 +1161,29 @@ fn read_result_set(
 enum Reading {
     Spatial(Spatial),
     Bytes,
+    Summary(Large),
 }
 
-/// BINARY, VARBINARY, LONGVARBINARY and BLOB.
-fn is_binary(sql_type: i32) -> bool {
-    matches!(sql_type, -2 | -3 | -4 | 2004)
+/// Values that may be large, by how their size is found.
+#[derive(Clone, Copy)]
+enum Large {
+    /// BINARY, VARBINARY, LONGVARBINARY: in the row.
+    Binary,
+    /// A locator, whose length is told without reading it.
+    Blob,
+    Clob,
+    Xml,
+}
+
+fn large_kind(column: &Column) -> Option<Large> {
+    match column.sql_type {
+        -4..=-2 => Some(Large::Binary),
+        2004 => Some(Large::Blob),
+        2005 | 2011 => Some(Large::Clob),
+        2009 => Some(Large::Xml),
+        _ if column.type_name.to_lowercase().contains("xml") => Some(Large::Xml),
+        _ => None,
+    }
 }
 
 /// The result set's columns, and how each spatial one is read.
@@ -1047,6 +1225,7 @@ fn read_columns(env: &mut Env, rs: &JObject) -> Result<(Vec<Column>, Vec<Option<
                 )?
                 .z()?,
             source: read_source(env, &md, i, &driver),
+            summarized: false,
         });
     }
 
@@ -1065,14 +1244,322 @@ fn read_row(env: &mut Env, rs: &JObject, kinds: &[Option<Reading>]) -> Result<Ve
             .map(|i| match kinds[(i - 1) as usize] {
                 Some(Reading::Spatial(kind)) => read_spatial(env, rs, i, kind),
                 Some(Reading::Bytes) => read_bytes(env, rs, i),
+                Some(Reading::Summary(large)) => read_summary(env, rs, i, large),
                 None => read_string(env, rs, i),
             })
             .collect()
     })
 }
 
-/// A binary value as `0x` and its bytes in hex.
-fn read_bytes(env: &mut Env, rs: &JObject, i: i32) -> Result<Option<String>> {
+fn value_at<T>(
+    env: &mut Env,
+    stmt: &JObject,
+    at: &ValueAt,
+    f: impl FnOnce(&mut Env, &JObject, i32, bool) -> Result<T>,
+) -> Result<T> {
+    let gone = |what: &str| {
+        Error::Gone(format!(
+            "The {what} is no longer there: run the query again."
+        ))
+    };
+    let limit = i32::try_from(at.row.saturating_add(1)).unwrap_or(i32::MAX);
+    env.call_method(
+        stmt,
+        jni_str!("setMaxRows"),
+        jni_sig!("(I)V"),
+        &[JValue::Int(limit)],
+    )?;
+    let sql = env.new_string(&at.sql)?;
+    let mut is_result_set = env
+        .call_method(
+            stmt,
+            jni_str!("execute"),
+            jni_sig!("(Ljava/lang/String;)Z"),
+            &[JValue::Object(&sql)],
+        )?
+        .z()?;
+    let mut seen = 0;
+    loop {
+        if is_result_set {
+            if seen == at.result {
+                break;
+            }
+            seen += 1;
+        } else {
+            let count = env
+                .call_method(stmt, jni_str!("getUpdateCount"), jni_sig!("()I"), &[])?
+                .i()?;
+            if count == -1 {
+                return Err(gone("result"));
+            }
+        }
+        is_result_set = more_results(env, stmt)?;
+    }
+    let rs = env
+        .call_method(
+            stmt,
+            jni_str!("getResultSet"),
+            jni_sig!("()Ljava/sql/ResultSet;"),
+            &[],
+        )?
+        .l()?;
+    for _ in 0..=at.row {
+        if !env
+            .call_method(&rs, jni_str!("next"), jni_sig!("()Z"), &[])?
+            .z()?
+        {
+            return Err(gone("row"));
+        }
+    }
+    let column = i32::try_from(at.column + 1).unwrap_or(i32::MAX);
+    let md = env
+        .call_method(
+            &rs,
+            jni_str!("getMetaData"),
+            jni_sig!("()Ljava/sql/ResultSetMetaData;"),
+            &[],
+        )?
+        .l()?;
+    let count = env
+        .call_method(&md, jni_str!("getColumnCount"), jni_sig!("()I"), &[])?
+        .i()?;
+    if column > count {
+        return Err(gone("column"));
+    }
+    let sql_type = env
+        .call_method(
+            &md,
+            jni_str!("getColumnType"),
+            jni_sig!("(I)I"),
+            &[JValue::Int(column)],
+        )?
+        .i()?;
+    f(env, &rs, column, matches!(sql_type, -2 | -3 | -4 | 2004))
+}
+
+/// The value's stream: an `InputStream` of bytes, or a `Reader` of text.
+/// `None` for NULL; `Some(None)` where the driver has no streams.
+fn value_stream<'local>(
+    env: &mut Env<'local>,
+    rs: &JObject,
+    column: i32,
+    binary: bool,
+) -> Result<Option<Option<JObject<'local>>>> {
+    let (method, signature) = match binary {
+        true => (
+            jni_str!("getBinaryStream"),
+            jni_sig!("(I)Ljava/io/InputStream;"),
+        ),
+        false => (
+            jni_str!("getCharacterStream"),
+            jni_sig!("(I)Ljava/io/Reader;"),
+        ),
+    };
+    match env
+        .call_method(rs, method, signature, &[JValue::Int(column)])
+        .and_then(|value| value.l())
+    {
+        Ok(stream) if stream.is_null() => Ok(None),
+        Ok(stream) => Ok(Some(Some(stream))),
+        Err(_) => {
+            env.exception_clear();
+            Ok(Some(None))
+        }
+    }
+}
+
+/// Bytes or characters a Java array reads at a time.
+const CHUNK: usize = 64 * 1024;
+
+/// Up to `limit` bytes of `stream`, and the length of all of it: the rest
+/// is skipped, not read.
+fn read_stream(env: &mut Env, stream: &JObject, limit: usize) -> Result<(Vec<u8>, i64)> {
+    let array = env.new_byte_array(CHUNK)?;
+    let mut bytes = Vec::new();
+    let mut buffer = vec![0i8; CHUNK];
+    let mut ended = false;
+    while bytes.len() < limit {
+        let want = (limit - bytes.len()).min(CHUNK) as i32;
+        let read = env
+            .call_method(
+                stream,
+                jni_str!("read"),
+                jni_sig!("([BII)I"),
+                &[
+                    JValue::Object(array.as_ref()),
+                    JValue::Int(0),
+                    JValue::Int(want),
+                ],
+            )?
+            .i()?;
+        if read < 0 {
+            ended = true;
+            break;
+        }
+        let read = read as usize;
+        array.get_region(env, 0, &mut buffer[..read])?;
+        bytes.extend(buffer[..read].iter().map(|b| *b as u8));
+    }
+    let rest = if ended { 0 } else { skip_rest(env, stream)? };
+    close(env, stream);
+    let size = bytes.len() as i64 + rest;
+    Ok((bytes, size))
+}
+
+/// Up to `limit` characters of `reader`, and how many it has in all.
+fn read_reader(env: &mut Env, reader: &JObject, limit: usize) -> Result<(String, i64)> {
+    let array = env.new_char_array(CHUNK)?;
+    let mut units: Vec<u16> = Vec::new();
+    let mut buffer = vec![0u16; CHUNK];
+    let mut ended = false;
+    while units.len() < limit {
+        let want = (limit - units.len()).min(CHUNK) as i32;
+        let read = env
+            .call_method(
+                reader,
+                jni_str!("read"),
+                jni_sig!("([CII)I"),
+                &[
+                    JValue::Object(array.as_ref()),
+                    JValue::Int(0),
+                    JValue::Int(want),
+                ],
+            )?
+            .i()?;
+        if read < 0 {
+            ended = true;
+            break;
+        }
+        let read = read as usize;
+        array.get_region(env, 0, &mut buffer[..read])?;
+        units.extend_from_slice(&buffer[..read]);
+    }
+    let rest = if ended { 0 } else { skip_rest(env, reader)? };
+    close(env, reader);
+    let size = units.len() as i64 + rest;
+    Ok((String::from_utf16_lossy(&units), size))
+}
+
+/// Skips to the end of a stream or reader, counting what it skipped.
+fn skip_rest(env: &mut Env, stream: &JObject) -> Result<i64> {
+    let mut skipped = 0i64;
+    loop {
+        let step = env
+            .call_method(
+                stream,
+                jni_str!("skip"),
+                jni_sig!("(J)J"),
+                &[JValue::Long(i64::MAX / 2)],
+            )?
+            .j()?;
+        if step > 0 {
+            skipped += step;
+            continue;
+        }
+        // Skipping nothing is not always the end.
+        if env
+            .call_method(stream, jni_str!("read"), jni_sig!("()I"), &[])?
+            .i()?
+            < 0
+        {
+            return Ok(skipped);
+        }
+        skipped += 1;
+    }
+}
+
+fn close(env: &mut Env, stream: &JObject) {
+    if env
+        .call_method(stream, jni_str!("close"), jni_sig!("()V"), &[])
+        .is_err()
+    {
+        env.exception_clear();
+    }
+}
+
+fn write_stream(env: &mut Env, stream: &JObject, file: &mut impl Write) -> Result<u64> {
+    let array = env.new_byte_array(CHUNK)?;
+    let mut buffer = vec![0i8; CHUNK];
+    let mut written = 0u64;
+    loop {
+        let read = env
+            .call_method(
+                stream,
+                jni_str!("read"),
+                jni_sig!("([BII)I"),
+                &[
+                    JValue::Object(array.as_ref()),
+                    JValue::Int(0),
+                    JValue::Int(CHUNK as i32),
+                ],
+            )?
+            .i()?;
+        if read < 0 {
+            break;
+        }
+        let read = read as usize;
+        array.get_region(env, 0, &mut buffer[..read])?;
+        let bytes: Vec<u8> = buffer[..read].iter().map(|b| *b as u8).collect();
+        file.write_all(&bytes)?;
+        written += read as u64;
+    }
+    close(env, stream);
+    Ok(written)
+}
+
+fn write_reader(env: &mut Env, reader: &JObject, file: &mut impl Write) -> Result<u64> {
+    let array = env.new_char_array(CHUNK)?;
+    let mut buffer = vec![0u16; CHUNK];
+    let mut written = 0u64;
+    // A surrogate pair split between two reads waits for its other half.
+    let mut pending: Option<u16> = None;
+    loop {
+        let read = env
+            .call_method(
+                reader,
+                jni_str!("read"),
+                jni_sig!("([CII)I"),
+                &[
+                    JValue::Object(array.as_ref()),
+                    JValue::Int(0),
+                    JValue::Int(CHUNK as i32),
+                ],
+            )?
+            .i()?;
+        if read < 0 {
+            break;
+        }
+        let read = read as usize;
+        array.get_region(env, 0, &mut buffer[..read])?;
+        let mut units: Vec<u16> = pending.take().into_iter().collect();
+        units.extend_from_slice(&buffer[..read]);
+        if units
+            .last()
+            .is_some_and(|unit| (0xD800..0xDC00).contains(unit))
+        {
+            pending = units.pop();
+        }
+        let text = String::from_utf16_lossy(&units);
+        file.write_all(text.as_bytes())?;
+        written += text.len() as u64;
+    }
+    if let Some(unit) = pending {
+        let text = String::from_utf16_lossy(&[unit]);
+        file.write_all(text.as_bytes())?;
+        written += text.len() as u64;
+    }
+    close(env, reader);
+    Ok(written)
+}
+
+/// A binary value as the driver gives it: its bytes, or text where the
+/// driver has them as neither.
+enum Raw {
+    Bytes(Vec<u8>),
+    Text(String),
+}
+
+fn read_raw(env: &mut Env, rs: &JObject, i: i32) -> Result<Option<Raw>> {
     let value = env
         .call_method(
             rs,
@@ -1099,7 +1586,7 @@ fn read_bytes(env: &mut Env, rs: &JObject, i: i32) -> Result<Option<String>> {
             }
             let class = env.get_object_class(&object)?;
             if call_string(env, &class, jni_str!("getName"))?.as_deref() != Some("[B") {
-                return read_string(env, rs, i);
+                return Ok(read_string(env, rs, i)?.map(Raw::Text));
             }
             object
         }
@@ -1108,15 +1595,142 @@ fn read_bytes(env: &mut Env, rs: &JObject, i: i32) -> Result<Option<String>> {
         return Ok(None);
     }
     let array = JByteArray::cast_local(env, value)?;
-    let bytes = env.convert_byte_array(&array)?;
+    Ok(Some(Raw::Bytes(env.convert_byte_array(&array)?)))
+}
+
+fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
-    let mut hex = String::with_capacity(2 + bytes.len() * 2);
-    hex.push_str("0x");
+    let mut hex = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         hex.push(DIGITS[usize::from(byte >> 4)] as char);
         hex.push(DIGITS[usize::from(byte & 15)] as char);
     }
-    Ok(Some(hex))
+    hex
+}
+
+/// A binary value as `0x` and its bytes in hex.
+fn read_bytes(env: &mut Env, rs: &JObject, i: i32) -> Result<Option<String>> {
+    Ok(read_raw(env, rs, i)?.map(|raw| match raw {
+        Raw::Bytes(bytes) => format!("0x{}", hex(&bytes)),
+        Raw::Text(text) => text,
+    }))
+}
+
+/// How many first bytes or characters a summary keeps: to tell a picture
+/// by, and the whole of a short value.
+const SUMMARY_START: usize = 32;
+
+/// `start` is the first bytes, or the first characters in UTF-8.
+fn summary(kind: &str, size: i64, start: &[u8]) -> String {
+    format!("{kind}:{size}:{}", hex(start))
+}
+
+/// The summary of a text read whole.
+fn text_summary(kind: &str, text: &str) -> String {
+    let mut units = 0;
+    let start: String = text
+        .chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= SUMMARY_START
+        })
+        .collect();
+    summary(kind, text.encode_utf16().count() as i64, start.as_bytes())
+}
+
+/// A large value's kind, size and first bytes; a locator's without
+/// reading it whole.
+fn read_summary(env: &mut Env, rs: &JObject, i: i32, large: Large) -> Result<Option<String>> {
+    let (getter, signature) = match large {
+        Large::Blob => (jni_str!("getBlob"), jni_sig!("(I)Ljava/sql/Blob;")),
+        Large::Clob => (jni_str!("getClob"), jni_sig!("(I)Ljava/sql/Clob;")),
+        Large::Binary | Large::Xml => return read_whole_summary(env, rs, i, large),
+    };
+    let locator = env
+        .call_method(rs, getter, signature, &[JValue::Int(i)])
+        .and_then(|value| value.l());
+    let locator = match locator {
+        Ok(locator) => locator,
+        // SQLite's driver has no locators.
+        Err(_) => {
+            env.exception_clear();
+            return read_whole_summary(env, rs, i, large);
+        }
+    };
+    if locator.is_null() {
+        return Ok(None);
+    }
+    let length = env
+        .call_method(&locator, jni_str!("length"), jni_sig!("()J"), &[])?
+        .j()?;
+    let take = i32::try_from(length.clamp(0, SUMMARY_START as i64)).unwrap_or(0);
+    let start = match large {
+        Large::Blob => {
+            let bytes = env
+                .call_method(
+                    &locator,
+                    jni_str!("getBytes"),
+                    jni_sig!("(JI)[B"),
+                    &[JValue::Long(1), JValue::Int(take)],
+                )?
+                .l()?;
+            let array = JByteArray::cast_local(env, bytes)?;
+            env.convert_byte_array(&array)?
+        }
+        _ => {
+            let text = env
+                .call_method(
+                    &locator,
+                    jni_str!("getSubString"),
+                    jni_sig!("(JI)Ljava/lang/String;"),
+                    &[JValue::Long(1), JValue::Int(take)],
+                )?
+                .l()?;
+            to_rust_string(env, text)?.unwrap_or_default().into_bytes()
+        }
+    };
+    if env
+        .call_method(&locator, jni_str!("free"), jni_sig!("()V"), &[])
+        .is_err()
+    {
+        env.exception_clear();
+    }
+    let kind = if matches!(large, Large::Blob) {
+        "binary"
+    } else {
+        "text"
+    };
+    Ok(Some(summary(kind, length, &start)))
+}
+
+/// The summary of a value the driver streams: its first bytes, and its
+/// length by skipping the rest rather than reading it.
+fn read_whole_summary(env: &mut Env, rs: &JObject, i: i32, large: Large) -> Result<Option<String>> {
+    let binary = matches!(large, Large::Binary | Large::Blob);
+    let kind = match large {
+        Large::Xml => "xml",
+        _ => "text",
+    };
+    let text = |text: String| text_summary(kind, &text);
+    Ok(match (value_stream(env, rs, i, binary)?, binary) {
+        (None, _) => None,
+        (Some(Some(stream)), true) => {
+            let (start, size) = read_stream(env, &stream, SUMMARY_START)?;
+            Some(summary("binary", size, &start))
+        }
+        (Some(Some(reader)), false) => {
+            let (start, size) = read_reader(env, &reader, SUMMARY_START)?;
+            Some(summary(kind, size, start.as_bytes()))
+        }
+        (Some(None), true) => read_raw(env, rs, i)?.map(|raw| match raw {
+            Raw::Bytes(bytes) => {
+                let start = &bytes[..bytes.len().min(SUMMARY_START)];
+                summary("binary", bytes.len() as i64, start)
+            }
+            Raw::Text(value) => text(value),
+        }),
+        (Some(None), false) => read_string(env, rs, i)?.map(text),
+    })
 }
 
 /// Rows as [`ResultTable`] holds them.

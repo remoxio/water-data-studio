@@ -1,14 +1,20 @@
 //! One result set in a DataTable. The table numbers the rows; a filter
-//! shows those with a value that has its text.
+//! shows those with a value that has its text. A large value shows as a
+//! placeholder with a button that reads it.
 
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Copy, SelectAll};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::table::{Column, TableDelegate, TableSelection, TableState};
-use gpui_kit::component::{ActiveTheme, h_flex};
+use gpui_kit::component::{ActiveTheme, Sizable, h_flex};
 use gpui_kit::*;
 use wds_jdbc::ResultTable;
 
 use crate::icons::AppIcon;
+use crate::large_values::Summary;
 use crate::menus::{CopyWithHeaders, ViewValue};
 use crate::value_viewer;
 
@@ -34,22 +40,83 @@ pub(crate) fn is_numeric(column: &wds_jdbc::Column) -> bool {
         || NUMERIC.contains(&column.type_name.as_str())
 }
 
+/// Reads a large value and opens it: by its row in the table, and its
+/// column.
+pub type OpenValue = Rc<dyn Fn(usize, usize, &mut Window, &mut App)>;
+
 pub struct ResultGrid {
     table: ResultTable,
     /// The rows the filter lets through, by their place in the table.
     shown: Vec<usize>,
     /// The last column takes the room left, as a record's values.
     wide_last: bool,
+    /// The values shown as placeholders, by row and column in the table.
+    large: HashMap<(usize, usize), Summary>,
+    open: Option<OpenValue>,
 }
 
 impl ResultGrid {
-    pub fn new(table: ResultTable) -> Self {
+    /// Summed up values show as placeholders; short binary ones whole.
+    pub fn new(mut table: ResultTable) -> Self {
+        let mut large = HashMap::new();
+        let summarized: Vec<usize> = (0..table.columns.len())
+            .filter(|col| table.columns[*col].summarized)
+            .collect();
+        for (row, values) in table.rows.iter_mut().enumerate() {
+            for &col in &summarized {
+                let Some(summary) = values[col].as_deref().and_then(Summary::parse) else {
+                    continue;
+                };
+                values[col] = Some(match summary.short() {
+                    Some(short) => short,
+                    None => {
+                        let placeholder = summary.placeholder();
+                        large.insert((row, col), summary);
+                        placeholder
+                    }
+                });
+            }
+        }
         let shown = (0..table.rows.len()).collect();
         Self {
             table,
             shown,
             wide_last: false,
+            large,
+            open: None,
         }
+    }
+
+    pub fn table(&self) -> &ResultTable {
+        &self.table
+    }
+
+    pub fn set_open(&mut self, open: OpenValue) {
+        self.open = Some(open);
+    }
+
+    pub fn take_open(&mut self) -> Option<OpenValue> {
+        self.open.take()
+    }
+
+    /// A shown row's place in the table.
+    pub fn table_row(&self, row: usize) -> Option<usize> {
+        self.shown.get(row).copied()
+    }
+
+    /// The summary of a value shown as a placeholder, by its place in the
+    /// table.
+    pub fn large(&self, row: usize, col: usize) -> Option<&Summary> {
+        self.large.get(&(row, col))
+    }
+
+    /// What opens a shown row's large value; `None` when it is not one.
+    fn opener(&self, row: usize, col: usize) -> Option<impl FnOnce(&mut Window, &mut App) + use<>> {
+        let row = self.table_row(row)?;
+        let open = self.open.clone()?;
+        self.large
+            .contains_key(&(row, col))
+            .then_some(move |window: &mut Window, cx: &mut App| open(row, col, window, cx))
     }
 
     /// Record `record` of the rows `grid` shows, as a column of names and
@@ -61,7 +128,16 @@ impl ResultGrid {
             sql_type: 12,
             auto_increment: false,
             source: Default::default(),
+            summarized: false,
         };
+        let large = record
+            .and_then(|row| grid.table_row(row))
+            .map(|row| {
+                (0..grid.table.columns.len())
+                    .filter_map(|col| Some(((col, 1), grid.large(row, col)?.clone())))
+                    .collect()
+            })
+            .unwrap_or_default();
         let rows = grid
             .columns()
             .iter()
@@ -81,6 +157,7 @@ impl ResultGrid {
         };
         Self {
             wide_last: true,
+            large,
             ..Self::new(table)
         }
     }
@@ -162,9 +239,13 @@ impl ResultGrid {
             .filter_map(|row| row[col].as_deref())
             .map(|value| value.chars().count())
             .fold(header, usize::max);
+        // Room for a placeholder's button.
+        let button =
+            (0..self.table.rows.len().min(100)).any(|row| self.large.contains_key(&(row, col)));
+        let width = widest as f32 * 7.5 + if button { 52. } else { 24. };
         match self.wide_last && col == self.table.columns.len() - 1 {
-            true => px((widest as f32 * 7.5 + 24.).clamp(480., 1600.)),
-            false => px((widest as f32 * 7.5 + 24.).clamp(60., 360.)),
+            true => px(width.clamp(480., 1600.)),
+            false => px(width.clamp(60., 360.)),
         }
     }
 }
@@ -205,6 +286,10 @@ pub fn view_value(grid: &Entity<TableState<ResultGrid>>, window: &mut Window, cx
     };
     let (row, col) = (rows.start, cols.start);
     let delegate = state.delegate();
+    if let Some(open) = delegate.opener(row, col) {
+        open(window, cx);
+        return;
+    }
     let Some(value) = delegate.shown_value(row, col).map(str::to_owned) else {
         return;
     };
@@ -273,6 +358,12 @@ impl TableDelegate for ResultGrid {
                     true => delegate.table.columns.len() - 1,
                     false => col_ix,
                 };
+                if event.click_count() == 2
+                    && let Some(open) = delegate.opener(row_ix, col)
+                {
+                    open(window, cx);
+                    return;
+                }
                 let Some(value) = delegate.shown_value(row_ix, col) else {
                     return;
                 };
@@ -287,7 +378,33 @@ impl TableDelegate for ResultGrid {
                 }
             },
         ));
+        let large = self
+            .table_row(row_ix)
+            .is_some_and(|row| self.large.contains_key(&(row, col_ix)));
         match self.shown_value(row_ix, col_ix) {
+            Some(value) if large => cell
+                .gap_1()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .text_color(muted)
+                        .child(value.to_owned()),
+                )
+                .child(
+                    Button::new("open-value")
+                        .ghost()
+                        .xsmall()
+                        .label("…")
+                        .tooltip("Read the value and open it")
+                        .on_click(cx.listener(move |grid, _, window, cx| {
+                            if let Some(open) = grid.delegate().opener(row_ix, col_ix) {
+                                open(window, cx);
+                            }
+                        })),
+                ),
             Some(value) => cell.text_ellipsis().child(value.replace('\n', " ")),
             None => cell.text_color(muted).child("NULL"),
         }

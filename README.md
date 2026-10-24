@@ -197,7 +197,14 @@ or SVG. A chart is read only once turned on, and again when what it shows
 changes. A double click on a cell holding JSON, XML or a picture opens it in
 a viewer: JSON and XML laid out (or as stored), coloured and folding, a
 picture as itself with its size; View Value (Shift+Enter, or the cell's
-menu) opens any value. Binary values show as `0x` and their bytes in hex. A
+menu) opens any value. Binary, LOB and XML values are not read whole with
+the results: the grid shows what each is (`<PNG image, 4.8 KB>`, `<binary,
+2.0 MB>`, `<text, 7000 characters>`; short ones as themselves, binary as `0x`
+and hex), and the cell's … button reads it then, by its row's primary key
+where the driver tells the table, else by running again a query that only
+reads. The viewer reads up to 32 MB of a picture, 4 million characters of
+text and 64 KB of other binary values (shown in hex); Save As streams the
+whole value to the file. A
 server's menu connects, disconnects, reconnects, clones and unregisters it,
 and shows what the server and its driver report (Server Support
 Information). Forms and query windows open as

@@ -1,13 +1,15 @@
 //! A result cell's value in a window of its own: JSON and XML laid out,
 //! coloured and folding; a picture held in a binary value as itself; other
-//! text as it is. A double click opens JSON, XML and pictures, View Value
-//! any value.
+//! binary values in hex; other text as it is. A double click opens JSON,
+//! XML and pictures, View Value any value. A value read in part says so,
+//! and Save As reads it whole into the file.
 
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use futures::channel::oneshot;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{
@@ -17,6 +19,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use wds_jdbc::{Value, ValueData};
 
 use crate::message::Message;
 
@@ -27,6 +30,19 @@ const BODY: f32 = 540.;
 pub enum Format {
     Json,
     Xml,
+}
+
+/// Reads a value again into a file, whole: how many bytes it wrote.
+pub type SaveWhole = Rc<dyn Fn(PathBuf) -> oneshot::Receiver<Result<u64, String>>>;
+
+/// What Save As writes.
+#[derive(Clone)]
+enum Saved {
+    /// What the viewer shows.
+    Shown,
+    Bytes(Arc<Vec<u8>>),
+    /// The value read again.
+    Whole(SaveWhole),
 }
 
 /// What a value holds, by its column's type and its text.
@@ -54,7 +70,7 @@ fn bytes(value: &str, limit: Option<usize>) -> Option<Vec<u8>> {
 }
 
 /// The picture format of `bytes`, by how it starts.
-fn picture(bytes: &[u8]) -> Option<ImageFormat> {
+pub(crate) fn picture(bytes: &[u8]) -> Option<ImageFormat> {
     Some(match bytes {
         [0x89, b'P', b'N', b'G', ..] => ImageFormat::Png,
         [0xFF, 0xD8, 0xFF, ..] => ImageFormat::Jpeg,
@@ -123,10 +139,128 @@ pub fn open(title: String, type_name: &str, value: String, window: &mut Window, 
             show(title, view, window, cx);
         }
         Held::Text(format) => {
-            let view = cx.new(|cx| TextViewer::new(value, format, height, window, cx));
+            let about = format!("{}, {}", kind(format), characters(value.chars().count()));
+            let view = cx
+                .new(|cx| TextViewer::new(value, format, about, Saved::Shown, height, window, cx));
             show(title, view, window, cx);
         }
     }
+}
+
+/// Opens a value read again, in part when `value` says it is not whole;
+/// `save` reads it whole for Save As.
+pub fn open_read(
+    title: String,
+    type_name: &str,
+    value: Value,
+    save: SaveWhole,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let height = (window.viewport_size().height - px(200.)).min(px(BODY));
+    let whole = value.whole();
+    let size = value.size.max(0) as usize;
+    match value.data {
+        ValueData::Bytes(bytes) => match picture(&bytes) {
+            Some(format) if whole => {
+                let view = cx.new(|_| PictureViewer::new(format, bytes, height));
+                show(title, view, window, cx);
+            }
+            Some(format) => {
+                let view = cx.new(|_| Unshown {
+                    about: format!(
+                        "The {} image is {}: too large to show here.",
+                        extension(format).to_uppercase(),
+                        size_text(size)
+                    ),
+                    name: format!("picture.{}", extension(format)),
+                    save,
+                    height,
+                });
+                show(title, view, window, cx);
+            }
+            None => {
+                let about = match whole {
+                    true => format!("Binary, {}", size_text(size)),
+                    false => format!(
+                        "Binary, the first {} of {}",
+                        size_text(bytes.len()),
+                        size_text(size)
+                    ),
+                };
+                let saved = match whole {
+                    true => Saved::Bytes(Arc::new(bytes.clone())),
+                    false => Saved::Whole(save),
+                };
+                let dump = hex_dump(&bytes);
+                let view = cx.new(|cx| {
+                    let mut viewer = TextViewer::new(dump, None, about, saved, height, window, cx);
+                    viewer.extension = "bin";
+                    viewer
+                });
+                show(title, view, window, cx);
+            }
+        },
+        ValueData::Text(text) => {
+            let format = text_format(type_name, &text);
+            let about = match whole {
+                true => format!("{}, {}", kind(format), characters(size)),
+                false => format!(
+                    "{}, the first {} of {}",
+                    kind(format),
+                    characters(text.encode_utf16().count()),
+                    characters(size)
+                ),
+            };
+            let saved = match whole {
+                true => Saved::Shown,
+                false => Saved::Whole(save),
+            };
+            let view = cx.new(|cx| TextViewer::new(text, format, about, saved, height, window, cx));
+            show(title, view, window, cx);
+        }
+    }
+}
+
+fn kind(format: Option<Format>) -> &'static str {
+    match format {
+        Some(Format::Json) => "JSON",
+        Some(Format::Xml) => "XML",
+        None => "Text",
+    }
+}
+
+fn characters(count: usize) -> String {
+    match count {
+        1 => "1 character".into(),
+        n => format!("{n} characters"),
+    }
+}
+
+/// Sixteen bytes a line: where they are, in hex, and as ASCII.
+fn hex_dump(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 4 + bytes.len() / 16 * 12);
+    for (line, chunk) in bytes.chunks(16).enumerate() {
+        if line > 0 {
+            out.push('\n');
+        }
+        out.push_str(&format!("{:08X} ", line * 16));
+        for at in 0..16 {
+            if at == 8 {
+                out.push(' ');
+            }
+            match chunk.get(at) {
+                Some(byte) => out.push_str(&format!(" {byte:02X}")),
+                None => out.push_str("   "),
+            }
+        }
+        out.push_str("  ");
+        out.extend(chunk.iter().map(|&b| match b {
+            0x20..=0x7E => b as char,
+            _ => '.',
+        }));
+    }
+    out
 }
 
 fn show<V: Render>(title: String, view: Entity<V>, window: &mut Window, cx: &mut App) {
@@ -140,8 +274,14 @@ fn show<V: Render>(title: String, view: Entity<V>, window: &mut Window, cx: &mut
     });
 }
 
-/// Saves `bytes` where the user picks, starting at `name`.
-fn save_as(name: String, bytes: Vec<u8>, window: &mut Window, cx: &mut App) {
+/// Saves `bytes`, or the value read again whole, where the user picks,
+/// starting at `name`.
+fn save_as(
+    name: String,
+    bytes: Result<Arc<Vec<u8>>, SaveWhole>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let folder = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     let picked = cx.prompt_for_new_path(&folder, Some(&name));
     window
@@ -149,7 +289,13 @@ fn save_as(name: String, bytes: Vec<u8>, window: &mut Window, cx: &mut App) {
             let Ok(Ok(Some(path))) = picked.await else {
                 return;
             };
-            let written = std::fs::write(&path, bytes);
+            let written = match bytes {
+                Ok(bytes) => std::fs::write(&path, bytes.as_slice()).map_err(|err| err.to_string()),
+                Err(save) => match save(path.clone()).await {
+                    Ok(written) => written.map(|_| ()),
+                    Err(_) => Err("the connection thread stopped".into()),
+                },
+            };
             let _ = cx.update(|window, cx| match written {
                 Ok(()) => {
                     let text = format!("Saved to {}", path.display());
@@ -178,11 +324,14 @@ fn close_button() -> Button {
 
 struct TextViewer {
     editor: Entity<EditorState>,
-    format: Option<Format>,
     value: String,
     /// The value laid out, where that changes it.
     laid_out: Option<String>,
     formatted: bool,
+    about: String,
+    saved: Saved,
+    /// Save As's file name's.
+    extension: &'static str,
     height: Pixels,
 }
 
@@ -190,6 +339,8 @@ impl TextViewer {
     fn new(
         value: String,
         format: Option<Format>,
+        about: String,
+        saved: Saved,
         height: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -220,10 +371,16 @@ impl TextViewer {
         });
         Self {
             editor,
-            format,
             value,
             laid_out,
             formatted: true,
+            about,
+            saved,
+            extension: match format {
+                Some(Format::Json) => "json",
+                Some(Format::Xml) => "xml",
+                None => "txt",
+            },
             height,
         }
     }
@@ -239,17 +396,7 @@ impl TextViewer {
 impl Render for TextViewer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let kind = match self.format {
-            Some(Format::Json) => "JSON",
-            Some(Format::Xml) => "XML",
-            None => "Text",
-        };
-        let about = format!("{kind}, {} characters", self.value.chars().count());
-        let extension = match self.format {
-            Some(Format::Json) => "json",
-            Some(Format::Xml) => "xml",
-            None => "txt",
-        };
+        let extension = self.extension;
         v_flex()
             .w_full()
             .gap_2()
@@ -284,7 +431,7 @@ impl Render for TextViewer {
                             .flex_1()
                             .text_sm()
                             .text_color(theme.muted_foreground)
-                            .child(about),
+                            .child(self.about.clone()),
                     )
                     .child(
                         Button::new("value-copy")
@@ -300,8 +447,12 @@ impl Render for TextViewer {
                             .outline()
                             .label("Save As…")
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                let bytes = this.shown().as_bytes().to_vec();
-                                save_as(format!("value.{extension}"), bytes, window, cx);
+                                let saved = match &this.saved {
+                                    Saved::Shown => Ok(Arc::new(this.shown().as_bytes().to_vec())),
+                                    Saved::Bytes(bytes) => Ok(bytes.clone()),
+                                    Saved::Whole(save) => Err(save.clone()),
+                                };
+                                save_as(format!("value.{extension}"), saved, window, cx);
                             })),
                     )
                     .child(close_button()),
@@ -312,7 +463,7 @@ impl Render for TextViewer {
 struct PictureViewer {
     format: ImageFormat,
     image: Arc<Image>,
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     size: Option<(u32, u32)>,
     height: Pixels,
 }
@@ -323,7 +474,7 @@ impl PictureViewer {
             format,
             image: Arc::new(Image::from_bytes(format, bytes.clone())),
             size: dimensions(format, &bytes),
-            bytes,
+            bytes: Arc::new(bytes),
             height,
         }
     }
@@ -360,7 +511,7 @@ fn dimensions(format: ImageFormat, bytes: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-fn extension(format: ImageFormat) -> &'static str {
+pub(crate) fn extension(format: ImageFormat) -> &'static str {
     match format {
         ImageFormat::Png => "png",
         ImageFormat::Jpeg => "jpg",
@@ -374,7 +525,7 @@ fn extension(format: ImageFormat) -> &'static str {
 }
 
 /// `1 234 bytes`, `12.3 KB` or `4.5 MB`.
-fn size_text(bytes: usize) -> String {
+pub(crate) fn size_text(bytes: usize) -> String {
     match bytes {
         b if b < 1024 => format!("{b} bytes"),
         b if b < 1024 * 1024 => format!("{:.1} KB", b as f64 / 1024.),
@@ -427,7 +578,51 @@ impl Render for PictureViewer {
                             .label("Save As…")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let name = format!("picture.{extension}");
-                                save_as(name, this.bytes.clone(), window, cx);
+                                save_as(name, Ok(this.bytes.clone()), window, cx);
+                            })),
+                    )
+                    .child(close_button()),
+            )
+    }
+}
+
+/// A value too large to show: what it is, and Save As.
+struct Unshown {
+    about: String,
+    name: String,
+    save: SaveWhole,
+    height: Pixels,
+}
+
+impl Render for Unshown {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        v_flex()
+            .w_full()
+            .gap_2()
+            .child(
+                div()
+                    .h(self.height)
+                    .p_4()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border_1()
+                    .border_color(theme.border)
+                    .rounded(theme.radius)
+                    .bg(theme.muted)
+                    .text_color(theme.muted_foreground)
+                    .child(self.about.clone()),
+            )
+            .child(
+                footer()
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("value-save")
+                            .outline()
+                            .label("Save As…")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                save_as(this.name.clone(), Err(this.save.clone()), window, cx);
                             })),
                     )
                     .child(close_button()),
@@ -848,7 +1043,18 @@ mod tests {
     use gpui_kit::ImageFormat;
     use gpui_kit::component::input::FoldRange;
 
-    use super::{Format, bytes, folds, opens, picture, pretty_json, pretty_xml};
+    use super::{Format, bytes, folds, hex_dump, opens, picture, pretty_json, pretty_xml};
+
+    #[test]
+    fn binary_in_hex_and_ascii() {
+        let bytes: Vec<u8> = (0x41..0x41 + 18).collect();
+        assert_eq!(
+            hex_dump(&bytes),
+            "00000000  41 42 43 44 45 46 47 48  49 4A 4B 4C 4D 4E 4F 50  ABCDEFGHIJKLMNOP\n\
+             00000010  51 52                                             QR"
+        );
+        assert!(hex_dump(&[0, 0x7F]).ends_with("     .."));
+    }
 
     #[test]
     fn json_keeps_its_order() {
