@@ -142,6 +142,10 @@ In the server tree, right-click selects a node and opens its menu (a schema,
 a folder of objects, an object). F5 (DataGrip's keys: Ctrl+F5) refreshes the
 selected node while the tree has focus. Ctrl and Shift click select several nodes; dragging them into a
 query window drops their names, comma separated, where they are dropped.
+Typing in the tree is a quick search, as in Total Commander: each character
+goes to the first node below whose name starts with all typed so far (shown
+at the panel's foot; one no node starts with is dropped), Backspace takes
+one back, and Escape or moving elsewhere ends it.
 The server tree, scripts, forms and auto completion work on PostgreSQL,
 SQL Server, MySQL, MariaDB, Oracle and SQLite; a MySQL or MariaDB database is a
 schema, so its folders sit right under it. Create, Alter, Drop and Properties

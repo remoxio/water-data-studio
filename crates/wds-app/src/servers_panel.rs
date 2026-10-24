@@ -7,6 +7,7 @@ use std::rc::Rc;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::tree::{Tree, TreeEvent, TreeItem, TreeState};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::tree::Lister;
 use wds_catalog::{Child, Dialect, Expand, Folder, Kind as CatalogKind, Node, Query, Quote, Row};
@@ -313,7 +314,24 @@ pub struct ServersPanel {
     /// button is released over it, not when a drag follows.
     pressed: Option<SharedString>,
     looks: Rc<HashMap<SharedString, Look>>,
+    /// Quick search: what was typed, and the row it found.
+    quick: String,
+    quick_row: Option<usize>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The first of `count` rows from `from`, round to the start, whose label
+/// starts with `typed`, any case.
+fn quick_find(
+    count: usize,
+    label: impl Fn(usize) -> Option<SharedString>,
+    typed: &str,
+    from: usize,
+) -> Option<usize> {
+    let typed = typed.to_lowercase();
+    (from..count)
+        .chain(0..from.min(count))
+        .find(|ix| label(*ix).is_some_and(|label| label.to_lowercase().starts_with(&typed)))
 }
 
 impl ServersPanel {
@@ -330,10 +348,15 @@ impl ServersPanel {
             }),
             cx.observe(&registry, |this, _, cx| this.sync_servers(cx)),
             // Server › DBA Tools follows the selected server.
-            cx.observe(&tree, |this, _, cx| {
+            cx.observe(&tree, |this, tree, cx| {
                 let server_type = this.selected_target(cx).map(|target| target.server_type);
                 crate::menus::set_server_type(server_type, cx);
+                // Moving off the row found ends the quick search.
+                if !this.quick.is_empty() && tree.read(cx).selected_index() != this.quick_row {
+                    this.end_quick(cx);
+                }
             }),
+            cx.on_focus_out(&focus_handle, window, |this, _, _, cx| this.end_quick(cx)),
             cx.subscribe_in(
                 &tree,
                 window,
@@ -368,10 +391,78 @@ impl ServersPanel {
             anchor: None,
             pressed: None,
             looks: Rc::default(),
+            quick: String::new(),
+            quick_row: None,
             _subscriptions: subscriptions,
         };
         this.sync_servers(cx);
         this
+    }
+
+    fn end_quick(&mut self, cx: &mut Context<Self>) {
+        if !self.quick.is_empty() {
+            self.quick.clear();
+            self.quick_row = None;
+            cx.notify();
+        }
+    }
+
+    /// Quick search, as in Total Commander: each character typed goes to
+    /// the first row below whose name starts with all typed so far; one no
+    /// row starts with is dropped. Backspace takes the last one back,
+    /// Escape or moving elsewhere ends it.
+    fn quick_search(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
+            return;
+        }
+        let typed = match keystroke.key.as_str() {
+            "escape" if !self.quick.is_empty() => {
+                self.end_quick(cx);
+                cx.stop_propagation();
+                return;
+            }
+            "backspace" if !self.quick.is_empty() => {
+                self.quick.pop();
+                if self.quick.is_empty() {
+                    self.end_quick(cx);
+                }
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            _ => match keystroke.key_char.as_deref() {
+                Some(" ") if self.quick.is_empty() => return,
+                Some(typed) if !typed.is_empty() && !typed.chars().any(char::is_control) => typed,
+                _ => return,
+            },
+        };
+        let wanted = format!("{}{typed}", self.quick);
+        let tree = self.tree.read(cx);
+        let current = tree.selected_index();
+        // A new search starts below the selected row; typing on may stay.
+        let from = match current {
+            Some(ix) if self.quick.is_empty() => ix + 1,
+            Some(ix) => ix,
+            None => 0,
+        };
+        let count = (0..).take_while(|ix| tree.entry(*ix).is_some()).count();
+        let label = |ix: usize| Some(tree.entry(ix)?.item().label.clone());
+        if let Some(ix) = quick_find(count, label, &wanted, from) {
+            self.quick = wanted;
+            self.quick_row = Some(ix);
+            if let Some(entry) = tree.entry(ix) {
+                self.anchor = Some(entry.item().id.clone());
+            }
+            self.selection.clear();
+            self.tree.update(cx, |tree, cx| {
+                tree.set_selected_index(Some(ix), cx);
+                tree.scroll_to_item(ix, ScrollStrategy::Center);
+            });
+        }
+        cx.stop_propagation();
+        cx.notify();
     }
 
     /// A dependency acts as the object it is.
@@ -1140,6 +1231,7 @@ impl ServersPanel {
     ) {
         match click {
             Click::Select(modifiers) => {
+                self.end_quick(cx);
                 let mut selection = self.selected_ids(cx);
                 if modifiers.secondary() {
                     if let Some(pos) = selection.iter().position(|s| s == id) {
@@ -1712,6 +1804,7 @@ impl Render for ServersPanel {
             .key_context(menus::SERVER_TREE)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::refresh))
+            .on_key_down(cx.listener(Self::quick_search))
             .child(
                 Tree::new(&self.tree, move |ix, entry, _, _, cx| {
                     let item = entry.item();
@@ -1782,12 +1875,52 @@ impl Render for ServersPanel {
                 })
                 .flex_1(),
             )
+            .when(!self.quick.is_empty(), |panel| {
+                let theme = cx.theme();
+                panel.child(
+                    h_flex()
+                        .gap_1p5()
+                        .px_2()
+                        .py_1()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .text_sm()
+                        .child(
+                            Icon::new(AppIcon::Search)
+                                .small()
+                                .text_color(theme.muted_foreground),
+                        )
+                        .child(self.quick.clone()),
+                )
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::readable;
+    use gpui_kit::SharedString;
+
+    use super::{quick_find, readable};
+
+    #[test]
+    fn quick_search_goes_to_the_first_row_typed() {
+        let rows = [
+            "Stored Procedures",
+            "admin.generate_history",
+            "base.EmailKuldes",
+            "base.History",
+            "Bundles",
+        ];
+        let label = |ix: usize| rows.get(ix).map(|row| SharedString::from(*row));
+        assert_eq!(quick_find(rows.len(), label, "b", 1), Some(2));
+        assert_eq!(quick_find(rows.len(), label, "base.", 2), Some(2));
+        assert_eq!(quick_find(rows.len(), label, "base.h", 2), Some(3));
+        assert_eq!(quick_find(rows.len(), label, "BU", 3), Some(4));
+        // Round to the start.
+        assert_eq!(quick_find(rows.len(), label, "s", 1), Some(0));
+        assert_eq!(quick_find(rows.len(), label, "x", 0), None);
+        assert_eq!(quick_find(rows.len(), label, "b", 5), Some(2));
+    }
 
     #[test]
     fn errors_drop_the_exception_class() {
