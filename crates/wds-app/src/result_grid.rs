@@ -37,12 +37,51 @@ pub struct ResultGrid {
     table: ResultTable,
     /// The rows the filter lets through, by their place in the table.
     shown: Vec<usize>,
+    /// The last column takes the room left, as a record's values.
+    wide_last: bool,
 }
 
 impl ResultGrid {
     pub fn new(table: ResultTable) -> Self {
         let shown = (0..table.rows.len()).collect();
-        Self { table, shown }
+        Self {
+            table,
+            shown,
+            wide_last: false,
+        }
+    }
+
+    /// Record `record` of the rows `grid` shows, as a column of names and
+    /// one of values.
+    pub fn record(grid: &ResultGrid, record: Option<usize>) -> Self {
+        let column = |name: &str| wds_jdbc::Column {
+            name: name.to_owned(),
+            type_name: "varchar".to_owned(),
+            sql_type: 12,
+            auto_increment: false,
+            source: Default::default(),
+        };
+        let rows = grid
+            .columns()
+            .iter()
+            .enumerate()
+            .map(|(col, c)| {
+                let value = match record {
+                    Some(row) => grid.shown_value(row, col).map(str::to_owned),
+                    None => Some(String::new()),
+                };
+                vec![Some(c.name.clone()), value]
+            })
+            .collect();
+        let table = ResultTable {
+            columns: vec![column("Name"), column("Value")],
+            rows,
+            truncated: false,
+        };
+        Self {
+            wide_last: true,
+            ..Self::new(table)
+        }
     }
 
     /// Shows the rows with a value containing `filter`, any case; all for
@@ -113,7 +152,10 @@ impl ResultGrid {
             .filter_map(|row| row[col].as_deref())
             .map(|value| value.chars().count())
             .fold(header, usize::max);
-        px((widest as f32 * 7.5 + 24.).clamp(60., 360.))
+        match self.wide_last && col == self.table.columns.len() - 1 {
+            true => px((widest as f32 * 7.5 + 24.).clamp(480., 1600.)),
+            false => px((widest as f32 * 7.5 + 24.).clamp(60., 360.)),
+        }
     }
 }
 

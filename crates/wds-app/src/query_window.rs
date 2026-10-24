@@ -39,7 +39,7 @@ use crate::icons::AppIcon;
 use crate::menus::{
     CopyWithHeaders, Describe, Execute, ExecuteExplain, ExecuteExplainAnalyze, FindNext,
     FindPrevious, FindWordAtCaret, Fold, FoldAll, FoldSelection, Pending, QUERY_WINDOW,
-    RefreshAutoSchema, ResultsChart, ResultsGrid, ResultsText, ResultsToggle, SaveResults,
+    RefreshAutoSchema, ResultsForm, ResultsGrid, ResultsText, ResultsToggle, SaveResults,
     ToLowerCase, ToUpperCase, ToggleAutoComplete, Unfold, UnfoldAll, UnfoldSelection,
 };
 use crate::message::Message;
@@ -284,6 +284,20 @@ enum Outcome {
 }
 
 /// A result's Save Results.
+/// Shows the result as a chart instead of its grid, and back.
+fn chart_button(ix: usize, on: bool, window: WeakEntity<QueryWindow>) -> impl IntoElement {
+    let button = px((toolbar::ICON / 0.75).round());
+    Button::new(("chart", ix))
+        .ghost()
+        .with_size(gpui_kit::component::Size::Size(button))
+        .icon(Icon::new(AppIcon::ChartBar))
+        .tooltip("Chart")
+        .selected(on)
+        .on_click(move |_, _, cx| {
+            let _ = window.update(cx, |this, cx| this.toggle_chart(ix, cx));
+        })
+}
+
 fn export_button(ix: usize, window: WeakEntity<QueryWindow>) -> impl IntoElement {
     let button = px((toolbar::ICON / 0.75).round());
     Button::new(("export", ix))
@@ -309,17 +323,17 @@ type Then = Box<dyn FnOnce(&mut QueryWindow, &mut Window, &mut Context<QueryWind
 /// A choice of the chart's toolbar.
 type Change = Rc<dyn Fn(&mut result_chart::Chart)>;
 
-/// How results show: not at all, as grids, as text or as a chart.
+/// How results show: not at all, as grids, a record at a time, or as text.
 #[derive(Clone, Copy, PartialEq)]
 enum Output {
     Hidden,
     Grid,
+    Form,
     Text,
-    Chart,
 }
 
 /// In the switch's order.
-const OUTPUTS: [Output; 4] = [Output::Hidden, Output::Grid, Output::Text, Output::Chart];
+const OUTPUTS: [Output; 4] = [Output::Hidden, Output::Grid, Output::Form, Output::Text];
 
 /// How long the results take to slide in or out.
 const SLIDE: Duration = Duration::from_millis(220);
@@ -338,6 +352,8 @@ impl Render for ResizeResults {
 
 /// The rows a grid of several shows before it scrolls.
 const STACKED_ROWS: usize = 10;
+/// A chart's height among several results.
+const STACKED_CHART: f32 = 320.;
 
 /// What the servers keep for themselves, not to open a window in.
 const SYSTEM_DATABASES: [&str; 4] = ["information_schema", "mysql", "performance_schema", "sys"];
@@ -359,7 +375,21 @@ struct ResultView {
     grid: Entity<TableState<ResultGrid>>,
     /// Shows the rows with a value that has its text.
     filter: Entity<InputState>,
-    _filtering: Subscription,
+    /// The Form view's record among the rows shown, its names and values,
+    /// and the box its number is typed in.
+    record: usize,
+    form: Entity<TableState<ResultGrid>>,
+    record_number: Entity<InputState>,
+    /// In place of the grid, once turned on.
+    chart: Option<ChartView>,
+    _subscriptions: [Subscription; 2],
+}
+
+/// A result set's chart: what it shows, and its points as last read.
+struct ChartView {
+    chart: result_chart::Chart,
+    points: Vec<result_chart::Point>,
+    labels: usize,
 }
 
 impl ResultView {
@@ -369,6 +399,34 @@ impl ResultView {
             true => format!("{total} record(s){}", self.timing),
             false => format!("{shown} of {total} record(s){}", self.timing),
         }
+    }
+
+    /// The rows the filter lets through.
+    fn records(&self, cx: &App) -> usize {
+        self.grid.read(cx).delegate().counts().0
+    }
+
+    /// Reads the chart's points again, when it is on.
+    fn read_chart(&mut self, cx: &App) {
+        let grid = self.grid.read(cx).delegate();
+        if let Some(view) = &mut self.chart {
+            (view.points, view.labels) = result_chart::points(&view.chart, grid);
+        }
+    }
+
+    /// Shows `record` in the Form view; the last when past it.
+    fn show_record(&mut self, record: usize, window: &mut Window, cx: &mut App) {
+        let count = self.records(cx);
+        self.record = record.min(count.saturating_sub(1));
+        let shown = (count > 0).then_some(self.record);
+        let table = ResultGrid::record(self.grid.read(cx).delegate(), shown);
+        self.form.update(cx, |form, cx| {
+            *form.delegate_mut() = table;
+            form.refresh(cx);
+        });
+        let number = shown.map_or(String::new(), |record| (record + 1).to_string());
+        self.record_number
+            .update(cx, |input, cx| input.set_value(number, window, cx));
     }
 }
 
@@ -409,7 +467,6 @@ pub struct QueryWindow {
     /// Grid, Text or Chart, as last shown: what showing the hidden results
     /// shows.
     shown: Output,
-    chart: result_chart::Chart,
     /// Where a chart was last saved.
     chart_folder: Option<std::path::PathBuf>,
     /// How tall the results are when shown, once resized; till then half
@@ -547,7 +604,6 @@ impl QueryWindow {
             messages: Vec::new(),
             output: Output::Grid,
             shown: Output::Grid,
-            chart: result_chart::Chart::default(),
             chart_folder: None,
             results_height: None,
             resizing: Rc::new(Cell::new(false)),
@@ -788,27 +844,62 @@ impl QueryWindow {
                     text.push((told.clone(), false));
                     text.push((String::new(), false));
                     self.messages.push((told, false));
+                    let first = (!table.rows.is_empty()).then_some(0);
                     let grid = cx.new(|cx| {
                         TableState::new(ResultGrid::new(table), window, cx).cell_selectable(true)
                     });
-                    let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
-                    let filtered = grid.clone();
-                    let filtering = cx.subscribe(&filter, move |_, filter, event, cx| {
-                        if let InputEvent::Change = event {
-                            let text = filter.read(cx).value().to_string();
-                            filtered.update(cx, |grid, cx| {
-                                grid.clear_selection(cx);
-                                grid.delegate_mut().set_filter(&text);
-                                grid.refresh(cx);
-                            });
-                            cx.notify();
-                        }
+                    let form = cx.new(|cx| {
+                        let record = ResultGrid::record(grid.read(cx).delegate(), first);
+                        TableState::new(record, window, cx)
+                            .cell_selectable(true)
+                            .row_header(false)
                     });
+                    let ix = self.results.len();
+                    let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
+                    let filtering =
+                        cx.subscribe_in(&filter, window, move |this, filter, event, window, cx| {
+                            if let InputEvent::Change = event {
+                                let text = filter.read(cx).value().to_string();
+                                let Some(result) = this.results.get_mut(ix) else {
+                                    return;
+                                };
+                                result.grid.update(cx, |grid, cx| {
+                                    grid.clear_selection(cx);
+                                    grid.delegate_mut().set_filter(&text);
+                                    grid.refresh(cx);
+                                });
+                                result.read_chart(cx);
+                                result.show_record(0, window, cx);
+                                cx.notify();
+                            }
+                        });
+                    let record_number = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .default_value(first.map_or(String::new(), |_| "1".to_owned()))
+                    });
+                    let numbering = cx.subscribe_in(
+                        &record_number,
+                        window,
+                        move |this, input, event, window, cx| {
+                            if let InputEvent::PressEnter { .. } = event
+                                && let Some(result) = this.results.get_mut(ix)
+                            {
+                                let typed = input.read(cx).value().trim().parse::<usize>().ok();
+                                let record = typed.map_or(result.record, |n| n.saturating_sub(1));
+                                result.show_record(record, window, cx);
+                                cx.notify();
+                            }
+                        },
+                    );
                     self.results.push(ResultView {
                         timing: format!("{more} [Time: {millis}ms]"),
                         grid,
                         filter,
-                        _filtering: filtering,
+                        record: 0,
+                        form,
+                        record_number,
+                        chart: None,
+                        _subscriptions: [filtering, numbering],
                     });
                 }
                 Outcome::Count { count, millis } => {
@@ -888,17 +979,16 @@ impl QueryWindow {
             return div().size_full().bg(theme.muted).into_any_element();
         }
         let as_text = self.output == Output::Text;
-        let as_chart = self.output == Output::Chart;
         let page = match (as_text, self.result_tab) {
             (true, _) => text(&self.results_text),
-            (false, 0) if as_chart => self.render_chart(cx),
+            (false, 0) if self.output == Output::Form => self.render_forms(cx),
             (false, 0) => self.render_grids(cx),
             (false, _) => text(&self.messages_text),
         };
-        let tabs: &[&str] = match (as_text, as_chart) {
-            (true, _) => &["Results"],
-            (false, true) => &["Chart", "Messages"],
-            (false, false) => &["Results", "Messages"],
+        let tabs: &[&str] = if as_text {
+            &["Results"]
+        } else {
+            &["Results", "Messages"]
         };
         v_flex()
             .size_full()
@@ -922,6 +1012,12 @@ impl QueryWindow {
     /// to [`STACKED_ROWS`]; one alone fills the page.
     fn render_grids(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
+        let (border, radius, muted, muted_bg) = (
+            theme.border,
+            theme.radius,
+            theme.muted_foreground,
+            theme.muted,
+        );
         let alone = self.results.len() == 1;
         let row = gpui_kit::component::Size::Small.table_row_height();
         let grids = self.results.iter().enumerate().map(|(ix, result)| {
@@ -942,8 +1038,8 @@ impl QueryWindow {
                     result
                         .flex_none()
                         .border_1()
-                        .border_color(theme.border)
-                        .rounded(theme.radius)
+                        .border_color(border)
+                        .rounded(radius)
                         .overflow_hidden()
                 })
                 .on_action({
@@ -964,22 +1060,36 @@ impl QueryWindow {
                         .py_1()
                         .gap_2()
                         .text_sm()
-                        .text_color(theme.muted_foreground)
+                        .text_color(muted)
                         .when(!alone, |summary| {
-                            summary
-                                .bg(theme.muted)
-                                .border_b_1()
-                                .border_color(theme.border)
+                            summary.bg(muted_bg).border_b_1().border_color(border)
                         })
                         .child(div().flex_1().child(result.summary(cx)))
+                        .child(chart_button(
+                            ix,
+                            result.chart.is_some(),
+                            cx.entity().downgrade(),
+                        ))
+                        .child(export_button(ix, cx.entity().downgrade()))
                         .child(
                             div()
                                 .w(px(200.))
                                 .child(Input::new(&result.filter).small().cleanable(true)),
-                        )
-                        .child(export_button(ix, cx.entity().downgrade())),
+                        ),
                 )
-                .child(if alone {
+                .child(if let Some(chart) = &result.chart {
+                    let chart = self.render_chart(ix, chart, cx);
+                    match alone {
+                        true => chart,
+                        false => div()
+                            .flex_none()
+                            .h(px(STACKED_CHART))
+                            .flex()
+                            .flex_col()
+                            .child(chart)
+                            .into_any_element(),
+                    }
+                } else if alone {
                     grid.into_any_element()
                 } else {
                     // The header, the rows and room for the scrollbar.
@@ -1004,24 +1114,182 @@ impl QueryWindow {
         }
     }
 
-    /// The chosen result set as a chart, with what it charts above it.
-    fn render_chart(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The result sets one below the other a record at a time: each
+    /// column's name and value, under the record's number to go to.
+    fn render_forms(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let alone = self.results.len() == 1;
+        let row = gpui_kit::component::Size::Small.table_row_height();
+        let forms = self.results.iter().enumerate().map(|(ix, result)| {
+            let rows = result
+                .form
+                .read(cx)
+                .delegate()
+                .rows_count(cx)
+                .clamp(1, STACKED_ROWS);
+            let (records, total) = result.grid.read(cx).delegate().counts();
+            let at = result.record;
+            let this = cx.entity().downgrade();
+            let go = |id: &'static str,
+                      icon: AppIcon,
+                      tooltip: &'static str,
+                      to: fn(usize, usize) -> usize,
+                      on: bool| {
+                let this = this.clone();
+                Button::new((id, ix))
+                    .ghost()
+                    .small()
+                    .icon(icon)
+                    .tooltip(tooltip)
+                    .disabled(!on)
+                    .on_click(move |_, window, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            if let Some(result) = this.results.get_mut(ix) {
+                                result.show_record(to(result.record, records), window, cx);
+                                cx.notify();
+                            }
+                        });
+                    })
+            };
+            let of = match records == total {
+                true => format!("of {total}"),
+                false => format!("of {records} (filtered from {total})"),
+            };
+            let form = DataTable::new(&result.form)
+                .stripe(true)
+                .column_lines(true)
+                .small();
+            v_flex()
+                .when(alone, |result| result.flex_1().min_h_0())
+                .when(!alone, |result| {
+                    result
+                        .flex_none()
+                        .border_1()
+                        .border_color(theme.border)
+                        .rounded(theme.radius)
+                        .overflow_hidden()
+                })
+                .on_action({
+                    let form = result.form.clone();
+                    move |_: &Copy, _, cx| copy(&form, false, cx)
+                })
+                .on_action({
+                    let form = result.form.clone();
+                    move |_: &CopyWithHeaders, _, cx| copy(&form, true, cx)
+                })
+                .on_action({
+                    let form = result.form.clone();
+                    move |_: &SelectAll, _, cx| form.update(cx, result_grid::select_all)
+                })
+                .child(
+                    h_flex()
+                        .px_2()
+                        .py_1()
+                        .gap_1()
+                        .items_center()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .when(!alone, |bar| {
+                            bar.bg(theme.muted).border_b_1().border_color(theme.border)
+                        })
+                        .child("Record:")
+                        .child(go(
+                            "first",
+                            AppIcon::ChevronLeftPipe,
+                            "First",
+                            |_, _| 0,
+                            at > 0,
+                        ))
+                        .child(go(
+                            "previous",
+                            AppIcon::ChevronLeft,
+                            "Previous",
+                            |at, _| at.saturating_sub(1),
+                            at > 0,
+                        ))
+                        .child(
+                            div()
+                                .w(px(80.))
+                                .child(Input::new(&result.record_number).small()),
+                        )
+                        .child(go(
+                            "next",
+                            AppIcon::ChevronRight,
+                            "Next",
+                            |at, _| at + 1,
+                            at + 1 < records,
+                        ))
+                        .child(go(
+                            "last",
+                            AppIcon::ChevronRightPipe,
+                            "Last",
+                            |_, records| records.saturating_sub(1),
+                            at + 1 < records,
+                        ))
+                        .child(div().pl_1().child(of)),
+                )
+                .child(if alone {
+                    form.into_any_element()
+                } else {
+                    div()
+                        .flex_none()
+                        .h(row * (rows + 1) as f32 + px(16.))
+                        .child(form)
+                        .into_any_element()
+                })
+        });
+        let page = v_flex().id("forms").flex_1().min_h_0();
+        if alone {
+            page.children(forms).into_any_element()
+        } else {
+            page.gap_3()
+                .p_2()
+                .pr_5()
+                .children(forms)
+                .overflow_y_scrollbar()
+                .into_any_element()
+        }
+    }
+
+    /// Shows result `ix` as a chart, or as its grid again.
+    fn toggle_chart(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(result) = self.results.get_mut(ix) else {
+            return;
+        };
+        result.chart = match result.chart.take() {
+            Some(_) => None,
+            None => Some(ChartView {
+                chart: result_chart::Chart::default(),
+                points: Vec::new(),
+                labels: 0,
+            }),
+        };
+        result.read_chart(cx);
+        cx.notify();
+    }
+
+    fn change_chart(
+        &mut self,
+        ix: usize,
+        change: &dyn Fn(&mut result_chart::Chart),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(result) = self.results.get_mut(ix) else {
+            return;
+        };
+        if let Some(view) = &mut result.chart {
+            change(&mut view.chart);
+        }
+        result.read_chart(cx);
+        cx.notify();
+    }
+
+    /// Result `ix`'s chart, with what it charts above it.
+    fn render_chart(&self, ix: usize, view: &ChartView, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let ix = self.chart.result.min(self.results.len().saturating_sub(1));
-        let Some(result) = self.results.get(ix) else {
-            return div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(muted)
-                .child("The script returned no rows to chart.")
-                .into_any_element();
-        };
-        let grid = result.grid.read(cx).delegate();
-        let (label, value) = result_chart::columns(&self.chart, grid);
-        let (points, labels) = result_chart::points(&self.chart, grid);
+        let grid = self.results[ix].grid.read(cx).delegate();
+        let (label, value) = result_chart::columns(&view.chart, grid);
         let names: Vec<SharedString> = grid
             .columns()
             .iter()
@@ -1032,15 +1300,12 @@ impl QueryWindow {
         let pick = move |change: Change| {
             let this = this.clone();
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                let _ = this.update(cx, |this, cx| {
-                    change(&mut this.chart);
-                    cx.notify();
-                });
+                let _ = this.update(cx, |this, cx| this.change_chart(ix, &*change, cx));
             }
         };
         let choose = |id: &'static str, text: String, items: Vec<(SharedString, bool, Change)>| {
             let pick = pick.clone();
-            Button::new(id)
+            Button::new((id, ix))
                 .ghost()
                 .small()
                 .label(text)
@@ -1057,24 +1322,6 @@ impl QueryWindow {
                     menu
                 })
         };
-        let several = self.results.len() > 1;
-        let results = (0..self.results.len())
-            .map(|at| {
-                let change: Change = Rc::new(move |chart| {
-                    *chart = result_chart::Chart {
-                        result: at,
-                        kind: chart.kind,
-                        total: chart.total,
-                        ..Default::default()
-                    }
-                });
-                (
-                    SharedString::from(format!("Result {}", at + 1)),
-                    at == ix,
-                    change,
-                )
-            })
-            .collect();
         let label_items = names
             .iter()
             .enumerate()
@@ -1083,7 +1330,7 @@ impl QueryWindow {
                 (name.clone(), col == label, change)
             })
             .collect();
-        let counting = self.chart.total == Total::Count;
+        let counting = view.chart.total == Total::Count;
         let value_items = match counting {
             true => Vec::new(),
             false => numeric
@@ -1101,7 +1348,7 @@ impl QueryWindow {
             .map(|(total, name)| {
                 let total = *total;
                 let change: Change = Rc::new(move |chart| chart.total = total);
-                (SharedString::from(*name), total == self.chart.total, change)
+                (SharedString::from(*name), total == view.chart.total, change)
             })
             .collect();
         let value_text = match (counting, value) {
@@ -1111,21 +1358,22 @@ impl QueryWindow {
         };
         let total_name = result_chart::TOTALS
             .iter()
-            .find(|(total, _)| *total == self.chart.total)
+            .find(|(total, _)| *total == view.chart.total)
             .map_or("Sum", |(_, name)| *name);
-        let note = match (self.chart.kind, points.len() < labels) {
-            (ChartKind::Pie, true) => format!("{} largest of {labels} labels", points.len()),
-            (_, true) => format!("First {} of {labels} labels", points.len()),
+        let (points, labels) = (view.points.len(), view.labels);
+        let note = match (view.chart.kind, points < labels) {
+            (ChartKind::Pie, true) => format!("{points} largest of {labels} labels"),
+            (_, true) => format!("First {points} of {labels} labels"),
             (_, false) => format!("{labels} label(s)"),
         };
         let kinds = result_chart::KINDS.iter().map(|(kind, name, icon)| {
             let kind = *kind;
-            Button::new(*name)
+            Button::new((*name, ix))
                 .ghost()
                 .small()
                 .icon(*icon)
                 .tooltip(*name)
-                .selected(self.chart.kind == kind)
+                .selected(view.chart.kind == kind)
                 .on_click(pick(Rc::new(move |chart| chart.kind = kind)))
         });
         let this = cx.entity().downgrade();
@@ -1136,14 +1384,6 @@ impl QueryWindow {
             .py_1()
             .border_b_1()
             .border_color(theme.border)
-            .when(several, |bar| {
-                bar.child(choose(
-                    "chart-result",
-                    format!("Result {}", ix + 1),
-                    results,
-                ))
-                .child(separator(cx))
-            })
             .children(kinds)
             .child(separator(cx))
             .child(choose(
@@ -1156,24 +1396,24 @@ impl QueryWindow {
             .child(div().flex_1())
             .child(div().text_sm().text_color(muted).child(note))
             .child(
-                Button::new("chart-export")
+                Button::new(("chart-export", ix))
                     .ghost()
                     .small()
                     .icon(AppIcon::FileExport)
-                    .tooltip("Export")
+                    .tooltip("Save Chart")
                     .dropdown_menu(move |menu, _, _| {
                         let item = |label: &'static str, png: bool| {
                             let this = this.clone();
                             PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                                let _ =
-                                    this.update(cx, |this, cx| this.export_chart(png, window, cx));
+                                let _ = this
+                                    .update(cx, |this, cx| this.export_chart(ix, png, window, cx));
                             })
                         };
                         menu.item(item("Save as PNG…", true))
                             .item(item("Save as SVG…", false))
                     }),
             );
-        let body = match points.is_empty() {
+        let body = match view.points.is_empty() {
             true => div()
                 .size_full()
                 .flex()
@@ -1187,7 +1427,7 @@ impl QueryWindow {
                     _ => "There is nothing to chart.",
                 })
                 .into_any_element(),
-            false => result_chart::render(self.chart.kind, points, cx),
+            false => result_chart::render(view.chart.kind, view.points.clone(), cx),
         };
         v_flex()
             .flex_1()
@@ -1197,26 +1437,27 @@ impl QueryWindow {
             .into_any_element()
     }
 
-    /// Saves the chart shown as PNG or SVG.
-    fn export_chart(&mut self, png: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let ix = self.chart.result.min(self.results.len().saturating_sub(1));
+    /// Saves result `ix`'s chart as PNG or SVG.
+    fn export_chart(&mut self, ix: usize, png: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(result) = self.results.get(ix) else {
             return;
         };
+        let Some(view) = &result.chart else {
+            return;
+        };
         let grid = result.grid.read(cx).delegate();
-        let (label, value) = result_chart::columns(&self.chart, grid);
-        let (points, _) = result_chart::points(&self.chart, grid);
+        let (label, value) = result_chart::columns(&view.chart, grid);
         let name = |col: usize| grid.columns()[col].name.clone();
         let total = result_chart::TOTALS
             .iter()
-            .find(|(total, _)| *total == self.chart.total)
+            .find(|(total, _)| *total == view.chart.total)
             .map_or("Sum", |(_, name)| *name);
         let title = match value {
             Some(col) => format!("{total} of {} by {}", name(col), name(label)),
             None => format!("Rows by {}", name(label)),
         };
         let colors = result_chart::colors(cx);
-        let svg = result_chart::svg(self.chart.kind, &points, &title, &colors);
+        let svg = result_chart::svg(view.chart.kind, &view.points, &title, &colors);
         let file = format!("{}.{}", name(label), if png { "png" } else { "svg" });
         let folder = self
             .chart_folder
@@ -1440,12 +1681,8 @@ impl QueryWindow {
                 self.output == Output::Hidden,
             ))
             .child(tab("Grid", AppIcon::Table, self.output == Output::Grid))
+            .child(tab("Form", AppIcon::Form, self.output == Output::Form))
             .child(tab("Text", AppIcon::AlignLeft, self.output == Output::Text))
-            .child(tab(
-                "Chart",
-                AppIcon::ChartBar,
-                self.output == Output::Chart,
-            ))
             .on_click(cx.listener(|this, ix: &usize, _, cx| this.show_output(OUTPUTS[*ix], cx)))
     }
 
@@ -2329,7 +2566,7 @@ impl Render for QueryWindow {
                 cx.listener(|this, _: &ResultsText, _, cx| this.show_output(Output::Text, cx)),
             )
             .on_action(
-                cx.listener(|this, _: &ResultsChart, _, cx| this.show_output(Output::Chart, cx)),
+                cx.listener(|this, _: &ResultsForm, _, cx| this.show_output(Output::Form, cx)),
             )
             .on_action(cx.listener(|this, _: &ResultsToggle, _, cx| this.toggle_output(cx)))
             .on_action(

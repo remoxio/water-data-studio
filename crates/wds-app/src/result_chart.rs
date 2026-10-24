@@ -1,6 +1,7 @@
 //! A result set as a chart: one column's values along another's, totalled
 //! where a label repeats, as bars, a line, an area or a pie; saved as SVG
-//! or PNG.
+//! or PNG. Read only once the chart is turned on, and again as what it
+//! shows changes.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -55,7 +56,6 @@ pub const TOTALS: [(Total, &str); 5] = [
 /// What the chart shows; `None` columns are picked from the result.
 #[derive(Clone, PartialEq)]
 pub struct Chart {
-    pub result: usize,
     pub kind: Kind,
     pub label: Option<usize>,
     pub value: Option<usize>,
@@ -65,7 +65,6 @@ pub struct Chart {
 impl Default for Chart {
     fn default() -> Self {
         Self {
-            result: 0,
             kind: Kind::Bar,
             label: None,
             value: None,

@@ -97,7 +97,7 @@ actions!(
         ClearRecent,
         Save,
         SaveAs,
-        ResultsChart,
+        ResultsForm,
         NewWindow,
         CloseWindow,
         Quit,
@@ -602,8 +602,8 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                         b.query_action("Show or Hide", "", ResultsToggle),
                         MenuItem::separator(),
                         b.query_action("Grid", "pc:secondary-shift-g | mac:cmd-alt-g", ResultsGrid),
+                        b.query_action("Form", "", ResultsForm),
                         b.query_action("Text", "secondary-t", ResultsText),
-                        b.query_action("Chart", "", ResultsChart),
                     ]
                 }),
                 b.pending("Execute Current", "pc:secondary-enter | mac:ctrl-enter"),

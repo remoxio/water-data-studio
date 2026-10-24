@@ -188,10 +188,13 @@ Table opens Create Table in the diagram's schema; Remove from Diagram
 (Delete) leaves a box out; Script opens the Schema Script Generator at the
 diagram's tables. File › Open also opens SQL files into a new Query Analyzer
 on the server selected.
-A Query Analyzer's results show as grids, as text, or as a chart (Query ›
-Results › Chart): bars, a line, an area or a pie of one column's values by
-another's, totalled (sum, average, count, minimum, maximum) where a label
-repeats, over the rows the grid's filter shows; saved as PNG or SVG. A
+A Query Analyzer's results show as grids, a record at a time (Form: each
+column's name and value, with the record's number to go to), or as text. A
+grid's Chart button shows its result set as bars, a line, an area or a pie
+of one column's values by another's, totalled (sum, average, count, minimum,
+maximum) where a label repeats, over the rows its filter shows; saved as PNG
+or SVG. A chart is read only once turned on, and again when what it shows
+changes. A
 server's menu connects, disconnects, reconnects, clones and unregisters it,
 and shows what the server and its driver report (Server Support
 Information). Forms and query windows open as
