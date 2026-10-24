@@ -40,5 +40,11 @@ rust_xlsxwriter = { version = "0.101.0", default-features = false }
 # Zips several results' CSV files; rust_xlsxwriter builds it already.
 zip = { version = "9.0", default-features = false, features = ["deflate"] }
 
+# Set the Dock icon of a run outside the app bundle; GPUI builds them already.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSImage", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSData"] }
+
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

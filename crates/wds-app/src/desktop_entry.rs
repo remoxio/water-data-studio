@@ -1,6 +1,8 @@
 //! The app's icon. Linux desktops show a window's icon from the launcher
 //! entry named after its app id, which the packages install; run from
 //! anywhere else, the app writes its own. X11 also takes it from the window.
+//! macOS takes it from the app bundle; run outside one, the app sets the
+//! Dock's.
 
 use std::sync::Arc;
 
@@ -109,6 +111,29 @@ fn exec_arg(path: &std::path::Path) -> String {
     }
     arg.push('"');
     arg.replace('\\', "\\\\")
+}
+
+/// Gives the Dock the app's icon when it runs outside its bundle, where
+/// macOS shows a bare executable's.
+#[cfg(target_os = "macos")]
+pub fn set_dock_icon() {
+    use objc2::{AnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+
+    const ICNS: &[u8] = include_bytes!("../../../packaging/icons/waterdatastudio.icns");
+    let bundled = std::env::current_exe().is_ok_and(|exe| {
+        exe.ancestors()
+            .any(|dir| dir.extension() == Some("app".as_ref()))
+    });
+    let Some(main_thread) = MainThreadMarker::new().filter(|_| !bundled) else {
+        return;
+    };
+    if let Some(icon) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(ICNS)) {
+        let app = NSApplication::sharedApplication(main_thread);
+        // SAFETY: on the main thread, with an image.
+        unsafe { app.setApplicationIconImage(Some(&icon)) };
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

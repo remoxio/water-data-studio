@@ -104,6 +104,8 @@ fn main() {
     let moved = registry::move_old_settings();
     gpui_kit::application().with_assets(AppAssets).run(|cx| {
         gpui_kit::init(cx);
+        #[cfg(target_os = "macos")]
+        desktop_entry::set_dock_icon();
         cx.set_global(options::Options::load());
         menus::init(cx);
         debugger_window::bind_keys(cx);
