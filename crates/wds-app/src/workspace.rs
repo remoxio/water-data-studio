@@ -32,6 +32,7 @@ use crate::database_properties;
 use crate::datatype_form::{self, DatatypeTarget};
 use crate::desktop_entry;
 use crate::domain_form::{self, DomainTarget};
+use crate::er_view;
 use crate::event_form::{self, EventTarget};
 use crate::fields_form::{self, FieldsTarget};
 use crate::icons::AppIcon;
@@ -41,11 +42,11 @@ use crate::login_dialog::{self, Login};
 use crate::menus::{
     About, CloseTab, CloseWindow, Connect, DataCompare, DataMasking, DatabaseSynchronization,
     Disconnect, ErDiagramGenerator, Execute, ExportData, ImportFromAds, KeyboardShortcuts, NextTab,
-    Pending, PreviousTab, QueryAnalyzer, QueryAnalyzerAs, QueryBuilder, RandomDataGenerator,
-    Reconnect, RegisterServer, RegisterServerClone, RestorePanelLayout, SaveResults, SchemaCompare,
-    SchemaScriptGenerator, ServerProperties, ServerScriptGenerator, ServerSupportInformation,
-    ShowSettings, ToggleAiPanel, ToggleAllPanels, ToggleFilePanel, ToggleProjectPanel,
-    ToggleServerPanel, UnregisterServer,
+    Open, OpenRecent, Pending, PreviousTab, QueryAnalyzer, QueryAnalyzerAs, QueryBuilder,
+    RandomDataGenerator, Reconnect, RegisterServer, RegisterServerClone, RestorePanelLayout, Save,
+    SaveAs, SaveResults, SchemaCompare, SchemaScriptGenerator, ServerProperties,
+    ServerScriptGenerator, ServerSupportInformation, ShowSettings, ToggleAiPanel, ToggleAllPanels,
+    ToggleFilePanel, ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
 };
 use crate::message::{Message, SQL_FAILED};
 use crate::name_dialog;
@@ -207,6 +208,7 @@ pub struct Workspace {
     _appearance: Subscription,
     /// Menus with checked items follow the options.
     _options: Subscription,
+    _server_type: Subscription,
 }
 
 struct Area {
@@ -269,6 +271,10 @@ impl Workspace {
             // The AI Assist tab shows once a provider is chosen, on its side.
             this.follow_ai_side(cx);
         });
+        // Server › DBA Tools follows the server selected.
+        let server_type = cx.observe_global::<crate::menus::MenuServer>(|this, cx| {
+            this.menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx))
+        });
         let area = Self::new_area(&registry, cx);
         let side_split = cx.new(|_| ResizableState::default());
         let side_resized = cx.subscribe(&side_split, |this, _, _: &ResizablePanelEvent, cx| {
@@ -305,6 +311,7 @@ impl Workspace {
             last_script_folder: None,
             _appearance: appearance,
             _options: options,
+            _server_type: server_type,
         }
     }
 
@@ -1331,18 +1338,38 @@ impl Workspace {
         self.open_view(true, window, cx);
     }
 
+    fn open_view(&mut self, read_only: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.selected_view(cx) {
+            let SelectedView {
+                server,
+                db,
+                schema,
+                name,
+                ..
+            } = view;
+            self.open_view_form(server, db, schema, name, read_only, window, cx);
+        }
+    }
+
     /// Reads the view, its grants and the roles, then opens the form;
     /// `read_only` also reads what depends on it and what it depends on.
-    fn open_view(&mut self, read_only: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(SelectedView {
-            server,
-            db,
-            schema,
-            name,
-            dialect,
-            ..
-        }) = self.selected_view(cx)
-        else {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn open_view_form(
+        &mut self,
+        server: String,
+        db: String,
+        schema: String,
+        name: String,
+        read_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dialect) = crate::servers::dialect(
+            self.servers
+                .read(cx)
+                .server_type(&server)
+                .unwrap_or_default(),
+        ) else {
             return;
         };
         let forms = dialect.forms();
@@ -2260,7 +2287,7 @@ impl Workspace {
     /// Reads the dropdowns' choices and, to alter or show, the table; then
     /// opens the form.
     #[allow(clippy::too_many_arguments)]
-    fn open_table_form(
+    pub(crate) fn open_table_form(
         &mut self,
         server: String,
         db: String,
@@ -2836,8 +2863,88 @@ impl Workspace {
         script_generator::open(services, settings, found.is_some(), None, window, cx);
     }
 
-    /// ER Modeler › Generate, at the tables of the database, schema or
-    /// folder chosen in the tree, else as it was last.
+    fn services(&self, cx: &Context<Self>) -> data_compare::Services {
+        data_compare::Services {
+            servers: self.servers.downgrade(),
+            workspace: cx.entity().downgrade(),
+            registry: self.registry.clone(),
+        }
+    }
+
+    /// File › Open: an ER diagram, or SQL into a new Query Analyzer on the
+    /// server chosen in the tree.
+    fn open(&mut self, _: &Open, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| this.open_file(path, window, cx));
+        })
+        .detach();
+    }
+
+    fn open_recent(&mut self, recent: &OpenRecent, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_file(PathBuf::from(recent.path.as_ref()), window, cx);
+    }
+
+    fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if path
+            .extension()
+            .is_some_and(|ext| ext == er_view::EXTENSION)
+        {
+            if let Some(view) = er_view::open_file(self.services(cx), path, window, cx) {
+                self.open_document(view, window, cx);
+            }
+            return;
+        }
+        let text = match std::fs::read(&path) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(err) => {
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    crate::recent::remove(&path, cx);
+                }
+                let text = format!("{} could not be opened: {err}", path.display());
+                return Message::error("Open", text).show(window, cx);
+            }
+        };
+        if let Some(place) = self.query_place(window, cx) {
+            let opened = self.open_query(
+                &place.reg.name,
+                place.database,
+                place.schema,
+                &text,
+                window,
+                cx,
+            );
+            if opened.is_some() {
+                crate::recent::add(&path, cx);
+            }
+        }
+    }
+
+    /// File › Save and Save As where the document does not save itself.
+    fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        let text = "File › Save is not available for this tab yet.";
+        window.push_notification(Notification::info(text), cx);
+    }
+
+    fn save_as(&mut self, _: &SaveAs, window: &mut Window, cx: &mut Context<Self>) {
+        let text = "File › Save As is not available for this tab yet.";
+        window.push_notification(Notification::info(text), cx);
+    }
+
+    /// File › New › ER Diagram and Tools › ER Diagram Generator, at the
+    /// tables of the database, schema or folder chosen in the tree, else as
+    /// it was last.
     fn er_diagram_generator(
         &mut self,
         _: &ErDiagramGenerator,
@@ -3702,6 +3809,10 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::schema_script_generator))
             .on_action(cx.listener(Self::server_script_generator))
             .on_action(cx.listener(Self::er_diagram_generator))
+            .on_action(cx.listener(Self::open))
+            .on_action(cx.listener(Self::open_recent))
+            .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::data_masking))
             .on_action(cx.listener(Self::export_data))
             .on_action(cx.listener(Self::schema_compare))

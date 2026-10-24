@@ -12,6 +12,7 @@ use gpui_kit::component::input::{
     Copy, Cut, Editor, EditorState, Escape, Input, InputEvent, InputState, NumberInput, Paste,
     Position, Redo, Replace, Search, SelectAll, Undo,
 };
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -20,7 +21,8 @@ use gpui_kit::component::table::{DataTable, TableDelegate, TableState};
 use gpui_kit::component::toolbar::Toolbar;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme, Icon, IndexPath, Sizable, WindowExt, h_flex, resize_handle_appearance, v_flex,
+    ActiveTheme, Disableable, Icon, IndexPath, Selectable, Sizable, WindowExt, h_flex,
+    resize_handle_appearance, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -37,13 +39,15 @@ use crate::icons::AppIcon;
 use crate::menus::{
     CopyWithHeaders, Describe, Execute, ExecuteExplain, ExecuteExplainAnalyze, FindNext,
     FindPrevious, FindWordAtCaret, Fold, FoldAll, FoldSelection, Pending, QUERY_WINDOW,
-    RefreshAutoSchema, ResultsGrid, ResultsText, ResultsToggle, SaveResults, ToLowerCase,
-    ToUpperCase, ToggleAutoComplete, Unfold, UnfoldAll, UnfoldSelection,
+    RefreshAutoSchema, ResultsChart, ResultsGrid, ResultsText, ResultsToggle, SaveResults,
+    ToLowerCase, ToUpperCase, ToggleAutoComplete, Unfold, UnfoldAll, UnfoldSelection,
 };
+use crate::message::Message;
 use crate::minimap::Minimap;
 use crate::options::{self, Options};
 use crate::output_text::{self, OutputText};
 use crate::plan_view::{Entry, PlanView};
+use crate::result_chart::{self, Kind as ChartKind, Total};
 use crate::result_grid::{self, ResultGrid};
 use crate::save_results;
 use crate::servers::Registration;
@@ -302,16 +306,20 @@ fn copy(grid: &Entity<TableState<ResultGrid>>, headers: bool, cx: &mut App) {
 /// What runs once the databases are listed.
 type Then = Box<dyn FnOnce(&mut QueryWindow, &mut Window, &mut Context<QueryWindow>)>;
 
-/// How results show: not at all, as grids, or as text.
+/// A choice of the chart's toolbar.
+type Change = Rc<dyn Fn(&mut result_chart::Chart)>;
+
+/// How results show: not at all, as grids, as text or as a chart.
 #[derive(Clone, Copy, PartialEq)]
 enum Output {
     Hidden,
     Grid,
     Text,
+    Chart,
 }
 
 /// In the switch's order.
-const OUTPUTS: [Output; 3] = [Output::Hidden, Output::Grid, Output::Text];
+const OUTPUTS: [Output; 4] = [Output::Hidden, Output::Grid, Output::Text, Output::Chart];
 
 /// How long the results take to slide in or out.
 const SLIDE: Duration = Duration::from_millis(220);
@@ -398,8 +406,12 @@ pub struct QueryWindow {
     messages: Vec<(String, bool)>,
     /// Results as text instead of grids, all in one page with the messages.
     output: Output,
-    /// Grid or Text, as last shown: what showing the hidden results shows.
+    /// Grid, Text or Chart, as last shown: what showing the hidden results
+    /// shows.
     shown: Output,
+    chart: result_chart::Chart,
+    /// Where a chart was last saved.
+    chart_folder: Option<std::path::PathBuf>,
     /// How tall the results are when shown, once resized; till then half
     /// the split.
     results_height: Option<f32>,
@@ -535,6 +547,8 @@ impl QueryWindow {
             messages: Vec::new(),
             output: Output::Grid,
             shown: Output::Grid,
+            chart: result_chart::Chart::default(),
+            chart_folder: None,
             results_height: None,
             resizing: Rc::new(Cell::new(false)),
             split_height: Rc::new(Cell::new(0.)),
@@ -874,15 +888,17 @@ impl QueryWindow {
             return div().size_full().bg(theme.muted).into_any_element();
         }
         let as_text = self.output == Output::Text;
+        let as_chart = self.output == Output::Chart;
         let page = match (as_text, self.result_tab) {
             (true, _) => text(&self.results_text),
+            (false, 0) if as_chart => self.render_chart(cx),
             (false, 0) => self.render_grids(cx),
             (false, _) => text(&self.messages_text),
         };
-        let tabs: &[&str] = if as_text {
-            &["Results"]
-        } else {
-            &["Results", "Messages"]
+        let tabs: &[&str] = match (as_text, as_chart) {
+            (true, _) => &["Results"],
+            (false, true) => &["Chart", "Messages"],
+            (false, false) => &["Results", "Messages"],
         };
         v_flex()
             .size_full()
@@ -986,6 +1002,259 @@ impl QueryWindow {
                 .overflow_y_scrollbar()
                 .into_any_element()
         }
+    }
+
+    /// The chosen result set as a chart, with what it charts above it.
+    fn render_chart(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let ix = self.chart.result.min(self.results.len().saturating_sub(1));
+        let Some(result) = self.results.get(ix) else {
+            return div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(muted)
+                .child("The script returned no rows to chart.")
+                .into_any_element();
+        };
+        let grid = result.grid.read(cx).delegate();
+        let (label, value) = result_chart::columns(&self.chart, grid);
+        let (points, labels) = result_chart::points(&self.chart, grid);
+        let names: Vec<SharedString> = grid
+            .columns()
+            .iter()
+            .map(|column| column.name.clone().into())
+            .collect();
+        let numeric: Vec<usize> = (0..names.len()).filter(|col| grid.numeric(*col)).collect();
+        let this = cx.entity().downgrade();
+        let pick = move |change: Change| {
+            let this = this.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |this, cx| {
+                    change(&mut this.chart);
+                    cx.notify();
+                });
+            }
+        };
+        let choose = |id: &'static str, text: String, items: Vec<(SharedString, bool, Change)>| {
+            let pick = pick.clone();
+            Button::new(id)
+                .ghost()
+                .small()
+                .label(text)
+                .dropdown_caret(true)
+                .disabled(items.is_empty())
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (label, checked, change) in &items {
+                        menu = menu.item(
+                            PopupMenuItem::new(label.clone())
+                                .checked(*checked)
+                                .on_click(pick(change.clone())),
+                        );
+                    }
+                    menu
+                })
+        };
+        let several = self.results.len() > 1;
+        let results = (0..self.results.len())
+            .map(|at| {
+                let change: Change = Rc::new(move |chart| {
+                    *chart = result_chart::Chart {
+                        result: at,
+                        kind: chart.kind,
+                        total: chart.total,
+                        ..Default::default()
+                    }
+                });
+                (
+                    SharedString::from(format!("Result {}", at + 1)),
+                    at == ix,
+                    change,
+                )
+            })
+            .collect();
+        let label_items = names
+            .iter()
+            .enumerate()
+            .map(|(col, name)| {
+                let change: Change = Rc::new(move |chart| chart.label = Some(col));
+                (name.clone(), col == label, change)
+            })
+            .collect();
+        let counting = self.chart.total == Total::Count;
+        let value_items = match counting {
+            true => Vec::new(),
+            false => numeric
+                .iter()
+                .filter(|col| **col != label)
+                .map(|col| {
+                    let col = *col;
+                    let change: Change = Rc::new(move |chart| chart.value = Some(col));
+                    (names[col].clone(), Some(col) == value, change)
+                })
+                .collect(),
+        };
+        let total_items = result_chart::TOTALS
+            .iter()
+            .map(|(total, name)| {
+                let total = *total;
+                let change: Change = Rc::new(move |chart| chart.total = total);
+                (SharedString::from(*name), total == self.chart.total, change)
+            })
+            .collect();
+        let value_text = match (counting, value) {
+            (true, _) => "Values: rows".to_owned(),
+            (false, Some(col)) => format!("Values: {}", names[col]),
+            (false, None) => "Values: none".to_owned(),
+        };
+        let total_name = result_chart::TOTALS
+            .iter()
+            .find(|(total, _)| *total == self.chart.total)
+            .map_or("Sum", |(_, name)| *name);
+        let note = match (self.chart.kind, points.len() < labels) {
+            (ChartKind::Pie, true) => format!("{} largest of {labels} labels", points.len()),
+            (_, true) => format!("First {} of {labels} labels", points.len()),
+            (_, false) => format!("{labels} label(s)"),
+        };
+        let kinds = result_chart::KINDS.iter().map(|(kind, name, icon)| {
+            let kind = *kind;
+            Button::new(*name)
+                .ghost()
+                .small()
+                .icon(*icon)
+                .tooltip(*name)
+                .selected(self.chart.kind == kind)
+                .on_click(pick(Rc::new(move |chart| chart.kind = kind)))
+        });
+        let this = cx.entity().downgrade();
+        let bar = h_flex()
+            .flex_none()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .when(several, |bar| {
+                bar.child(choose(
+                    "chart-result",
+                    format!("Result {}", ix + 1),
+                    results,
+                ))
+                .child(separator(cx))
+            })
+            .children(kinds)
+            .child(separator(cx))
+            .child(choose(
+                "chart-labels",
+                format!("Labels: {}", names[label]),
+                label_items,
+            ))
+            .child(choose("chart-values", value_text, value_items))
+            .child(choose("chart-total", total_name.to_owned(), total_items))
+            .child(div().flex_1())
+            .child(div().text_sm().text_color(muted).child(note))
+            .child(
+                Button::new("chart-export")
+                    .ghost()
+                    .small()
+                    .icon(AppIcon::FileExport)
+                    .tooltip("Export")
+                    .dropdown_menu(move |menu, _, _| {
+                        let item = |label: &'static str, png: bool| {
+                            let this = this.clone();
+                            PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                                let _ =
+                                    this.update(cx, |this, cx| this.export_chart(png, window, cx));
+                            })
+                        };
+                        menu.item(item("Save as PNG…", true))
+                            .item(item("Save as SVG…", false))
+                    }),
+            );
+        let body = match points.is_empty() {
+            true => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(muted)
+                .child(match value {
+                    None if !counting => {
+                        "The result has no column of numbers: count its rows instead."
+                    }
+                    _ => "There is nothing to chart.",
+                })
+                .into_any_element(),
+            false => result_chart::render(self.chart.kind, points, cx),
+        };
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .child(bar)
+            .child(div().flex_1().min_h_0().p_4().child(body))
+            .into_any_element()
+    }
+
+    /// Saves the chart shown as PNG or SVG.
+    fn export_chart(&mut self, png: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = self.chart.result.min(self.results.len().saturating_sub(1));
+        let Some(result) = self.results.get(ix) else {
+            return;
+        };
+        let grid = result.grid.read(cx).delegate();
+        let (label, value) = result_chart::columns(&self.chart, grid);
+        let (points, _) = result_chart::points(&self.chart, grid);
+        let name = |col: usize| grid.columns()[col].name.clone();
+        let total = result_chart::TOTALS
+            .iter()
+            .find(|(total, _)| *total == self.chart.total)
+            .map_or("Sum", |(_, name)| *name);
+        let title = match value {
+            Some(col) => format!("{total} of {} by {}", name(col), name(label)),
+            None => format!("Rows by {}", name(label)),
+        };
+        let colors = result_chart::colors(cx);
+        let svg = result_chart::svg(self.chart.kind, &points, &title, &colors);
+        let file = format!("{}.{}", name(label), if png { "png" } else { "svg" });
+        let folder = self
+            .chart_folder
+            .clone()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| ".".into());
+        let picked = cx.prompt_for_new_path(&folder, Some(&file));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = picked.await else {
+                return;
+            };
+            let written = cx
+                .background_spawn({
+                    let path = path.clone();
+                    async move {
+                        let bytes = match png {
+                            true => crate::er_view::png_of(&svg)?,
+                            false => svg.into_bytes(),
+                        };
+                        std::fs::write(&path, bytes).map_err(|err| err.to_string())
+                    }
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.chart_folder = path.parent().map(|folder| folder.to_path_buf());
+                match written {
+                    Ok(()) => {
+                        let text = format!("Saved to {}", path.display());
+                        window.push_notification(Notification::info(text), cx);
+                    }
+                    Err(err) => {
+                        let text = format!("{} could not be saved: {err}", path.display());
+                        Message::error("Export", text).show(window, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// Slides the results in or out when they are shown or hidden.
@@ -1172,6 +1441,11 @@ impl QueryWindow {
             ))
             .child(tab("Grid", AppIcon::Table, self.output == Output::Grid))
             .child(tab("Text", AppIcon::AlignLeft, self.output == Output::Text))
+            .child(tab(
+                "Chart",
+                AppIcon::ChartBar,
+                self.output == Output::Chart,
+            ))
             .on_click(cx.listener(|this, ix: &usize, _, cx| this.show_output(OUTPUTS[*ix], cx)))
     }
 
@@ -2053,6 +2327,9 @@ impl Render for QueryWindow {
             )
             .on_action(
                 cx.listener(|this, _: &ResultsText, _, cx| this.show_output(Output::Text, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ResultsChart, _, cx| this.show_output(Output::Chart, cx)),
             )
             .on_action(cx.listener(|this, _: &ResultsToggle, _, cx| this.toggle_output(cx)))
             .on_action(

@@ -13,7 +13,9 @@ use gpui_kit::component::input::{
     Copy, Cut, Paste, Redo, Replace, Search, SelectAll, ShowCompletions, Undo,
 };
 use gpui_kit::component::notification::Notification;
-use gpui_kit::{Action, App, Menu, MenuItem, SharedString, SystemMenuType, Window, actions};
+use gpui_kit::{
+    Action, App, Global, Menu, MenuItem, SharedString, SystemMenuType, Window, actions,
+};
 use serde_json::Value;
 
 use crate::keymap::{self, Command, Place};
@@ -91,6 +93,11 @@ actions!(
         ResultsToggle,
         SaveResults,
         ImportFromAds,
+        Open,
+        ClearRecent,
+        Save,
+        SaveAs,
+        ResultsChart,
         NewWindow,
         CloseWindow,
         Quit,
@@ -100,6 +107,28 @@ actions!(
         ShowAll
     ]
 );
+
+/// File › Open Recent's file.
+#[derive(Action, Clone, PartialEq)]
+#[action(namespace = wds, no_json)]
+pub struct OpenRecent {
+    pub path: SharedString,
+}
+
+/// The type of the server selected in the tree, whose tools Server › DBA
+/// Tools shows.
+#[derive(Default)]
+pub struct MenuServer(Option<String>);
+
+impl Global for MenuServer {}
+
+/// Shows the DBA Tools of `server_type` in the Server menu.
+pub fn set_server_type(server_type: Option<String>, cx: &mut App) {
+    if cx.try_global::<MenuServer>().map(|m| &m.0) != Some(&server_type) {
+        cx.set_global(MenuServer(server_type));
+        refresh(cx);
+    }
+}
 
 /// A menu entry that is laid out but not implemented yet. The menu name
 /// keeps same-named items (Server › Reconnect, Query › Reconnect) apart,
@@ -145,6 +174,10 @@ struct Builder {
     auto_complete: bool,
     /// Aqua Data Studio has registered servers here, to import.
     ads: bool,
+    /// The files File › Open Recent lists, newest first.
+    recent: Vec<String>,
+    /// The selected server's type.
+    server_type: Option<String>,
 }
 
 impl Builder {
@@ -247,6 +280,13 @@ impl Builder {
             Box::new(SelectAll),
             Place::Grid,
         );
+        other(
+            "ER Diagrams",
+            "Remove from Diagram",
+            "pc:delete | mac:backspace",
+            Box::new(crate::er_view::RemoveFromDiagram),
+            Place::Diagram,
+        );
     }
 
     fn action<A: Action + Clone>(
@@ -313,14 +353,37 @@ impl Builder {
         MenuItem::submenu(Menu::new(label).items(items))
     }
 
-    /// Every Open Recent submenu: the recent files, then Clear Recent.
+    /// The recent files, then Clear Recent.
     fn open_recent(&mut self) -> MenuItem {
-        self.submenu("Open Recent", |b| vec![b.pending("Clear Recent", "")])
+        let files: Vec<MenuItem> = self
+            .recent
+            .iter()
+            .map(|path| {
+                let name = std::path::Path::new(path)
+                    .file_name()
+                    .map_or(path.clone(), |name| name.to_string_lossy().into_owned());
+                let path = SharedString::from(path.clone());
+                MenuItem::action(name, OpenRecent { path })
+            })
+            .collect();
+        let none = files.is_empty();
+        self.submenu("Open Recent", move |b| {
+            files
+                .into_iter()
+                .chain((!none).then(MenuItem::separator))
+                .chain([b.action("Clear Recent", "", ClearRecent).disabled(none)])
+                .collect()
+        })
     }
 
-    /// A submenu whose contents are not known yet.
-    fn pending_submenu(&mut self, label: &'static str) -> MenuItem {
-        self.submenu(label, |b| vec![b.pending("Not available yet", "")])
+    /// The selected server's DBA tools.
+    fn dba_tools(&mut self) -> MenuItem {
+        let server_type = self.server_type.clone();
+        self.submenu("DBA Tools", move |b| match server_type {
+            Some(kind) if crate::servers::is_postgres(&kind) => b.grouped(POSTGRES_DBA_TOOLS),
+            Some(_) => vec![b.pending("Not available yet", "")],
+            None => vec![MenuItem::action("No server selected", About).disabled(true)],
+        })
     }
 
     /// Items without shortcuts, with a separator between groups.
@@ -345,20 +408,8 @@ fn menu(
     Menu::new(name).items(items(b))
 }
 
-/// Database types with their own DBA Tools submenu.
-const DBA_TOOLS: [&str; 9] = [
-    "Apache Cloudberry",
-    "DB2 - LUW",
-    "Informix",
-    "MS SQL Server",
-    "MariaDB 10.x",
-    "MySQL",
-    "Oracle",
-    "PostgreSQL",
-    "Sybase ASE",
-];
-
-/// DBA Tools › PostgreSQL, in groups. The server tree's menus offer the same.
+/// Server › DBA Tools of PostgreSQL, in groups. The server tree's menus
+/// offer the same.
 pub const POSTGRES_DBA_TOOLS: &[&[&str]] = &[
     &["Instance Manager"],
     &["Storage Manager", "Security Manager", "Session Manager"],
@@ -395,6 +446,8 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.submenu("New", |b| {
                     vec![
                         b.action("Query Analyzer", "secondary-n", QueryAnalyzer),
+                        b.pending("Query Analyzer Clone", ""),
+                        b.pending("Query Analyzer Clone with Content", ""),
                         MenuItem::separator(),
                         b.pending("Text Editor", ""),
                         b.pending("HTML Editor", ""),
@@ -404,18 +457,18 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                         b.pending("Image Viewer", ""),
                         MenuItem::separator(),
                         b.action("Query Builder", "secondary-k b", QueryBuilder),
-                        b.pending("ER Model", ""),
+                        b.action("ER Diagram", "", ErDiagramGenerator),
                         b.pending("Project", ""),
                     ]
                 }),
-                b.pending("Open", ""),
+                b.action("Open...", "", Open),
                 b.open_recent(),
                 sep(),
                 b.pending("New in Current Window", ""),
                 b.pending("Open in Current Window", "secondary-o"),
                 sep(),
-                b.pending("Save", "secondary-s"),
-                b.pending("Save As...", "secondary-shift-s"),
+                b.action("Save", "secondary-s", Save),
+                b.action("Save As...", "secondary-shift-s", SaveAs),
                 b.pending("Save All", ""),
                 b.action("Save Results", "secondary-r", SaveResults),
                 sep(),
@@ -518,32 +571,26 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.pending("New Server Group", ""),
                 b.tree_pending("Delete Server Group", "pc:delete | mac:cmd-backspace"),
                 sep(),
+                b.tree_action("Register Server", "pc:insert", RegisterServer),
                 b.tree_action(
                     "Register Server Clone",
                     "pc:shift-insert",
                     RegisterServerClone,
                 ),
-                sep(),
-                b.tree_action("Register Server", "pc:insert", RegisterServer),
-                b.pending("Register SSH Server", ""),
                 b.tree_action(
                     "Unregister Server",
                     "pc:delete | mac:cmd-backspace",
                     UnregisterServer,
                 ),
-                b.action("Server Properties", "secondary-shift-p", ServerProperties),
                 sep(),
                 b.tree_action("Connect", "pc:secondary-insert | mac:cmd-down", Connect),
                 b.tree_action("Disconnect", "secondary-delete", Disconnect),
                 b.action("Reconnect", "", Reconnect),
                 sep(),
-                b.action("Query Analyzer", "", QueryAnalyzer),
-                b.pending("Query Analyzer Clone", ""),
-                b.pending("Query Analyzer Clone with Content", ""),
-                b.action("Query Builder", "", QueryBuilder),
-                b.pending("Shell", "secondary-shift-f"),
+                b.action("Server Properties", "secondary-shift-p", ServerProperties),
+                b.action("Support Information", "", ServerSupportInformation),
                 sep(),
-                b.action("Execute", "", Execute),
+                b.dba_tools(),
             ]
         }),
         menu(b, "Query", |b| {
@@ -556,6 +603,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                         MenuItem::separator(),
                         b.query_action("Grid", "pc:secondary-shift-g | mac:cmd-alt-g", ResultsGrid),
                         b.query_action("Text", "secondary-t", ResultsText),
+                        b.query_action("Chart", "", ResultsChart),
                     ]
                 }),
                 b.pending("Execute Current", "pc:secondary-enter | mac:ctrl-enter"),
@@ -648,25 +696,6 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.pending("Format Script", "secondary-shift-b"),
             ]
         }),
-        menu(b, "Query Builder", |b| {
-            vec![
-                b.action("New", "", QueryBuilder),
-                b.pending("Open", ""),
-                b.open_recent(),
-            ]
-        }),
-        menu(b, "Visual Analytics", |b| {
-            vec![b.pending("New", ""), b.pending("Open", ""), b.open_recent()]
-        }),
-        menu(b, "ER Modeler", |b| {
-            vec![
-                b.pending("New", ""),
-                b.pending("Open", ""),
-                b.open_recent(),
-                sep(),
-                b.action("Generate", "", ErDiagramGenerator),
-            ]
-        }),
         menu(b, "Tools", |b| {
             vec![
                 b.pending("Import Data", ""),
@@ -674,6 +703,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 sep(),
                 b.action("Schema Script Generator", "", SchemaScriptGenerator),
                 b.action("Server Script Generator", "", ServerScriptGenerator),
+                b.action("ER Diagram Generator", "", ErDiagramGenerator),
                 sep(),
                 b.pending("Object Search", ""),
                 sep(),
@@ -701,14 +731,6 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.action("Random Table and Data Generator", "", RandomDataGenerator),
                 b.pending("Manage Unit Tests", ""),
             ]
-        }),
-        menu(b, "DBA Tools", |b| {
-            Vec::from(DBA_TOOLS.map(|db| match db {
-                "PostgreSQL" | "Apache Cloudberry" => {
-                    b.submenu(db, |b| b.grouped(POSTGRES_DBA_TOOLS))
-                }
-                _ => b.pending_submenu(db),
-            }))
         }),
         menu(b, "Window", |b| {
             vec![
@@ -796,6 +818,10 @@ fn builder(cx: &App) -> Builder {
         mac: cfg!(target_os = "macos"),
         auto_complete: cx.global::<Options>().check(options::AUTO_COMPLETE),
         ads: crate::ads_import::default_folder().is_some_and(|folder| folder.is_dir()),
+        recent: crate::recent::files(cx),
+        server_type: cx
+            .try_global::<MenuServer>()
+            .and_then(|server| server.0.clone()),
         ..Default::default()
     }
 }
@@ -822,6 +848,7 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &ClearRecent, cx| crate::recent::clear(cx));
     cx.on_action(|_: &ToggleAutoComplete, cx| {
         let on = !cx.global::<Options>().check(options::AUTO_COMPLETE);
         cx.global_mut::<Options>()

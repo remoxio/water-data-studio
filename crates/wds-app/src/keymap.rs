@@ -54,6 +54,7 @@ pub enum Place {
     /// Any text field, the Query Analyzer's editor too.
     Editor,
     Grid,
+    Diagram,
 }
 
 impl Place {
@@ -65,6 +66,7 @@ impl Place {
             Place::ServerTree => &[Some(SERVER_TREE)],
             Place::Editor => &[Some("Input")],
             Place::Grid => &[Some("DataTable")],
+            Place::Diagram => &[Some(crate::er_view::CONTEXT)],
         }
     }
 
@@ -85,6 +87,7 @@ impl Place {
             Place::ServerTree => "In the Servers panel.",
             Place::Editor => "While typing in an editor or a field.",
             Place::Grid => "In a grid of rows.",
+            Place::Diagram => "In an ER diagram.",
         }
     }
 }
@@ -245,7 +248,7 @@ const ADS: &[(&str, &str)] = &[
     ("wds::RegisterServer", "pc:insert"),
     ("wds::UnregisterServer", "pc:delete"),
     ("wds::Connect", "pc:secondary-insert"),
-    ("Server › Query Analyzer Clone", "secondary-shift-q"),
+    ("File › New › Query Analyzer Clone", "secondary-shift-q"),
     ("wds::Execute", "f5 | secondary-e"),
     ("Query › Parse", "secondary-alt-a"),
     ("wds::ResultsGrid", "secondary-g"),

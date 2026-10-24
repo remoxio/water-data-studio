@@ -329,6 +329,11 @@ impl ServersPanel {
                 this.tree.update(cx, |tree, cx| tree.focus(window, cx))
             }),
             cx.observe(&registry, |this, _, cx| this.sync_servers(cx)),
+            // Server › DBA Tools follows the selected server.
+            cx.observe(&tree, |this, _, cx| {
+                let server_type = this.selected_target(cx).map(|target| target.server_type);
+                crate::menus::set_server_type(server_type, cx);
+            }),
             cx.subscribe_in(
                 &tree,
                 window,

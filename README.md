@@ -122,8 +122,10 @@ kept encrypted, as the app keeps it.
 cargo run -p wds-app
 ```
 
-The window follows Aqua Data Studio's layout: its menu bar, the Servers /
-Files / Projects tabs on the left, and the Register Server dialog (Server ›
+The window follows Aqua Data Studio's layout: a menu bar (File, Edit,
+Server, Query, Code, Tools, Window, Help; Server › DBA Tools shows the tools
+of the server selected in the tree), the Servers / Files / Projects tabs on
+the left, and the Register Server dialog (Server ›
 Register Server…, or Insert). WDS keeps its settings in `~/.waterdatastudio`
 on every system (override with `WDS_CONFIG_DIR`; the `~/.config` folder of
 earlier versions is moved there once). Each registered server is a file in
@@ -174,7 +176,22 @@ Tools › Schema Script Generator scripts the objects of a database or schema
 chosen in a few steps, in an order that runs: what an object needs comes
 first, foreign keys follow the tables and triggers come last, and the DROPs,
 when asked for, go first in reverse. The script opens in a tab, which opens
-the steps again, generates again and saves to a file. A
+the steps again, generates again and saves to a file.
+File › New › ER Diagram (or Tools › ER Diagram Generator) draws a
+database's or schema's tables and views with their foreign keys. Boxes drag
+into place; Save keeps the diagram in a `.wdsdiagram` file (JSON) with where
+its boxes are, which File › Open and Open Recent open again without the
+server. Generate Again, and coming back from a form opened from the diagram,
+read the database again: the boxes stay, new tables come in to the right. A
+double click opens a table's Alter Table form or a view's Alter View; New
+Table opens Create Table in the diagram's schema; Remove from Diagram
+(Delete) leaves a box out; Script opens the Schema Script Generator at the
+diagram's tables. File › Open also opens SQL files into a new Query Analyzer
+on the server selected.
+A Query Analyzer's results show as grids, as text, or as a chart (Query ›
+Results › Chart): bars, a line, an area or a pie of one column's values by
+another's, totalled (sum, average, count, minimum, maximum) where a label
+repeats, over the rows the grid's filter shows; saved as PNG or SVG. A
 server's menu connects, disconnects, reconnects, clones and unregisters it,
 and shows what the server and its driver report (Server Support
 Information). Forms and query windows open as

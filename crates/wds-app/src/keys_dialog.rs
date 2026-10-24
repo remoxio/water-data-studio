@@ -55,6 +55,7 @@ fn short(place: Place) -> &'static str {
         Place::ServerTree => "in the Servers panel",
         Place::Editor => "in editors and fields",
         Place::Grid => "in grids",
+        Place::Diagram => "in ER diagrams",
     }
 }
 

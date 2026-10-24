@@ -1,7 +1,10 @@
 //! The ER Diagram Generator's tab: the tables and views chosen as boxes of
 //! their columns, their foreign keys as lines with a crow's foot at the
 //! referring table. Boxes are dragged into place, the view zoomed and
-//! panned, and the diagram saved as SVG or PNG.
+//! panned, and the diagram exported as SVG or PNG. A diagram saved to a
+//! file keeps where its boxes are and opens without the server; read again,
+//! the boxes stay and new tables come in beside them. A double click opens
+//! a table's or view's form.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -17,13 +20,15 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use wds_catalog::er::{self, Attribute, Diagram, Entity, Metrics, Rect};
+use serde::{Deserialize, Serialize};
+use wds_catalog::er::{self, Attribute, Diagram, Entity, Metrics, Rect, Relationship};
 use wds_catalog::scripts::{Reads, Scripted};
 use wds_catalog::{Dialect, Expand, Folder, Node, Row, TablePart};
 
 use crate::data_compare::Services;
 use crate::grid::tool_button;
 use crate::icons::AppIcon;
+use crate::menus::{Save, SaveAs};
 use crate::message::Message;
 use crate::script_generator::{self as setup, Progress, Report, Settings, Tab};
 use crate::toolbar::separator;
@@ -43,6 +48,204 @@ const MIN_WIDTH: f32 = 120.;
 const MARGIN: f32 = 40.;
 const ZOOMS: (f32, f32) = (0.2, 3.);
 const ZOOM_STEP: f32 = 1.2;
+/// A saved diagram's file name extension.
+pub const EXTENSION: &str = "wdsdiagram";
+const FORMAT: &str = "wds-er-diagram";
+/// Its key context, where Delete takes a box out.
+pub const CONTEXT: &str = "ErDiagram";
+
+actions!(er_view, [RemoveFromDiagram]);
+
+/// A diagram as saved: what it is of, what it showed and where its boxes
+/// were, so it opens without the server.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    format: String,
+    version: u32,
+    server: String,
+    database: String,
+    schema: Option<String>,
+    tables: bool,
+    views: bool,
+    /// Taken out of the diagram; tables made since come in.
+    excluded: Vec<SavedObject>,
+    qualify: bool,
+    types: bool,
+    keys_only: bool,
+    zoom: f32,
+    entities: Vec<SavedEntity>,
+    relationships: Vec<SavedRelationship>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedObject {
+    view: bool,
+    schema: String,
+    name: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedEntity {
+    schema: String,
+    name: String,
+    view: bool,
+    #[serde(default)]
+    comment: String,
+    x: f32,
+    y: f32,
+    columns: Vec<SavedColumn>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedColumn {
+    name: String,
+    #[serde(rename = "type")]
+    data_type: String,
+    key: bool,
+    foreign: bool,
+    nullable: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedRelationship {
+    name: String,
+    child: usize,
+    parent: usize,
+    optional: bool,
+}
+
+/// A box's identity across reads.
+fn identity(entity: &Entity) -> (&str, &str, bool) {
+    (&entity.schema, &entity.name, entity.view)
+}
+
+/// `diagram` without the box `ix` and its lines.
+fn without(diagram: &Diagram, ix: usize) -> Diagram {
+    let after = |at: usize| if at > ix { at - 1 } else { at };
+    Diagram {
+        entities: diagram
+            .entities
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| *at != ix)
+            .map(|(_, entity)| entity.clone())
+            .collect(),
+        relationships: diagram
+            .relationships
+            .iter()
+            .filter(|r| r.child != ix && r.parent != ix)
+            .map(|r| Relationship {
+                child: after(r.child),
+                parent: after(r.parent),
+                ..r.clone()
+            })
+            .collect(),
+    }
+}
+
+/// The diagram saved in `path`, for a new tab; says why when it cannot.
+pub fn open_file(
+    services: Services,
+    path: PathBuf,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<gpui_kit::Entity<ErView>> {
+    let saved = std::fs::read(&path)
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                crate::recent::remove(&path, cx);
+            }
+            err.to_string()
+        })
+        .and_then(|json| serde_json::from_slice::<Saved>(&json).map_err(|err| err.to_string()))
+        .and_then(|saved| match saved.format == FORMAT {
+            true => Ok(saved),
+            false => Err("It is not a Water Data Studio ER diagram.".to_owned()),
+        });
+    let saved = match saved {
+        Ok(saved) => saved,
+        Err(err) => {
+            let text = format!("{} could not be opened: {err}", path.display());
+            Message::error("Open", text).show(window, cx);
+            return None;
+        }
+    };
+    let dialect = services.dialect(&saved.server, cx);
+    let mut settings = Settings::of_diagram(
+        saved.server.clone(),
+        saved.database.clone(),
+        saved.schema.clone(),
+        dialect,
+        cx,
+    );
+    settings.folders = [(saved.tables, Folder::Tables), (saved.views, Folder::Views)]
+        .into_iter()
+        .filter_map(|(on, folder)| on.then_some(folder))
+        .collect();
+    settings.excluded = saved
+        .excluded
+        .iter()
+        .map(|o| {
+            let folder = if o.view {
+                Folder::Views
+            } else {
+                Folder::Tables
+            };
+            (folder, o.schema.clone(), o.name.clone())
+        })
+        .collect();
+    (settings.qualify, settings.types, settings.keys_only) =
+        (saved.qualify, saved.types, saved.keys_only);
+    let count = saved.entities.len();
+    let at: Vec<(f32, f32)> = saved.entities.iter().map(|e| (e.x, e.y)).collect();
+    let diagram = Diagram {
+        entities: saved
+            .entities
+            .into_iter()
+            .map(|e| Entity {
+                schema: e.schema,
+                name: e.name,
+                view: e.view,
+                comment: e.comment,
+                attributes: e
+                    .columns
+                    .into_iter()
+                    .map(|c| Attribute {
+                        name: c.name,
+                        data_type: c.data_type,
+                        key: c.key,
+                        foreign: c.foreign,
+                        nullable: c.nullable,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        relationships: saved
+            .relationships
+            .into_iter()
+            .filter(|r| r.child < count && r.parent < count)
+            .map(|r| Relationship {
+                name: r.name,
+                child: r.child,
+                parent: r.parent,
+                optional: r.optional,
+            })
+            .collect(),
+    };
+    let zoom = saved.zoom.clamp(ZOOMS.0, ZOOMS.1);
+    let view = cx.new(|cx| {
+        let mut view = ErView::new(services.clone(), settings, diagram, window, cx);
+        for (rect, (x, y)) in view.rects.iter_mut().zip(at) {
+            (rect.x, rect.y) = (x, y);
+        }
+        view.moved = true;
+        view.zoom = zoom;
+        view.file = Some(path.clone());
+        view
+    });
+    crate::recent::add(&path, cx);
+    Some(view)
+}
 
 /// The diagram of `settings`: the definitions of their tables and the
 /// columns of their views, with `progress` told how far it is.
@@ -346,7 +549,15 @@ pub struct ErView {
     scroll: ScrollHandle,
     /// While the diagram is read again: how far it is.
     progress: Option<Progress>,
-    export_folder: Option<PathBuf>,
+    /// Where it was last saved or exported.
+    folder: Option<PathBuf>,
+    /// The file it is saved in.
+    file: Option<PathBuf>,
+    /// Changed since it was saved, or since it was drawn.
+    dirty: bool,
+    /// A form opened from it may have changed its tables: they are read
+    /// again when it has the focus back.
+    stale: bool,
     focus: FocusHandle,
 }
 
@@ -370,15 +581,18 @@ impl ErView {
             drag: None,
             scroll: ScrollHandle::new(),
             progress: None,
-            export_folder: None,
+            folder: None,
+            file: None,
+            dirty: false,
+            stale: false,
             focus: cx.focus_handle(),
         };
         this.set_diagram(settings, diagram, window, cx);
         this
     }
 
-    /// Shows `diagram`; when its boxes are those shown and some were moved,
-    /// they stay where they are.
+    /// Shows `diagram`. Once boxes were moved, those still there stay and
+    /// new ones are laid out to the right of them.
     pub fn set_diagram(
         &mut self,
         settings: Settings,
@@ -386,13 +600,17 @@ impl ErView {
         window: &mut Window,
         cx: &App,
     ) {
-        let names = |d: &Diagram| -> Vec<(String, String, bool)> {
-            d.entities
-                .iter()
-                .map(|e| (e.schema.clone(), e.name.clone(), e.view))
-                .collect()
-        };
-        let same = self.moved && names(&self.diagram) == names(&diagram);
+        let before: Vec<((String, String, bool), Rect)> = self
+            .diagram
+            .entities
+            .iter()
+            .map(|e| (e.schema.clone(), e.name.clone(), e.view))
+            .zip(self.rects.iter().copied())
+            .collect();
+        let keep = self.moved && !before.is_empty();
+        if !self.diagram.entities.is_empty() && diagram != self.diagram {
+            self.dirty = true;
+        }
         self.settings = settings;
         self.diagram = diagram;
         self.shown = shown(&self.diagram, &self.settings);
@@ -402,15 +620,62 @@ impl ErView {
             .iter()
             .map(|e| measure(e, window, cx))
             .collect();
-        if same {
-            for (rect, (w, h)) in self.rects.iter_mut().zip(sizes) {
-                (rect.w, rect.h) = (w, h);
-            }
-        } else {
+        self.selected = None;
+        if !keep {
             self.rects = er::layout(&self.shown, &sizes);
             self.moved = false;
-            self.selected = None;
+            return;
         }
+        let mut rects = Vec::new();
+        let mut new = Vec::new();
+        for (ix, (entity, (w, h))) in self.diagram.entities.iter().zip(&sizes).enumerate() {
+            let (x, y) = before
+                .iter()
+                .find(|((schema, name, view), _)| {
+                    (schema.as_str(), name.as_str(), *view) == identity(entity)
+                })
+                .map_or_else(
+                    || {
+                        new.push(ix);
+                        (0., 0.)
+                    },
+                    |(_, rect)| (rect.x, rect.y),
+                );
+            rects.push(Rect { x, y, w: *w, h: *h });
+        }
+        if !new.is_empty() {
+            let right = rects
+                .iter()
+                .enumerate()
+                .filter(|(ix, _)| !new.contains(ix))
+                .map(|(_, r)| r.x + r.w)
+                .fold(0., f32::max);
+            let place = |ix: usize| new.iter().position(|at| *at == ix);
+            let group = Diagram {
+                entities: new
+                    .iter()
+                    .map(|ix| self.shown.entities[*ix].clone())
+                    .collect(),
+                relationships: self
+                    .shown
+                    .relationships
+                    .iter()
+                    .filter_map(|r| {
+                        Some(Relationship {
+                            child: place(r.child)?,
+                            parent: place(r.parent)?,
+                            ..r.clone()
+                        })
+                    })
+                    .collect(),
+            };
+            let group_sizes: Vec<(f32, f32)> = new.iter().map(|ix| sizes[*ix]).collect();
+            let gap = if right > 0. { right + 80. } else { 0. };
+            for (ix, laid) in new.iter().zip(er::layout(&group, &group_sizes)) {
+                (rects[*ix].x, rects[*ix].y) = (laid.x + gap, laid.y);
+            }
+        }
+        self.rects = rects;
     }
 
     fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -462,6 +727,7 @@ impl ErView {
         let sizes: Vec<(f32, f32)> = self.rects.iter().map(|r| (r.w, r.h)).collect();
         self.rects = er::layout(&self.shown, &sizes);
         self.moved = false;
+        self.dirty = true;
         self.scroll.set_offset(Point::default());
         cx.notify();
     }
@@ -529,6 +795,7 @@ impl ErView {
                 let moved = position - from;
                 let rect = &mut self.rects[ix];
                 self.moved = true;
+                self.dirty = true;
                 rect.x = (at.0 + f32::from(moved.x) / self.zoom).max(0.);
                 rect.y = (at.1 + f32::from(moved.y) / self.zoom).max(0.);
             }
@@ -549,17 +816,9 @@ impl ErView {
     }
 
     fn export(&mut self, png: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let s = &self.settings;
-        let stem = match &s.schema {
-            Some(schema) => format!("{}.{schema}", s.database),
-            None => s.database.clone(),
-        };
+        let stem = self.stem();
         let name = format!("{stem}.{}", if png { "png" } else { "svg" });
-        let folder = self
-            .export_folder
-            .clone()
-            .or_else(dirs::home_dir)
-            .unwrap_or_else(|| PathBuf::from("."));
+        let folder = self.folder();
         let picked = cx.prompt_for_new_path(&folder, Some(&name));
         let svg = er::svg(&self.shown, &self.rects, METRICS);
         cx.spawn_in(window, async move |this, cx| {
@@ -587,7 +846,7 @@ impl ErView {
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.export_folder = path.parent().map(Path::to_path_buf);
+                this.folder = path.parent().map(Path::to_path_buf);
                 match written {
                     Ok(()) => {
                         let text = format!("Saved to {}", path.display());
@@ -601,6 +860,213 @@ impl ErView {
             });
         })
         .detach();
+    }
+
+    /// Where a file dialog opens: where the last went, else home.
+    fn folder(&self) -> PathBuf {
+        self.folder
+            .clone()
+            .or_else(|| self.file.as_ref()?.parent().map(Path::to_path_buf))
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    /// `database.schema`, to name its files after; a database that is a
+    /// file (SQLite's) by its name.
+    fn stem(&self) -> String {
+        let s = &self.settings;
+        let database = Path::new(&s.database)
+            .file_stem()
+            .map_or(s.database.clone(), |name| {
+                name.to_string_lossy().into_owned()
+            });
+        match &s.schema {
+            Some(schema) => format!("{database}.{schema}"),
+            None => database,
+        }
+    }
+
+    fn saved(&self) -> Saved {
+        let s = &self.settings;
+        let object = |(folder, schema, name): &setup::Key| SavedObject {
+            view: *folder == Folder::Views,
+            schema: schema.clone(),
+            name: name.clone(),
+        };
+        let mut excluded: Vec<SavedObject> = s.excluded.iter().map(object).collect();
+        excluded.sort_by(|a, b| (&a.schema, &a.name).cmp(&(&b.schema, &b.name)));
+        Saved {
+            format: FORMAT.to_owned(),
+            version: 1,
+            server: s.server.clone(),
+            database: s.database.clone(),
+            schema: s.schema.clone(),
+            tables: s.folders.contains(&Folder::Tables),
+            views: s.folders.contains(&Folder::Views),
+            excluded,
+            qualify: s.qualify,
+            types: s.types,
+            keys_only: s.keys_only,
+            zoom: self.zoom,
+            entities: self
+                .diagram
+                .entities
+                .iter()
+                .zip(&self.rects)
+                .map(|(e, rect)| SavedEntity {
+                    schema: e.schema.clone(),
+                    name: e.name.clone(),
+                    view: e.view,
+                    comment: e.comment.clone(),
+                    x: rect.x,
+                    y: rect.y,
+                    columns: e
+                        .attributes
+                        .iter()
+                        .map(|a| SavedColumn {
+                            name: a.name.clone(),
+                            data_type: a.data_type.clone(),
+                            key: a.key,
+                            foreign: a.foreign,
+                            nullable: a.nullable,
+                        })
+                        .collect(),
+                })
+                .collect(),
+            relationships: self
+                .diagram
+                .relationships
+                .iter()
+                .map(|r| SavedRelationship {
+                    name: r.name.clone(),
+                    child: r.child,
+                    parent: r.parent,
+                    optional: r.optional,
+                })
+                .collect(),
+        }
+    }
+
+    /// Saves to its file; `as_new`, or without one, asks where.
+    fn save(&mut self, as_new: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(path), false) = (self.file.clone(), as_new) {
+            return self.write(path, window, cx);
+        }
+        let name = format!("{}.{EXTENSION}", self.stem());
+        let picked = cx.prompt_for_new_path(&self.folder(), Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match picked.await {
+                Ok(Ok(Some(path))) => path,
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(err)) => {
+                    let text = format!("The save dialog did not open: {err}");
+                    let _ = this.update_in(cx, |_, window, cx| {
+                        Message::error("Save", text).show(window, cx)
+                    });
+                    return;
+                }
+            };
+            let path = match path.extension() {
+                Some(_) => path,
+                None => path.with_extension(EXTENSION),
+            };
+            let _ = this.update_in(cx, |this, window, cx| this.write(path, window, cx));
+        })
+        .detach();
+    }
+
+    fn write(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let json = serde_json::to_vec_pretty(&self.saved()).expect("a diagram is JSON");
+        match std::fs::write(&path, json) {
+            Ok(()) => {
+                self.folder = path.parent().map(Path::to_path_buf);
+                self.file = Some(path.clone());
+                self.dirty = false;
+                crate::recent::add(&path, cx);
+                cx.notify();
+            }
+            Err(err) => {
+                let text = format!("{} could not be saved: {err}", path.display());
+                Message::error("Save", text).show(window, cx);
+            }
+        }
+    }
+
+    /// Takes the selected box out of the diagram; it stays in the database.
+    fn remove_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(Selected::Entity(ix)) = self.selected else {
+            return;
+        };
+        let entity = &self.diagram.entities[ix];
+        let folder = if entity.view {
+            Folder::Views
+        } else {
+            Folder::Tables
+        };
+        self.settings
+            .excluded
+            .insert((folder, entity.schema.clone(), entity.name.clone()));
+        self.diagram = without(&self.diagram, ix);
+        self.shown = shown(&self.diagram, &self.settings);
+        self.rects.remove(ix);
+        self.selected = None;
+        self.moved = true;
+        self.dirty = true;
+        cx.notify();
+    }
+
+    /// Opens the form of box `ix`'s table or view; its changes show when
+    /// the diagram has the focus again.
+    fn open_object(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let entity = self.diagram.entities[ix].clone();
+        let (server, db) = (self.settings.server.clone(), self.settings.database.clone());
+        self.stale = true;
+        let _ = self.services.workspace.update(cx, |workspace, cx| {
+            let (schema, name) = (entity.schema, entity.name);
+            match entity.view {
+                true => workspace.open_view_form(server, db, schema, name, false, window, cx),
+                false => {
+                    workspace.open_table_form(server, db, schema, Some(name), false, window, cx)
+                }
+            }
+        });
+    }
+
+    /// Create Table in the diagram's schema, or the selected box's.
+    fn new_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = match self.selected {
+            Some(Selected::Entity(ix)) => Some(ix),
+            _ => None,
+        };
+        let schema = self
+            .settings
+            .schema
+            .clone()
+            .or_else(|| Some(self.diagram.entities.get(selected?)?.schema.clone()))
+            .or_else(|| Some(self.diagram.entities.first()?.schema.clone()))
+            .unwrap_or_else(|| self.settings.database.clone());
+        let (server, db) = (self.settings.server.clone(), self.settings.database.clone());
+        self.stale = true;
+        let _ = self.services.workspace.update(cx, |workspace, cx| {
+            workspace.open_table_form(server, db, schema, None, false, window, cx)
+        });
+    }
+
+    /// The Schema Script Generator, at the diagram's tables and views.
+    fn script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let s = &self.settings;
+        let dialect = self.services.dialect(&s.server, cx);
+        let mut script = Settings::new(
+            s.server.clone(),
+            s.database.clone(),
+            s.schema.clone(),
+            dialect,
+            cx,
+        );
+        script.folders = s.folders.clone();
+        script.excluded = s.excluded.clone();
+        script.login = s.login.clone();
+        setup::open(self.services.clone(), script, true, None, window, cx);
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -627,6 +1093,33 @@ impl ErView {
                     .small()
                     .loading(busy)
                     .on_click(cx.listener(|this, _, window, cx| this.generate(window, cx))),
+            )
+            .child(
+                tool_button("save", AppIcon::Save, "Save")
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|this, _, window, cx| this.save(false, window, cx))),
+            )
+            .child(separator(cx))
+            .child(
+                tool_button("new-table", AppIcon::TablePlus, "New Table")
+                    .ghost()
+                    .small()
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.new_table(window, cx))),
+            )
+            .child(
+                tool_button("remove", AppIcon::TableMinus, "Remove from Diagram")
+                    .ghost()
+                    .small()
+                    .disabled(!matches!(self.selected, Some(Selected::Entity(_))))
+                    .on_click(cx.listener(|this, _, _, cx| this.remove_selected(cx))),
+            )
+            .child(
+                tool_button("script", AppIcon::FileCode, "Script")
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|this, _, window, cx| this.script(window, cx))),
             )
             .child(separator(cx))
             .child(
@@ -1027,8 +1520,13 @@ impl ErView {
                         .children(rows)
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                                 cx.stop_propagation();
+                                window.focus(&this.focus, cx);
+                                if event.click_count == 2 {
+                                    this.drag = None;
+                                    return this.open_object(ix, window, cx);
+                                }
                                 let rect = this.rects[ix];
                                 this.selected = Some(Selected::Entity(ix));
                                 this.drag = Some(Drag::Entity {
@@ -1055,7 +1553,8 @@ impl ErView {
             .when(panning, |view| view.cursor(CursorStyle::ClosedHand))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    window.focus(&this.focus, cx);
                     this.selected = None;
                     this.drag = Some(Drag::View {
                         from: event.position,
@@ -1090,7 +1589,7 @@ impl ErView {
 }
 
 /// The SVG drawn as PNG, at twice its size where that is not too large.
-fn png_of(svg: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn png_of(svg: &str) -> Result<Vec<u8>, String> {
     use resvg::{tiny_skia, usvg};
     let mut options = usvg::Options::default();
     let fonts = options.fontdb_mut();
@@ -1140,7 +1639,18 @@ impl Focusable for ErView {
 
 impl Document for ErView {
     fn title(&self, _: &App) -> SharedString {
-        format!("ER Diagram: {}", self.settings.label()).into()
+        match self.file.as_ref().and_then(|file| file.file_stem()) {
+            Some(name) => name.to_string_lossy().into_owned().into(),
+            None => format!("ER Diagram: {}", self.settings.label()).into(),
+        }
+    }
+
+    fn has_changes(&self, _: &App) -> bool {
+        self.dirty
+    }
+
+    fn discard_text(&self) -> &'static str {
+        "Closing the diagram will discard changes you've made."
     }
 
     fn server(&self) -> Option<&str> {
@@ -1149,12 +1659,21 @@ impl Document for ErView {
 }
 
 impl Render for ErView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Back from a form opened from it, as its tab shows again.
+        if self.stale && self.focus.contains_focused(window, cx) {
+            self.stale = false;
+            cx.on_next_frame(window, |this, window, cx| this.generate(window, cx));
+        }
         v_flex()
             .size_full()
             .min_w_0()
             .overflow_hidden()
+            .key_context(CONTEXT)
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Save, window, cx| this.save(false, window, cx)))
+            .on_action(cx.listener(|this, _: &SaveAs, window, cx| this.save(true, window, cx)))
+            .on_action(cx.listener(|this, _: &RemoveFromDiagram, _, cx| this.remove_selected(cx)))
             .child(self.render_toolbar(cx))
             .child(
                 h_flex()
