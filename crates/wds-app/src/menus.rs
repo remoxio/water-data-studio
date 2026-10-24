@@ -63,6 +63,7 @@ actions!(
         ResultsToggle,
         SaveResults,
         ImportFromAds,
+        NewWindow,
         CloseWindow,
         Quit,
         About,
@@ -298,7 +299,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                     .flatten(),
             )
             .chain([
-                b.pending("New Window", "secondary-alt-n"),
+                b.action("New Window", "secondary-alt-n", NewWindow),
                 b.pending("Set Window Title", ""),
                 sep(),
                 b.pending("Proxy Settings", ""),

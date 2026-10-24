@@ -102,7 +102,11 @@ fn main() {
     #[cfg(target_os = "linux")]
     desktop_entry::install();
     let moved = registry::move_old_settings();
-    gpui_kit::application().with_assets(AppAssets).run(|cx| {
+    let app = gpui_kit::application().with_assets(AppAssets);
+    // macOS keeps the app running when its last window closes; a click on
+    // its Dock icon then opens one again.
+    app.on_reopen(|cx| cx.dispatch_action(&menus::NewWindow));
+    app.run(|cx| {
         gpui_kit::init(cx);
         #[cfg(target_os = "macos")]
         desktop_entry::set_dock_icon();
@@ -122,6 +126,10 @@ fn main() {
             load_error = Some(load_error.map_or(text.clone(), |e| format!("{e}\n{text}")));
         }
         let registry = cx.new(|_| registry);
+        cx.on_action({
+            let registry = registry.clone();
+            move |_: &menus::NewWindow, cx| workspace::open(registry.clone(), None, cx)
+        });
         workspace::open(registry, load_error, cx);
     });
 }

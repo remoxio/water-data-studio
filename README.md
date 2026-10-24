@@ -153,7 +153,10 @@ the steps again, generates again and saves to a file. A
 server's menu connects, disconnects, reconnects, clones and unregisters it,
 and shows what the server and its driver report (Server Support
 Information). Forms and query windows open as
-tabs in the work area, the only window; the tabs sit at the top, bottom, left
+tabs in the work area of the window; File › New Window opens another, with
+the same servers. Closing the last window quits the app, except on macOS,
+where the app keeps running: its Dock icon or File › New Window opens a
+window again. The tabs sit at the top, bottom, left
 or right (Settings › General › Appearance, with the theme: follow the system,
 light or dark) and drag to reorder. Closing one with
 unsaved input asks first. Query Analyzer as opens a query window logged in as
