@@ -1,6 +1,6 @@
 //! Query Analyzer: toolbars, an SQL editor, and the results of a run.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -36,8 +36,9 @@ use crate::find_bar::FindBar;
 use crate::icons::AppIcon;
 use crate::menus::{
     CopyWithHeaders, Describe, Execute, ExecuteExplain, ExecuteExplainAnalyze, FindNext,
-    FindPrevious, FindWordAtCaret, Pending, QUERY_WINDOW, RefreshAutoSchema, ResultsGrid,
-    ResultsText, ResultsToggle, SaveResults, ToLowerCase, ToUpperCase, ToggleAutoComplete,
+    FindPrevious, FindWordAtCaret, Fold, FoldAll, FoldSelection, Pending, QUERY_WINDOW,
+    RefreshAutoSchema, ResultsGrid, ResultsText, ResultsToggle, SaveResults, ToLowerCase,
+    ToUpperCase, ToggleAutoComplete, Unfold, UnfoldAll,
 };
 use crate::minimap::Minimap;
 use crate::options::{self, Options};
@@ -363,6 +364,16 @@ impl ResultView {
     }
 }
 
+/// What Edit › Folding does.
+#[derive(Clone, Copy)]
+enum FoldCommand {
+    Collapse,
+    Expand,
+    CollapseAll,
+    ExpandAll,
+    Selection,
+}
+
 pub struct QueryWindow {
     title: String,
     servers: WeakEntity<ServersPanel>,
@@ -375,6 +386,7 @@ pub struct QueryWindow {
     /// The server's databases; picking one connects the next run to it.
     databases: Entity<SelectState<Vec<SharedString>>>,
     editor: Entity<EditorState>,
+    folds: Rc<RefCell<sql_highlighter::Folds>>,
     max_results: Entity<InputState>,
     /// The window's own connection, opened on the first run.
     session: Option<Session>,
@@ -450,6 +462,7 @@ impl QueryWindow {
                 .filter(|registered| !registered.is_empty())
                 .unwrap_or_else(|| own_database(dialect).to_owned()),
         };
+        let mut folds = None;
         let editor = cx.new(|cx| {
             // Unwrapped, as SQL editors are: the minimap places lines by their number.
             // Its own search panel gives way to the find bar.
@@ -458,7 +471,7 @@ impl QueryWindow {
                 .soft_wrap(false)
                 .searchable(false)
                 .default_value(text.to_owned());
-            sql_highlighter::install(&mut editor, dialect, cx);
+            folds = Some(sql_highlighter::install(&mut editor, dialect, cx));
             editor.set_cursor_position(Position::new(0, 0), window, cx);
             editor
         });
@@ -512,6 +525,7 @@ impl QueryWindow {
             password: None,
             databases,
             editor,
+            folds: folds.unwrap_or_default(),
             max_results: cx.new(|cx| InputState::new(window, cx).placeholder("Max Results")),
             session: None,
             running: false,
@@ -1460,6 +1474,54 @@ impl QueryWindow {
     }
 
     /// The selection, or else the word at the caret, in upper or lower case.
+    /// Edit › Folding: folds or opens the innermost fold at the caret, or
+    /// all; makes the selected lines a fold, or takes away the one made so
+    /// at the caret.
+    fn fold(&mut self, command: FoldCommand, cx: &mut Context<Self>) {
+        let folds = self.folds.clone();
+        self.editor.update(cx, |editor, cx| {
+            let text = editor.value().to_string();
+            let range = editor.selected_range();
+            let line_of = |offset: usize| text[..offset].matches('\n').count();
+            let caret = line_of(range.start);
+            let around = folds.borrow().around(caret);
+            match command {
+                FoldCommand::Collapse => {
+                    if let Some(start) = around.into_iter().find(|start| !editor.is_folded(*start))
+                    {
+                        editor.set_folded(start, true, cx);
+                    }
+                }
+                FoldCommand::Expand => {
+                    if let Some(start) = around.into_iter().find(|start| editor.is_folded(*start)) {
+                        editor.set_folded(start, false, cx);
+                    }
+                }
+                FoldCommand::CollapseAll => {
+                    for fold in folds.borrow().candidates() {
+                        editor.set_folded(fold.start_line, true, cx);
+                    }
+                }
+                FoldCommand::ExpandAll => editor.unfold_all(cx),
+                FoldCommand::Selection => {
+                    // A selection to the start of a line ends on the line before.
+                    let end = match text[..range.end].ends_with('\n') && range.end > range.start {
+                        true => line_of(range.end) - 1,
+                        false => line_of(range.end),
+                    };
+                    if end > caret {
+                        folds.borrow_mut().add(caret..end);
+                        editor.apply_highlighter_fold_candidates(folds.borrow().candidates(), cx);
+                        editor.set_folded(caret, true, cx);
+                    } else if folds.borrow_mut().remove(caret) {
+                        editor.set_folded(caret, false, cx);
+                        editor.apply_highlighter_fold_candidates(folds.borrow().candidates(), cx);
+                    }
+                }
+            }
+        });
+    }
+
     fn change_case(&mut self, upper: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.update(cx, |editor, cx| {
             let text = editor.value().to_string();
@@ -1995,6 +2057,17 @@ impl Render for QueryWindow {
                 cx.listener(|this, _: &ToUpperCase, window, cx| this.change_case(true, window, cx)),
             )
             .on_action(cx.listener(Self::refresh_auto_schema))
+            .on_action(cx.listener(|this, _: &Fold, _, cx| this.fold(FoldCommand::Collapse, cx)))
+            .on_action(cx.listener(|this, _: &Unfold, _, cx| this.fold(FoldCommand::Expand, cx)))
+            .on_action(
+                cx.listener(|this, _: &FoldAll, _, cx| this.fold(FoldCommand::CollapseAll, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &UnfoldAll, _, cx| this.fold(FoldCommand::ExpandAll, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &FoldSelection, _, cx| this.fold(FoldCommand::Selection, cx)),
+            )
             .on_action(cx.listener(Self::describe))
             .on_action(
                 cx.listener(|this, _: &ExecuteExplain, window, cx| this.explain(false, window, cx)),

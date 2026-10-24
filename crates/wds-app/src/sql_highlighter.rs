@@ -1,8 +1,10 @@
 //! SQL highlighting that copes with separator lines (GO) and `<name>`
 //! placeholders: the grammar gets them masked to the same length. Keywords
 //! in what the grammar cannot parse, such as GRANT, are colored too. Each
-//! edit reparses incrementally.
+//! edit reparses incrementally. Folds are WDS's own, read from the text,
+//! and those made of a selection.
 
+use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -15,28 +17,104 @@ use gpui_kit::*;
 use tree_sitter::{Parser, Tree, TreeCursor};
 
 use wds_catalog::Dialect;
+use wds_catalog::sql_edit::Syntax;
 
 use crate::options::Options;
 
 /// Has `editor` highlight the dialect's statement separator and reserved
 /// words; without a dialect, PostgreSQL's words and the general separator.
-pub fn install(editor: &mut EditorState, dialect: Option<Dialect>, cx: &mut Context<EditorState>) {
+pub fn install(
+    editor: &mut EditorState,
+    dialect: Option<Dialect>,
+    cx: &mut Context<EditorState>,
+) -> Rc<RefCell<Folds>> {
     let separator = cx.global::<Options>().separator_for(dialect);
     let reserved = reserved(dialect);
     let stock = input_highlighter_factory();
+    let folds = Rc::new(RefCell::new(Folds::default()));
+    let shared = folds.clone();
     editor.set_highlighter_factory(
         Rc::new(move |language| {
             let inner = stock(language)?;
             Some(Box::new(BatchHighlighter {
                 inner,
                 separator: separator.clone(),
+                syntax: Syntax::of(dialect),
                 view: None,
                 extras: Extras::new(reserved)?,
                 keywords: Vec::new(),
+                folds: shared.clone(),
             }) as Box<dyn InputHighlighter>)
         }),
         cx,
     );
+    folds
+}
+
+/// An editor's folds, by their lines as the editor takes them: the first
+/// and the `end` line show, those between are hidden.
+#[derive(Default)]
+pub struct Folds {
+    /// Read from the text.
+    auto: Vec<Range<usize>>,
+    /// Made of selections; one goes with its first line.
+    manual: Vec<Range<usize>>,
+}
+
+impl Folds {
+    /// One per first line, a selection's before one read from the text.
+    pub fn candidates(&self) -> Vec<FoldRange> {
+        let mut all: Vec<Range<usize>> = self.manual.iter().chain(&self.auto).cloned().collect();
+        all.sort_by_key(|fold| fold.start);
+        all.dedup_by_key(|fold| fold.start);
+        all.into_iter()
+            .map(|fold| FoldRange::new(fold.start, fold.end))
+            .collect()
+    }
+
+    /// The first lines of the folds that hide `line` or start on it,
+    /// innermost first.
+    pub fn around(&self, line: usize) -> Vec<usize> {
+        let mut around: Vec<FoldRange> = self
+            .candidates()
+            .into_iter()
+            .filter(|fold| fold.start_line <= line && line < fold.end_line.max(fold.start_line + 1))
+            .collect();
+        around.sort_by_key(|fold| std::cmp::Reverse(fold.start_line));
+        around.into_iter().map(|fold| fold.start_line).collect()
+    }
+
+    /// Makes `lines`, the first and last of a selection, a fold.
+    pub fn add(&mut self, lines: Range<usize>) {
+        self.manual.retain(|fold| fold.start != lines.start);
+        self.manual.push(lines.start..lines.end + 1);
+    }
+
+    /// Takes away the selection's fold starting at `line`, if there is one.
+    pub fn remove(&mut self, line: usize) -> bool {
+        let before = self.manual.len();
+        self.manual.retain(|fold| fold.start != line);
+        self.manual.len() < before
+    }
+
+    /// Moves the folds made of selections with the lines `edit` adds or
+    /// takes away; one whose first line goes goes too.
+    fn shift(&mut self, edit: &InputEdit) {
+        let start = edit.start_position.row;
+        let (old_end, new_end) = (edit.old_end_position.row, edit.new_end_position.row);
+        let delta = new_end as isize - old_end as isize;
+        let moved = |line: usize| (line as isize + delta).max(0) as usize;
+        self.manual.retain_mut(|fold| {
+            if old_end < fold.start {
+                *fold = moved(fold.start)..moved(fold.end);
+            } else if start > fold.start && start < fold.end {
+                fold.end = moved(fold.end).max(start + 1);
+            } else if start <= fold.start && old_end > fold.start {
+                return false;
+            }
+            fold.end > fold.start + 1
+        });
+    }
 }
 
 fn reserved(dialect: Option<Dialect>) -> &'static [&'static str] {
@@ -144,11 +222,13 @@ fn touches(node: &Range<usize>, within: &Range<usize>) -> bool {
 struct BatchHighlighter {
     inner: Box<dyn InputHighlighter>,
     separator: String,
+    syntax: Syntax,
     /// The text as the grammar saw it last.
     view: Option<String>,
     extras: Extras,
     /// Separators and the keywords the grammar missed, sorted.
     keywords: Vec<Range<usize>>,
+    folds: Rc<RefCell<Folds>>,
 }
 
 /// What the grammar's query misses, kept up to date edit by edit: keywords
@@ -689,14 +769,19 @@ impl InputHighlighter for BatchHighlighter {
 
     fn update(
         &mut self,
-        _: Option<InputEdit>,
+        given: Option<InputEdit>,
         text: &Rope,
         folding: bool,
         window: &mut Window,
         cx: &mut Context<EditorState>,
     ) {
+        if let Some(given) = &given {
+            self.folds.borrow_mut().shift(given);
+        }
         // The grammar sees the text masked, and the edit as it changed that.
         let source = text.to_string();
+        let folds =
+            folding.then(|| wds_catalog::folding::folds(&source, self.syntax, &self.separator));
         let (parsed, separators) = match masked(&source, &self.separator) {
             Some((masked, separators)) => (Some(masked), separators),
             None => (None, Vec::new()),
@@ -704,11 +789,20 @@ impl InputHighlighter for BatchHighlighter {
         let is_masked = parsed.is_some();
         let view = parsed.unwrap_or(source);
         let edit = self.view.as_deref().map(|old| edit_between(old, &view));
+        // The grammar's folds would be its nodes, not the statements.
         match is_masked {
             true => self
                 .inner
-                .update(edit, &Rope::from(view.as_str()), folding, window, cx),
-            false => self.inner.update(edit, text, folding, window, cx),
+                .update(edit, &Rope::from(view.as_str()), false, window, cx),
+            false => self.inner.update(edit, text, false, window, cx),
+        }
+        if let Some(folds) = folds {
+            self.folds.borrow_mut().auto = folds;
+            // After the editor's own merge of the edit's folds.
+            let candidates = self.folds.borrow().candidates();
+            cx.defer_in(window, move |editor, _, cx| {
+                editor.apply_highlighter_fold_candidates(candidates, cx)
+            });
         }
         self.extras.update(&view, edit);
         let mut keywords = separators;
@@ -727,9 +821,13 @@ impl InputHighlighter for BatchHighlighter {
         window: &mut Window,
         cx: &mut Context<EditorState>,
     ) {
-        if let Some((edit, text)) = edits.last() {
-            self.update(Some(*edit), text, folding, window, cx);
+        let Some(((last, text), before)) = edits.split_last() else {
+            return;
+        };
+        for (edit, _) in before {
+            self.folds.borrow_mut().shift(edit);
         }
+        self.update(Some(*last), text, folding, window, cx);
     }
 
     fn styles(
@@ -743,10 +841,14 @@ impl InputHighlighter for BatchHighlighter {
     }
 
     fn fold_ranges(&self, text: &Rope) -> Vec<FoldRange> {
-        match masked(&text.to_string(), &self.separator) {
-            Some((masked, _)) => self.inner.fold_ranges(&Rope::from(masked.as_str())),
-            None => self.inner.fold_ranges(text),
-        }
+        let mut folds = self.folds.borrow_mut();
+        folds.auto = wds_catalog::folding::folds(&text.to_string(), self.syntax, &self.separator);
+        folds.candidates()
+    }
+
+    /// Those of the whole text: [`Self::update`] has read them.
+    fn fold_ranges_for_edit(&self, _: Range<usize>, _: &Rope) -> Vec<FoldRange> {
+        self.folds.borrow().candidates()
     }
 }
 

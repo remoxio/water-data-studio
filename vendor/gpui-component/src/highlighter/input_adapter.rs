@@ -1,5 +1,6 @@
 // Modified for Water Data Studio (Apache-2.0, section 4b): the highlighter
-// factory is public. Changes are marked "WDS patch".
+// factory is public, and a background parse leaves the fold candidates alone
+// when folding is not asked of it. Changes are marked "WDS patch".
 
 use std::{
     cell::RefCell,
@@ -121,9 +122,12 @@ impl TreeSitterInputHighlighter {
                 highlighter
                     .borrow_mut()
                     .apply_background_tree(tree, &text_for_apply, injections);
-                let _ = entity.update(cx, |state, cx| {
-                    state.apply_highlighter_fold_candidates(folds, cx);
-                });
+                // WDS patch: without folding, the folds are someone else's.
+                if folding {
+                    let _ = entity.update(cx, |state, cx| {
+                        state.apply_highlighter_fold_candidates(folds, cx);
+                    });
+                }
             }
         });
         parse_task.borrow_mut().replace(task);

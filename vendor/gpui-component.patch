@@ -1,6 +1,6 @@
 diff -ruN a/src/dialog/dialog.rs b/src/dialog/dialog.rs
 --- a/src/dialog/dialog.rs	2006-07-24 03:21:28.000000000 +0200
-+++ b/src/dialog/dialog.rs	2026-10-21 14:15:30.164426927 +0200
++++ b/src/dialog/dialog.rs	2026-10-21 21:43:17.775857497 +0200
 @@ -1,13 +1,18 @@
 +// Modified for Water Data Studio (Apache-2.0, section 4b): a dialog moves by
 +// its title, can open centred over a part of the window, and fades in
@@ -25,10 +25,13 @@ diff -ruN a/src/dialog/dialog.rs b/src/dialog/dialog.rs
  };
  use gpui_base::{ElementExt as _, TextSelectionScopeId};
  use rust_i18n::t;
-@@ -28,6 +33,17 @@
+@@ -28,6 +33,20 @@
  type CancelHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) -> bool + 'static>;
  type CloseHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
  
++/// WDS patch: how tall the band with the title is.
++const TITLE_BAND_HEIGHT: f32 = 40.;
++
 +/// WDS patch: where a dialog moved by its title is, kept across frames.
 +#[derive(Default)]
 +struct DialogMove {
@@ -43,7 +46,7 @@ diff -ruN a/src/dialog/dialog.rs b/src/dialog/dialog.rs
  /// Overwrite `slot` only when `value` was explicitly set.
  fn merge_field<T>(slot: &mut Option<T>, value: Option<T>) {
      if value.is_some() {
-@@ -205,6 +221,8 @@
+@@ -205,6 +224,8 @@
      width: Pixels,
      max_width: Option<Pixels>,
      margin_top: Option<Pixels>,
@@ -52,7 +55,7 @@ diff -ruN a/src/dialog/dialog.rs b/src/dialog/dialog.rs
      close_button: bool,
  
      overlay: bool,
-@@ -218,6 +236,7 @@
+@@ -218,6 +239,7 @@
      fn default() -> Self {
          Self {
              margin_top: None,
@@ -60,7 +63,7 @@ diff -ruN a/src/dialog/dialog.rs b/src/dialog/dialog.rs
              width: px(448.),
              max_width: None,
              overlay: true,
-@@ -225,7 +244,8 @@
+@@ -225,7 +247,8 @@
              overlay_visible: false,
              close_button: true,
              overlay_closable: true,
@@ -70,7 +73,7 @@ diff -ruN a/src/dialog/dialog.rs b/src/dialog/dialog.rs
          }
      }
  }
-@@ -475,6 +495,13 @@
+@@ -475,6 +498,13 @@
          self
      }
  
@@ -84,7 +87,7 @@ diff -ruN a/src/dialog/dialog.rs b/src/dialog/dialog.rs
      /// Sets the width of the dialog, defaults to 448px.
      ///
      /// The dialog is never wider than the viewport minus a margin on each side.
-@@ -598,6 +625,13 @@
+@@ -598,6 +628,13 @@
  
          let layer_ix = self.layer_ix;
          let selection_scope = self.selection_scope;
@@ -98,7 +101,7 @@ diff -ruN a/src/dialog/dialog.rs b/src/dialog/dialog.rs
          let on_close = self.button_props.close_handler();
          let on_ok = self.button_props.ok_handler();
          let on_cancel = self.button_props.cancel_handler();
-@@ -632,6 +666,23 @@
+@@ -632,6 +669,23 @@
          let base_size = window.text_style().font_size;
          let rem_size = window.rem_size();
  
@@ -122,7 +125,7 @@ diff -ruN a/src/dialog/dialog.rs b/src/dialog/dialog.rs
          let mut paddings = Edges::all(px(16.));
          if let Some(pl) = self.style.padding.left {
              paddings.left = pl.to_pixels(base_size, rem_size);
-@@ -708,9 +759,12 @@
+@@ -708,9 +762,12 @@
                              })
                              .popup(
                                  gpui_base::Positioner::corner(
@@ -137,21 +140,36 @@ diff -ruN a/src/dialog/dialog.rs b/src/dialog/dialog.rs
                                  .margin(margin)
                                  .child(
                                      v_flex()
-@@ -731,6 +785,32 @@
+@@ -726,11 +783,47 @@
+                                         .pb(paddings.bottom)
+                                         .gap(paddings.top.max(px(8.)))
+                                         .refine_style(&self.style)
++                                        // WDS patch: the title's band is at the top.
++                                        .when(has_title, |this| this.pt_0())
+                                         .px_0()
+                                         .occlude()
                                          .w(width)
                                          .when_some(self.props.max_width, |this, w| this.max_w(w))
                                          .max_h(max_height)
-+                                        // WDS patch: the title's strip moves the dialog.
-+                                        .when(has_title, |this| {
++                                        // WDS patch: the title is in a band, which
++                                        // shows where the dialog is moved by.
++                                        .when_some(self.title, |this, title| {
 +                                            let moving = moving.clone();
++                                            let theme = cx.theme();
 +                                            this.child(
 +                                                div()
 +                                                    .id("dialog-move")
-+                                                    .absolute()
-+                                                    .top_0()
-+                                                    .left_0()
-+                                                    .right_0()
-+                                                    .h(paddings.top + px(24.))
++                                                    .flex_none()
++                                                    .h(px(TITLE_BAND_HEIGHT))
++                                                    .flex()
++                                                    .items_center()
++                                                    .pl(paddings.left)
++                                                    .pr(paddings.right + px(28.))
++                                                    .bg(theme.muted)
++                                                    .border_b_1()
++                                                    .border_color(theme.border)
++                                                    .rounded_t(theme.radius_lg - px(1.))
++                                                    .child(DialogTitle::new().child(title))
 +                                                    .on_mouse_down(
 +                                                        MouseButton::Left,
 +                                                        move |event: &MouseDownEvent, window, _| {
@@ -170,7 +188,36 @@ diff -ruN a/src/dialog/dialog.rs b/src/dialog/dialog.rs
                                          .child(
                                              v_flex()
                                                  .flex_1()
-@@ -841,7 +921,8 @@
+@@ -744,14 +837,6 @@
+                                                             .child(header),
+                                                     )
+                                                 })
+-                                                .when_some(self.title, |this, title| {
+-                                                    this.child(
+-                                                        DialogTitle::new()
+-                                                            .pl(paddings.left)
+-                                                            .pr(paddings.right)
+-                                                            .child(title),
+-                                                    )
+-                                                })
+                                                 .when_some(self.content_builder, |this, builder| {
+                                                     this.child(builder(
+                                                         DialogContent::new()
+@@ -785,7 +870,12 @@
+                                             )
+                                         })
+                                         .children(self.props.close_button.then(|| {
+-                                            let top = (paddings.top - px(10.)).max(px(8.));
++                                            // WDS patch: in the middle of the title's band.
++                                            let top = if has_title {
++                                                px((TITLE_BAND_HEIGHT - 24.) / 2.)
++                                            } else {
++                                                (paddings.top - px(10.)).max(px(8.))
++                                            };
+                                             let right = (paddings.right - px(10.)).max(px(8.));
+ 
+                                             gpui_base::DialogClose::new()
+@@ -841,7 +931,8 @@
                                          }),
                                  )
                                  .map(|positioner| {
@@ -180,7 +227,7 @@ diff -ruN a/src/dialog/dialog.rs b/src/dialog/dialog.rs
                                          positioner
                                              .with_animation(
                                                  "slide-down",
-@@ -876,6 +957,38 @@
+@@ -876,6 +967,38 @@
      }
  }
  
@@ -221,15 +268,16 @@ diff -ruN a/src/dialog/dialog.rs b/src/dialog/dialog.rs
      use super::*;
 diff -ruN a/src/highlighter/input_adapter.rs b/src/highlighter/input_adapter.rs
 --- a/src/highlighter/input_adapter.rs	2006-07-24 03:21:28.000000000 +0200
-+++ b/src/highlighter/input_adapter.rs	2026-10-19 11:35:56.934014620 +0200
-@@ -1,3 +1,6 @@
++++ b/src/highlighter/input_adapter.rs	2026-10-24 08:44:05.448137892 +0200
+@@ -1,3 +1,7 @@
 +// Modified for Water Data Studio (Apache-2.0, section 4b): the highlighter
-+// factory is public. Changes are marked "WDS patch".
++// factory is public, and a background parse leaves the fold candidates alone
++// when folding is not asked of it. Changes are marked "WDS patch".
 +
  use std::{
      cell::RefCell,
      ops::Range,
-@@ -19,7 +22,8 @@
+@@ -19,7 +23,8 @@
  
  use super::{LanguageRegistry, SyntaxHighlighter, highlighter::parse_input_bytes};
  
@@ -239,6 +287,22 @@ diff -ruN a/src/highlighter/input_adapter.rs b/src/highlighter/input_adapter.rs
      Rc::new(|language| {
          LanguageRegistry::singleton().has_parser(language).then(|| {
              Box::new(TreeSitterInputHighlighter::new(language)) as Box<dyn InputHighlighter>
+@@ -117,9 +122,12 @@
+                 highlighter
+                     .borrow_mut()
+                     .apply_background_tree(tree, &text_for_apply, injections);
+-                let _ = entity.update(cx, |state, cx| {
+-                    state.apply_highlighter_fold_candidates(folds, cx);
+-                });
++                // WDS patch: without folding, the folds are someone else's.
++                if folding {
++                    let _ = entity.update(cx, |state, cx| {
++                        state.apply_highlighter_fold_candidates(folds, cx);
++                    });
++                }
+             }
+         });
+         parse_task.borrow_mut().replace(task);
 diff -ruN a/src/highlighter/mod.rs b/src/highlighter/mod.rs
 --- a/src/highlighter/mod.rs	2006-07-24 03:21:28.000000000 +0200
 +++ b/src/highlighter/mod.rs	2026-10-19 11:35:56.933880916 +0200
@@ -288,6 +352,59 @@ diff -ruN a/src/input/popovers/completion_menu.rs b/src/input/popovers/completio
                              .child(List::new(&list).max_h(MAX_MENU_HEIGHT)),
                      )
                      .when_some(selected_documentation, |this, documentation| {
+diff -ruN a/src/list/list.rs b/src/list/list.rs
+--- a/src/list/list.rs	2006-07-24 03:21:28.000000000 +0200
++++ b/src/list/list.rs	2026-10-21 21:47:35.180266274 +0200
+@@ -1,3 +1,6 @@
++// Modified for Water Data Studio (Apache-2.0, section 4b): a list can take
++// a single click as selecting only. Changes are marked "WDS patch".
++
+ use instant::Duration;
+ use std::ops::Range;
+ 
+@@ -82,6 +85,8 @@
+     reset_on_cancel: bool,
+     searchable: bool,
+     selectable: bool,
++    // WDS patch: a click selects, a double click confirms.
++    confirm_on_double_click: bool,
+     _search_task: Task<()>,
+     _load_more_task: Task<()>,
+     _query_input_subscription: Subscription,
+@@ -108,6 +113,7 @@
+             selected_index: None,
+             selectable: true,
+             searchable: false,
++            confirm_on_double_click: false,
+             item_to_measure_index: IndexPath::default(),
+             deferred_scroll_to_index: None,
+             mouse_right_clicked_index: None,
+@@ -127,6 +133,12 @@
+         self
+     }
+ 
++    /// WDS patch: a click only selects; a double click or Enter confirms.
++    pub fn confirm_on_double_click(mut self, on: bool) -> Self {
++        self.confirm_on_double_click = on;
++        self
++    }
++
+     pub fn set_searchable(&mut self, searchable: bool, cx: &mut Context<Self>) {
+         self.searchable = searchable;
+         cx.notify();
+@@ -504,6 +516,12 @@
+                 this.on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                     this.set_right_clicked_index(None, window, cx);
+                     this.selected_index = Some(ix);
++                    // WDS patch: see `confirm_on_double_click`.
++                    if this.confirm_on_double_click && e.click_count() < 2 {
++                        this.delegate.set_selected_index(Some(ix), window, cx);
++                        cx.notify();
++                        return;
++                    }
+                     this.on_action_confirm(
+                         &Confirm {
+                             secondary: e.modifiers().secondary(),
 diff -ruN a/src/menu/app_menu_bar.rs b/src/menu/app_menu_bar.rs
 --- a/src/menu/app_menu_bar.rs	2006-07-24 03:21:28.000000000 +0200
 +++ b/src/menu/app_menu_bar.rs	2026-10-18 22:36:51.939671007 +0200
@@ -501,7 +618,7 @@ diff -ruN a/src/table/data_table.rs b/src/table/data_table.rs
  }
 diff -ruN a/src/table/state.rs b/src/table/state.rs
 --- a/src/table/state.rs	2006-07-24 03:21:28.000000000 +0200
-+++ b/src/table/state.rs	2026-10-20 15:03:59.494072576 +0200
++++ b/src/table/state.rs	2026-10-22 15:39:36.959739787 +0200
 @@ -1,3 +1,9 @@
 +// Modified for Water Data Studio (Apache-2.0, section 4b): in cell selection,
 +// the row header shows row numbers, and the selected cell's row number and
@@ -521,7 +638,7 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
      StatefulInteractiveElement as _, Styled, Task, UniformListScrollHandle, Window, div,
      prelude::FluentBuilder, px, uniform_list,
  };
-@@ -263,6 +269,11 @@
+@@ -263,6 +269,13 @@
      right_clicked_cell: Option<(usize, usize)>,
      selected_col: Option<usize>,
      selected_cell: Option<(usize, usize)>,
@@ -530,19 +647,22 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
 +    cell_anchor: Option<(usize, usize)>,
 +    /// WDS patch: the cell a left button press began on, while it is down.
 +    drag_start: Option<(usize, usize)>,
++    /// WDS patch: the column header clicked last, which Shift extends from.
++    col_anchor: Option<usize>,
  
      /// The column index that is being resized.
      resizing_col: Option<usize>,
-@@ -299,6 +310,8 @@
+@@ -299,6 +312,9 @@
              right_clicked_cell: None,
              selected_col: None,
              selected_cell: None,
 +            cell_anchor: None,
 +            drag_start: None,
++            col_anchor: None,
              resizing_col: None,
              col_drag_gap: None,
              bounds: Bounds::default(),
-@@ -596,6 +609,7 @@
+@@ -596,6 +612,7 @@
      pub fn set_selected_cell(&mut self, row_ix: usize, col_ix: usize, cx: &mut Context<Self>) {
          self.selection_mode = SelectionMode::Cell;
          self.selected_cell = Some((row_ix, col_ix));
@@ -550,7 +670,7 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
          self.right_clicked_cell = None;
  
          // Scroll to the cell
-@@ -607,6 +621,37 @@
+@@ -607,6 +624,37 @@
          cx.notify();
      }
  
@@ -588,7 +708,7 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
      /// Sets the selection as one value; [`TableSelection::None`] clears it.
      ///
      /// Scrolls and emits exactly as the matching `set_selected_*` or
-@@ -816,11 +861,58 @@
+@@ -816,11 +864,58 @@
          }
  
          cx.stop_propagation();
@@ -647,7 +767,31 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
      fn on_row_left_click(
          &mut self,
          e: &ClickEvent,
-@@ -868,6 +960,11 @@
+@@ -839,7 +934,7 @@
+         }
+     }
+ 
+-    fn on_col_head_click(&mut self, col_ix: usize, _: &mut Window, cx: &mut Context<Self>) {
++    fn on_col_head_click(&mut self, col_ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+         if !self.col_selectable {
+             return;
+         }
+@@ -852,6 +947,14 @@
+             return;
+         }
+ 
++        // WDS patch: Shift selects the columns from the one clicked before,
++        // every row of them.
++        let rows = self.delegate.rows_count(cx);
++        if let Some(anchor) = self.col_anchor.filter(|_| window.modifiers().shift && rows > 0) {
++            self.set_selected_range((0, anchor), (rows - 1, col_ix), cx);
++            return;
++        }
++        self.col_anchor = Some(col_ix);
+         self.set_selected_col(col_ix, cx)
+     }
+ 
+@@ -868,6 +971,11 @@
          }
  
          cx.stop_propagation();
@@ -659,7 +803,7 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
  
          let is_double_click = e.click_count() == 2;
  
-@@ -903,6 +1000,53 @@
+@@ -903,6 +1011,53 @@
          cx.propagate();
      }
  
@@ -713,7 +857,7 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
      pub(super) fn action_select_prev(
          &mut self,
          _: &SelectUp,
-@@ -1394,7 +1538,7 @@
+@@ -1394,7 +1549,7 @@
          _row_ix: Option<usize>,
          col_ix: usize,
          _window: &mut Window,
@@ -722,7 +866,7 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
      ) -> Div {
          let Some(col_group) = self.col_groups.get(col_ix) else {
              return div();
-@@ -1410,6 +1554,10 @@
+@@ -1410,6 +1565,10 @@
              .overflow_hidden()
              .whitespace_nowrap()
              .table_cell_size(self.options.size)
@@ -733,7 +877,7 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
              .map(|this| match col_padding {
                  Some(padding) => this
                      .pl(padding.left)
-@@ -1599,9 +1747,14 @@
+@@ -1599,9 +1758,14 @@
          is_head: bool,
          cx: &mut Context<Self>,
      ) -> impl IntoElement {
@@ -749,7 +893,7 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
              .h_full()
              .border_r_1()
              .border_color(cx.theme().table_row_border)
-@@ -1609,6 +1762,14 @@
+@@ -1609,12 +1773,37 @@
              .flex_shrink_0()
              .table_cell_size(self.options.size)
              .when(!is_head, |this| {
@@ -764,20 +908,30 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
                  this.when(self.row_selectable, |this| {
                      this.on_click(cx.listener(move |table, _, _window, cx| {
                          table.set_selected_row(row_ix, cx);
-@@ -1617,6 +1778,12 @@
+                     }))
+                 })
              })
-     }
- 
++            // WDS patch: the corner above the numbers selects every cell.
++            .when(is_head, |this| {
++                this.cursor_pointer()
++                    .on_click(cx.listener(|table, _, _window, cx| {
++                        let rows = table.delegate.rows_count(cx);
++                        let cols = table.delegate.columns_count(cx);
++                        if rows > 0 && cols > 0 {
++                            table.set_selected_range((0, 0), (rows - 1, cols - 1), cx);
++                        }
++                    }))
++            })
++    }
++
 +    /// WDS patch: wide enough for the last row's number.
 +    fn row_header_width(&self, cx: &App) -> Pixels {
 +        let digits = self.delegate.rows_count(cx).max(1).to_string().len();
 +        px(digits as f32 * 8. + 20.)
-+    }
-+
+     }
+ 
      fn render_sort_icon(
-         &self,
-         col_ix: usize,
-@@ -1674,11 +1841,16 @@
+@@ -1674,11 +1863,16 @@
          let movable = self.col_movable && col_group.column.movable;
          let paddings = col_group.column.paddings;
          let name = col_group.column.name.clone();
@@ -794,7 +948,7 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
                      .id(("col-header", col_ix))
                      .test_support()
                      .on_click(cx.listener(move |this, _, window, cx| {
-@@ -2084,8 +2256,7 @@
+@@ -2084,8 +2278,7 @@
                                  let mut items = Vec::with_capacity(left_columns_count);
  
                                  (0..left_columns_count).for_each(|col_ix| {
@@ -804,7 +958,7 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
                                      let is_cell_right_clicked =
                                          self.right_clicked_cell == Some((row_ix, col_ix));
  
-@@ -2098,13 +2269,10 @@
+@@ -2098,13 +2291,10 @@
                                                      .child(self.measure_render_td(
                                                          row_ix, col_ix, window, cx,
                                                      ))
@@ -821,7 +975,7 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
                                                      })
                                                      .when(
                                                          is_cell_right_clicked && !is_cell_selected,
-@@ -2131,6 +2299,21 @@
+@@ -2131,6 +2321,21 @@
                                                              },
                                                          ))
                                                          .on_mouse_down(
@@ -843,7 +997,7 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
                                                              MouseButton::Right,
                                                              cx.listener(
                                                                  move |table, e, window, cx| {
-@@ -2191,7 +2374,7 @@
+@@ -2191,7 +2396,7 @@
                                          visible_range.for_each(|col_ix| {
                                              let col_ix = col_ix + left_columns_count;
                                              let is_cell_selected =
@@ -852,7 +1006,7 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
                                              let is_cell_right_clicked =
                                                  table.right_clicked_cell == Some((row_ix, col_ix));
  
-@@ -2213,13 +2396,10 @@
+@@ -2213,13 +2418,10 @@
                                                          .child(table.measure_render_td(
                                                              row_ix, col_ix, window, cx,
                                                          ))
@@ -869,7 +1023,7 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
                                                          })
                                                          .when(
                                                              is_cell_right_clicked
-@@ -2249,6 +2429,23 @@
+@@ -2249,6 +2451,23 @@
                                                                  },
                                                              ))
                                                              .on_mouse_down(
@@ -893,7 +1047,7 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
                                                                  MouseButton::Right,
                                                                  cx.listener(
                                                                      move |table, e, window, cx| {
-@@ -2326,7 +2523,8 @@
+@@ -2326,7 +2545,8 @@
                      // Render empty row header cell for fake rows
                      this.child(
                          div()
@@ -903,7 +1057,7 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
                              .h_full()
                              .flex_shrink_0()
                              .table_cell_size(self.options.size),
-@@ -2513,7 +2711,14 @@
+@@ -2513,7 +2733,14 @@
              .context_menu({
                  let view = cx.entity().clone();
                  move |this, window: &mut Window, cx: &mut Context<PopupMenu>| {

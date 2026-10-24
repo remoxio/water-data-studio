@@ -21,6 +21,16 @@ use serde_json::Value;
 
 use crate::options::{self, Options};
 
+/// Edit › Folding's keys: Expand, Collapse, Expand All, Collapse All and
+/// Fold Selection.
+const FOLD_KEYS: [&str; 5] = [
+    "secondary-alt-+",
+    "secondary-alt--",
+    "secondary-shift-+",
+    "secondary-shift--",
+    "secondary-.",
+];
+
 actions!(
     wds,
     [
@@ -44,6 +54,11 @@ actions!(
         FindNext,
         FindPrevious,
         FindWordAtCaret,
+        Fold,
+        Unfold,
+        FoldAll,
+        UnfoldAll,
+        FoldSelection,
         ToLowerCase,
         ToUpperCase,
         NewSelect,
@@ -377,13 +392,17 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 sep(),
                 b.submenu("Folding", |b| {
                     vec![
-                        b.pending("Expand", "secondary-alt-+"),
-                        b.pending("Collapse", "secondary-alt--"),
+                        b.query_action("Expand", FOLD_KEYS[0], Unfold),
+                        b.query_action("Collapse", FOLD_KEYS[1], Fold),
                         MenuItem::separator(),
-                        b.pending("Expand All", "secondary-shift-+"),
-                        b.pending("Collapse All", "secondary-shift--"),
+                        b.query_action("Expand All", FOLD_KEYS[2], UnfoldAll),
+                        b.query_action("Collapse All", FOLD_KEYS[3], FoldAll),
                         MenuItem::separator(),
-                        b.pending("Fold Selection / Remove region", "secondary-."),
+                        b.query_action(
+                            "Fold Selection / Remove region",
+                            FOLD_KEYS[4],
+                            FoldSelection,
+                        ),
                     ]
                 }),
                 sep(),
@@ -690,6 +709,15 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("f3", FindNext, Some("QueryWindow > Input")),
         KeyBinding::new("shift-f3", FindPrevious, Some("QueryWindow > Input")),
         KeyBinding::new("secondary-f3", FindWordAtCaret, Some("QueryWindow > Input")),
+        // Over the editor's Ctrl+. (code actions) and the like.
+        KeyBinding::new(FOLD_KEYS[0], Unfold, Some("QueryWindow > Input")),
+        KeyBinding::new(FOLD_KEYS[1], Fold, Some("QueryWindow > Input")),
+        KeyBinding::new(FOLD_KEYS[2], UnfoldAll, Some("QueryWindow > Input")),
+        KeyBinding::new(FOLD_KEYS[3], FoldAll, Some("QueryWindow > Input")),
+        KeyBinding::new(FOLD_KEYS[4], FoldSelection, Some("QueryWindow > Input")),
+        // With Shift, + and - arrive as the characters they make, without it.
+        KeyBinding::new("secondary-+", UnfoldAll, Some("QueryWindow > Input")),
+        KeyBinding::new("secondary-_", FoldAll, Some("QueryWindow > Input")),
         KeyBinding::new("secondary-a", SelectAll, Some("DataTable")),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());

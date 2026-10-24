@@ -13,6 +13,7 @@ pub mod debugger;
 pub mod describe;
 mod dialect;
 pub mod er;
+pub mod folding;
 pub mod forms;
 pub mod index;
 pub mod masking;

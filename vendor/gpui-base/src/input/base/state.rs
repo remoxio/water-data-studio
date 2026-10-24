@@ -1,6 +1,6 @@
 // Modified for Water Data Studio (Apache-2.0, section 4b): moving and deleting
-// by words takes a word as code has it, so `.` between names is a stop.
-// Changes are marked "WDS patch".
+// by words takes a word as code has it, so `.` between names is a stop; the
+// app can fold and unfold lines. Changes are marked "WDS patch".
 
 //! A text input field that allows the user to enter text.
 //!
@@ -11310,6 +11310,32 @@ impl InputBaseState<crate::input::EditorMode> {
     /// only the outermost would leave the position hidden.
     ///
     /// Returns whether any fold was opened.
+    /// WDS patch: folds, or unfolds, the fold candidate starting at
+    /// `start_line`, as its gutter icon does.
+    pub fn set_folded(&mut self, start_line: usize, folded: bool, cx: &mut Context<Self>) {
+        self.display_map.set_folded(start_line, folded);
+        cx.notify();
+    }
+
+    /// WDS patch: whether the fold starting at `start_line` is folded.
+    pub fn is_folded(&self, start_line: usize) -> bool {
+        self.display_map.is_folded_at(start_line)
+    }
+
+    /// WDS patch: opens every fold, keeping the candidates.
+    pub fn unfold_all(&mut self, cx: &mut Context<Self>) {
+        let folded: Vec<usize> = self
+            .display_map
+            .folded_ranges()
+            .iter()
+            .map(|fold| fold.start_line)
+            .collect();
+        for start_line in folded {
+            self.display_map.set_folded(start_line, false);
+        }
+        cx.notify();
+    }
+
     pub fn unfold_at(&mut self, position: impl Into<Position>, cx: &mut Context<Self>) -> bool {
         let offset = self.text.position_to_offset(&position.into());
         let line = self.text.offset_to_point(offset).row;

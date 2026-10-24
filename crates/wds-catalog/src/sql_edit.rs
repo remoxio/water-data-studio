@@ -76,21 +76,44 @@ pub fn statements(text: &str, syntax: Syntax) -> Vec<String> {
     statements
 }
 
-enum Scanned {
+pub(crate) enum Scanned {
     Word(Range<usize>),
     Semicolon(usize),
+    Open(usize),
+    Close(usize),
+    /// A line comment, to the end of its line, or a block comment.
+    Comment(Range<usize>),
+    /// Strings, quoted names, numbers, variables and signs.
+    Other(Range<usize>),
 }
 
-fn scan(text: &str, syntax: Syntax, mut found: impl FnMut(Scanned)) {
+/// Where `end` ends after `from`, or the text's end.
+fn end_of(text: &str, from: usize, end: &str) -> usize {
+    text[from..]
+        .find(end)
+        .map_or(text.len(), |at| from + at + end.len())
+}
+
+pub(crate) fn scan(text: &str, syntax: Syntax, mut found: impl FnMut(Scanned)) {
     let mut chars = text.char_indices().peekable();
+    let at = |chars: &mut Chars| chars.peek().map_or(text.len(), |(ix, _)| *ix);
     while let Some((ix, c)) = chars.next() {
         let next = chars.peek().map(|(_, c)| *c);
         match c {
-            '-' if next == Some('-') => skip_to(text, &mut chars, "\n"),
-            '#' if syntax.hash_comments => skip_to(text, &mut chars, "\n"),
+            '-' if next == Some('-') => {
+                skip_to(text, &mut chars, "\n");
+                let end = text[ix..].find('\n').map_or(text.len(), |n| ix + n);
+                found(Scanned::Comment(ix..end));
+            }
+            '#' if syntax.hash_comments => {
+                skip_to(text, &mut chars, "\n");
+                let end = text[ix..].find('\n').map_or(text.len(), |n| ix + n);
+                found(Scanned::Comment(ix..end));
+            }
             '/' if next == Some('*') => {
                 chars.next();
                 skip_to(text, &mut chars, "*/");
+                found(Scanned::Comment(ix..end_of(text, ix + 2, "*/")));
             }
             '\'' | '"' | '`' => {
                 let mut escaped = false;
@@ -107,8 +130,12 @@ fn scan(text: &str, syntax: Syntax, mut found: impl FnMut(Scanned)) {
                         }
                     }
                 }
+                found(Scanned::Other(ix..at(&mut chars)));
             }
-            '[' if syntax.bracket_names => skip_to(text, &mut chars, "]"),
+            '[' if syntax.bracket_names => {
+                skip_to(text, &mut chars, "]");
+                found(Scanned::Other(ix..at(&mut chars)));
+            }
             '$' if syntax.dollar_quotes => {
                 let tag_len = text[ix + 1..]
                     .find(|d: char| !(d.is_alphanumeric() || d == '_'))
@@ -126,13 +153,19 @@ fn scan(text: &str, syntax: Syntax, mut found: impl FnMut(Scanned)) {
                     }
                     None => while chars.next_if(|(_, d)| is_word(*d)).is_some() {},
                 }
+                found(Scanned::Other(ix..at(&mut chars)));
             }
             ':' if next == Some(':') => {
                 chars.next();
+                found(Scanned::Other(ix..ix + 2));
             }
-            '@' | ':' => while chars.next_if(|(_, d)| is_word(*d) || *d == '@').is_some() {},
+            '@' | ':' => {
+                while chars.next_if(|(_, d)| is_word(*d) || *d == '@').is_some() {}
+                found(Scanned::Other(ix..at(&mut chars)));
+            }
             c if c.is_ascii_digit() => {
                 while chars.next_if(|(_, d)| is_word(*d) || *d == '.').is_some() {}
+                found(Scanned::Other(ix..at(&mut chars)));
             }
             c if is_word(c) => {
                 let mut end = ix + c.len_utf8();
@@ -142,6 +175,9 @@ fn scan(text: &str, syntax: Syntax, mut found: impl FnMut(Scanned)) {
                 found(Scanned::Word(ix..end));
             }
             ';' => found(Scanned::Semicolon(ix)),
+            '(' => found(Scanned::Open(ix)),
+            ')' => found(Scanned::Close(ix)),
+            c if !c.is_whitespace() => found(Scanned::Other(ix..ix + c.len_utf8())),
             _ => {}
         }
     }
