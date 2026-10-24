@@ -20,7 +20,7 @@ use crate::account_form::{self, AccountForm, Place as AccountPlace};
 use crate::ads_import;
 use crate::ads_import_dialog;
 use crate::aggregate_form::{self, AggregateTarget};
-use crate::ai_panel::AiPanel;
+use crate::ai_panel::{self, AiPanel};
 use crate::alter_database_form::AlterDatabaseForm;
 use crate::appearance;
 use crate::bound_form::{self, BoundTarget};
@@ -189,7 +189,9 @@ impl Workspace {
         let menu_bar = AppMenuBar::new(cx);
         let options = cx.observe_global_in::<Options>(window, |this, window, cx| {
             appearance::apply(window, cx);
-            this.menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx))
+            this.menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx));
+            // The AI Assist tab shows once a provider is chosen.
+            cx.notify();
         });
         let area = Self::new_area(&registry, cx);
         let side_split = cx.new(|_| ResizableState::default());
@@ -416,7 +418,11 @@ impl Workspace {
         lines
     }
 
-    fn toggle_ai_panel(&mut self, _: &ToggleAiPanel, _: &mut Window, cx: &mut Context<Self>) {
+    /// Without a provider, opens the settings that choose one.
+    fn toggle_ai_panel(&mut self, _: &ToggleAiPanel, window: &mut Window, cx: &mut Context<Self>) {
+        if !ai_panel::enabled(cx) {
+            return options_dialog::open(options::AI_ASSISTANT, window, cx);
+        }
         self.ai_shown = !self.ai_shown;
         cx.notify();
     }
@@ -3435,6 +3441,8 @@ impl Render for Workspace {
             self.side_shown = self.side.is_some();
             self.refit_areas(cx);
         }
+        let ai_enabled = ai_panel::enabled(cx);
+        let ai_shown = self.ai_shown && ai_enabled;
         let theme = cx.theme();
         let side = self.side;
         v_flex()
@@ -3659,14 +3667,14 @@ impl Render for Workspace {
                                         .size(px(400.))
                                         .flex_none()
                                         .size_range(px(280.)..Pixels::MAX)
-                                        .visible(self.ai_shown)
-                                        .when(self.ai_shown, |panel| {
+                                        .visible(ai_shown)
+                                        .when(ai_shown, |panel| {
                                             panel.child(self.render_ai_panel(cx))
                                         }),
                                 ),
                         ),
                     )
-                    .child(self.render_right_tabs(cx)),
+                    .when(ai_enabled, |row| row.child(self.render_right_tabs(cx))),
             )
     }
 }

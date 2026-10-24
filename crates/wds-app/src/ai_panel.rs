@@ -57,6 +57,12 @@ enum Msg {
     Done(Result<Reply, wds_ai::Error>),
 }
 
+/// A provider is chosen in Settings; until then the panel and its tab hide.
+pub fn enabled(cx: &App) -> bool {
+    let provider = cx.global::<Options>().text(AI_PROVIDER);
+    Provider::ALL.into_iter().any(|p| p.label() == provider)
+}
+
 /// The provider in Settings, its model and its key.
 fn configured(cx: &App) -> Result<(Provider, String, String), String> {
     let options = cx.global::<Options>();
