@@ -3,23 +3,30 @@
 
 use roxmltree::{Document, Node};
 
+use crate::Row;
 use crate::plan::{Explain, MissingIndex, Operator, OperatorKind, Statement};
 
 pub const EXPLAIN: Explain = Explain {
     before: &["SET SHOWPLAN_XML ON"],
     after: &["SET SHOWPLAN_XML OFF"],
     statements: false,
-    wrap: str::to_owned,
+    wrap: |sql| vec![sql.to_owned()],
     parse,
 };
 
-fn parse(_: &str, xml: &str) -> Result<Vec<Statement>, String> {
-    let doc = Document::parse(xml).map_err(|err| format!("The plan is not readable: {err}"))?;
-    Ok(doc
-        .descendants()
-        .filter(|n| n.is_element() && n.has_attribute("StatementText"))
-        .map(statement)
-        .collect())
+/// Each row holds one plan document.
+fn parse(_: &str, rows: &[Row]) -> Result<Vec<Statement>, String> {
+    let mut statements = Vec::new();
+    for xml in rows.iter().filter_map(|row| row.first().cloned().flatten()) {
+        let doc =
+            Document::parse(&xml).map_err(|err| format!("The plan is not readable: {err}"))?;
+        statements.extend(
+            doc.descendants()
+                .filter(|n| n.is_element() && n.has_attribute("StatementText"))
+                .map(statement),
+        );
+    }
+    Ok(statements)
 }
 
 fn statement(node: Node) -> Statement {
@@ -312,7 +319,7 @@ mod tests {
 
     #[test]
     fn a_plan_read() {
-        let statements = parse("", PLAN).unwrap();
+        let statements = parse("", &[vec![Some(PLAN.to_owned())]]).unwrap();
         assert_eq!(statements.len(), 2);
         let first = &statements[0];
         assert_eq!(first.cost, 0.5);

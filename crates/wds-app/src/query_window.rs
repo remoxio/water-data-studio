@@ -1315,7 +1315,8 @@ impl QueryWindow {
             true => self
                 .batches(false, cx)
                 .iter()
-                .flat_map(|batch| sql_edit::statements(batch, syntax))
+                .flat_map(|batch| dialect.statements(batch))
+                .flat_map(|statement| sql_edit::statements(&statement, syntax))
                 .collect(),
             false => self.batches(false, cx),
         };
@@ -1341,13 +1342,10 @@ impl QueryWindow {
                 )]
             });
             let mut entries = Vec::new();
-            for (sql, plans) in plans {
-                let parsed = plans.and_then(|plans| {
-                    let mut statements = Vec::new();
-                    for plan in plans {
-                        statements.extend((explain.parse)(&sql, &plan)?);
-                    }
-                    Ok(statements)
+            for (sql, rows) in plans {
+                let parsed = rows.and_then(|rows| match rows.is_empty() {
+                    true => Err("The server returned no plan.".to_owned()),
+                    false => (explain.parse)(&sql, &rows),
                 });
                 match parsed {
                     Ok(statements) => entries.extend(statements.into_iter().map(Entry::Plan)),
@@ -1548,7 +1546,7 @@ fn run_explain(
     reg: &Registration,
     units: Vec<String>,
     explain: &Explain,
-) -> Vec<(String, Result<Vec<String>, String>)> {
+) -> Vec<(String, Result<Vec<Row>, String>)> {
     if let Err(err) = session::connect(conn, reg) {
         return vec![(String::new(), Err(error_text(&err.to_string())))];
     }
@@ -1562,14 +1560,20 @@ fn run_explain(
     let plans = units
         .into_iter()
         .map(|sql| {
-            let texts = match connection.execute(&(explain.wrap)(&sql), None) {
-                Ok(results) => plan_texts(results),
-                Err(err) => {
-                    lost |= matches!(&err, wds_jdbc::Error::Java { sql_state: Some(state), .. } if state.starts_with("08"));
-                    Err(error_text(&err.to_string()))
+            let mut rows = Vec::new();
+            for statement in (explain.wrap)(&sql) {
+                match connection.execute(&statement, None) {
+                    Ok(results) => match plan_rows(results) {
+                        Ok(more) => rows.extend(more),
+                        Err(message) => return (sql, Err(message)),
+                    },
+                    Err(err) => {
+                        lost |= matches!(&err, wds_jdbc::Error::Java { sql_state: Some(state), .. } if state.starts_with("08"));
+                        return (sql, Err(error_text(&err.to_string())));
+                    }
                 }
-            };
-            (sql, texts)
+            }
+            (sql, Ok(rows))
         })
         .collect();
     for sql in explain.after {
@@ -1581,25 +1585,17 @@ fn run_explain(
     plans
 }
 
-/// The first column of each row the statement returned.
-fn plan_texts(results: Vec<StatementResult>) -> Result<Vec<String>, String> {
-    let mut texts = Vec::new();
+/// The rows a statement returned.
+fn plan_rows(results: Vec<StatementResult>) -> Result<Vec<Row>, String> {
+    let mut rows = Vec::new();
     for result in results {
         match result {
-            StatementResult::Rows(table) => texts.extend(
-                table
-                    .rows
-                    .into_iter()
-                    .filter_map(|row| row.into_iter().next().flatten()),
-            ),
+            StatementResult::Rows(table) => rows.extend(table.rows),
             StatementResult::Error(message) => return Err(error_text(&message)),
             _ => {}
         }
     }
-    match texts.is_empty() {
-        true => Err("The server returned no plan.".into()),
-        false => Ok(texts),
-    }
+    Ok(rows)
 }
 
 /// Where Describe reads: the window's server and database, on the Servers

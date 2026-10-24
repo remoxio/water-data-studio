@@ -4,19 +4,20 @@
 
 use serde_json::{Map, Value};
 
-use crate::Dialect;
-use crate::plan::{Explain, MissingIndex, Operator, OperatorKind, Statement};
+use crate::plan::{self, Explain, MissingIndex, Operator, OperatorKind, Statement};
 use crate::sql_edit::{self, Syntax};
+use crate::{Dialect, Row};
 
 pub const EXPLAIN: Explain = Explain {
     before: &[],
     after: &[],
     statements: true,
-    wrap: |sql| format!("EXPLAIN (VERBOSE, FORMAT JSON) {sql}"),
+    wrap: |sql| vec![format!("EXPLAIN (VERBOSE, FORMAT JSON) {sql}")],
     parse,
 };
 
-fn parse(sql: &str, json: &str) -> Result<Vec<Statement>, String> {
+fn parse(sql: &str, rows: &[Row]) -> Result<Vec<Statement>, String> {
+    let json = plan::first_text(rows)?;
     let value: Value =
         serde_json::from_str(json).map_err(|err| format!("The plan is not readable: {err}"))?;
     let plan = value
@@ -137,7 +138,8 @@ fn suggest(node: &Map<String, Value>, out: &mut Vec<MissingIndex>) {
     let text = |key: &str| node.get(key).and_then(Value::as_str).unwrap_or_default();
     if text("Node Type") == "Seq Scan" && !text("Filter").is_empty() {
         let alias = text("Alias");
-        let (equality, inequality) = compared(text("Filter"), alias);
+        let owned = |q: &[String]| q.is_empty() || q.last().is_some_and(|l| l == alias);
+        let (equality, inequality) = plan::compared(text("Filter"), owned);
         let index = MissingIndex {
             impact: None,
             schema: text("Schema").to_owned(),
@@ -162,76 +164,6 @@ fn suggest(node: &Map<String, Value>, out: &mut Vec<MissingIndex>) {
     }
 }
 
-/// The columns of `alias` a filter compares with `=` (or `= ANY`), and
-/// with `<`, `>`, `<=` or `>=`; each once.
-fn compared(filter: &str, alias: &str) -> (Vec<String>, Vec<String>) {
-    let ident = |c: char| c.is_alphanumeric() || c == '_' || c == '"';
-    let (mut equality, mut inequality) = (Vec::new(), Vec::new());
-    let mut at = 0;
-    while at < filter.len() {
-        let rest = &filter[at..];
-        let Some(start) = rest.find(ident) else {
-            break;
-        };
-        let name_len = rest[start..]
-            .find(|c: char| !(ident(c) || c == '.'))
-            .unwrap_or(rest.len() - start);
-        let name = &rest[start..start + name_len];
-        let before = filter[..at + start].trim_end_matches('(').trim_end();
-        at += start + name_len;
-        // A function's name, a type cast to, or a word of SQL's.
-        let keyword = ["ANY", "ALL", "SOME", "ARRAY", "NULL", "TRUE", "FALSE"].contains(&name);
-        let cast = filter[..at - name_len].ends_with("::");
-        if keyword || cast || filter[at..].starts_with('(') {
-            continue;
-        }
-        // `(s.code)::text = …` compares the column too.
-        let mut after = filter[at..].trim_start_matches(')');
-        while let Some(cast) = after.strip_prefix("::") {
-            let end = cast
-                .find(|c: char| !(ident(c) || c == '.' || c == '[' || c == ']' || c == ' '))
-                .unwrap_or(cast.len());
-            after = cast[end..].trim_start_matches(')');
-        }
-        let after = after.trim_start();
-        let equal = match (comparison(after, true), comparison(before, false)) {
-            (Some(op), _) | (None, Some(op)) => op == "=",
-            (None, None) => continue,
-        };
-        let column = match name.split_once('.') {
-            Some((qualifier, column)) if qualifier == alias => column,
-            Some(_) => continue,
-            None => name,
-        };
-        if column.starts_with(|c: char| c.is_ascii_digit()) || column.starts_with('\'') {
-            continue;
-        }
-        let column = column.trim_matches('"').to_owned();
-        let list = if equal {
-            &mut equality
-        } else {
-            &mut inequality
-        };
-        if !list.contains(&column) {
-            list.push(column);
-        }
-    }
-    inequality.retain(|c| !equality.contains(c));
-    (equality, inequality)
-}
-
-/// The comparison `text` starts with (`first`) or ends with: `=`, `<`,
-/// `>`, `<=` or `>=`.
-fn comparison(text: &str, first: bool) -> Option<&'static str> {
-    ["<=", ">=", "<>", "!=", "=", "<", ">"]
-        .into_iter()
-        .find(|op| match first {
-            true => text.starts_with(op),
-            false => text.ends_with(op),
-        })
-        .filter(|op| !matches!(*op, "<>" | "!="))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,7 +177,8 @@ mod tests {
 
     #[test]
     fn a_plan_read() {
-        let statements = parse("-- codes\nselect code from hydro.stations s", PLAN).unwrap();
+        let rows = [vec![Some(PLAN.to_owned())]];
+        let statements = parse("-- codes\nselect code from hydro.stations s", &rows).unwrap();
         let root = statements[0].root.as_ref().unwrap();
         assert_eq!((root.name.as_str(), root.total_cost), ("SELECT", 30.2));
         let sort = &root.children[0];
@@ -271,18 +204,5 @@ mod tests {
                 include: vec![],
             }]
         );
-    }
-
-    #[test]
-    fn only_the_tables_own_columns() {
-        let (equality, inequality) = compared("(r.river_id = s.river_id)", "s");
-        assert_eq!(
-            (equality, inequality),
-            (vec!["river_id".to_owned()], vec![])
-        );
-        let (equality, _) = compared("(status = ANY ('{a,b}'::text[]))", "s");
-        assert_eq!(equality, ["status"]);
-        let (equality, inequality) = compared("(level <> 0)", "s");
-        assert!(equality.is_empty() && inequality.is_empty());
     }
 }

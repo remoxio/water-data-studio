@@ -16,6 +16,7 @@ pub mod ddl;
 mod debug;
 mod fields;
 mod forms;
+pub(crate) mod plan;
 mod routine;
 mod scripting;
 mod sequence;

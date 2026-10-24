@@ -116,10 +116,13 @@ impl PlanView {
                 let share = self.shares[ix];
                 let mut page = v_flex()
                     .gap_2()
-                    .child(heading(format!(
-                        "Statement {}: {share:.0}% of the script's estimated cost",
-                        ix + 1
-                    )))
+                    .child(heading(match statement.cost > 0. {
+                        true => format!(
+                            "Statement {}: {share:.0}% of the script's estimated cost",
+                            ix + 1
+                        ),
+                        false => format!("Statement {}", ix + 1),
+                    }))
                     .child(sql(&statement.text).max_w(px(TEXT_WIDTH)));
                 for (n, missing) in statement.missing.iter().enumerate() {
                     let script = missing.script(self.dialect);
@@ -128,8 +131,11 @@ impl PlanView {
                             "Missing index: the server estimates it would make this statement {impact:.0}% cheaper."
                         ),
                         None => format!(
-                            "Possible index: {}.{} is read whole to keep the rows its condition picks.",
-                            missing.schema, missing.table
+                            "Possible index: {} is read whole to keep the rows its condition picks.",
+                            match missing.schema.as_str() {
+                                "" => missing.table.clone(),
+                                schema => format!("{schema}.{}", missing.table),
+                            }
                         ),
                     };
                     let copied = script.clone();
@@ -330,7 +336,10 @@ impl PlanView {
                         .child(op.object.clone()),
                 )
             })
-            .child(format!("Cost: {share:.0}%"))
+            // Servers that tell no costs (MariaDB before 11) leave them out.
+            .when(statement.cost > 0., |node| {
+                node.child(format!("Cost: {share:.0}%"))
+            })
             .into_any_element()
     }
 

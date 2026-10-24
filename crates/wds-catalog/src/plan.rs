@@ -3,7 +3,7 @@
 //! dialect says how its server tells the plan and reads it.
 
 use crate::index::{IndexColumn, IndexDef};
-use crate::{Dialect, Quote};
+use crate::{Dialect, Quote, Row};
 
 /// How a dialect's server is asked for plans.
 pub struct Explain {
@@ -13,11 +13,19 @@ pub struct Explain {
     pub after: &'static [&'static str],
     /// The script's statements one by one, else its batches.
     pub statements: bool,
-    /// What runs for a statement or batch; the first column of its rows
-    /// holds the plan.
-    pub wrap: fn(&str) -> String,
-    /// The plans of a statement or batch (`sql`) from that text.
-    pub parse: fn(sql: &str, plan: &str) -> Result<Vec<Statement>, String>,
+    /// What runs for a statement or batch, in order; the rows they return
+    /// tell its plan.
+    pub wrap: fn(&str) -> Vec<String>,
+    /// The plans of a statement or batch (`sql`) from those rows.
+    pub parse: fn(sql: &str, rows: &[Row]) -> Result<Vec<Statement>, String>,
+}
+
+/// The first column of the first row: a plan told as one text.
+pub(crate) fn first_text(rows: &[Row]) -> Result<&str, String> {
+    rows.first()
+        .and_then(|row| row.first())
+        .and_then(|cell| cell.as_deref())
+        .ok_or_else(|| "The server returned no plan.".to_owned())
 }
 
 /// One statement's plan.
@@ -102,7 +110,12 @@ impl MissingIndex {
             .chain(&self.inequality)
             .cloned()
             .collect();
-        let mut name = format!("ix_{}_{}", self.table, columns.join("_"));
+        // Upper case beside upper-case names, as Oracle's.
+        let prefix = match self.table.chars().any(char::is_lowercase) {
+            true => "ix",
+            false => "IX",
+        };
+        let mut name = format!("{prefix}_{}_{}", self.table, columns.join("_"));
         name.retain(|c| c.is_alphanumeric() || c == '_');
         name.truncate(60);
         let def = IndexDef {
@@ -128,6 +141,208 @@ impl MissingIndex {
             .collect::<Vec<_>>()
             .join("\n")
     }
+}
+
+/// The columns a condition compares with `=` (or `IN`, `= ANY`), and those
+/// it compares with `<`, `>`, `<=` or `>=`, each once; `owned` says which
+/// qualifiers (`s`, `db.alerts`) are the table's.
+pub(crate) fn compared(
+    condition: &str,
+    owned: impl Fn(&[String]) -> bool,
+) -> (Vec<String>, Vec<String>) {
+    let tokens = tokens(condition);
+    let (mut equality, mut inequality) = (Vec::new(), Vec::new());
+    for (ix, token) in tokens.iter().enumerate() {
+        let Token::Name(parts) = token else {
+            continue;
+        };
+        let (column, qualifier) = parts.split_last().expect("names have a part");
+        if !owned(qualifier) {
+            continue;
+        }
+        let after = tokens[ix + 1..]
+            .iter()
+            .find(|t| !matches!(t, Token::Close | Token::Cast));
+        let before = tokens[..ix].iter().rev().find(|t| **t != Token::Open);
+        // An index on the column does not serve a function of it.
+        if before == Some(&Token::Call) {
+            continue;
+        }
+        let equal = match (after, before) {
+            (Some(Token::Compare(op)), _) | (_, Some(Token::Compare(op))) => *op == "=",
+            (Some(Token::In), _) => true,
+            _ => continue,
+        };
+        let list = if equal {
+            &mut equality
+        } else {
+            &mut inequality
+        };
+        if !list.contains(column) {
+            list.push(column.clone());
+        }
+    }
+    inequality.retain(|c| !equality.contains(c));
+    (equality, inequality)
+}
+
+#[derive(Debug, PartialEq)]
+enum Token {
+    /// A column, maybe qualified: its parts, unquoted.
+    Name(Vec<String>),
+    Compare(&'static str),
+    In,
+    Open,
+    Close,
+    /// PostgreSQL's `::type`.
+    Cast,
+    /// A function's name.
+    Call,
+    /// Literals, functions, other words and signs.
+    Other,
+}
+
+/// Words that are no columns.
+const KEYWORDS: &[&str] = &[
+    "and",
+    "or",
+    "not",
+    "is",
+    "null",
+    "like",
+    "any",
+    "all",
+    "some",
+    "array",
+    "true",
+    "false",
+    "between",
+    "exists",
+    "case",
+    "when",
+    "then",
+    "else",
+    "end",
+    "date",
+    "timestamp",
+    "interval",
+];
+
+fn tokens(text: &str) -> Vec<Token> {
+    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '#');
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let at = |i: usize| chars.get(i).map(|(_, c)| *c);
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while let Some(c) = at(i) {
+        match c {
+            c if c.is_whitespace() => i += 1,
+            '\'' => {
+                i += 1;
+                while let Some(d) = at(i) {
+                    i += 1;
+                    if d == '\'' {
+                        if at(i) == Some('\'') {
+                            i += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                tokens.push(Token::Other);
+            }
+            '(' => {
+                tokens.push(Token::Open);
+                i += 1;
+            }
+            ')' => {
+                tokens.push(Token::Close);
+                i += 1;
+            }
+            ':' if at(i + 1) == Some(':') => {
+                // The type, which may be several words: `character varying`.
+                i += 2;
+                while at(i).is_some_and(|d| word(d) || matches!(d, ' ' | '.' | '"' | '[' | ']')) {
+                    i += 1;
+                }
+                tokens.push(Token::Cast);
+            }
+            '<' | '>' | '=' | '!' => {
+                let two: String = [c, at(i + 1).unwrap_or(' ')].iter().collect();
+                let (op, len) = match two.as_str() {
+                    "<=" => ("<=", 2),
+                    ">=" => (">=", 2),
+                    "<>" | "!=" => ("<>", 2),
+                    _ if c == '!' => ("!", 1),
+                    _ => (&text[chars[i].0..chars[i].0 + 1], 1),
+                };
+                tokens.push(match op {
+                    "=" => Token::Compare("="),
+                    "<" => Token::Compare("<"),
+                    ">" => Token::Compare(">"),
+                    "<=" => Token::Compare("<="),
+                    ">=" => Token::Compare(">="),
+                    _ => Token::Other,
+                });
+                i += len;
+            }
+            c if word(c) || matches!(c, '"' | '`' | '[') => {
+                let mut parts: Vec<String> = Vec::new();
+                let mut quoted = false;
+                let mut number = false;
+                loop {
+                    match at(i) {
+                        Some(q @ ('"' | '`' | '[')) => {
+                            let close = if q == '[' { ']' } else { q };
+                            let start = i + 1;
+                            i = start;
+                            while at(i).is_some_and(|d| d != close) {
+                                i += 1;
+                            }
+                            parts.push(chars[start..i].iter().map(|(_, c)| c).collect());
+                            quoted = true;
+                            i += 1;
+                        }
+                        Some(d) if word(d) => {
+                            number |= parts.is_empty() && d.is_ascii_digit();
+                            let start = i;
+                            while at(i).is_some_and(word) {
+                                i += 1;
+                            }
+                            parts.push(chars[start..i].iter().map(|(_, c)| c).collect());
+                        }
+                        _ => break,
+                    }
+                    if at(i) == Some('.')
+                        && at(i + 1).is_some_and(|d| word(d) || "\"`[".contains(d))
+                    {
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let mut next = i;
+                while at(next).is_some_and(char::is_whitespace) {
+                    next += 1;
+                }
+                let call = at(next) == Some('(');
+                let single = parts.len() == 1 && !quoted;
+                let keyword = single && KEYWORDS.contains(&parts[0].to_lowercase().as_str());
+                tokens.push(match () {
+                    _ if single && parts[0].eq_ignore_ascii_case("in") => Token::In,
+                    // `NOT (…)`, `ANY (…)` are no calls.
+                    _ if call && !keyword => Token::Call,
+                    _ if number || keyword => Token::Other,
+                    _ => Token::Name(parts),
+                });
+            }
+            _ => {
+                tokens.push(Token::Other);
+                i += 1;
+            }
+        }
+    }
+    tokens
 }
 
 /// Each statement's share of the cost of them all, in percent.
@@ -158,6 +373,40 @@ mod tests {
             ..Operator::default()
         };
         assert_eq!(sort.own_cost(), 2.);
+    }
+
+    #[test]
+    fn conditions_compare_columns() {
+        let alias = |alias: &'static str| {
+            move |q: &[String]| q.is_empty() || q.last().is_some_and(|l| l == alias)
+        };
+        let postgres = "((s.status = 'active'::hydro.station_status) AND (s.warning_level_cm > 150) AND ((s.code)::character varying = 'x'::text) AND (r.river_id = s.river_id))";
+        assert_eq!(
+            compared(postgres, alias("s")),
+            (
+                vec!["status".to_owned(), "code".into(), "river_id".into()],
+                vec!["warning_level_cm".to_owned()]
+            )
+        );
+        let mysql = "((`waterdata`.`a`.`acknowledged` = 0) and (`waterdata`.`a`.`water_level` > 100.0) and (`waterdata`.`a`.`level` in ('red','orange')))";
+        assert_eq!(
+            compared(mysql, alias("a")),
+            (
+                vec!["acknowledged".to_owned(), "level".into()],
+                vec!["water_level".to_owned()]
+            )
+        );
+        let oracle =
+            r#""A"."ACKNOWLEDGED"=FALSE AND 100<"A"."WATER_LEVEL_CM" AND UPPER("A"."NOTE")='X'"#;
+        assert_eq!(
+            compared(oracle, alias("A")),
+            (
+                vec!["ACKNOWLEDGED".to_owned()],
+                vec!["WATER_LEVEL_CM".to_owned()]
+            )
+        );
+        let none = "(status = ANY ('{a,b}'::text[])) AND (level <> 0)";
+        assert_eq!(compared(none, alias("s")).0, ["status"]);
     }
 
     #[test]

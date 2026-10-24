@@ -26,13 +26,15 @@ Features left for later, by area.
 
 ## Execution plans
 
-- Execute Explain reads SQL Server's and PostgreSQL's estimated plans. Next:
-  MySQL and MariaDB (`EXPLAIN FORMAT=JSON`), Oracle (`EXPLAIN PLAN` and
-  `DBMS_XPLAN`) and Db2 (the explain tables, and `SYSPROC.DESIGN_ADVISOR` for
-  its index advice); then SAP ASE, Derby, SQLite and Informix.
+- Execute Explain reads the estimated plans of SQL Server, PostgreSQL, MySQL,
+  MariaDB and Oracle. Next: Db2 (the explain tables, and
+  `SYSPROC.DESIGN_ADVISOR` for its index advice); then SAP ASE, Derby, SQLite
+  and Informix.
 - **Actual plans**: run the statement and show real rows and times beside the
   estimates (SQL Server's `STATISTICS XML`, PostgreSQL's `EXPLAIN ANALYZE`
   inside a transaction that is rolled back).
-- PostgreSQL's index suggestions are WDS's guesses from filtered sequential
-  scans. With the `hypopg` extension installed, the plan could be explained
-  again with the suggested index to show what it would save.
+- Only SQL Server suggests indexes itself; for the others WDS guesses from
+  tables read whole to keep the rows a condition picks. Oracle's SQL Tuning
+  Advisor could suggest them where its Tuning Pack is licensed. On
+  PostgreSQL with the `hypopg` extension installed, the plan could be
+  explained again with the suggested index to show what it would save.

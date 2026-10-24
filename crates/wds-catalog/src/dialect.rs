@@ -75,7 +75,9 @@ impl Dialect {
         match self {
             Dialect::Postgres => Some(&postgres::plan::EXPLAIN),
             Dialect::SqlServer => Some(&mssql::plan::EXPLAIN),
-            _ => None,
+            Dialect::MySql | Dialect::MariaDb => Some(&mysql::plan::EXPLAIN),
+            Dialect::Oracle => Some(&oracle::plan::EXPLAIN),
+            Dialect::Sqlite => None,
         }
     }
 
