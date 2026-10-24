@@ -26,10 +26,10 @@ Features left for later, by area.
 
 ## Execution plans
 
-- Execute Explain reads the estimated plans of SQL Server, PostgreSQL, MySQL,
-  MariaDB and Oracle. Next: Db2 (the explain tables, and
-  `SYSPROC.DESIGN_ADVISOR` for its index advice); then SAP ASE, Derby, SQLite
-  and Informix.
+- Execute Explain reads the plans of every dialect WDS browses. Db2 (its
+  explain tables, and `SYSPROC.DESIGN_ADVISOR` for index advice), SAP ASE
+  (`SET SHOWPLAN`), Derby (runtime statistics) and Informix (`SET EXPLAIN`)
+  come with their dialects.
 - **Actual plans**: run the statement and show real rows and times beside the
   estimates (SQL Server's `STATISTICS XML`, PostgreSQL's `EXPLAIN ANALYZE`
   inside a transaction that is rolled back).

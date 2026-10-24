@@ -12,6 +12,7 @@ pub mod completion;
 mod database;
 pub mod ddl;
 mod forms;
+pub(crate) mod plan;
 mod scripting;
 mod table;
 

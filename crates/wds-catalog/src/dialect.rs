@@ -77,7 +77,7 @@ impl Dialect {
             Dialect::SqlServer => Some(&mssql::plan::EXPLAIN),
             Dialect::MySql | Dialect::MariaDb => Some(&mysql::plan::EXPLAIN),
             Dialect::Oracle => Some(&oracle::plan::EXPLAIN),
-            Dialect::Sqlite => None,
+            Dialect::Sqlite => Some(&sqlite::plan::EXPLAIN),
         }
     }
 
