@@ -1,23 +1,38 @@
-//! SQL Server's estimated plans: SET SHOWPLAN_XML ON makes each batch
-//! return its plan as XML instead of running.
+//! SQL Server's plans: SET SHOWPLAN_XML ON makes each batch return its
+//! plan as XML instead of running; SET STATISTICS XML ON runs it, in a
+//! transaction rolled back, and returns the plan with what each step did.
 
 use roxmltree::{Document, Node};
 
 use crate::Row;
-use crate::plan::{Explain, MissingIndex, Operator, OperatorKind, Statement};
+use crate::plan::{Actual, Explain, MissingIndex, Operator, OperatorKind, Statement};
 
 pub const EXPLAIN: Explain = Explain {
     before: &["SET SHOWPLAN_XML ON"],
     after: &["SET SHOWPLAN_XML OFF"],
     statements: false,
-    wrap: |sql| vec![sql.to_owned()],
     parse,
+    ..Explain::ESTIMATED
 };
 
-/// Each row holds one plan document.
-fn parse(_: &str, rows: &[Row]) -> Result<Vec<Statement>, String> {
+pub const ANALYZE: Explain = Explain {
+    before: &["SET STATISTICS XML ON"],
+    after: &["SET STATISTICS XML OFF"],
+    statements: false,
+    transaction: true,
+    parse,
+    ..Explain::ESTIMATED
+};
+
+/// Rows that hold a plan document; run, the batch's own results come too.
+fn parse(_: &str, rows: &[Vec<Row>]) -> Result<Vec<Statement>, String> {
     let mut statements = Vec::new();
-    for xml in rows.iter().filter_map(|row| row.first().cloned().flatten()) {
+    let documents = rows
+        .iter()
+        .flatten()
+        .filter_map(|row| row.first().cloned().flatten())
+        .filter(|cell| cell.trim_start().starts_with("<ShowPlanXML"));
+    for xml in documents {
         let doc =
             Document::parse(&xml).map_err(|err| format!("The plan is not readable: {err}"))?;
         statements.extend(
@@ -49,11 +64,16 @@ fn statement(node: Node) -> Statement {
             kind: OperatorKind::Result,
             total_cost: cost,
             rows: number(node, "StatementEstRows"),
+            actual: top.as_ref().and_then(|top| top.actual),
             properties,
             children: top.into_iter().collect(),
             ..Operator::default()
         }
     });
+    let time_ms = plan
+        .and_then(|plan| plan.children().find(|n| n.has_tag_name("QueryTimeStats")))
+        .and_then(|stats| stats.attribute("ElapsedTime"))
+        .and_then(|time| time.parse().ok());
     let missing = plan
         .into_iter()
         .flat_map(|plan| {
@@ -73,6 +93,7 @@ fn statement(node: Node) -> Statement {
         cost,
         root,
         missing,
+        time_ms,
     }
 }
 
@@ -162,6 +183,7 @@ fn operator(node: Node) -> Operator {
         kind: kind(physical, logical),
         total_cost: number(node, "EstimatedTotalSubtreeCost"),
         rows: number(node, "EstimateRows"),
+        actual: actual(&owned),
         properties,
         children: owned
             .iter()
@@ -169,6 +191,28 @@ fn operator(node: Node) -> Operator {
             .map(|n| operator(*n))
             .collect(),
     }
+}
+
+/// What the threads that ran it did: their rows and runs added up, the
+/// longest time.
+fn actual(owned: &[Node]) -> Option<Actual> {
+    let counters: Vec<&Node> = owned
+        .iter()
+        .filter(|n| n.has_tag_name("RunTimeCountersPerThread"))
+        .collect();
+    if counters.is_empty() {
+        return None;
+    }
+    let sum = |name: &str| counters.iter().map(|c| number(**c, name)).sum::<f64>();
+    let time_ms = counters
+        .iter()
+        .filter_map(|c| c.attribute("ActualElapsedms")?.parse::<f64>().ok())
+        .reduce(f64::max);
+    Some(Actual {
+        rows: sum("ActualRows"),
+        loops: sum("ActualExecutions"),
+        time_ms,
+    })
 }
 
 /// The elements below `op` that are its own, not its inputs'.
@@ -310,6 +354,7 @@ mod tests {
 <OutputList><ColumnReference Schema="[hydro]" Table="[alerts]" Alias="[a]" Column="[level]"/></OutputList>
 <Sort Distinct="0"><OrderBy><OrderByColumn Ascending="1"><ColumnReference Alias="[a]" Column="[raised_at]"/></OrderByColumn></OrderBy>
 <RelOp NodeId="1" PhysicalOp="Clustered Index Scan" LogicalOp="Clustered Index Scan" EstimateRows="12" EstimatedTotalSubtreeCost="0.2">
+<RunTimeInformation><RunTimeCountersPerThread Thread="0" ActualRows="7" ActualExecutions="1" ActualElapsedms="3"/></RunTimeInformation>
 <IndexScan Ordered="0"><Object Database="[waterdata]" Schema="[hydro]" Table="[alerts]" Index="[alerts_pk]" Alias="[a]"/>
 <Predicate><ScalarOperator ScalarString="[a].[acknowledged]=(0)"/></Predicate></IndexScan>
 </RelOp></Sort></RelOp>
@@ -319,7 +364,11 @@ mod tests {
 
     #[test]
     fn a_plan_read() {
-        let statements = parse("", &[vec![Some(PLAN.to_owned())]]).unwrap();
+        let rows = [vec![
+            vec![Some("not a plan".to_owned())],
+            vec![Some(PLAN.to_owned())],
+        ]];
+        let statements = parse("", &rows).unwrap();
         assert_eq!(statements.len(), 2);
         let first = &statements[0];
         assert_eq!(first.cost, 0.5);
@@ -340,6 +389,15 @@ mod tests {
         );
         let scan = &sort.children[0];
         assert_eq!(scan.object, "alerts.alerts_pk a");
+        assert_eq!(
+            scan.actual,
+            Some(Actual {
+                rows: 7.,
+                loops: 1.,
+                time_ms: Some(3.)
+            })
+        );
+        assert_eq!(sort.actual, None);
         assert!(
             scan.properties
                 .contains(&("Predicate".into(), "[a].[acknowledged]=(0)".into()))

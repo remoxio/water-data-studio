@@ -30,9 +30,10 @@ Features left for later, by area.
   explain tables, and `SYSPROC.DESIGN_ADVISOR` for index advice), SAP ASE
   (`SET SHOWPLAN`), Derby (runtime statistics) and Informix (`SET EXPLAIN`)
   come with their dialects.
-- **Actual plans**: run the statement and show real rows and times beside the
-  estimates (SQL Server's `STATISTICS XML`, PostgreSQL's `EXPLAIN ANALYZE`
-  inside a transaction that is rolled back).
+- **Execute Explain Analyze** runs each statement in a transaction it rolls
+  back. SQLite tells no plan of a run; MySQL tells one only for queries and
+  for UPDATE or DELETE of several tables; Oracle's needs SELECT on
+  `V$SESSION` and `V$SQL_PLAN_STATISTICS_ALL`, and runs only queries and DML.
 - Only SQL Server suggests indexes itself; for the others WDS guesses from
   tables read whole to keep the rows a condition picks. Oracle's SQL Tuning
   Advisor could suggest them where its Tuning Pack is licensed. On

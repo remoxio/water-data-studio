@@ -70,14 +70,21 @@ impl Dialect {
         }
     }
 
-    /// How the server tells execution plans, where WDS reads them.
-    pub fn explain(self) -> Option<&'static crate::plan::Explain> {
-        match self {
-            Dialect::Postgres => Some(&postgres::plan::EXPLAIN),
-            Dialect::SqlServer => Some(&mssql::plan::EXPLAIN),
-            Dialect::MySql | Dialect::MariaDb => Some(&mysql::plan::EXPLAIN),
-            Dialect::Oracle => Some(&oracle::plan::EXPLAIN),
-            Dialect::Sqlite => Some(&sqlite::plan::EXPLAIN),
+    /// How the server tells execution plans, where WDS reads them: the
+    /// estimated plan, or (`run`) what running the statement did.
+    pub fn explain(self, run: bool) -> Option<&'static crate::plan::Explain> {
+        match (self, run) {
+            (Dialect::Postgres, false) => Some(&postgres::plan::EXPLAIN),
+            (Dialect::Postgres, true) => Some(&postgres::plan::ANALYZE),
+            (Dialect::SqlServer, false) => Some(&mssql::plan::EXPLAIN),
+            (Dialect::SqlServer, true) => Some(&mssql::plan::ANALYZE),
+            (Dialect::MySql | Dialect::MariaDb, false) => Some(&mysql::plan::EXPLAIN),
+            (Dialect::MySql, true) => Some(&mysql::plan::MYSQL_ANALYZE),
+            (Dialect::MariaDb, true) => Some(&mysql::plan::MARIADB_ANALYZE),
+            (Dialect::Oracle, false) => Some(&oracle::plan::EXPLAIN),
+            (Dialect::Oracle, true) => Some(&oracle::plan::ANALYZE),
+            (Dialect::Sqlite, false) => Some(&sqlite::plan::EXPLAIN),
+            (Dialect::Sqlite, true) => None,
         }
     }
 

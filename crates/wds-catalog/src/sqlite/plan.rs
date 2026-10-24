@@ -10,11 +10,9 @@ use crate::sql_edit::{self, Syntax};
 use crate::{Dialect, Row};
 
 pub const EXPLAIN: Explain = Explain {
-    before: &[],
-    after: &[],
-    statements: true,
     wrap: |sql| vec![format!("EXPLAIN QUERY PLAN {sql}")],
-    parse,
+    parse: |sql, rows| parse(sql, &rows.concat()),
+    ..Explain::ESTIMATED
 };
 
 struct Step {
@@ -54,6 +52,7 @@ fn parse(sql: &str, rows: &[Row]) -> Result<Vec<Statement>, String> {
         cost: 0.,
         root: Some(root),
         missing,
+        time_ms: None,
     }])
 }
 

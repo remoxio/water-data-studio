@@ -1,7 +1,8 @@
 //! Execute Explain's page: each statement's plan as a tree of operators,
 //! the statement on the left and its inputs to the right, each with its
-//! share of the statement's cost; the indexes the statement misses, with
-//! the script that makes them; and the chosen operator's properties.
+//! share of the statement's cost and, run, its rows and time; the indexes
+//! the statement misses, with the script that makes them; and the chosen
+//! operator's properties.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::ScrollableElement;
@@ -15,6 +16,8 @@ use crate::icons::AppIcon;
 
 const NODE_WIDTH: f32 = 150.;
 const NODE_HEIGHT: f32 = 96.;
+/// Room for a line more: what the operator did.
+const RUN_LINE: f32 = 16.;
 const COLUMN: f32 = 196.;
 const ROW: f32 = 112.;
 /// The most of a statement shown above its plan, in characters.
@@ -38,6 +41,8 @@ pub struct PlanView {
     shares: Vec<f64>,
     /// The chosen operator: its entry, and its place in the tree.
     selected: Option<(usize, Vec<usize>)>,
+    /// The statements were run.
+    run: bool,
 }
 
 /// An operator placed in its statement's tree.
@@ -50,7 +55,7 @@ struct Placed<'a> {
 }
 
 impl PlanView {
-    pub fn new(dialect: Dialect, entries: Vec<Entry>) -> Self {
+    pub fn new(dialect: Dialect, entries: Vec<Entry>, run: bool) -> Self {
         let statements: Vec<Statement> = entries
             .iter()
             .map(|entry| match entry {
@@ -60,6 +65,7 @@ impl PlanView {
                     cost: 0.,
                     root: None,
                     missing: Vec::new(),
+                    time_ms: None,
                 },
             })
             .collect();
@@ -68,6 +74,15 @@ impl PlanView {
             shares: plan::shares(&statements),
             entries,
             selected: None,
+            run,
+        }
+    }
+
+    /// The height of a row of operators.
+    fn row(&self) -> f32 {
+        match self.run {
+            true => ROW + RUN_LINE,
+            false => ROW,
         }
     }
 
@@ -116,12 +131,15 @@ impl PlanView {
                 let share = self.shares[ix];
                 let mut page = v_flex()
                     .gap_2()
-                    .child(heading(match statement.cost > 0. {
-                        true => format!(
-                            "Statement {}: {share:.0}% of the script's estimated cost",
-                            ix + 1
-                        ),
-                        false => format!("Statement {}", ix + 1),
+                    .child(heading({
+                        let mut told = format!("Statement {}", ix + 1);
+                        if statement.cost > 0. {
+                            told.push_str(&format!(": {share:.0}% of the script's estimated cost"));
+                        }
+                        if let Some(time) = statement.time_ms {
+                            told.push_str(&format!(", ran in {}", duration(time)));
+                        }
+                        told
                     }))
                     .child(sql(&statement.text).max_w(px(TEXT_WIDTH)));
                 for (n, missing) in statement.missing.iter().enumerate() {
@@ -199,6 +217,7 @@ impl PlanView {
     ) -> AnyElement {
         let mut placed = Vec::new();
         let rows = place(root, Vec::new(), 0, 0, None, &mut placed);
+        let row_height = self.row();
         let columns = placed.iter().map(|p| p.column).max().unwrap_or(0) + 1;
         let theme = cx.theme();
         // Opaque, so where pieces meet they are no darker.
@@ -210,11 +229,12 @@ impl PlanView {
             .iter()
             .filter_map(|p| Some((p, &placed[p.parent?])))
             .flat_map(|(child, parent)| {
-                let width = (1. + (child.op.rows.max(0.) + 1.).log10() as f32 * 1.5).clamp(1., 8.);
+                let flowed = child.op.actual.map_or(child.op.rows, |run| run.rows);
+                let width = (1. + (flowed.max(0.) + 1.).log10() as f32 * 1.5).clamp(1., 8.);
                 let from_x = child.column as f32 * COLUMN + (NODE_WIDTH - ICON) / 2. - 6.;
                 let to_x = parent.column as f32 * COLUMN + (NODE_WIDTH + ICON) / 2. + 6.;
-                let from_y = child.row as f32 * ROW + ICON_MIDDLE;
-                let to_y = parent.row as f32 * ROW + ICON_MIDDLE;
+                let from_y = child.row as f32 * row_height + ICON_MIDDLE;
+                let to_y = parent.row as f32 * row_height + ICON_MIDDLE;
                 let middle = (from_x + to_x) / 2.;
                 let half = width / 2.;
                 let rect = |x0: f32, y0: f32, x1: f32, y1: f32| {
@@ -262,7 +282,7 @@ impl PlanView {
                     .relative()
                     .flex_none()
                     .w(px(columns as f32 * COLUMN))
-                    .h(px(rows as f32 * ROW))
+                    .h(px(rows as f32 * row_height))
                     .child(lines)
                     .children(nodes),
             )
@@ -294,9 +314,9 @@ impl PlanView {
             .id(ElementId::Name(id))
             .absolute()
             .left(px(placed.column as f32 * COLUMN))
-            .top(px(placed.row as f32 * ROW))
+            .top(px(placed.row as f32 * self.row()))
             .w(px(NODE_WIDTH))
-            .h(px(NODE_HEIGHT))
+            .h(px(NODE_HEIGHT + if self.run { RUN_LINE } else { 0. }))
             .pt_1()
             .items_center()
             .rounded(theme.radius)
@@ -318,13 +338,12 @@ impl PlanView {
                     .child(op.name.clone()),
             )
             .when(!op.detail.is_empty(), |node| {
-                node.child(
-                    div()
-                        .w_full()
-                        .text_center()
-                        .truncate()
-                        .child(format!("({})", op.detail)),
-                )
+                node.child(div().w_full().text_center().truncate().child(
+                    match op.detail.starts_with('(') {
+                        true => op.detail.clone(),
+                        false => format!("({})", op.detail),
+                    },
+                ))
             })
             .when(!op.object.is_empty(), |node| {
                 node.child(
@@ -340,6 +359,27 @@ impl PlanView {
             .when(statement.cost > 0., |node| {
                 node.child(format!("Cost: {share:.0}%"))
             })
+            .when_some(op.actual, |node, run| {
+                let mut told = format!("{} rows", count(run.rows));
+                if let Some(time) = run.time_ms {
+                    told.push_str(&format!(", {}", duration(time)));
+                }
+                // Ten times more or fewer rows than estimated misleads the
+                // server's choices.
+                let estimated = op.rows * run.loops.max(1.);
+                let off = estimated > 0. && run.rows > 0. && {
+                    let ratio = run.rows / estimated;
+                    !(0.1..=10.).contains(&ratio)
+                };
+                node.child(
+                    div()
+                        .w_full()
+                        .text_center()
+                        .truncate()
+                        .when(off, |line| line.text_color(theme.warning))
+                        .child(told),
+                )
+            })
             .into_any_element()
     }
 
@@ -350,7 +390,15 @@ impl PlanView {
             true => op.own_cost() / statement.cost * 100.,
             false => 0.,
         };
-        let mut rows = vec![
+        let mut rows = Vec::new();
+        if let Some(run) = op.actual {
+            rows.push(("Rows".to_owned(), count(run.rows)));
+            rows.push(("Runs".to_owned(), count(run.loops)));
+            if let Some(time) = run.time_ms {
+                rows.push(("Time, with inputs".to_owned(), duration(time)));
+            }
+        }
+        rows.extend([
             (
                 "Estimated cost".to_owned(),
                 format!("{:.6} ({share:.0}%)", op.own_cost()),
@@ -359,8 +407,8 @@ impl PlanView {
                 "Estimated cost with inputs".to_owned(),
                 format!("{:.6}", op.total_cost),
             ),
-            ("Estimated rows".to_owned(), format!("{}", op.rows)),
-        ];
+            ("Estimated rows per run".to_owned(), format!("{}", op.rows)),
+        ]);
         rows.extend(op.properties.iter().cloned());
         let title = match op.detail.as_str() {
             "" => op.name.clone(),
@@ -452,6 +500,22 @@ fn place<'a>(
     (next - row).max(1)
 }
 
+/// Rows as a whole number where they are one.
+fn count(rows: f64) -> String {
+    match rows.fract() == 0. {
+        true => format!("{rows:.0}"),
+        false => format!("{rows:.1}"),
+    }
+}
+
+fn duration(ms: f64) -> String {
+    match ms {
+        ms if ms >= 1000. => format!("{:.2} s", ms / 1000.),
+        ms if ms >= 10. => format!("{ms:.0} ms"),
+        ms => format!("{ms:.2} ms"),
+    }
+}
+
 fn icon(kind: OperatorKind) -> AppIcon {
     match kind {
         OperatorKind::Result => AppIcon::Rows3,
@@ -485,7 +549,22 @@ impl Render for PlanView {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(v_flex().p_3().gap_6().children(entries))
+                    .child(
+                        v_flex()
+                            .p_3()
+                            .gap_6()
+                            .when(self.run, |page| {
+                                page.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(
+                                            "Each statement ran in a transaction that was rolled back.",
+                                        ),
+                                )
+                            })
+                            .children(entries),
+                    )
                     .overflow_y_scrollbar(),
             )
             .children(properties)

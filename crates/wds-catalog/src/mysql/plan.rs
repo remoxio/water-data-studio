@@ -1,25 +1,49 @@
-//! MySQL's and MariaDB's estimated plans: EXPLAIN FORMAT=JSON tells each
-//! query block's tables in the order they are joined, inside their sorting,
-//! grouping and the like. Neither server suggests indexes; WDS suggests one
-//! for each table read whole to keep only the rows its condition picks.
+//! MySQL's and MariaDB's plans: EXPLAIN FORMAT=JSON tells each query
+//! block's tables in the order they are joined, inside their sorting,
+//! grouping and the like. Run, in a transaction rolled back, MariaDB's
+//! ANALYZE FORMAT=JSON adds what each did; MySQL's EXPLAIN ANALYZE tells its
+//! steps as an indented tree of lines. Neither server suggests indexes; WDS
+//! suggests one for each table read whole to keep only the rows its
+//! condition picks.
 
 use serde_json::{Map, Value};
 
 use crate::completion::{TableRef, table_refs};
-use crate::plan::{self, Explain, MissingIndex, Operator, OperatorKind, Statement};
+use crate::plan::{self, Actual, Explain, MissingIndex, Operator, OperatorKind, Statement};
 use crate::sql_edit::{self, Syntax};
 use crate::{Dialect, Row};
 
 pub const EXPLAIN: Explain = Explain {
-    before: &[],
-    after: &[],
-    statements: true,
     wrap: |sql| vec![format!("EXPLAIN FORMAT=JSON {sql}")],
     parse,
+    ..Explain::ESTIMATED
 };
 
-fn parse(sql: &str, rows: &[Row]) -> Result<Vec<Statement>, String> {
-    let json = plan::first_text(rows)?;
+pub const MARIADB_ANALYZE: Explain = Explain {
+    wrap: |sql| vec![format!("ANALYZE FORMAT=JSON {sql}")],
+    transaction: true,
+    parse,
+    ..Explain::ESTIMATED
+};
+
+pub const MYSQL_ANALYZE: Explain = Explain {
+    wrap: |sql| vec![format!("EXPLAIN ANALYZE {sql}")],
+    transaction: true,
+    parse: parse_tree,
+    ..Explain::ESTIMATED
+};
+
+fn verb(sql: &str) -> String {
+    let syntax = Syntax::of(Some(Dialect::MySql));
+    sql_edit::words(sql, syntax)
+        .first()
+        .map_or("STATEMENT".to_owned(), |word| {
+            sql[word.clone()].to_uppercase()
+        })
+}
+
+fn parse(sql: &str, rows: &[Vec<Row>]) -> Result<Vec<Statement>, String> {
+    let json = plan::plan_text(rows)?;
     let value: Value =
         serde_json::from_str(json).map_err(|err| format!("The plan is not readable: {err}"))?;
     let block = value
@@ -31,12 +55,6 @@ fn parse(sql: &str, rows: &[Row]) -> Result<Vec<Statement>, String> {
         missing: Vec::new(),
     };
     let mut inputs = reader.inputs(block);
-    let syntax = Syntax::of(Some(Dialect::MySql));
-    let verb = sql_edit::words(sql, syntax)
-        .first()
-        .map_or("STATEMENT".to_owned(), |word| {
-            sql[word.clone()].to_uppercase()
-        });
     let cost = block_cost(block).unwrap_or_else(|| inputs.iter().map(|i| i.total_cost).sum());
     // What the server tells of no operator (MariaDB's sorting, its testing of
     // rows) is the top one's.
@@ -44,10 +62,11 @@ fn parse(sql: &str, rows: &[Row]) -> Result<Vec<Statement>, String> {
         top.total_cost = top.total_cost.max(cost);
     }
     let root = Operator {
-        name: verb,
+        name: verb(sql),
         kind: OperatorKind::Result,
         total_cost: cost,
         rows: inputs.first().map_or(0., |i| i.rows),
+        actual: inputs.first().and_then(|i| i.actual),
         children: inputs,
         ..Operator::default()
     };
@@ -56,7 +75,29 @@ fn parse(sql: &str, rows: &[Row]) -> Result<Vec<Statement>, String> {
         cost,
         root: Some(root),
         missing: reader.missing,
+        time_ms: block.get("r_total_time_ms").and_then(number),
     }])
+}
+
+/// What MariaDB's ANALYZE tells an object did: a table's rows per run,
+/// those its condition kept, and its time; a sort's rows and time.
+fn run_of(object: &Map<String, Value>) -> Option<Actual> {
+    let get = |key: &str| object.get(key).and_then(number);
+    // An UPDATE's or DELETE's table tells no runs: it ran once.
+    let ran = get("r_rows").or(get("r_total_time_ms")).is_some();
+    let loops = get("r_loops").or(ran.then_some(1.))?;
+    let rows = get("r_output_rows")
+        .or_else(|| Some(get("r_rows")? * get("r_filtered").unwrap_or(100.) / 100. * loops))
+        .unwrap_or(0.);
+    let time_ms = get("r_total_time_ms").or_else(|| {
+        let table = get("r_table_time_ms")?;
+        Some(table + get("r_other_time_ms").unwrap_or(0.))
+    });
+    Some(Actual {
+        rows,
+        loops,
+        time_ms,
+    })
 }
 
 /// MySQL's `query_cost`, a text, or MariaDB's `cost`.
@@ -192,11 +233,30 @@ impl Reader {
                 .find(|(key, _)| key == "Prefix cost")
                 .and_then(|(_, value)| value.parse().ok())
                 .unwrap_or(joined.total_cost + next.total_cost);
+            let actual = next.actual.map(|run| Actual {
+                rows: run.rows,
+                loops: 1.,
+                time_ms: match (joined.actual.and_then(|a| a.time_ms), run.time_ms) {
+                    (Some(outer), Some(inner)) => Some(outer + inner),
+                    _ => None,
+                },
+            });
+            // MySQL tells the rows the join makes; MariaDB the rows of each
+            // lookup into the next table.
+            let made = next
+                .properties
+                .iter()
+                .any(|(k, _)| k == "Rows produced per join");
+            let rows = match made {
+                true => next.rows,
+                false => joined.rows * next.rows,
+            };
             joined = Operator {
                 name: name.into(),
                 kind: OperatorKind::Join,
                 total_cost: cost,
-                rows: next.rows,
+                rows,
+                actual,
                 children: vec![joined, next],
                 ..Operator::default()
             };
@@ -296,6 +356,7 @@ impl Reader {
             kind,
             total_cost: own + inputs,
             rows,
+            actual: run_of(table),
             properties,
             children,
         }
@@ -338,9 +399,182 @@ fn wrap(
         kind,
         total_cost: own + children.iter().map(|c| c.total_cost).sum::<f64>(),
         rows: children.first().map_or(0., |c| c.rows),
+        actual: run_of(object).or_else(|| children.first().and_then(|c| c.actual)),
         properties,
         children,
         ..Operator::default()
+    }
+}
+
+/// MySQL's EXPLAIN ANALYZE: a line per step, `-> Filter: (…)  (cost=1
+/// rows=2) (actual time=0.1..0.3 rows=2 loops=1)`, its inputs indented
+/// below it.
+fn parse_tree(sql: &str, rows: &[Vec<Row>]) -> Result<Vec<Statement>, String> {
+    let text = plan::plan_text(rows)?;
+    if text.contains("not executable by iterator executor") {
+        return Err(
+            "MySQL tells what it did only for queries, and for UPDATE or DELETE \
+            of several tables; Execute Explain shows this statement's plan."
+                .into(),
+        );
+    }
+    let refs = table_refs(sql, 0);
+    let lines: Vec<(usize, Operator)> = text
+        .lines()
+        .filter_map(|line| {
+            let rest = line.trim_start();
+            let depth = line.len() - rest.len();
+            Some((depth, step(rest.strip_prefix("-> ")?, &refs)))
+        })
+        .collect();
+    if lines.is_empty() {
+        return Err("The server returned no plan.".into());
+    }
+    let mut at = 0;
+    let top = nest(&lines, &mut at);
+    let mut missing = Vec::new();
+    suggest_from_filters(&top, &refs, &mut missing);
+    let root = Operator {
+        name: verb(sql),
+        kind: OperatorKind::Result,
+        total_cost: top.total_cost,
+        rows: top.rows,
+        actual: top.actual,
+        children: vec![top],
+        ..Operator::default()
+    };
+    Ok(vec![Statement {
+        text: sql.trim().to_owned(),
+        cost: root.total_cost,
+        time_ms: root.actual.and_then(|a| a.time_ms),
+        root: Some(root),
+        missing,
+    }])
+}
+
+/// The step at `at` with the deeper lines after it as its inputs.
+fn nest(lines: &[(usize, Operator)], at: &mut usize) -> Operator {
+    let (depth, mut op) = lines[*at].clone();
+    *at += 1;
+    while *at < lines.len() && lines[*at].0 > depth {
+        op.children.push(nest(lines, at));
+    }
+    op
+}
+
+fn step(line: &str, refs: &[TableRef]) -> Operator {
+    let (description, figures) = match line.find("  (") {
+        Some(at) => (&line[..at], &line[at..]),
+        None => (line, ""),
+    };
+    let figure = |group: &str, name: &str| -> Option<f64> {
+        let group = &figures[figures.find(group)?..];
+        let group = &group[..group.find(')')?];
+        let value = group
+            .split_whitespace()
+            .find_map(|p| p.trim_start_matches('(').strip_prefix(name))?;
+        value.split("..").last()?.parse().ok()
+    };
+    let actual = match figures.contains("(never executed)") {
+        true => Some(Actual::default()),
+        false => figure("(actual", "loops=").map(|loops| Actual {
+            rows: figure("(actual", "rows=").unwrap_or(0.) * loops,
+            loops,
+            time_ms: figure("(actual", "time=").map(|time| time * loops),
+        }),
+    };
+    let (name, rest) = match (description.split_once(": "), description.split_once(" on ")) {
+        (Some((name, detail)), _) => (name, detail.to_owned()),
+        (None, Some((name, rest))) => (name, rest.to_owned()),
+        _ => match description.split_once(" (") {
+            Some((name, detail)) => (name, format!("({detail}")),
+            None => (description, String::new()),
+        },
+    };
+    // `a using alerts_open (acknowledged=0)`: the table, then how.
+    let (object, detail) = match description.contains(" on ") && !description.contains(": ") {
+        true => {
+            let (alias, how) = rest.split_once(' ').unwrap_or((rest.as_str(), ""));
+            let table = refs
+                .iter()
+                .find(|r| r.alias.as_deref() == Some(alias))
+                .or_else(|| {
+                    refs.iter()
+                        .find(|r| r.name.last().is_some_and(|n| n == alias))
+                });
+            let object = match table {
+                Some(r) if r.name.last().is_some_and(|n| n != alias) => {
+                    format!("{} {alias}", r.name.join("."))
+                }
+                Some(r) => r.name.join("."),
+                None => alias.to_owned(),
+            };
+            (object, how.to_owned())
+        }
+        false => (String::new(), rest),
+    };
+    let lower = description.to_lowercase();
+    let kind = match () {
+        _ if lower.starts_with("table scan") => OperatorKind::Scan,
+        _ if lower.contains("index scan") => OperatorKind::IndexScan,
+        _ if lower.contains("lookup") || lower.contains("range scan") => OperatorKind::Seek,
+        _ if lower.contains("join") || lower.contains("nested loop") => OperatorKind::Join,
+        _ if lower.starts_with("sort") => OperatorKind::Sort,
+        _ if ["aggregate", "group", "window", "deduplicate"]
+            .iter()
+            .any(|w| lower.contains(w)) =>
+        {
+            OperatorKind::Aggregate
+        }
+        _ if lower.starts_with("filter") || lower.starts_with("limit") => OperatorKind::Filter,
+        _ if lower.starts_with("hash") => OperatorKind::Hash,
+        _ => OperatorKind::Other,
+    };
+    let mut properties = vec![("Step".to_owned(), description.to_owned())];
+    if !figures.trim().is_empty() {
+        properties.push(("Figures".to_owned(), figures.trim().to_owned()));
+    }
+    Operator {
+        name: name.to_owned(),
+        detail,
+        object,
+        kind,
+        total_cost: figure("(cost", "cost=").unwrap_or(0.),
+        rows: figure("(cost", "rows=").unwrap_or(0.),
+        actual,
+        properties,
+        children: Vec::new(),
+    }
+}
+
+/// An index for each table scanned whole under a filter of its columns.
+fn suggest_from_filters(op: &Operator, refs: &[TableRef], out: &mut Vec<MissingIndex>) {
+    if op.kind == OperatorKind::Filter && op.name == "Filter" {
+        for scan in op.children.iter().filter(|c| c.kind == OperatorKind::Scan) {
+            let alias = scan.object.rsplit(' ').next().unwrap_or_default();
+            let owned = |q: &[String]| q.is_empty() || q.last().is_some_and(|l| l == alias);
+            let (equality, inequality) = plan::compared(&op.detail, owned);
+            let named = scan.object.split(' ').next().unwrap_or_default();
+            let (schema, table) = match named.split_once('.') {
+                Some((schema, table)) => (schema.to_owned(), table.to_owned()),
+                None => (String::new(), named.to_owned()),
+            };
+            let index = MissingIndex {
+                impact: None,
+                schema,
+                table,
+                equality,
+                inequality,
+                include: Vec::new(),
+            };
+            let columns = index.equality.len() + index.inequality.len();
+            if columns > 0 && !refs.is_empty() && !out.contains(&index) {
+                out.push(index);
+            }
+        }
+    }
+    for child in &op.children {
+        suggest_from_filters(child, refs, out);
     }
 }
 
@@ -398,7 +632,7 @@ mod tests {
 
     #[test]
     fn mysql_read() {
-        let statements = parse(SQL, &[vec![Some(MYSQL.to_owned())]]).unwrap();
+        let statements = parse(SQL, &[vec![vec![Some(MYSQL.to_owned())]]]).unwrap();
         let root = statements[0].root.as_ref().unwrap();
         assert_eq!((root.name.as_str(), root.total_cost), ("SELECT", 150.11));
         let sort = &root.children[0];
@@ -430,8 +664,40 @@ mod tests {
     }
 
     #[test]
+    fn mysql_runs_read() {
+        let tree = "-> Nested loop inner join  (cost=150 rows=679) (actual time=0.361..0.651 rows=679 loops=1)
+    -> Sort: a.raised_at  (cost=25.6 rows=679) (actual time=0.356..0.376 rows=679 loops=1)
+        -> Filter: ((a.water_level > 100.0) and (a.acknowledged = 0))  (cost=25.6 rows=679) (actual time=0.08..0.3 rows=679 loops=1)
+            -> Table scan on a  (cost=25.6 rows=743) (actual time=0.08..0.25 rows=743 loops=1)
+    -> Single-row index lookup on s using PRIMARY (station_id=a.station_id)  (cost=0.25 rows=1) (actual time=286e-6..305e-6 rows=1 loops=679)
+";
+        let rows = [vec![], vec![vec![Some(tree.to_owned())]]];
+        let statements = parse_tree(SQL, &rows).unwrap();
+        let join = &statements[0].root.as_ref().unwrap().children[0];
+        assert_eq!((join.kind, join.total_cost), (OperatorKind::Join, 150.));
+        assert_eq!(statements[0].time_ms, Some(0.651));
+        let sort = &join.children[0];
+        assert_eq!(
+            (sort.name.as_str(), sort.detail.as_str()),
+            ("Sort", "a.raised_at")
+        );
+        let scan = &sort.children[0].children[0];
+        assert_eq!(
+            (scan.kind, scan.object.as_str()),
+            (OperatorKind::Scan, "waterdata.alerts a")
+        );
+        let lookup = &join.children[1];
+        assert_eq!(lookup.detail, "using PRIMARY (station_id=a.station_id)");
+        let run = lookup.actual.unwrap();
+        assert_eq!((run.rows, run.loops), (679., 679.));
+        assert!((run.time_ms.unwrap() - 0.207095).abs() < 1e-9);
+        assert_eq!(statements[0].missing[0].equality, ["acknowledged"]);
+        assert_eq!(statements[0].missing[0].table, "alerts");
+    }
+
+    #[test]
     fn mariadb_read() {
-        let statements = parse(SQL, &[vec![Some(MARIADB.to_owned())]]).unwrap();
+        let statements = parse(SQL, &[vec![vec![Some(MARIADB.to_owned())]]]).unwrap();
         let root = statements[0].root.as_ref().unwrap();
         assert_eq!(root.total_cost, 1.186);
         let join = &root.children[0];
@@ -439,6 +705,7 @@ mod tests {
             (join.name.as_str(), join.kind),
             ("Nested Loop", OperatorKind::Join)
         );
+        assert_eq!(join.rows, 371.5);
         let sort = &join.children[0];
         assert_eq!(
             (sort.name.as_str(), sort.detail.as_str()),

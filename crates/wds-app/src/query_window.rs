@@ -35,9 +35,9 @@ use crate::completion::{Location, SqlCompletions};
 use crate::find_bar::FindBar;
 use crate::icons::AppIcon;
 use crate::menus::{
-    CopyWithHeaders, Describe, Execute, ExecuteExplain, FindNext, FindPrevious, FindWordAtCaret,
-    Pending, QUERY_WINDOW, RefreshAutoSchema, ResultsGrid, ResultsText, ResultsToggle, SaveResults,
-    ToLowerCase, ToUpperCase, ToggleAutoComplete,
+    CopyWithHeaders, Describe, Execute, ExecuteExplain, ExecuteExplainAnalyze, FindNext,
+    FindPrevious, FindWordAtCaret, Pending, QUERY_WINDOW, RefreshAutoSchema, ResultsGrid,
+    ResultsText, ResultsToggle, SaveResults, ToLowerCase, ToUpperCase, ToggleAutoComplete,
 };
 use crate::minimap::Minimap;
 use crate::options::{self, Options};
@@ -1300,15 +1300,20 @@ impl QueryWindow {
 
     /// Execute Explain: the plan of the selection, or of the whole script,
     /// without running it.
-    fn explain(&mut self, _: &ExecuteExplain, window: &mut Window, cx: &mut Context<Self>) {
+    /// With `run`, Execute Explain Analyze: each statement runs, in a
+    /// transaction rolled back, and the plan tells what it did.
+    fn explain(&mut self, run: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.running {
             return;
         }
         let Some(dialect) = self.dialect else {
             return self.tell("Execute Explain needs a server WDS can browse.".into(), cx);
         };
-        let Some(explain) = dialect.explain() else {
-            return self.tell("WDS does not read this server's plans yet.".into(), cx);
+        let Some(explain) = dialect.explain(run) else {
+            return self.tell(match run {
+                true => "This server tells no plans of statements it ran; Execute Explain shows its plan.".into(),
+                false => "WDS does not read this server's plans yet.".into(),
+            }, cx);
         };
         let syntax = sql_edit::Syntax::of(Some(dialect));
         let units: Vec<String> = match explain.statements {
@@ -1323,14 +1328,40 @@ impl QueryWindow {
         if units.is_empty() {
             return;
         }
-        let then: Then = Box::new(|this, window, cx| this.explain(&ExecuteExplain, window, cx));
+        // Statements the server would keep, such as Oracle's DDL, never run.
+        if !explain.only.is_empty() {
+            let refused = units.iter().position(|unit| {
+                let first = sql_edit::words(unit, syntax)
+                    .first()
+                    .map(|word| unit[word.clone()].to_lowercase());
+                !first.is_some_and(|word| explain.only.contains(&word.as_str()))
+            });
+            if let Some(ix) = refused {
+                return self.tell(
+                    format!(
+                        "Execute Explain Analyze runs only queries and DML here; statement {} is neither.",
+                        ix + 1
+                    ),
+                    cx,
+                );
+            }
+        }
+        let then: Then = Box::new(move |this, window, cx| this.explain(run, window, cx));
         let Some(reg) = self.registration(then, window, cx) else {
             return;
         };
+        let max_rows = self
+            .max_results
+            .read(cx)
+            .value()
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|rows| *rows > 0);
         let done = self
             .session
             .get_or_insert_with(Session::new)
-            .run(move |conn| run_explain(conn, &reg, units, explain));
+            .run(move |conn| run_explain(conn, &reg, units, explain, max_rows));
         self.running = true;
         self.status = Some("Explaining…".into());
         cx.notify();
@@ -1343,7 +1374,7 @@ impl QueryWindow {
             });
             let mut entries = Vec::new();
             for (sql, rows) in plans {
-                let parsed = rows.and_then(|rows| match rows.is_empty() {
+                let parsed = rows.and_then(|rows| match rows.iter().all(Vec::is_empty) {
                     true => Err("The server returned no plan.".to_owned()),
                     false => (explain.parse)(&sql, &rows),
                 });
@@ -1358,11 +1389,15 @@ impl QueryWindow {
                     .iter()
                     .filter(|e| matches!(e, Entry::Failed { .. }))
                     .count();
-                let plan = cx.new(|_| PlanView::new(dialect, entries));
+                let plan = cx.new(|_| PlanView::new(dialect, entries, run));
                 this.show_sheet(Sheet::Plan(plan), cx);
+                let done = match run {
+                    true => "Plan explained, its statements run and rolled back",
+                    false => "Plan explained",
+                };
                 let told = match failed {
-                    0 => "Plan explained".to_owned(),
-                    n => format!("Plan explained - {n} Error(s)"),
+                    0 => done.to_owned(),
+                    n => format!("{done} - {n} Error(s)"),
                 };
                 this.tell(told, cx);
             });
@@ -1546,7 +1581,8 @@ fn run_explain(
     reg: &Registration,
     units: Vec<String>,
     explain: &Explain,
-) -> Vec<(String, Result<Vec<Row>, String>)> {
+    max_rows: Option<usize>,
+) -> Vec<(String, Result<Vec<Vec<Row>>, String>)> {
     if let Err(err) = session::connect(conn, reg) {
         return vec![(String::new(), Err(error_text(&err.to_string())))];
     }
@@ -1561,19 +1597,34 @@ fn run_explain(
         .into_iter()
         .map(|sql| {
             let mut rows = Vec::new();
+            let mut failed = None;
+            if explain.transaction
+                && let Err(err) = connection.begin()
+            {
+                return (sql, Err(error_text(&err.to_string())));
+            }
             for statement in (explain.wrap)(&sql) {
-                match connection.execute(&statement, None) {
+                match connection.execute(&statement, max_rows) {
                     Ok(results) => match plan_rows(results) {
-                        Ok(more) => rows.extend(more),
-                        Err(message) => return (sql, Err(message)),
+                        Ok(more) => rows.push(more),
+                        Err(message) => failed = Some(message),
                     },
                     Err(err) => {
                         lost |= matches!(&err, wds_jdbc::Error::Java { sql_state: Some(state), .. } if state.starts_with("08"));
-                        return (sql, Err(error_text(&err.to_string())));
+                        failed = Some(error_text(&err.to_string()));
                     }
                 }
+                if failed.is_some() {
+                    break;
+                }
             }
-            (sql, Ok(rows))
+            // Undoes the run, whatever happened.
+            if explain.transaction
+                && let Err(err) = connection.rollback()
+            {
+                failed.get_or_insert(error_text(&err.to_string()));
+            }
+            (sql, failed.map_or(Ok(rows), Err))
         })
         .collect();
     for sql in explain.after {
@@ -1945,7 +1996,12 @@ impl Render for QueryWindow {
             )
             .on_action(cx.listener(Self::refresh_auto_schema))
             .on_action(cx.listener(Self::describe))
-            .on_action(cx.listener(Self::explain))
+            .on_action(
+                cx.listener(|this, _: &ExecuteExplain, window, cx| this.explain(false, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ExecuteExplainAnalyze, window, cx| {
+                this.explain(true, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &Search, window, cx| {
                 this.find_bar
                     .update(cx, |bar, cx| bar.toggle(false, window, cx))

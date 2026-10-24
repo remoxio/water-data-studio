@@ -1,6 +1,7 @@
 //! Execution plans: what the server would do to run a statement, as a tree
-//! of operators with their estimated costs, and the indexes it misses. Each
-//! dialect says how its server tells the plan and reads it.
+//! of operators with their estimated costs, and the indexes it misses; or,
+//! run, what it did. Each dialect says how its server tells the plan and
+//! reads it.
 
 use crate::index::{IndexColumn, IndexDef};
 use crate::{Dialect, Quote, Row};
@@ -13,16 +14,42 @@ pub struct Explain {
     pub after: &'static [&'static str],
     /// The script's statements one by one, else its batches.
     pub statements: bool,
+    /// The statements it takes, by their first word in lower case; none
+    /// for any. Others stop it before anything runs.
+    pub only: &'static [&'static str],
     /// What runs for a statement or batch, in order; the rows they return
     /// tell its plan.
     pub wrap: fn(&str) -> Vec<String>,
-    /// The plans of a statement or batch (`sql`) from those rows.
-    pub parse: fn(sql: &str, rows: &[Row]) -> Result<Vec<Statement>, String>,
+    /// Each statement or batch runs in a transaction that is rolled back,
+    /// whatever happens: what it changes is undone.
+    pub transaction: bool,
+    /// The plans of a statement or batch (`sql`) from the rows of each
+    /// statement [`Self::wrap`] gave.
+    pub parse: Parse,
 }
 
-/// The first column of the first row: a plan told as one text.
-pub(crate) fn first_text(rows: &[Row]) -> Result<&str, String> {
-    rows.first()
+/// See [`Explain::parse`].
+pub type Parse = fn(sql: &str, rows: &[Vec<Row>]) -> Result<Vec<Statement>, String>;
+
+impl Explain {
+    /// Estimated plans, which run nothing: the defaults to build on.
+    pub(crate) const ESTIMATED: Explain = Explain {
+        before: &[],
+        after: &[],
+        statements: true,
+        only: &[],
+        wrap: |sql| vec![sql.to_owned()],
+        transaction: false,
+        parse: |_, _| Ok(Vec::new()),
+    };
+}
+
+/// The first column of the first row any statement returned: a plan told
+/// as one text.
+pub(crate) fn plan_text(rows: &[Vec<Row>]) -> Result<&str, String> {
+    rows.iter()
+        .flatten()
+        .next()
         .and_then(|row| row.first())
         .and_then(|cell| cell.as_deref())
         .ok_or_else(|| "The server returned no plan.".to_owned())
@@ -37,6 +64,8 @@ pub struct Statement {
     /// `None` for a statement without a plan, such as SET.
     pub root: Option<Operator>,
     pub missing: Vec<MissingIndex>,
+    /// How long it ran, where it was run.
+    pub time_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -50,11 +79,25 @@ pub struct Operator {
     pub kind: OperatorKind,
     /// Its own cost and its inputs'.
     pub total_cost: f64,
+    /// Estimated, per run of it.
     pub rows: f64,
+    /// What it did, where the statement was run.
+    pub actual: Option<Actual>,
     /// Everything the server tells of it, in its order.
     pub properties: Vec<(String, String)>,
     /// Its inputs.
     pub children: Vec<Operator>,
+}
+
+/// What an operator did when the statement ran.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Actual {
+    /// All its runs' rows.
+    pub rows: f64,
+    /// How many times it ran.
+    pub loops: f64,
+    /// All its runs' time, its inputs' too, where the server tells it.
+    pub time_ms: Option<f64>,
 }
 
 impl Operator {

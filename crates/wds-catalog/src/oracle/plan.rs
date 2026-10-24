@@ -1,11 +1,13 @@
-//! Oracle's estimated plans: EXPLAIN PLAN writes one row per operation, with
-//! its parent's id, to PLAN_TABLE, where WDS reads them and clears them
-//! again. Oracle suggests indexes only through its SQL Tuning Advisor, a
+//! Oracle's plans: EXPLAIN PLAN writes one row per operation, with its
+//! parent's id, to PLAN_TABLE, where WDS reads them and clears them again.
+//! Run with STATISTICS_LEVEL = ALL, a statement's plan and what each step
+//! did are in V$SQL_PLAN_STATISTICS_ALL; its changes are rolled back, so
+//! only queries and DML run, as DDL commits on its own. Oracle suggests indexes only through its SQL Tuning Advisor, a
 //! paid option; WDS suggests one for each table read whole to keep only the
 //! rows its filter picks.
 
 use crate::Row;
-use crate::plan::{self, Explain, MissingIndex, Operator, OperatorKind, Statement};
+use crate::plan::{self, Actual, Explain, MissingIndex, Operator, OperatorKind, Statement};
 
 const READ: &str = "select id, parent_id, operation, options, object_owner, object_name, \
     object_alias, object_type, optimizer, cost, cardinality, bytes, cpu_cost, io_cost, \
@@ -41,9 +43,6 @@ const COLUMNS: [&str; 22] = [
 const CLEAR: &str = "delete from plan_table where statement_id = 'WDS'";
 
 pub const EXPLAIN: Explain = Explain {
-    before: &[],
-    after: &[],
-    statements: true,
     wrap: |sql| {
         vec![
             CLEAR.to_owned(),
@@ -52,7 +51,28 @@ pub const EXPLAIN: Explain = Explain {
             CLEAR.to_owned(),
         ]
     },
-    parse,
+    parse: |sql, rows| parse(sql, &rows.concat()),
+    ..Explain::ESTIMATED
+};
+
+/// The session's last statement's plan, as [`READ`] reads, then its last
+/// run's starts, rows and time (microseconds).
+const READ_RUN: &str = "select id, parent_id, operation, options, object_owner, object_name, \
+    object_alias, object_type, optimizer, cost, cardinality, bytes, cpu_cost, io_cost, \
+    temp_space, access_predicates, filter_predicates, projection, time, qblock_name, \
+    partition_start, partition_stop, last_starts, last_output_rows, last_elapsed_time \
+    from v$sql_plan_statistics_all where (sql_id, child_number) = (select prev_sql_id, \
+    prev_child_number from v$session where sid = sys_context('userenv', 'sid')) order by id";
+
+pub const ANALYZE: Explain = Explain {
+    before: &["ALTER SESSION SET STATISTICS_LEVEL = ALL"],
+    after: &["ALTER SESSION SET STATISTICS_LEVEL = TYPICAL"],
+    only: &["select", "with", "insert", "update", "delete", "merge"],
+    wrap: |sql| vec![sql.to_owned(), READ_RUN.to_owned()],
+    transaction: true,
+    // The statement's own rows come first.
+    parse: |sql, rows| parse(sql, rows.get(1).map_or(&[][..], Vec::as_slice)),
+    ..Explain::ESTIMATED
 };
 
 struct Line {
@@ -72,6 +92,7 @@ fn parse(sql: &str, rows: &[Row]) -> Result<Vec<Statement>, String> {
     Ok(vec![Statement {
         text: sql.trim().to_owned(),
         cost: root.total_cost,
+        time_ms: root.actual.and_then(|a| a.time_ms),
         root: Some(root),
         missing,
     }])
@@ -85,6 +106,10 @@ fn tree(lines: &[Line], at: usize) -> Operator {
         .filter(|(_, l)| l.parent == lines[at].id)
         .map(|(ix, _)| tree(lines, ix))
         .collect();
+    // Steps without a cost of their own (UPDATE) cost what their inputs do.
+    if op.total_cost == 0. {
+        op.total_cost = op.children.iter().map(|c| c.total_cost).sum();
+    }
     op
 }
 
@@ -126,6 +151,7 @@ fn line(row: &Row, missing: &mut Vec<MissingIndex>) -> Line {
     }
     let properties = COLUMNS
         .iter()
+        .chain(&["Last Starts", "Last Output Rows", "Last Elapsed Time (µs)"])
         .enumerate()
         .filter_map(|(ix, label)| {
             row.get(ix)
@@ -144,6 +170,14 @@ fn line(row: &Row, missing: &mut Vec<MissingIndex>) -> Line {
             object: object.trim().to_owned(),
             total_cost: number(9),
             rows: number(10),
+            actual: row.get(22).cloned().flatten().map(|_| {
+                let loops = number(22);
+                Actual {
+                    rows: number(23),
+                    loops,
+                    time_ms: Some(number(24) / 1000.),
+                }
+            }),
             properties,
             children: Vec::new(),
         },

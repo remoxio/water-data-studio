@@ -1,25 +1,40 @@
-//! PostgreSQL's estimated plans: EXPLAIN (VERBOSE, FORMAT JSON), which does
-//! not run the statement. PostgreSQL suggests no indexes; WDS suggests one
-//! for each table read whole to keep only the rows a condition picks.
+//! PostgreSQL's plans: EXPLAIN (VERBOSE, FORMAT JSON), which does not run
+//! the statement; with ANALYZE it runs it, in a transaction rolled back,
+//! and tells what each step did. PostgreSQL suggests no indexes; WDS
+//! suggests one for each table read whole to keep only the rows a
+//! condition picks.
 
 use serde_json::{Map, Value};
 
-use crate::plan::{self, Explain, MissingIndex, Operator, OperatorKind, Statement};
+use crate::plan::{self, Actual, Explain, MissingIndex, Operator, OperatorKind, Statement};
 use crate::sql_edit::{self, Syntax};
 use crate::{Dialect, Row};
 
 pub const EXPLAIN: Explain = Explain {
-    before: &[],
-    after: &[],
-    statements: true,
     wrap: |sql| vec![format!("EXPLAIN (VERBOSE, FORMAT JSON) {sql}")],
     parse,
+    ..Explain::ESTIMATED
 };
 
-fn parse(sql: &str, rows: &[Row]) -> Result<Vec<Statement>, String> {
-    let json = plan::first_text(rows)?;
+pub const ANALYZE: Explain = Explain {
+    wrap: |sql| {
+        vec![format!(
+            "EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON) {sql}"
+        )]
+    },
+    transaction: true,
+    parse,
+    ..Explain::ESTIMATED
+};
+
+fn parse(sql: &str, rows: &[Vec<Row>]) -> Result<Vec<Statement>, String> {
+    let json = plan::plan_text(rows)?;
     let value: Value =
         serde_json::from_str(json).map_err(|err| format!("The plan is not readable: {err}"))?;
+    let time_ms = value
+        .get(0)
+        .and_then(|v| v.get("Execution Time"))
+        .and_then(Value::as_f64);
     let plan = value
         .get(0)
         .and_then(|v| v.get("Plan"))
@@ -38,6 +53,7 @@ fn parse(sql: &str, rows: &[Row]) -> Result<Vec<Statement>, String> {
         kind: OperatorKind::Result,
         total_cost: top.total_cost,
         rows: top.rows,
+        actual: top.actual,
         children: vec![top],
         ..Operator::default()
     };
@@ -48,6 +64,7 @@ fn parse(sql: &str, rows: &[Row]) -> Result<Vec<Statement>, String> {
         cost: root.total_cost,
         root: Some(root),
         missing,
+        time_ms,
     }])
 }
 
@@ -112,6 +129,18 @@ fn operator(node: &Map<String, Value>) -> Operator {
         kind,
         total_cost: number("Total Cost"),
         rows: number("Plan Rows"),
+        // Per loop, as the estimates are.
+        actual: node.get("Actual Loops").map(|_| {
+            let loops = number("Actual Loops");
+            Actual {
+                rows: number("Actual Rows") * loops,
+                loops,
+                time_ms: node
+                    .get("Actual Total Time")
+                    .and_then(Value::as_f64)
+                    .map(|time| time * loops),
+            }
+        }),
         properties,
         children: node
             .get("Plans")
@@ -176,8 +205,27 @@ mod tests {
         "Filter": "((s.status = 'active'::hydro.station_status) AND (s.warning_level_cm > 150) AND ((s.code)::text = 'x'::text))"}]}}]"#;
 
     #[test]
+    fn a_run_read() {
+        let json = r#"[{"Plan": {"Node Type": "Seq Scan", "Relation Name": "rivers", "Alias": "rivers",
+          "Total Cost": 20.0, "Plan Rows": 10, "Actual Total Time": 0.5, "Actual Rows": 4,
+          "Actual Loops": 2}, "Execution Time": 1.25}]"#;
+        let rows = [vec![], vec![vec![Some(json.to_owned())]]];
+        let statements = parse("select * from rivers", &rows).unwrap();
+        assert_eq!(statements[0].time_ms, Some(1.25));
+        let scan = &statements[0].root.as_ref().unwrap().children[0];
+        assert_eq!(
+            scan.actual,
+            Some(Actual {
+                rows: 8.,
+                loops: 2.,
+                time_ms: Some(1.)
+            })
+        );
+    }
+
+    #[test]
     fn a_plan_read() {
-        let rows = [vec![Some(PLAN.to_owned())]];
+        let rows = [vec![vec![Some(PLAN.to_owned())]]];
         let statements = parse("-- codes\nselect code from hydro.stations s", &rows).unwrap();
         let root = statements[0].root.as_ref().unwrap();
         assert_eq!((root.name.as_str(), root.total_cost), ("SELECT", 30.2));
