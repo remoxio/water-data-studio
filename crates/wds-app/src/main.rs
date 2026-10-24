@@ -70,6 +70,7 @@ mod server_tree;
 mod servers;
 mod servers_panel;
 mod session;
+mod shortcuts;
 mod sql_highlighter;
 mod storage_dialog;
 mod synonym_form;

@@ -1,3 +1,6 @@
+// Modified for Water Data Studio (Apache-2.0, section 4b): a binding of
+// several keystrokes shows them all. Changes are marked "WDS patch".
+
 use gpui::{
     Action, AsKeystroke, FocusHandle, Half, InteractiveElement as _, IntoElement, KeyBinding,
     KeyContext, Keystroke, ParentElement as _, RenderOnce, StyleRefinement, Styled, Window, div,
@@ -11,6 +14,8 @@ use crate::{ActiveTheme, StyledExt};
 pub struct Kbd {
     style: StyleRefinement,
     stroke: Keystroke,
+    /// WDS patch: the keystrokes after the first, of a chord as Ctrl+K, Ctrl+0.
+    then: Vec<Keystroke>,
     appearance: bool,
     outline: bool,
 }
@@ -20,6 +25,7 @@ impl From<Keystroke> for Kbd {
         Self {
             style: StyleRefinement::default(),
             stroke,
+            then: Vec::new(),
             appearance: true,
             outline: false,
         }
@@ -32,6 +38,7 @@ impl Kbd {
         Self {
             style: StyleRefinement::default(),
             stroke,
+            then: Vec::new(),
             appearance: true,
             outline: false,
         }
@@ -94,8 +101,27 @@ impl Kbd {
     }
 
     fn from_binding(binding: &KeyBinding) -> Option<Self> {
-        let key = binding.keystrokes().first()?;
-        Some(Self::new(key.as_keystroke().clone()))
+        let mut strokes = binding
+            .keystrokes()
+            .iter()
+            .map(|stroke| stroke.as_keystroke().clone());
+        let mut kbd = Self::new(strokes.next()?);
+        // WDS patch: the rest of a chord too.
+        kbd.then = strokes.collect();
+        Some(kbd)
+    }
+
+    /// WDS patch: every keystroke, a chord's separated as the platform writes it.
+    fn text(&self) -> String {
+        #[cfg(target_os = "macos")]
+        const BETWEEN: &str = " ";
+        #[cfg(not(target_os = "macos"))]
+        const BETWEEN: &str = ", ";
+        std::iter::once(&self.stroke)
+            .chain(&self.then)
+            .map(Self::format)
+            .collect::<Vec<_>>()
+            .join(BETWEEN)
     }
 
     /// Return the Platform specific keybinding string by KeyStroke
@@ -232,7 +258,7 @@ impl Styled for Kbd {
 impl RenderOnce for Kbd {
     fn render(self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl gpui::IntoElement {
         if !self.appearance {
-            return Self::format(&self.stroke).into_any_element();
+            return self.text().into_any_element();
         }
 
         div()
@@ -256,7 +282,7 @@ impl RenderOnce for Kbd {
             .whitespace_normal()
             .flex_shrink_0()
             .refine_style(&self.style)
-            .child(Self::format(&self.stroke))
+            .child(self.text())
             .into_any_element()
     }
 }

@@ -352,6 +352,89 @@ diff -ruN a/src/input/popovers/completion_menu.rs b/src/input/popovers/completio
                              .child(List::new(&list).max_h(MAX_MENU_HEIGHT)),
                      )
                      .when_some(selected_documentation, |this, documentation| {
+diff -ruN a/src/kbd.rs b/src/kbd.rs
+--- a/src/kbd.rs	2006-07-24 03:21:28.000000000 +0200
++++ b/src/kbd.rs	2026-10-24 09:35:28.567398687 +0200
+@@ -1,3 +1,6 @@
++// Modified for Water Data Studio (Apache-2.0, section 4b): a binding of
++// several keystrokes shows them all. Changes are marked "WDS patch".
++
+ use gpui::{
+     Action, AsKeystroke, FocusHandle, Half, InteractiveElement as _, IntoElement, KeyBinding,
+     KeyContext, Keystroke, ParentElement as _, RenderOnce, StyleRefinement, Styled, Window, div,
+@@ -11,6 +14,8 @@
+ pub struct Kbd {
+     style: StyleRefinement,
+     stroke: Keystroke,
++    /// WDS patch: the keystrokes after the first, of a chord as Ctrl+K, Ctrl+0.
++    then: Vec<Keystroke>,
+     appearance: bool,
+     outline: bool,
+ }
+@@ -20,6 +25,7 @@
+         Self {
+             style: StyleRefinement::default(),
+             stroke,
++            then: Vec::new(),
+             appearance: true,
+             outline: false,
+         }
+@@ -32,6 +38,7 @@
+         Self {
+             style: StyleRefinement::default(),
+             stroke,
++            then: Vec::new(),
+             appearance: true,
+             outline: false,
+         }
+@@ -94,8 +101,27 @@
+     }
+ 
+     fn from_binding(binding: &KeyBinding) -> Option<Self> {
+-        let key = binding.keystrokes().first()?;
+-        Some(Self::new(key.as_keystroke().clone()))
++        let mut strokes = binding
++            .keystrokes()
++            .iter()
++            .map(|stroke| stroke.as_keystroke().clone());
++        let mut kbd = Self::new(strokes.next()?);
++        // WDS patch: the rest of a chord too.
++        kbd.then = strokes.collect();
++        Some(kbd)
++    }
++
++    /// WDS patch: every keystroke, a chord's separated as the platform writes it.
++    fn text(&self) -> String {
++        #[cfg(target_os = "macos")]
++        const BETWEEN: &str = " ";
++        #[cfg(not(target_os = "macos"))]
++        const BETWEEN: &str = ", ";
++        std::iter::once(&self.stroke)
++            .chain(&self.then)
++            .map(Self::format)
++            .collect::<Vec<_>>()
++            .join(BETWEEN)
+     }
+ 
+     /// Return the Platform specific keybinding string by KeyStroke
+@@ -232,7 +258,7 @@
+ impl RenderOnce for Kbd {
+     fn render(self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl gpui::IntoElement {
+         if !self.appearance {
+-            return Self::format(&self.stroke).into_any_element();
++            return self.text().into_any_element();
+         }
+ 
+         div()
+@@ -256,7 +282,7 @@
+             .whitespace_normal()
+             .flex_shrink_0()
+             .refine_style(&self.style)
+-            .child(Self::format(&self.stroke))
++            .child(self.text())
+             .into_any_element()
+     }
+ }
 diff -ruN a/src/list/list.rs b/src/list/list.rs
 --- a/src/list/list.rs	2006-07-24 03:21:28.000000000 +0200
 +++ b/src/list/list.rs	2026-10-21 21:47:35.180266274 +0200

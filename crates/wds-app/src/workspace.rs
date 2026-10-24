@@ -39,9 +39,9 @@ use crate::index_form::{self, IndexForm};
 use crate::login_dialog::{self, Login};
 use crate::menus::{
     About, CloseTab, CloseWindow, Connect, DataCompare, DataMasking, DatabaseSynchronization,
-    Disconnect, ErDiagramGenerator, Execute, ExportData, ImportFromAds, NextTab, Pending,
-    PreviousTab, QueryAnalyzer, QueryAnalyzerAs, QueryBuilder, RandomDataGenerator, Reconnect,
-    RegisterServer, RegisterServerClone, RestorePanelLayout, SaveResults, SchemaCompare,
+    Disconnect, ErDiagramGenerator, Execute, ExportData, ImportFromAds, KeyboardShortcuts, NextTab,
+    Pending, PreviousTab, QueryAnalyzer, QueryAnalyzerAs, QueryBuilder, RandomDataGenerator,
+    Reconnect, RegisterServer, RegisterServerClone, RestorePanelLayout, SaveResults, SchemaCompare,
     SchemaScriptGenerator, ServerProperties, ServerScriptGenerator, ServerSupportInformation,
     ShowSettings, ToggleAiPanel, ToggleAllPanels, ToggleFilePanel, ToggleProjectPanel,
     ToggleServerPanel, UnregisterServer,
@@ -902,6 +902,16 @@ impl Workspace {
 
     fn pending(&mut self, action: &Pending, window: &mut Window, cx: &mut Context<Self>) {
         action.notify(window, cx);
+    }
+
+    fn keyboard_shortcuts(
+        &mut self,
+        _: &KeyboardShortcuts,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.new(crate::shortcuts::ShortcutsView::new);
+        self.open_document(view, window, cx);
     }
 
     fn about(&mut self, _: &About, window: &mut Window, cx: &mut Context<Self>) {
@@ -3774,6 +3784,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(Self::pending))
             .on_action(cx.listener(Self::about))
+            .on_action(cx.listener(Self::keyboard_shortcuts))
             .on_action(cx.listener(Self::toggle_all_panels))
             .on_action(cx.listener(Self::restore_panel_layout))
             .on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))

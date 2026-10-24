@@ -38,7 +38,7 @@ use crate::menus::{
     CopyWithHeaders, Describe, Execute, ExecuteExplain, ExecuteExplainAnalyze, FindNext,
     FindPrevious, FindWordAtCaret, Fold, FoldAll, FoldSelection, Pending, QUERY_WINDOW,
     RefreshAutoSchema, ResultsGrid, ResultsText, ResultsToggle, SaveResults, ToLowerCase,
-    ToUpperCase, ToggleAutoComplete, Unfold, UnfoldAll,
+    ToUpperCase, ToggleAutoComplete, Unfold, UnfoldAll, UnfoldSelection,
 };
 use crate::minimap::Minimap;
 use crate::options::{self, Options};
@@ -364,14 +364,15 @@ impl ResultView {
     }
 }
 
-/// What Edit › Folding does.
+/// What Edit › Code Folding does.
 #[derive(Clone, Copy)]
 enum FoldCommand {
     Collapse,
     Expand,
     CollapseAll,
     ExpandAll,
-    Selection,
+    CollapseSelection,
+    ExpandSelection,
 }
 
 pub struct QueryWindow {
@@ -1474,9 +1475,9 @@ impl QueryWindow {
     }
 
     /// The selection, or else the word at the caret, in upper or lower case.
-    /// Edit › Folding: folds or opens the innermost fold at the caret, or
-    /// all; makes the selected lines a fold, or takes away the one made so
-    /// at the caret.
+    /// Edit › Code Folding: folds or opens the innermost fold at the
+    /// caret, or all; makes the selected lines a fold, or opens the folds
+    /// of the selected lines, taking away those made of a selection.
     fn fold(&mut self, command: FoldCommand, cx: &mut Context<Self>) {
         let folds = self.folds.clone();
         self.editor.update(cx, |editor, cx| {
@@ -1484,6 +1485,11 @@ impl QueryWindow {
             let range = editor.selected_range();
             let line_of = |offset: usize| text[..offset].matches('\n').count();
             let caret = line_of(range.start);
+            // A selection to the start of a line ends on the line before.
+            let last = match text[..range.end].ends_with('\n') && range.end > range.start {
+                true => line_of(range.end) - 1,
+                false => line_of(range.end),
+            };
             let around = folds.borrow().around(caret);
             match command {
                 FoldCommand::Collapse => {
@@ -1503,20 +1509,27 @@ impl QueryWindow {
                     }
                 }
                 FoldCommand::ExpandAll => editor.unfold_all(cx),
-                FoldCommand::Selection => {
-                    // A selection to the start of a line ends on the line before.
-                    let end = match text[..range.end].ends_with('\n') && range.end > range.start {
-                        true => line_of(range.end) - 1,
-                        false => line_of(range.end),
-                    };
-                    if end > caret {
-                        folds.borrow_mut().add(caret..end);
-                        editor.apply_highlighter_fold_candidates(folds.borrow().candidates(), cx);
-                        editor.set_folded(caret, true, cx);
-                    } else if folds.borrow_mut().remove(caret) {
-                        editor.set_folded(caret, false, cx);
-                        editor.apply_highlighter_fold_candidates(folds.borrow().candidates(), cx);
+                FoldCommand::CollapseSelection if last > caret => {
+                    folds.borrow_mut().add(caret..last);
+                    editor.apply_highlighter_fold_candidates(folds.borrow().candidates(), cx);
+                    editor.set_folded(caret, true, cx);
+                }
+                FoldCommand::CollapseSelection => {}
+                // Opens the folds starting on the selected lines; those made
+                // of a selection go.
+                FoldCommand::ExpandSelection => {
+                    let starts: Vec<usize> = folds
+                        .borrow()
+                        .candidates()
+                        .iter()
+                        .map(|fold| fold.start_line)
+                        .filter(|start| (caret..=last).contains(start))
+                        .collect();
+                    for start in starts {
+                        editor.set_folded(start, false, cx);
+                        folds.borrow_mut().remove(start);
                     }
+                    editor.apply_highlighter_fold_candidates(folds.borrow().candidates(), cx);
                 }
             }
         });
@@ -2065,9 +2078,12 @@ impl Render for QueryWindow {
             .on_action(
                 cx.listener(|this, _: &UnfoldAll, _, cx| this.fold(FoldCommand::ExpandAll, cx)),
             )
-            .on_action(
-                cx.listener(|this, _: &FoldSelection, _, cx| this.fold(FoldCommand::Selection, cx)),
-            )
+            .on_action(cx.listener(|this, _: &FoldSelection, _, cx| {
+                this.fold(FoldCommand::CollapseSelection, cx)
+            }))
+            .on_action(cx.listener(|this, _: &UnfoldSelection, _, cx| {
+                this.fold(FoldCommand::ExpandSelection, cx)
+            }))
             .on_action(cx.listener(Self::describe))
             .on_action(
                 cx.listener(|this, _: &ExecuteExplain, window, cx| this.explain(false, window, cx)),

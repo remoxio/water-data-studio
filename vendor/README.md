@@ -12,6 +12,7 @@ a notice, and every change is marked `WDS patch`.
 | `src/dialog/dialog.rs` | a dialog moves by dragging its title; `Dialog::center_over` opens it centred over part of the window (the work area a message is about); dialogs fade in where they open instead of sliding down |
 | `src/highlighter/mod.rs`, `src/highlighter/input_adapter.rs` | `input_highlighter_factory` is public, so the app can wrap the editor's tree-sitter highlighter (WDS highlights `GO`-separated batches); a background parse asked for no folds leaves the fold candidates alone instead of clearing them, so the app can give its own |
 | `src/input/popovers/completion_menu.rs` | the completion menu is as wide as `CompletionMenuOptions::max_width`; sized to its first measured item, it stayed too narrow for later items |
+| `src/kbd.rs` | a key binding of several keystrokes (a chord, Ctrl+K Ctrl+0) shows them all, not only the first |
 | `src/list/list.rs` | `ListState::confirm_on_double_click`: a click only selects, a double click or Enter confirms |
 | `src/menu/app_menu_bar.rs` | menu-bar menus may be as tall as the window minus 48 px (upstream: half the window, at most 450 px, then scrolling) |
 | `src/menu/popup_menu.rs` | a long menu's scrollbar shows while it scrolls, not always: WDS sets the theme's scrollbars to always shown, and a menu that fits measures a few pixels taller than its box |

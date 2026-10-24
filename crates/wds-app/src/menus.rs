@@ -20,15 +20,16 @@ use gpui_kit::{
 use serde_json::Value;
 
 use crate::options::{self, Options};
+use crate::shortcuts::{self, Shortcut, Shortcuts};
 
-/// Edit › Folding's keys: Expand, Collapse, Expand All, Collapse All and
-/// Fold Selection.
-const FOLD_KEYS: [&str; 5] = [
-    "secondary-alt-+",
-    "secondary-alt--",
-    "secondary-shift-+",
-    "secondary-shift--",
-    "secondary-.",
+/// Edit › Code Folding's commands and keys.
+const CODE_FOLDING: [(&str, &str); 6] = [
+    ("Collapse", "secondary-shift-["),
+    ("Expand", "secondary-shift-]"),
+    ("Collapse All", "secondary-k secondary-0"),
+    ("Expand All", "secondary-k secondary-j"),
+    ("Collapse Selection", "secondary-k secondary-,"),
+    ("Expand Selection", "secondary-k secondary-."),
 ];
 
 actions!(
@@ -59,6 +60,8 @@ actions!(
         FoldAll,
         UnfoldAll,
         FoldSelection,
+        UnfoldSelection,
+        KeyboardShortcuts,
         ToLowerCase,
         ToUpperCase,
         NewSelect,
@@ -144,6 +147,9 @@ pub const QUERY_WINDOW: &str = "QueryWindow";
 #[derive(Default)]
 struct Builder {
     bindings: Vec<KeyBinding>,
+    shortcuts: Vec<Shortcut>,
+    /// The item being built is not available yet: its keys are not listed.
+    pending: bool,
     /// Path of the menu being built, e.g. "File › New".
     menu: SharedString,
     auto_complete: bool,
@@ -163,6 +169,20 @@ impl Builder {
             self.bindings
                 .push(KeyBinding::new(keys, action.clone(), context));
         }
+        if !self.pending {
+            self.shortcuts.push(Shortcut {
+                group: self.menu.clone(),
+                label: label.into(),
+                keys: keys.to_owned(),
+                context: match context {
+                    Some(QUERY_WINDOW) => Some(QUERY_WINDOW),
+                    Some(SERVER_TREE) => Some(SERVER_TREE),
+                    Some(_) => Some("Input"),
+                    None => None,
+                },
+                action: Some(action.boxed_clone()),
+            });
+        }
         MenuItem::action(label, action)
     }
 
@@ -178,7 +198,10 @@ impl Builder {
     fn pending(&mut self, label: &'static str, keys: &str) -> MenuItem {
         let menu = self.menu.clone();
         let item = label.into();
-        self.action(label, keys, Pending { menu, item })
+        self.pending = true;
+        let pending = self.action(label, keys, Pending { menu, item });
+        self.pending = false;
+        pending
     }
 
     /// A Query Analyzer command; its keys edit text, so they work only there.
@@ -195,7 +218,10 @@ impl Builder {
     fn editor_pending(&mut self, label: &'static str, keys: &str) -> MenuItem {
         let menu = self.menu.clone();
         let item = label.into();
-        self.bind(label, keys, Pending { menu, item }, Some("Input"))
+        self.pending = true;
+        let pending = self.bind(label, keys, Pending { menu, item }, Some("Input"));
+        self.pending = false;
+        pending
     }
 
     /// A command on the server tree's selection. Its keys (Delete, Insert, …)
@@ -212,7 +238,10 @@ impl Builder {
     fn tree_pending(&mut self, label: &'static str, keys: &str) -> MenuItem {
         let menu = self.menu.clone();
         let item = label.into();
-        self.tree_action(label, keys, Pending { menu, item })
+        self.pending = true;
+        let pending = self.tree_action(label, keys, Pending { menu, item });
+        self.pending = false;
+        pending
     }
 
     fn submenu(
@@ -390,19 +419,24 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.query_action("Text to Lower Case", "secondary-l", ToLowerCase),
                 b.query_action("Text to Upper Case", "secondary-u", ToUpperCase),
                 sep(),
-                b.submenu("Folding", |b| {
+                b.submenu("Code Folding", |b| {
+                    let [
+                        collapse,
+                        expand,
+                        collapse_all,
+                        expand_all,
+                        selection,
+                        unselection,
+                    ] = CODE_FOLDING;
                     vec![
-                        b.query_action("Expand", FOLD_KEYS[0], Unfold),
-                        b.query_action("Collapse", FOLD_KEYS[1], Fold),
+                        b.query_action(collapse.0, collapse.1, Fold),
+                        b.query_action(expand.0, expand.1, Unfold),
                         MenuItem::separator(),
-                        b.query_action("Expand All", FOLD_KEYS[2], UnfoldAll),
-                        b.query_action("Collapse All", FOLD_KEYS[3], FoldAll),
+                        b.query_action(collapse_all.0, collapse_all.1, FoldAll),
+                        b.query_action(expand_all.0, expand_all.1, UnfoldAll),
                         MenuItem::separator(),
-                        b.query_action(
-                            "Fold Selection / Remove region",
-                            FOLD_KEYS[4],
-                            FoldSelection,
-                        ),
+                        b.query_action(selection.0, selection.1, FoldSelection),
+                        b.query_action(unselection.0, unselection.1, UnfoldSelection),
                     ]
                 }),
                 sep(),
@@ -648,7 +682,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
         }),
         menu(b, "Help", |b| {
             vec![
-                b.pending("Key Assist", "secondary-shift-l"),
+                b.action("Keyboard shortcuts", "secondary-shift-l", KeyboardShortcuts),
                 sep(),
                 b.pending("Technical Support", ""),
                 b.pending("Online Documentation", "shift-f1"),
@@ -684,12 +718,12 @@ pub fn init(cx: &mut App) {
     let menus = build(&mut builder);
     // Before the menus' own, which they show.
     cx.bind_keys([KeyBinding::new("secondary-f4", CloseTab, None)]);
-    // Ctrl+Shift+/ arrives as Ctrl+?, without the Shift.
-    cx.bind_keys([KeyBinding::new(
-        "secondary-?",
-        ToggleBlockComment,
-        Some(QUERY_WINDOW),
-    )]);
+    // Ctrl+Shift+/ arrives as Ctrl+?, without the Shift; [ and ] as { and }.
+    cx.bind_keys([
+        KeyBinding::new("secondary-?", ToggleBlockComment, Some(QUERY_WINDOW)),
+        KeyBinding::new("secondary-{", Fold, Some(QUERY_WINDOW)),
+        KeyBinding::new("secondary-}", Unfold, Some(QUERY_WINDOW)),
+    ]);
     cx.bind_keys(builder.bindings);
     // Bound after Server › Execute, so it is tried first: F5 refreshes the
     // server tree when the tree has focus, and runs Execute anywhere else.
@@ -709,17 +743,49 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("f3", FindNext, Some("QueryWindow > Input")),
         KeyBinding::new("shift-f3", FindPrevious, Some("QueryWindow > Input")),
         KeyBinding::new("secondary-f3", FindWordAtCaret, Some("QueryWindow > Input")),
-        // Over the editor's Ctrl+. (code actions) and the like.
-        KeyBinding::new(FOLD_KEYS[0], Unfold, Some("QueryWindow > Input")),
-        KeyBinding::new(FOLD_KEYS[1], Fold, Some("QueryWindow > Input")),
-        KeyBinding::new(FOLD_KEYS[2], UnfoldAll, Some("QueryWindow > Input")),
-        KeyBinding::new(FOLD_KEYS[3], FoldAll, Some("QueryWindow > Input")),
-        KeyBinding::new(FOLD_KEYS[4], FoldSelection, Some("QueryWindow > Input")),
-        // With Shift, + and - arrive as the characters they make, without it.
-        KeyBinding::new("secondary-+", UnfoldAll, Some("QueryWindow > Input")),
-        KeyBinding::new("secondary-_", FoldAll, Some("QueryWindow > Input")),
+        // Over the editor's Ctrl+[ and Ctrl+] (outdent, indent) and the like.
+        KeyBinding::new(CODE_FOLDING[0].1, Fold, Some("QueryWindow > Input")),
+        KeyBinding::new(CODE_FOLDING[1].1, Unfold, Some("QueryWindow > Input")),
+        KeyBinding::new(CODE_FOLDING[2].1, FoldAll, Some("QueryWindow > Input")),
+        KeyBinding::new(CODE_FOLDING[3].1, UnfoldAll, Some("QueryWindow > Input")),
+        KeyBinding::new(
+            CODE_FOLDING[4].1,
+            FoldSelection,
+            Some("QueryWindow > Input"),
+        ),
+        KeyBinding::new(
+            CODE_FOLDING[5].1,
+            UnfoldSelection,
+            Some("QueryWindow > Input"),
+        ),
         KeyBinding::new("secondary-a", SelectAll, Some("DataTable")),
     ]);
+    let mut listed = std::mem::take(&mut builder.shortcuts);
+    // Keys bound beside the menus' own.
+    for (group, label, keys) in [
+        ("Window", "Close Current Tab", "secondary-f4"),
+        ("Edit", "Redo", "ctrl-y"),
+    ] {
+        listed.push(Shortcut {
+            group: group.into(),
+            label: label.into(),
+            keys: keys.into(),
+            context: None,
+            action: None,
+        });
+    }
+    listed.extend(
+        shortcuts::OTHERS
+            .iter()
+            .map(|(group, label, keys, context)| Shortcut {
+                group: (*group).into(),
+                label: (*label).into(),
+                keys: (*keys).into(),
+                context: *context,
+                action: None,
+            }),
+    );
+    cx.set_global(Shortcuts(listed));
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());

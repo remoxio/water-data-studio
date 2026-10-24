@@ -16,17 +16,21 @@ use crate::toolbar::{separator, toolbar};
 const LABEL_WIDTH: f32 = 180.;
 
 pub struct Property {
-    label: &'static str,
-    description: &'static str,
+    label: SharedString,
+    description: SharedString,
     editor: AnyElement,
     disabled: bool,
 }
 
 impl Property {
-    pub fn new(label: &'static str, description: &'static str, editor: impl IntoElement) -> Self {
+    pub fn new(
+        label: impl Into<SharedString>,
+        description: impl Into<SharedString>,
+        editor: impl IntoElement,
+    ) -> Self {
         Self {
-            label,
-            description,
+            label: label.into(),
+            description: description.into(),
             editor: editor.into_any_element(),
             disabled: false,
         }
@@ -42,8 +46,9 @@ impl Property {
 pub struct PropertyGridState {
     alphabetical: bool,
     descriptions: bool,
-    collapsed: HashSet<&'static str>,
-    selected: Option<&'static str>,
+    collapsed: HashSet<SharedString>,
+    /// The selected property's group and label.
+    selected: Option<(SharedString, SharedString)>,
 }
 
 impl PropertyGridState {
@@ -61,7 +66,7 @@ impl PropertyGridState {
 pub struct PropertyGrid {
     id: ElementId,
     state: Entity<PropertyGridState>,
-    groups: Vec<(&'static str, Vec<Property>)>,
+    groups: Vec<(SharedString, Vec<Property>)>,
     label_width: f32,
     style: StyleRefinement,
 }
@@ -84,10 +89,11 @@ impl PropertyGrid {
 
     pub fn group(
         mut self,
-        title: &'static str,
+        title: impl Into<SharedString>,
         properties: impl IntoIterator<Item = Property>,
     ) -> Self {
-        self.groups.push((title, properties.into_iter().collect()));
+        self.groups
+            .push((title.into(), properties.into_iter().collect()));
         self
     }
 }
@@ -116,7 +122,8 @@ impl RenderOnce for PropertyGrid {
             let update = update(change);
             move |_: &bool, _: &mut Window, cx: &mut App| update(cx)
         };
-        let titles: Vec<&'static str> = self.groups.iter().map(|(title, _)| *title).collect();
+        let titles: Vec<SharedString> =
+            self.groups.iter().map(|(title, _)| title.clone()).collect();
         let bar = toolbar("properties-toolbar")
             .child(
                 Toggle::new("by-group")
@@ -160,27 +167,29 @@ impl RenderOnce for PropertyGrid {
                     .disabled(this.alphabetical)
                     .on_click(move |_, _, cx| {
                         state.update(cx, |grid, cx| {
-                            grid.collapsed.extend(titles.iter().copied());
+                            grid.collapsed.extend(titles.iter().cloned());
                             cx.notify();
                         })
                     })
             });
 
-        let description = this.selected.and_then(|selected| {
+        let description = this.selected.as_ref().and_then(|(group, label)| {
             self.groups
                 .iter()
+                .filter(|(title, _)| title == group)
                 .flat_map(|(_, properties)| properties)
-                .find(|property| property.label == selected)
-                .map(|property| (property.label, property.description))
+                .find(|property| property.label == *label)
+                .map(|property| (property.label.clone(), property.description.clone()))
         });
         let label_width = self.label_width;
-        let property_row = |property: Property, indent: bool, ix: usize| {
-            let selected = this.selected == Some(property.label);
+        let property_row = |group: SharedString, property: Property, indent: bool, ix: usize| {
+            let key = (group, property.label.clone());
+            let selected = this.selected.as_ref() == Some(&key);
             let state = state.clone();
             let label = property.label;
             let disabled = property.disabled;
             h_flex()
-                .id(label)
+                .id(SharedString::from(format!("{}/{label}", key.0)))
                 .flex_none()
                 .h(px(ROW_HEIGHT))
                 .text_sm()
@@ -189,8 +198,8 @@ impl RenderOnce for PropertyGrid {
                 .when(ix % 2 == 1, |row| row.bg(theme.table_even))
                 .capture_any_mouse_down(move |_, _, cx| {
                     state.update(cx, |grid, cx| {
-                        if grid.selected != Some(label) {
-                            grid.selected = Some(label);
+                        if grid.selected.as_ref() != Some(&key) {
+                            grid.selected = Some(key.clone());
                             cx.notify();
                         }
                     })
@@ -225,19 +234,24 @@ impl RenderOnce for PropertyGrid {
         };
         let mut rows: Vec<AnyElement> = Vec::new();
         if this.alphabetical {
-            let mut properties: Vec<Property> = self
+            let mut properties: Vec<(SharedString, Property)> = self
                 .groups
                 .into_iter()
-                .flat_map(|(_, properties)| properties)
+                .flat_map(|(title, properties)| {
+                    properties
+                        .into_iter()
+                        .map(move |property| (title.clone(), property))
+                })
                 .collect();
-            properties.sort_by_key(|property| property.label.to_lowercase());
-            for property in properties {
-                rows.push(property_row(property, false, rows.len()));
+            properties.sort_by_key(|(_, property)| property.label.to_lowercase());
+            for (title, property) in properties {
+                rows.push(property_row(title, property, false, rows.len()));
             }
         } else {
             for (title, properties) in self.groups {
-                let collapsed = this.collapsed.contains(title);
+                let collapsed = this.collapsed.contains(&title);
                 let state = state.clone();
+                let toggled = title.clone();
                 rows.push(
                     h_flex()
                         .id(SharedString::from(format!("group-{title}")))
@@ -253,8 +267,8 @@ impl RenderOnce for PropertyGrid {
                         .cursor_pointer()
                         .on_click(move |_, _, cx| {
                             state.update(cx, |grid, cx| {
-                                if !grid.collapsed.remove(title) {
-                                    grid.collapsed.insert(title);
+                                if !grid.collapsed.remove(&toggled) {
+                                    grid.collapsed.insert(toggled.clone());
                                 }
                                 cx.notify();
                             })
@@ -267,12 +281,12 @@ impl RenderOnce for PropertyGrid {
                             })
                             .small(),
                         )
-                        .child(title)
+                        .child(title.clone())
                         .into_any_element(),
                 );
                 if !collapsed {
                     for property in properties {
-                        rows.push(property_row(property, true, rows.len()));
+                        rows.push(property_row(title.clone(), property, true, rows.len()));
                     }
                 }
             }
