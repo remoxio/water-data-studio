@@ -345,7 +345,7 @@ impl Default for Xml {
 /// What ends a statement in a script.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Separator {
-    /// As File › Options › Scripts has it for the dialect.
+    /// As Settings › Scripts has it for the dialect.
     #[default]
     Options,
     Semicolon,
@@ -363,7 +363,7 @@ impl Listed for Separator {
 
     fn label(self) -> &'static str {
         match self {
-            Separator::Options => "As File › Options › Scripts sets it",
+            Separator::Options => "As Settings › Scripts sets it",
             Separator::Semicolon => "Semicolon ( ; )",
             Separator::Go => "GO on a line of its own",
             Separator::Slash => "Slash ( / ) on a line of its own",

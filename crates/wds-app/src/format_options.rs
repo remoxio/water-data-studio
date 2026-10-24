@@ -278,12 +278,12 @@ impl FormatOptions {
                         .text_color(cx.theme().muted_foreground)
                         .child(match self.query {
                             true => {
-                                "A Query Analyzer ends statements as File › Options › Scripts \
+                                "A Query Analyzer ends statements as Settings › Scripts \
                                  set them. Names are quoted as they set them; Oracle takes a \
                                  row per INSERT."
                             }
                             false => {
-                                "Names are quoted as File › Options › Scripts set them; Oracle \
+                                "Names are quoted as Settings › Scripts set them; Oracle \
                                  takes a row per INSERT. Commits end each batch too, so a \
                                  script runs in fewer round trips."
                             }
