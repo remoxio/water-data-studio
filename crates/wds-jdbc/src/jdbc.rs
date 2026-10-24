@@ -1079,8 +1079,31 @@ fn read_bytes(env: &mut Env, rs: &JObject, i: i32) -> Result<Option<String>> {
             jni_str!("getBytes"),
             jni_sig!("(I)[B"),
             &[JValue::Int(i)],
-        )?
-        .l()?;
+        )
+        .and_then(|value| value.l());
+    let value = match value {
+        Ok(value) => value,
+        // Hive's driver has no getBytes; its getObject gives the bytes.
+        Err(_) => {
+            env.exception_clear();
+            let object = env
+                .call_method(
+                    rs,
+                    jni_str!("getObject"),
+                    jni_sig!("(I)Ljava/lang/Object;"),
+                    &[JValue::Int(i)],
+                )?
+                .l()?;
+            if object.is_null() {
+                return Ok(None);
+            }
+            let class = env.get_object_class(&object)?;
+            if call_string(env, &class, jni_str!("getName"))?.as_deref() != Some("[B") {
+                return read_string(env, rs, i);
+            }
+            object
+        }
+    };
     if value.is_null() {
         return Ok(None);
     }

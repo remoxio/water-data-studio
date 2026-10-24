@@ -52,7 +52,8 @@ shows progress; `docker compose logs -f db2` shows details.
 
 Every server has a `waterdata` sample: river gauging on Hungarian rivers
 (8 rivers, 16 stations, 32,175 generated hourly measurements with a flood
-wave, the alerts they raise) and at least one object of every type the
+wave, the alerts they raise, and in `station_photos` pictures of 12 stations'
+staff gauges as PNG in a binary column, drawn by `photos/make.py`) and at least one object of every type the
 engine supports in its container. Each script's header lists its object
 types. Loading drops and re-creates the sample:
 

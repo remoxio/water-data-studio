@@ -23,7 +23,7 @@ problems = con.execute("pragma foreign_key_check").fetchall() + [
     r for r in con.execute("pragma integrity_check") if r[0] != "ok"]
 if problems:
     sys.exit(f"waterdata.db failed its checks: {problems[:5]}")
-for table in ("rivers", "stations", "measurements", "alerts", "maintenance_windows",
+for table in ("rivers", "stations", "measurements", "alerts", "maintenance_windows", "station_photos",
               "station_audit", "daily_summary", "station_search", "station_area"):
     print(f"{table:<20} {con.execute(f'select count(*) from {table}').fetchone()[0]:>6}")
 con.close()

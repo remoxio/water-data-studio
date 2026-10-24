@@ -122,6 +122,16 @@ create table maintenance_windows (
     check (ends_at > starts_at) constraint maintenance_period_ck
 );
 
+create table station_photos (
+    station_id integer not null,
+    taken_on date not null,
+    photo byte in table,
+    caption varchar(100),
+    primary key (station_id) constraint station_photos_pk,
+    foreign key (station_id) references stations (station_id) on delete cascade
+        constraint station_photos_station_fk
+);
+
 create table station_audit (
     audit_id bigserial not null,
     station_id integer not null,
@@ -517,6 +527,9 @@ insert into station_export (code, name, river, lat, lon, status)
 select s.code, s.name, r.name, s.location.lat, s.location.lon, s.status
   from stations s, rivers r
  where r.river_id = s.river_id;
+
+-- Photos of the staff gauges: PNG in a BYTE column, loaded from hex.
+load from '/tmp/waterdata_station_photos.unl' insert into station_photos;
 
 -- Leaves a row in the audit table through the trigger.
 update stations set status = 'maintenance' where code = 'DU004';
