@@ -628,6 +628,8 @@ impl AccountForm {
     }
 
     fn render_system(&self, cx: &mut Context<Self>) -> AnyElement {
+        let accounts = self.place.accounts();
+        let admin = accounts.system_admin();
         let search = self.system_search.read(cx).value().to_lowercase();
         let rows = self
             .system_names
@@ -655,7 +657,7 @@ impl AccountForm {
                         });
                     }
                 };
-                vec![
+                let mut cells = vec![
                     Cell::new(Icon::new(AppIcon::KeyRound).small(), ""),
                     Cell::check(
                         SharedString::from(format!("system-{privilege}")),
@@ -663,14 +665,17 @@ impl AccountForm {
                         false,
                         check(false),
                     ),
-                    Cell::check(
+                ];
+                if admin {
+                    cells.push(Cell::check(
                         SharedString::from(format!("system-admin-{privilege}")),
                         granted == Some(true),
                         granted.is_none(),
                         check(true),
-                    ),
-                    Cell::text(privilege.clone()),
-                ]
+                    ));
+                }
+                cells.push(Cell::text(privilege.clone()));
+                cells
             });
         v_flex()
             .size_full()
@@ -680,7 +685,8 @@ impl AccountForm {
                     .gap_2()
                     .text_sm()
                     .child(format!(
-                        "The system privileges the {} is granted:",
+                        "The {} the {} is granted:",
+                        accounts.system_label().to_lowercase(),
                         self.kind().to_lowercase()
                     ))
                     .child(div().flex_1())
@@ -694,8 +700,15 @@ impl AccountForm {
                 EditGrid::new("account-system", &self.system_grid)
                     .column("", 28.)
                     .column("Granted", 70.)
-                    .column("Admin", 70.)
-                    .column("System Privilege", 320.)
+                    .when(admin, |grid| grid.column("Admin", 70.))
+                    .column(
+                        if admin {
+                            "System Privilege"
+                        } else {
+                            "Authority"
+                        },
+                        320.,
+                    )
                     .rows(rows)
                     .flex_1(),
             )

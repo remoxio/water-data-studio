@@ -513,8 +513,9 @@ pub(super) fn alter_grants(
             .collect();
         if !revoked.is_empty() {
             statements.push(format!(
-                "REVOKE {} ON {object} FROM {who}",
-                revoked.join(", ")
+                "REVOKE {} ON {object} FROM {who}{}",
+                revoked.join(", "),
+                super::accounts::restrict(object)
             ));
         }
         for option in [false, true] {
@@ -1470,6 +1471,23 @@ mod tests {
         assert_eq!(
             made_by("CREATE VIEW V AS SELECT 1", "CREATE OR REPLACE"),
             "CREATE OR REPLACE VIEW V AS SELECT 1"
+        );
+    }
+
+    #[test]
+    fn execute_revoked_with_restrict() {
+        let granted = vec![Grant {
+            grantee: "HYDRO_READERS".into(),
+            privileges: [(Privilege::Execute, false)].into(),
+        }];
+        assert_eq!(
+            alter_grants(
+                "FUNCTION HYDRO.CM_TO_M(DECIMAL())",
+                &granted,
+                &[],
+                Quote::Needed
+            ),
+            ["REVOKE EXECUTE ON FUNCTION HYDRO.CM_TO_M(DECIMAL()) FROM HYDRO_READERS RESTRICT"]
         );
     }
 

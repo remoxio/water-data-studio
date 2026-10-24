@@ -58,4 +58,5 @@ Features left for later, by area.
   CREATE could be made from the catalog as it is for sourced functions.
 - **Modules**: listed and dropped; their functions, procedures, types and
   variables are not browsed, and modules are not scripted.
-- **Users, roles and groups** have no forms; the debugger is not there yet.
+- **Groups** have no forms: users and roles have, with their database
+  authorities, roles and object privileges. The debugger is not there yet.

@@ -101,7 +101,8 @@ impl Dialect {
             Dialect::Oracle => Some(&oracle::Oracle),
             Dialect::Postgres => Some(&postgres::Postgres),
             Dialect::SqlServer => Some(&mssql::SqlServer),
-            Dialect::Sqlite | Dialect::Db2 => None,
+            Dialect::Db2 => Some(&db2::Db2),
+            Dialect::Sqlite => None,
         }
     }
 

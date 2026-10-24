@@ -1034,3 +1034,126 @@ fn makes_and_alters_other_objects() {
         conn.execute(sql, None).unwrap();
     }
 }
+
+/// Users and roles get database authorities, roles and object privileges;
+/// a dropped user has none left.
+#[test]
+#[ignore = "needs the test VM, see testenv/README.md"]
+fn creates_alters_and_drops_users_and_roles() {
+    use wds_catalog::accounts::ObjectGrant;
+    use wds_catalog::table::Privilege;
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connect();
+    let accounts = DB2.accounts().unwrap();
+    let q = Quote::Needed;
+    let _ = conn.execute(&accounts.drop("WDS_FORM_USER", false), None);
+    let _ = conn.execute(&accounts.drop("WDS_FORM_ROLE", true), None);
+    let read = |name: &str, role: bool| {
+        accounts.account_def(name, role, &read_all(&conn, &accounts.reads(name)))
+    };
+
+    let mut role = accounts.new_account(true);
+    role.name = "WDS_FORM_ROLE".into();
+    role.roles = vec!["HYDRO_READERS".into()];
+    role.system.insert("CREATETAB".into(), false);
+    let made = accounts.create(&role, q);
+    println!("{}", made.join(";\n"));
+    run(&conn, &made);
+    let again = read("WDS_FORM_ROLE", true);
+    assert_eq!(
+        (again.roles.clone(), again.system.clone()),
+        (role.roles.clone(), role.system.clone())
+    );
+
+    let mut user = accounts.new_account(false);
+    user.name = "WDS_FORM_USER".into();
+    user.roles = vec!["WDS_FORM_ROLE".into()];
+    user.system.insert("DBADM".into(), false);
+    run(&conn, &accounts.create(&user, q));
+    let again = read("WDS_FORM_USER", false);
+    assert_eq!(again.roles, ["WDS_FORM_ROLE"]);
+    assert_eq!(
+        again.system.keys().collect::<Vec<_>>(),
+        ["CONNECT", "DBADM"],
+        "DBADM without data access and access control"
+    );
+    let users = labels(&children(
+        &conn,
+        &Node::Roles {
+            db: None,
+            logins: true,
+        },
+    ));
+    assert!(users.contains(&"WDS_FORM_USER".to_owned()), "{users:?}");
+
+    let mut changed = again.clone();
+    changed.system.remove("DBADM");
+    changed.system.insert("LOAD".into(), false);
+    changed.roles.clear();
+    run(&conn, &accounts.alter(&again, &changed, q));
+    let again = read("WDS_FORM_USER", false);
+    assert!(again.roles.is_empty());
+    assert_eq!(again.system.keys().collect::<Vec<_>>(), ["CONNECT", "LOAD"]);
+
+    let kind = Folder::Tables;
+    let rows = read_all(&conn, &accounts.object_reads("WDS_FORM_USER", HYDRO, kind));
+    let old = accounts.object_grants(&rows);
+    assert!(
+        old.iter()
+            .any(|g| g.object == "RIVERS" && g.privileges.is_empty())
+    );
+    let mut new: Vec<ObjectGrant> = old.clone();
+    let rivers = new.iter_mut().find(|g| g.object == "RIVERS").unwrap();
+    rivers.privileges.insert(Privilege::Select, true);
+    rivers.privileges.insert(Privilege::Update, false);
+    let granted = accounts.alter_objects("WDS_FORM_USER", HYDRO, kind, &old, &new, q);
+    println!("{granted:?}");
+    run(&conn, &granted);
+    let rows = read_all(&conn, &accounts.object_reads("WDS_FORM_USER", HYDRO, kind));
+    let read_back = accounts.object_grants(&rows);
+    let rivers = read_back.iter().find(|g| g.object == "RIVERS").unwrap();
+    assert_eq!(rivers.privileges.get(&Privilege::Select), Some(&true));
+    assert_eq!(rivers.privileges.get(&Privilege::Update), Some(&false));
+    let functions = Folder::Functions;
+    let rows = read_all(
+        &conn,
+        &accounts.object_reads("WDS_FORM_USER", HYDRO, functions),
+    );
+    let current = accounts.object_grants(&rows);
+    let executes = |on: bool| -> Vec<ObjectGrant> {
+        let mut grants = current.clone();
+        let cm_to_m = grants
+            .iter_mut()
+            .find(|g| g.object == "CM_TO_M(DECIMAL)")
+            .unwrap();
+        cm_to_m.privileges.remove(&Privilege::Execute);
+        if on {
+            cm_to_m.privileges.insert(Privilege::Execute, false);
+        }
+        grants
+    };
+    let (with, without) = (executes(true), executes(false));
+    run(
+        &conn,
+        &accounts.alter_objects("WDS_FORM_USER", HYDRO, functions, &current, &with, q),
+    );
+
+    run(&conn, &[accounts.drop("WDS_FORM_USER", false)]);
+    let gone = read("WDS_FORM_USER", false);
+    assert!(gone.system.is_empty() && gone.roles.is_empty(), "{gone:?}");
+    let left = rows_of_tabauth(&conn, "WDS_FORM_USER");
+    assert_eq!(left, 0, "table privileges revoked");
+    let revoked = accounts.alter_objects("WDS_FORM_USER", HYDRO, functions, &with, &without, q);
+    assert!(revoked[0].ends_with(" RESTRICT"), "{revoked:?}");
+    run(&conn, &revoked);
+    run(&conn, &[accounts.drop("WDS_FORM_ROLE", true)]);
+}
+
+fn rows_of_tabauth(conn: &Connection, grantee: &str) -> usize {
+    rows(
+        conn,
+        "select 1 from syscat.tabauth where grantee = ?",
+        &[grantee],
+    )
+    .len()
+}

@@ -136,6 +136,10 @@ pub trait Accounts: Sync {
     fn system_label(&self) -> &'static str {
         "System Privileges"
     }
+    /// Whether those are granted with an admin option.
+    fn system_admin(&self) -> bool {
+        true
+    }
     /// The schema and table of a table that [`Self::object_grants`] lists
     /// in `database`.
     fn object_table(&self, database: &str, object: &str) -> (String, String) {

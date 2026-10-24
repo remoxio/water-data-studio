@@ -38,6 +38,7 @@ macro_rules! signature {
     };
 }
 
+mod accounts;
 pub mod completion;
 pub mod ddl;
 mod forms;
