@@ -87,6 +87,7 @@ mod tree_row;
 mod trigger_form;
 mod value_format;
 mod value_list_dialog;
+mod value_viewer;
 mod view_form;
 mod work_area;
 mod workspace;

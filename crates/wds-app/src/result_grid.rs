@@ -9,7 +9,8 @@ use gpui_kit::*;
 use wds_jdbc::ResultTable;
 
 use crate::icons::AppIcon;
-use crate::menus::CopyWithHeaders;
+use crate::menus::{CopyWithHeaders, ViewValue};
+use crate::value_viewer;
 
 const NUMERIC: &[&str] = &[
     "int2",
@@ -137,6 +138,15 @@ impl ResultGrid {
         })
     }
 
+    /// What a value is called in its viewer: its column, or in a record
+    /// its row's name.
+    fn title(&self, row: usize, col: usize) -> String {
+        match self.wide_last {
+            true => self.shown_value(row, 0).unwrap_or_default().to_owned(),
+            false => self.table.columns[col].name.clone(),
+        }
+    }
+
     pub(crate) fn numeric(&self, col: usize) -> bool {
         is_numeric(&self.table.columns[col])
     }
@@ -185,6 +195,22 @@ pub fn selected_text(grid: &TableState<ResultGrid>, headers: bool, cx: &App) -> 
         }))
         .collect();
     Some(lines.join("\n"))
+}
+
+/// Opens the selected cell's value in a viewer.
+pub fn view_value(grid: &Entity<TableState<ResultGrid>>, window: &mut Window, cx: &mut App) {
+    let state = grid.read(cx);
+    let Some((rows, cols)) = state.selected_range() else {
+        return;
+    };
+    let (row, col) = (rows.start, cols.start);
+    let delegate = state.delegate();
+    let Some(value) = delegate.shown_value(row, col).map(str::to_owned) else {
+        return;
+    };
+    let title = delegate.title(row, col);
+    let type_name = delegate.table.columns[col].type_name.clone();
+    value_viewer::open(title, &type_name, value, window, cx);
 }
 
 /// Selects every cell.
@@ -239,6 +265,28 @@ impl TableDelegate for ResultGrid {
         } else {
             cell
         };
+        // A double click opens JSON, XML and pictures.
+        let cell = cell.id(("value", col_ix)).on_click(cx.listener(
+            move |grid, event: &ClickEvent, window, cx| {
+                let delegate = grid.delegate();
+                let col = match delegate.wide_last {
+                    true => delegate.table.columns.len() - 1,
+                    false => col_ix,
+                };
+                let Some(value) = delegate.shown_value(row_ix, col) else {
+                    return;
+                };
+                let type_name = &delegate.table.columns[col].type_name;
+                if event.click_count() == 2 && value_viewer::opens(type_name, value) {
+                    let (title, type_name, value) = (
+                        delegate.title(row_ix, col),
+                        type_name.clone(),
+                        value.to_owned(),
+                    );
+                    value_viewer::open(title, &type_name, value, window, cx);
+                }
+            },
+        ));
         match self.shown_value(row_ix, col_ix) {
             Some(value) => cell.text_ellipsis().child(value.replace('\n', " ")),
             None => cell.text_color(muted).child("NULL"),
@@ -255,6 +303,8 @@ impl TableDelegate for ResultGrid {
         menu.menu_with_icon("Copy", AppIcon::Copy, Box::new(Copy))
             .menu("Copy with Headers", Box::new(CopyWithHeaders))
             .menu_with_icon("Select All", AppIcon::SelectAll, Box::new(SelectAll))
+            .separator()
+            .menu("View Value…", Box::new(ViewValue))
     }
 
     fn cell_text(&self, row_ix: usize, col_ix: usize, _: &App) -> String {

@@ -40,7 +40,7 @@ use crate::menus::{
     CopyWithHeaders, Describe, Execute, ExecuteExplain, ExecuteExplainAnalyze, FindNext,
     FindPrevious, FindWordAtCaret, Fold, FoldAll, FoldSelection, Pending, QUERY_WINDOW,
     RefreshAutoSchema, ResultsForm, ResultsGrid, ResultsText, ResultsToggle, SaveResults,
-    ToLowerCase, ToUpperCase, ToggleAutoComplete, Unfold, UnfoldAll, UnfoldSelection,
+    ToLowerCase, ToUpperCase, ToggleAutoComplete, Unfold, UnfoldAll, UnfoldSelection, ViewValue,
 };
 use crate::message::Message;
 use crate::minimap::Minimap;
@@ -1054,6 +1054,10 @@ impl QueryWindow {
                     let grid = result.grid.clone();
                     move |_: &SelectAll, _, cx| grid.update(cx, result_grid::select_all)
                 })
+                .on_action({
+                    let grid = result.grid.clone();
+                    move |_: &ViewValue, window, cx| result_grid::view_value(&grid, window, cx)
+                })
                 .child(
                     h_flex()
                         .px_2()
@@ -1180,6 +1184,10 @@ impl QueryWindow {
                 .on_action({
                     let form = result.form.clone();
                     move |_: &SelectAll, _, cx| form.update(cx, result_grid::select_all)
+                })
+                .on_action({
+                    let form = result.form.clone();
+                    move |_: &ViewValue, window, cx| result_grid::view_value(&form, window, cx)
                 })
                 .child(
                     h_flex()

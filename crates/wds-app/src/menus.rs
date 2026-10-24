@@ -99,6 +99,7 @@ actions!(
         SaveAs,
         ResultsForm,
         OnlineDocumentation,
+        ViewValue,
         NewWindow,
         CloseWindow,
         Quit,
@@ -282,6 +283,13 @@ impl Builder {
             Place::Grid,
         );
         other(
+            "Grids",
+            "View Value",
+            "shift-enter",
+            Box::new(ViewValue),
+            Place::Grid,
+        );
+        other(
             "ER Diagrams",
             "Remove from Diagram",
             "pc:delete | mac:backspace",
@@ -449,13 +457,6 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                         b.action("Query Analyzer", "secondary-n", QueryAnalyzer),
                         b.pending("Query Analyzer Clone", ""),
                         b.pending("Query Analyzer Clone with Content", ""),
-                        MenuItem::separator(),
-                        b.pending("Text Editor", ""),
-                        b.pending("HTML Editor", ""),
-                        b.pending("XML Editor", ""),
-                        b.pending("JavaScript Editor", ""),
-                        b.pending("Java Editor", ""),
-                        b.pending("Image Viewer", ""),
                         MenuItem::separator(),
                         b.action("Query Builder", "secondary-k b", QueryBuilder),
                         b.action("ER Diagram", "", ErDiagramGenerator),

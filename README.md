@@ -194,7 +194,10 @@ grid's Chart button shows its result set as bars, a line, an area or a pie
 of one column's values by another's, totalled (sum, average, count, minimum,
 maximum) where a label repeats, over the rows its filter shows; saved as PNG
 or SVG. A chart is read only once turned on, and again when what it shows
-changes. A
+changes. A double click on a cell holding JSON, XML or a picture opens it in
+a viewer: JSON and XML laid out (or as stored), coloured and folding, a
+picture as itself with its size; View Value (Shift+Enter, or the cell's
+menu) opens any value. Binary values show as `0x` and their bytes in hex. A
 server's menu connects, disconnects, reconnects, clones and unregisters it,
 and shows what the server and its driver report (Server Support
 Information). Forms and query windows open as

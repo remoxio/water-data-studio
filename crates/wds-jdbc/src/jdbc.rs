@@ -692,7 +692,7 @@ fn run_prepared(env: &mut Env, stmt: &JObject, params: &[&str]) -> Result<Result
             &[],
         )?
         .l()?;
-    read_result_set(env, &rs, None)
+    read_result_set(env, &rs, None, false)
 }
 
 impl Drop for Connection {
@@ -775,7 +775,7 @@ fn run_statement(
             )
             .and_then(|rs| rs.l())
             .map_err(Error::from)
-            .and_then(|rs| read_result_set(env, &rs, max_rows))
+            .and_then(|rs| read_result_set(env, &rs, max_rows, true))
             .map(|table| Some(StatementResult::Rows(table)))
         } else {
             env.call_method(stmt, jni_str!("getUpdateCount"), jni_sig!("()I"), &[])
@@ -959,8 +959,22 @@ fn read_source(env: &mut Env, md: &JObject, i: i32, driver: &str) -> Source {
     }
 }
 
-fn read_result_set(env: &mut Env, rs: &JObject, max_rows: Option<usize>) -> Result<ResultTable> {
-    let (columns, spatial) = read_columns(env, rs)?;
+/// The result set's rows; `bytes`, binary values as `0x` and their bytes
+/// in hex, the same from every driver.
+fn read_result_set(
+    env: &mut Env,
+    rs: &JObject,
+    max_rows: Option<usize>,
+    bytes: bool,
+) -> Result<ResultTable> {
+    let (columns, mut kinds) = read_columns(env, rs)?;
+    if bytes {
+        for (kind, column) in kinds.iter_mut().zip(&columns) {
+            if kind.is_none() && is_binary(column.sql_type) {
+                *kind = Some(Reading::Bytes);
+            }
+        }
+    }
     let mut rows = Vec::new();
     let mut truncated = false;
     while env
@@ -971,7 +985,7 @@ fn read_result_set(env: &mut Env, rs: &JObject, max_rows: Option<usize>) -> Resu
             truncated = true;
             break;
         }
-        rows.push(read_row(env, rs, &spatial)?);
+        rows.push(read_row(env, rs, &kinds)?);
     }
 
     env.call_method(rs, jni_str!("close"), jni_sig!("()V"), &[])?;
@@ -982,8 +996,20 @@ fn read_result_set(env: &mut Env, rs: &JObject, max_rows: Option<usize>) -> Resu
     })
 }
 
+/// How a column's values are read when not as the driver's string.
+#[derive(Clone, Copy)]
+enum Reading {
+    Spatial(Spatial),
+    Bytes,
+}
+
+/// BINARY, VARBINARY, LONGVARBINARY and BLOB.
+fn is_binary(sql_type: i32) -> bool {
+    matches!(sql_type, -2 | -3 | -4 | 2004)
+}
+
 /// The result set's columns, and how each spatial one is read.
-fn read_columns(env: &mut Env, rs: &JObject) -> Result<(Vec<Column>, Vec<Option<Spatial>>)> {
+fn read_columns(env: &mut Env, rs: &JObject) -> Result<(Vec<Column>, Vec<Option<Reading>>)> {
     let md = env
         .call_method(
             rs,
@@ -1024,28 +1050,50 @@ fn read_columns(env: &mut Env, rs: &JObject) -> Result<(Vec<Column>, Vec<Option<
         });
     }
 
-    let spatial: Vec<Option<Spatial>> = columns
+    let kinds: Vec<Option<Reading>> = columns
         .iter()
-        .map(|column| spatial::spatial(&driver, &column.type_name))
+        .map(|column| spatial::spatial(&driver, &column.type_name).map(Reading::Spatial))
         .collect();
-    Ok((columns, spatial))
+    Ok((columns, kinds))
 }
 
 /// The current row's values.
-fn read_row(
-    env: &mut Env,
-    rs: &JObject,
-    spatial: &[Option<Spatial>],
-) -> Result<Vec<Option<String>>> {
+fn read_row(env: &mut Env, rs: &JObject, kinds: &[Option<Reading>]) -> Result<Vec<Option<String>>> {
     // A frame per row keeps the per-cell local references from piling up.
-    env.with_local_frame(spatial.len() + 8, |env| -> Result<Vec<Option<String>>> {
-        (1..=spatial.len() as i32)
-            .map(|i| match spatial[(i - 1) as usize] {
-                Some(kind) => read_spatial(env, rs, i, kind),
+    env.with_local_frame(kinds.len() + 8, |env| -> Result<Vec<Option<String>>> {
+        (1..=kinds.len() as i32)
+            .map(|i| match kinds[(i - 1) as usize] {
+                Some(Reading::Spatial(kind)) => read_spatial(env, rs, i, kind),
+                Some(Reading::Bytes) => read_bytes(env, rs, i),
                 None => read_string(env, rs, i),
             })
             .collect()
     })
+}
+
+/// A binary value as `0x` and its bytes in hex.
+fn read_bytes(env: &mut Env, rs: &JObject, i: i32) -> Result<Option<String>> {
+    let value = env
+        .call_method(
+            rs,
+            jni_str!("getBytes"),
+            jni_sig!("(I)[B"),
+            &[JValue::Int(i)],
+        )?
+        .l()?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    let array = JByteArray::cast_local(env, value)?;
+    let bytes = env.convert_byte_array(&array)?;
+    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+    let mut hex = String::with_capacity(2 + bytes.len() * 2);
+    hex.push_str("0x");
+    for byte in bytes {
+        hex.push(DIGITS[usize::from(byte >> 4)] as char);
+        hex.push(DIGITS[usize::from(byte & 15)] as char);
+    }
+    Ok(Some(hex))
 }
 
 /// Rows as [`ResultTable`] holds them.
@@ -1074,7 +1122,7 @@ fn run_chunks(
             &[JValue::Object(&sql)],
         )?
         .l()?;
-    let (columns, spatial) = read_columns(env, &rs)?;
+    let (columns, kinds) = read_columns(env, &rs)?;
     let mut fetched = Vec::with_capacity(chunk);
     let mut more = true;
     while more
@@ -1082,7 +1130,7 @@ fn run_chunks(
             .call_method(&rs, jni_str!("next"), jni_sig!("()Z"), &[])?
             .z()?
     {
-        fetched.push(read_row(env, &rs, &spatial)?);
+        fetched.push(read_row(env, &rs, &kinds)?);
         if fetched.len() >= chunk {
             more = rows(&columns, std::mem::take(&mut fetched));
         }
