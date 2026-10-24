@@ -18,6 +18,7 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::{DataTable, TableDelegate, TableState};
 use gpui_kit::component::toolbar::Toolbar;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme, Icon, IndexPath, Sizable, WindowExt, h_flex, resize_handle_appearance, v_flex,
 };
@@ -385,6 +386,12 @@ pub struct QueryWindow {
     /// The split's height when last drawn, which the results leave the
     /// editor room in.
     split_height: Rc<Cell<f32>>,
+    /// The status row's width when last drawn, and the output switch's
+    /// with its labels: see [`switch_compact`].
+    status_width: Rc<Cell<f32>>,
+    switch_width: Rc<Cell<f32>>,
+    /// Whether the switch was last drawn with icons alone.
+    switch_drawn_compact: Rc<Cell<Option<bool>>>,
     /// Each show or hide slides the results anew.
     slides: usize,
     /// When the last slide began; a window shown again later, from another
@@ -491,6 +498,9 @@ impl QueryWindow {
             results_height: None,
             resizing: Rc::new(Cell::new(false)),
             split_height: Rc::new(Cell::new(0.)),
+            status_width: Rc::new(Cell::new(0.)),
+            switch_width: Rc::new(Cell::new(0.)),
+            switch_drawn_compact: Rc::new(Cell::new(None)),
             slides: 0,
             slid_at: None,
             results_gone: false,
@@ -1053,16 +1063,20 @@ impl QueryWindow {
             .into_any_element()
     }
 
-    /// Results hidden, as grids or as text.
-    fn render_output_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Results hidden, as grids or as text; `compact`, icons alone.
+    fn render_output_switch(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let primary = cx.theme().primary;
         let tab = |label: &'static str, icon: AppIcon, on: bool| {
             let icon = Icon::new(icon).size(px(toolbar::ICON));
             Tab::new().child(
                 h_flex()
+                    .id(label)
                     .gap_1p5()
                     .child(if on { icon.text_color(primary) } else { icon })
-                    .child(label),
+                    .when(!compact, |tab| tab.child(label))
+                    .when(compact, |tab| {
+                        tab.tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                    }),
             )
         };
         TabBar::new("output")
@@ -1398,10 +1412,56 @@ impl Document for QueryWindow {
     }
 }
 
+/// The least room the status keeps, ending in "…", before the output switch
+/// drops its labels.
+const STATUS_ROOM: f32 = 120.;
+
+/// The output switch shows icons alone where, with its labels, it would
+/// leave the status less than [`STATUS_ROOM`], or not fit at all. The row's
+/// padding and gap take 1.5 rem.
+fn switch_compact(row: f32, switch: f32, has_status: bool, rem: Pixels) -> bool {
+    let room = if has_status { STATUS_ROOM } else { 0. };
+    row > 0. && switch > 0. && row - f32::from(rem) * 1.5 - switch < room
+}
+
 impl Render for QueryWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let results = self.render_results(cx).into_any_element();
-        let switch = self.render_output_switch(cx).into_any_element();
+        let has_status = self.status.is_some();
+        let (row, switch) = (self.status_width.get(), self.switch_width.get());
+        let compact = switch_compact(row, switch, has_status, window.rem_size());
+        let switch = self.render_output_switch(compact, cx).into_any_element();
+        // The switch's width with its labels.
+        let switch_width = self.switch_width.clone();
+        let switch_measure = canvas(
+            |_, _, _| (),
+            move |bounds, _, _, _| switch_width.set(f32::from(bounds.size.width)),
+        )
+        .absolute()
+        .inset_0();
+        // Drawn after the switch: with both widths, the row is drawn again
+        // when the switch should gain or drop its labels, and once more after
+        // it did, as the switch places its selection by its tabs' last sizes.
+        let this = cx.entity().downgrade();
+        let (status_width, switch_width) = (self.status_width.clone(), self.switch_width.clone());
+        let drawn_compact = self.switch_drawn_compact.clone();
+        let row_measure = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                status_width.set(f32::from(bounds.size.width));
+                let (row, switch) = (status_width.get(), switch_width.get());
+                let changed = drawn_compact.replace(Some(compact)) != Some(compact);
+                if changed || switch_compact(row, switch, has_status, window.rem_size()) != compact
+                {
+                    let this = this.clone();
+                    window.defer(cx, move |_, cx| {
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+        )
+        .absolute()
+        .inset_0();
         let theme = cx.theme();
         let editor = v_flex()
             .size_full()
@@ -1414,6 +1474,7 @@ impl Render for QueryWindow {
             )
             .child(
                 h_flex()
+                    .relative()
                     .px_2()
                     .py_0p5()
                     .gap_2()
@@ -1421,8 +1482,21 @@ impl Render for QueryWindow {
                     .text_color(theme.muted_foreground)
                     .border_t_1()
                     .border_color(theme.border)
-                    .child(div().flex_1().children(self.status.clone()))
-                    .child(switch),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .children(self.status.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .relative()
+                            .child(switch)
+                            .when(!compact, |switch| switch.child(switch_measure)),
+                    )
+                    .child(row_measure),
             );
         let body = self.render_split(editor.into_any_element(), results, cx);
         let theme = cx.theme();
