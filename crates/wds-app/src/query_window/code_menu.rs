@@ -1,4 +1,4 @@
-//! The SQL menu's commands on a Query Analyzer's text.
+//! The Code menu's commands on a Query Analyzer's text.
 
 use std::ops::Range;
 

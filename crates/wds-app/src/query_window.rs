@@ -54,7 +54,7 @@ use crate::toolbar::{self, separator, toolbar};
 use crate::tree_row::DraggedObjects;
 use crate::work_area::{Document, DocumentEvent};
 
-mod sql_menu;
+mod code_menu;
 
 enum Tool {
     Button {
@@ -2047,7 +2047,7 @@ impl Render for QueryWindow {
             );
         let body = self.render_split(editor.into_any_element(), results, cx);
         let theme = cx.theme();
-        sql_menu::listen(v_flex().size_full().key_context(QUERY_WINDOW), cx)
+        code_menu::listen(v_flex().size_full().key_context(QUERY_WINDOW), cx)
             .on_action(
                 cx.listener(|this, _: &ResultsGrid, _, cx| this.show_output(Output::Grid, cx)),
             )

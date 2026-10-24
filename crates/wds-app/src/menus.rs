@@ -596,7 +596,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.pending("Show Client Statistics", "alt-f12"),
             ]
         }),
-        menu(b, "SQL", |b| {
+        menu(b, "Code", |b| {
             vec![
                 b.submenu("New Statement", |b| {
                     vec![

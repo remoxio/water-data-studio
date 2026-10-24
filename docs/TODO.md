@@ -16,7 +16,7 @@ Features left for later, by area.
   project's own servers work: in the Servers panel under a project group,
   inside the Projects panel, or files only.
 
-## SQL menu
+## Code menu
 
 - **Format Statement / Format Script**: an SQL formatter for the statement at
   the caret and for the whole script, with its own options (keyword case,
