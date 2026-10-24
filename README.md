@@ -140,7 +140,7 @@ until Query › Refresh Auto Schema. A schema's menu creates, drops and shows sc
 CREATE and DROP scripts into a query window. A table's menu writes its
 SELECT, INSERT, UPDATE and DELETE templates, CREATE (Full adds storage,
 comments, indexes, triggers and grants), DROP, GRANT and REVOKE, following
-File › Options › Scripting; Table Properties shows the Alter Table form read
+Settings › Scripting; Table Properties shows the Alter Table form read
 only. An index's menu (under its schema, its table or a table's Referenced
 By) creates, alters (name, tablespace, comment), drops and shows indexes, and
 writes their CREATE, CREATE (Full) and DROP scripts. Tables, views and other
@@ -154,11 +154,12 @@ server's menu connects, disconnects, reconnects, clones and unregisters it,
 and shows what the server and its driver report (Server Support
 Information). Forms and query windows open as
 tabs in the work area, the only window; the tabs sit at the top, bottom, left
-or right (Options › General › Appearance, with the theme: follow the system,
+or right (Settings › General › Appearance, with the theme: follow the system,
 light or dark) and drag to reorder. Closing one with
 unsaved input asks first. Query Analyzer as opens a query window logged in as
 another user. F5 or Ctrl+E runs the query.
-File › Options (Ctrl+,) is saved to `options.json` next to `connections/`.
+Settings (Ctrl+,; File › Settings, or Water Data Studio › Settings on
+macOS) are saved to `options.json` next to `connections/`.
 Icons are [Tabler](https://tabler.io/icons) (MIT) and, where Tabler has none,
 [Material Design Icons](https://pictogrammers.com/library/mdi/) (Apache-2.0),
 bundled in `crates/wds-app/assets/icons` with their licenses. Toolbar icons are

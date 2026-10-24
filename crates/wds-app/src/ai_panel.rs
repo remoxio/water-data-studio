@@ -57,23 +57,21 @@ enum Msg {
     Done(Result<Reply, wds_ai::Error>),
 }
 
-/// The provider in Options, its model and its key.
+/// The provider in Settings, its model and its key.
 fn configured(cx: &App) -> Result<(Provider, String, String), String> {
     let options = cx.global::<Options>();
     let provider = options.text(AI_PROVIDER);
     let provider = Provider::ALL
         .into_iter()
         .find(|p| p.label() == provider)
-        .ok_or_else(|| {
-            "Choose a provider in File › Options › General › AI Assistant.".to_owned()
-        })?;
+        .ok_or_else(|| "Choose a provider in Settings › General › AI Assistant.".to_owned())?;
     let (key, model) = match provider {
         Provider::Claude => ("ai.claude.key", "ai.claude.model"),
         Provider::OpenAi => ("ai.openai.key", "ai.openai.model"),
     };
     let key = options.secret(key).ok_or_else(|| {
         format!(
-            "Enter the {} API key in File › Options › General › AI Assistant.",
+            "Enter the {} API key in Settings › General › AI Assistant.",
             provider.label()
         )
     })?;
@@ -553,7 +551,7 @@ impl Render for AiPanel {
                             .ghost()
                             .small()
                             .icon(AppIcon::Settings)
-                            .tooltip("AI Assistant Options")
+                            .tooltip("AI Assistant Settings")
                             .on_click(|_, window, cx| {
                                 crate::options_dialog::open(options::AI_ASSISTANT, window, cx)
                             }),

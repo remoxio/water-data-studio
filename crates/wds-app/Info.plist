@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Linked into the macOS binary by build.rs, for runs outside the app
+     bundle (cargo run); the bundle has its own, packaging/macos/Info.plist. -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>Water Data Studio</string>
+  <key>CFBundleDisplayName</key>
+  <string>Water Data Studio</string>
+</dict>
+</plist>

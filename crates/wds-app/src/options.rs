@@ -1,4 +1,5 @@
-//! File › Options: the settings, their pages, and options.json.
+//! Settings (File › Settings, or Water Data Studio › Settings on macOS):
+//! the settings, their pages, and options.json.
 
 use std::collections::BTreeMap;
 use std::{fs, io};

@@ -40,7 +40,7 @@ use crate::menus::{
     ErDiagramGenerator, Execute, ImportFromAds, NextTab, Pending, PreviousTab, QueryAnalyzer,
     QueryAnalyzerAs, QueryBuilder, RandomDataGenerator, Reconnect, RegisterServer,
     RegisterServerClone, RestorePanelLayout, SaveResults, SchemaScriptGenerator, ServerProperties,
-    ServerScriptGenerator, ServerSupportInformation, ShowOptions, ToggleAiPanel, ToggleAllPanels,
+    ServerScriptGenerator, ServerSupportInformation, ShowSettings, ToggleAiPanel, ToggleAllPanels,
     ToggleFilePanel, ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
 };
 use crate::message::{Message, SQL_FAILED};
@@ -174,7 +174,7 @@ fn offer_ads_import(registry: Entity<ServerRegistry>, window: &mut Window, cx: &
     let mut options = options.clone();
     options.raise_flag(ADS_IMPORT_OFFERED);
     if let Err(err) = options.save() {
-        let text = format!("Could not save the options: {err}");
+        let text = format!("Could not save the settings: {err}");
         window.push_notification(Notification::error(text), cx);
     }
     cx.set_global(options);
@@ -3468,7 +3468,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::schema_properties))
             .on_action(cx.listener(Self::script_object))
             .on_action(cx.listener(Self::run_command))
-            .on_action(cx.listener(|_, _: &ShowOptions, window, cx| {
+            .on_action(cx.listener(|_, _: &ShowSettings, window, cx| {
                 options_dialog::open(options::GENERAL_APPEARANCE, window, cx)
             }))
             .on_action(cx.listener(Self::scripting_options))
@@ -3671,7 +3671,7 @@ impl Render for Workspace {
     }
 }
 
-/// File › Options › Scripting, for PostgreSQL.
+/// Settings › Scripting, for PostgreSQL.
 pub(crate) fn script_options(options: &Options, dialect: Dialect) -> ScriptOptions {
     ScriptOptions {
         quote: options.quote(dialect),

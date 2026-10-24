@@ -3,6 +3,10 @@
 //! implementation dispatch [`Pending`], which says so.
 //!
 //! Shortcuts use `secondary` (Ctrl, or Cmd on macOS) for Aqua Data Studio's Ctrl.
+//!
+//! On macOS the menu bar starts with the application menu, as macOS apps'
+//! does: About, Settings, Services, Hide and Quit. Elsewhere Settings and
+//! Exit are in File, and About in Help.
 
 use gpui_kit::component::GlobalState;
 use gpui_kit::component::WindowExt;
@@ -10,7 +14,9 @@ use gpui_kit::component::input::{
     Copy, Cut, Paste, Redo, Replace, Search, SelectAll, ShowCompletions, Undo,
 };
 use gpui_kit::component::notification::Notification;
-use gpui_kit::{Action, App, KeyBinding, Menu, MenuItem, SharedString, Window, actions};
+use gpui_kit::{
+    Action, App, KeyBinding, Menu, MenuItem, SharedString, SystemMenuType, Window, actions,
+};
 use serde_json::Value;
 
 use crate::options::{self, Options};
@@ -27,7 +33,7 @@ actions!(
         Disconnect,
         Reconnect,
         Refresh,
-        ShowOptions,
+        ShowSettings,
         QueryAnalyzer,
         QueryAnalyzerAs,
         QueryBuilder,
@@ -59,7 +65,10 @@ actions!(
         ImportFromAds,
         CloseWindow,
         Quit,
-        About
+        About,
+        Hide,
+        HideOthers,
+        ShowAll
     ]
 );
 
@@ -213,9 +222,34 @@ pub const POSTGRES_DBA_TOOLS: &[&[&str]] = &[
     &["Storage Manager", "Security Manager", "Session Manager"],
 ];
 
+/// The application menu, which macOS titles with the app's name.
+fn app_menu(b: &mut Builder) -> Menu {
+    let sep = MenuItem::separator;
+    menu(b, "Water Data Studio", |b| {
+        vec![
+            b.action("About Water Data Studio", "", About),
+            sep(),
+            b.action("Settings...", "secondary-,", ShowSettings),
+            b.pending("Check for Updates...", ""),
+            sep(),
+            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            sep(),
+            b.action("Hide Water Data Studio", "cmd-h", Hide),
+            b.action("Hide Others", "cmd-alt-h", HideOthers),
+            b.action("Show All", "", ShowAll),
+            sep(),
+            b.action("Quit Water Data Studio", "cmd-q", Quit),
+        ]
+    })
+}
+
 fn build(b: &mut Builder) -> Vec<Menu> {
     let sep = MenuItem::separator;
-    vec![
+    let mac = cfg!(target_os = "macos");
+    // First, so the menus' own uses of these keys (Edit › Replace takes
+    // Cmd+H) are tried before Hide.
+    let mut menus: Vec<Menu> = mac.then(|| app_menu(b)).into_iter().collect();
+    menus.extend([
         menu(b, "File", |b| {
             vec![
                 b.submenu("New", |b| {
@@ -268,11 +302,10 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.pending("Set Window Title", ""),
                 sep(),
                 b.pending("Proxy Settings", ""),
-                b.action("Options", "secondary-,", ShowOptions),
-                sep(),
-                b.action("Close Window", "alt-f4", CloseWindow),
-                b.action("Exit", "", Quit),
             ])
+            .chain((!mac).then(|| b.action("Settings", "secondary-,", ShowSettings)))
+            .chain([sep(), b.action("Close Window", "alt-f4", CloseWindow)])
+            .chain((!mac).then(|| b.action("Exit", "", Quit)))
             .collect()
         }),
         menu(b, "Edit", |b| {
@@ -552,10 +585,13 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.pending("License", ""),
                 b.pending("Support Information", ""),
                 b.pending("Kerberos Information", ""),
-                b.action("About Water Data Studio", "", About),
             ]
+            .into_iter()
+            .chain((!mac).then(|| b.action("About Water Data Studio", "", About)))
+            .collect()
         }),
-    ]
+    ]);
+    menus
 }
 
 /// Import from Aqua Data Studio shows while its folder is there: new
@@ -592,6 +628,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-a", SelectAll, Some("DataTable")),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &ToggleAutoComplete, cx| {
         let on = !cx.global::<Options>().check(options::AUTO_COMPLETE);
         cx.global_mut::<Options>()

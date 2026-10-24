@@ -32,7 +32,7 @@ pub fn open(page: usize, window: &mut Window, cx: &mut App) {
         let ok = view.clone();
         let free = window.viewport_size().height - px(BODY_HEIGHT + 80.);
         dialog
-            .title("Options")
+            .title("Settings")
             .width(px(WIDTH))
             .margin_top((free / 2.).max(px(16.)))
             .overlay_closable(false)
@@ -197,7 +197,7 @@ impl OptionsDialog {
                         Ok(number) => Value::from(number),
                         Err(_) => {
                             let text = format!("{} must be a whole number.", setting.label);
-                            Message::warning("Options", text).show(window, cx);
+                            Message::warning("Settings", text).show(window, cx);
                             return false;
                         }
                     }
@@ -217,7 +217,7 @@ impl OptionsDialog {
                             Ok(sealed) => Value::String(sealed),
                             Err(err) => {
                                 let text = format!("{} could not be kept: {err}", setting.label);
-                                Message::error("Options", text).show(window, cx);
+                                Message::error("Settings", text).show(window, cx);
                                 return false;
                             }
                         },
@@ -227,7 +227,7 @@ impl OptionsDialog {
             options.set(setting.key, value);
         }
         if let Err(err) = options.save() {
-            Message::error("Options", format!("Could not save the options: {err}"))
+            Message::error("Settings", format!("Could not save the settings: {err}"))
                 .show(window, cx);
             return false;
         }
