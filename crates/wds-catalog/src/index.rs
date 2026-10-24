@@ -1,5 +1,7 @@
 //! An index's definition, as the Create Index and Alter Index forms edit it.
 
+use std::collections::BTreeMap;
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct IndexDef {
     /// The table's schema, which is the index's too.
@@ -23,6 +25,9 @@ pub struct IndexDef {
     /// Per key column of a loaded index, its operator class when it is the
     /// default one, which the definition leaves out; else "".
     pub opclasses: Vec<String>,
+    /// The dialect's own settings, by [`crate::forms::ObjectOption::key`];
+    /// a missing one is the server's default.
+    pub options: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

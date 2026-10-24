@@ -1,22 +1,246 @@
 //! Db2 tables as the table form edits them. A generated column (identity,
 //! expression, row begin and end, transaction start ID, row change
-//! timestamp) keeps its clause in `default`; `options` holds what follows a
-//! column's type: FOR BIT DATA, IMPLICITLY HIDDEN. `suffix` keeps what
-//! follows the element list beyond the table spaces, as read. Changes that
-//! leave a table to be reorganized are followed by REORG, every third one
-//! and before anything is added, as Db2 wants it.
+//! timestamp) keeps its clause in `default`; a column's `options` hold
+//! what follows its type: FOR BIT DATA, IMPLICITLY HIDDEN. The table's
+//! storage settings are its [`OPTIONS`]. Changes that leave a table to be
+//! reorganized are followed by REORG, every third one and before anything
+//! is added, as Db2 wants it.
+
+use std::collections::BTreeMap;
 
 use super::ddl::{self, literal};
 use crate::Quote;
 use crate::Row;
+use crate::forms::{ObjectOption, OptionKind};
 use crate::table::{ColumnDef, ConstraintDef, ConstraintKind, Grant, TableDef};
 use crate::tree::text;
 
-/// One row: the table's table spaces (data, index, long), its type, comment
-/// and organization. Takes the schema and the table.
+/// The Storage page's settings beyond the table space.
+pub const OPTIONS: &[ObjectOption] = &[
+    ObjectOption {
+        group: "General",
+        key: "index_tablespace",
+        label: "Index Tablespace",
+        description: "Where the table's indexes are stored; <DEFAULT> keeps them with its data. \
+            It is set when the table is created.",
+        kind: OptionKind::Tablespace,
+        alters: false,
+    },
+    ObjectOption {
+        group: "General",
+        key: "long_tablespace",
+        label: "Long Tablespace",
+        description: "Where the table's long and LOB values are stored; <DEFAULT> keeps them \
+            with its data. It is set when the table is created.",
+        kind: OptionKind::Tablespace,
+        alters: false,
+    },
+    ObjectOption {
+        group: "Organization",
+        key: "organize",
+        label: "Organize By",
+        description: "ROW keeps each row together; COLUMN keeps each column apart, for \
+            queries that read many rows of few columns. <DEFAULT> follows the database's \
+            DFT_TABLE_ORG. It is set when the table is created.",
+        kind: OptionKind::Choice(&["ROW", "COLUMN"]),
+        alters: false,
+    },
+    ObjectOption {
+        group: "Organization",
+        key: "append",
+        label: "Append",
+        description: "New rows go at the end of the table, not into free space: inserts are \
+            faster, and the space of deleted rows stays unused until REORG.",
+        kind: OptionKind::Check,
+        alters: true,
+    },
+    ObjectOption {
+        group: "Organization",
+        key: "pctfree",
+        label: "Percent Free",
+        description: "How much of each page LOAD and REORG leave free for later inserts and \
+            updates, in percent.",
+        kind: OptionKind::Text("0"),
+        alters: true,
+    },
+    ObjectOption {
+        group: "Options",
+        key: "on_commit",
+        label: "On Commit",
+        description: "What COMMIT does with a temporary table's rows: DELETE ROWS empties it, \
+            PRESERVE ROWS keeps them. It is set when the table is created.",
+        kind: OptionKind::Choice(&["DELETE ROWS", "PRESERVE ROWS"]),
+        alters: false,
+    },
+    ObjectOption {
+        group: "Options",
+        key: "data_capture",
+        label: "Data Capture",
+        description: "CHANGES logs what replication needs to read changes from the log; \
+            NONE logs only what recovery needs.",
+        kind: OptionKind::Choice(&["NONE", "CHANGES"]),
+        alters: true,
+    },
+    ObjectOption {
+        group: "Options",
+        key: "compress",
+        label: "Row Compression",
+        description: "Rows are compressed with a dictionary of the table, STATIC, and of each \
+            page too, ADAPTIVE. Rows already there are compressed by the next REORG.",
+        kind: OptionKind::Choice(&["NO", "STATIC", "ADAPTIVE"]),
+        alters: true,
+    },
+    ObjectOption {
+        group: "Options",
+        key: "value_compression",
+        label: "Value Compression",
+        description: "NULLs, zero-length values and system defaults take no space.",
+        kind: OptionKind::Check,
+        alters: true,
+    },
+    ObjectOption {
+        group: "Options",
+        key: "locksize",
+        label: "Lock Size",
+        description: "What statements lock: ROW the rows they touch, TABLE the whole table, \
+            BLOCKINSERT the blocks of a multidimensional clustered table they insert into.",
+        kind: OptionKind::Choice(&["ROW", "TABLE", "BLOCKINSERT"]),
+        alters: true,
+    },
+    ObjectOption {
+        group: "Options",
+        key: "volatile",
+        label: "Volatile",
+        description: "The table's size changes widely, so the optimizer uses its indexes \
+            whatever its statistics say.",
+        kind: OptionKind::Check,
+        alters: true,
+    },
+    ObjectOption {
+        group: "Options",
+        key: "restrict_on_drop",
+        label: "Restrict On Drop",
+        description: "Neither the table nor its table space can be dropped while this is on.",
+        kind: OptionKind::Check,
+        alters: true,
+    },
+];
+
+/// One row: the table's table space, its type, comment, then its
+/// [`OPTIONS`]: index and long table spaces, organization, append mode,
+/// percent free, ON COMMIT, data capture, compression and row compression
+/// mode, lock size, volatile and drop rule. Takes the schema and the table.
 pub const TABLE: &str = "\
-select tbspace, index_tbspace, long_tbspace, type, remarks, tableorg
+select tbspace, type, remarks, index_tbspace, long_tbspace, tableorg, append_mode, pctfree,
+  oncommit, datacapture, compression, rowcompmode, locksize, volatile, droprule
 from syscat.tables where tabschema = ? and tabname = ?";
+
+/// The [`OPTIONS`] of [`TABLE`]'s row, Db2's defaults left out.
+fn options(row: &Row) -> BTreeMap<String, String> {
+    let compression = text(row, 10);
+    let rows_compressed = matches!(compression.as_str(), "R" | "B");
+    [
+        ("index_tablespace", text(row, 3)),
+        ("long_tablespace", text(row, 4)),
+        (
+            "organize",
+            if text(row, 5) == "C" { "COLUMN" } else { "" }.into(),
+        ),
+        ("append", if text(row, 6) == "Y" { "1" } else { "" }.into()),
+        // -1 is Db2's default, which is none free.
+        (
+            "pctfree",
+            match text(row, 7).as_str() {
+                "-1" | "0" => String::new(),
+                percent => percent.to_owned(),
+            },
+        ),
+        (
+            "on_commit",
+            if text(row, 8) == "P" {
+                "PRESERVE ROWS"
+            } else {
+                ""
+            }
+            .into(),
+        ),
+        (
+            "data_capture",
+            match text(row, 9).as_str() {
+                "Y" | "L" => "CHANGES",
+                _ => "",
+            }
+            .into(),
+        ),
+        (
+            "compress",
+            match text(row, 11).as_str() {
+                _ if !rows_compressed => "",
+                "A" => "ADAPTIVE",
+                _ => "STATIC",
+            }
+            .into(),
+        ),
+        (
+            "value_compression",
+            if matches!(compression.as_str(), "V" | "B") {
+                "1"
+            } else {
+                ""
+            }
+            .into(),
+        ),
+        (
+            "locksize",
+            match text(row, 12).as_str() {
+                "T" => "TABLE",
+                "I" => "BLOCKINSERT",
+                _ => "",
+            }
+            .into(),
+        ),
+        (
+            "volatile",
+            if text(row, 13) == "C" { "1" } else { "" }.into(),
+        ),
+        (
+            "restrict_on_drop",
+            if text(row, 14) == "R" { "1" } else { "" }.into(),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, value)| !value.is_empty())
+    .map(|(key, value)| (key.to_owned(), value))
+    .collect()
+}
+
+/// What ALTER TABLE does to set `key` to `value`, empty for Db2's default;
+/// `None` for what is set only when the table is made.
+fn option_action(key: &str, value: &str) -> Option<String> {
+    let on = value == "1";
+    Some(match key {
+        "append" => format!("APPEND {}", if on { "ON" } else { "OFF" }),
+        "pctfree" => format!("PCTFREE {}", if value.is_empty() { "0" } else { value }),
+        "data_capture" => format!(
+            "DATA CAPTURE {}",
+            if value.is_empty() { "NONE" } else { value }
+        ),
+        "compress" => match value {
+            "" | "NO" => "COMPRESS NO".into(),
+            mode => format!("COMPRESS YES {mode}"),
+        },
+        "value_compression" => {
+            format!(
+                "{} VALUE COMPRESSION",
+                if on { "ACTIVATE" } else { "DEACTIVATE" }
+            )
+        }
+        "locksize" => format!("LOCKSIZE {}", if value.is_empty() { "ROW" } else { value }),
+        "volatile" => format!("{}VOLATILE CARDINALITY", if on { "" } else { "NOT " }),
+        "restrict_on_drop" => format!("{} RESTRICT ON DROP", if on { "ADD" } else { "DROP" }),
+        _ => return None,
+    })
+}
 
 /// (name, type schema, type, length, scale, 'Y' when nullable, default,
 /// 'Y' for an identity, 'A' or 'D' when generated always or by default, the
@@ -142,27 +366,16 @@ pub fn def(schema: &str, name: &str, rows: &[Vec<Row>], grants: Vec<Grant>) -> T
             )
         })
         .collect();
-    let mut suffix = Vec::new();
-    if let Some(row) = table {
-        let index = text(row, 1);
-        if !index.is_empty() {
-            suffix.push(format!("INDEX IN {}", ddl::name(&index, Quote::Needed)));
-        }
-        if text(row, 5) == "C" {
-            suffix.push("ORGANIZE BY COLUMN".into());
-        }
-    }
     TableDef {
         schema: schema.to_owned(),
         name: name.to_owned(),
         columns,
         constraints,
         tablespace: table.map(|row| text(row, 0)).unwrap_or_default(),
-        lob_tablespace: table.map(|row| text(row, 2)).unwrap_or_default(),
-        temporary: table.is_some_and(|row| text(row, 3) == "G"),
-        comment: table.map(|row| text(row, 4)).unwrap_or_default(),
+        temporary: table.is_some_and(|row| text(row, 1) == "G"),
+        comment: table.map(|row| text(row, 2)).unwrap_or_default(),
         elements,
-        suffix: suffix.join(" "),
+        options: table.map(options).unwrap_or_default(),
         grants,
         ..TableDef::default()
     }
@@ -359,19 +572,50 @@ pub fn create(def: &TableDef, quote: Quote) -> Vec<String> {
         "CREATE {temporary}TABLE {table} (\n  {}\n)",
         elements.join(",\n  ")
     );
-    if !def.tablespace.trim().is_empty() {
-        create.push_str(&format!(" IN {}", ddl::name(def.tablespace.trim(), quote)));
+    let option = |key: &str| def.options.get(key).map_or("", |value| value.trim());
+    if def.temporary && !option("on_commit").is_empty() {
+        create.push_str(&format!(" ON COMMIT {}", option("on_commit")));
     }
-    if !def.lob_tablespace.trim().is_empty() {
-        create.push_str(&format!(
-            " LONG IN {}",
-            ddl::name(def.lob_tablespace.trim(), quote)
-        ));
+    for (clause, key) in [
+        ("IN", ""),
+        ("INDEX IN", "index_tablespace"),
+        ("LONG IN", "long_tablespace"),
+    ] {
+        let tablespace = match key {
+            "" => def.tablespace.trim(),
+            key => option(key),
+        };
+        if !tablespace.is_empty() {
+            create.push_str(&format!(" {clause} {}", ddl::name(tablespace, quote)));
+        }
+    }
+    if !option("organize").is_empty() {
+        create.push_str(&format!(" ORGANIZE BY {}", option("organize")));
+    }
+    if option("data_capture") == "CHANGES" {
+        create.push_str(" DATA CAPTURE CHANGES");
+    }
+    if let mode @ ("STATIC" | "ADAPTIVE") = option("compress") {
+        create.push_str(&format!(" COMPRESS YES {mode}"));
+    }
+    if option("value_compression") == "1" {
+        create.push_str(" VALUE COMPRESSION");
+    }
+    if option("restrict_on_drop") == "1" {
+        create.push_str(" WITH RESTRICT ON DROP");
     }
     if !def.suffix.trim().is_empty() {
         create.push_str(&format!(" {}", def.suffix.trim()));
     }
     let mut statements = vec![create];
+    // What CREATE TABLE does not take.
+    for key in ["append", "pctfree", "locksize", "volatile"] {
+        if !option(key).is_empty()
+            && let Some(action) = option_action(key, option(key))
+        {
+            statements.push(format!("ALTER TABLE {table} {action}"));
+        }
+    }
     if !def.comment.trim().is_empty() {
         statements.push(format!(
             "COMMENT ON TABLE {table} IS {}",
@@ -521,6 +765,15 @@ pub fn alter(old: &TableDef, new: &TableDef, quote: Quote) -> Vec<String> {
             alter(format!("ADD {}", constraint_sql(c, quote)), false);
         }
     }
+    for option in OPTIONS.iter().filter(|o| o.alters) {
+        let value = |def: &TableDef| def.options.get(option.key).cloned().unwrap_or_default();
+        let (before, after) = (value(old), value(new));
+        if before.trim() != after.trim()
+            && let Some(action) = option_action(option.key, after.trim())
+        {
+            alter(action, false);
+        }
+    }
     if pending > 0 {
         statements.push(reorg);
     }
@@ -570,7 +823,23 @@ mod tests {
             "HYDRO",
             "STATIONS",
             &[
-                vec![row(&["HYDRO_DATA", "", "", "T", "Gauging stations", "R"])],
+                vec![row(&[
+                    "HYDRO_DATA",
+                    "T",
+                    "Gauging stations",
+                    "",
+                    "",
+                    "R",
+                    "N",
+                    "-1",
+                    "",
+                    "Y",
+                    "R",
+                    "A",
+                    "R",
+                    "",
+                    "N",
+                ])],
                 vec![
                     column(
                         &["STATION_ID", "SYSIBM", "INTEGER", "4", "0", "N", ""],
@@ -649,6 +918,13 @@ mod tests {
         assert_eq!(def.constraints[1].on_delete, "CASCADE");
         assert_eq!(def.constraints[1].on_update, "");
         assert_eq!(def.comment, "Gauging stations");
+        assert_eq!(
+            def.options,
+            BTreeMap::from([
+                ("compress".to_owned(), "ADAPTIVE".to_owned()),
+                ("data_capture".to_owned(), "CHANGES".to_owned()),
+            ])
+        );
     }
 
     #[test]
@@ -665,7 +941,10 @@ mod tests {
         );
         assert!(created[0].contains("  PERIOD SYSTEM_TIME (SYS_START, SYS_END),\n"));
         assert!(created[0].contains("CONSTRAINT STATIONS_RIVER_FK FOREIGN KEY (CODE) REFERENCES HYDRO.RIVERS (RIVER_CODE) ON DELETE CASCADE"), "{created:?}");
-        assert!(created[0].ends_with("\n) IN HYDRO_DATA"), "{created:?}");
+        assert!(
+            created[0].ends_with("\n) IN HYDRO_DATA DATA CAPTURE CHANGES COMPRESS YES ADAPTIVE"),
+            "{created:?}"
+        );
         assert_eq!(
             created[1],
             "COMMENT ON TABLE HYDRO.STATIONS IS 'Gauging stations'"
@@ -683,6 +962,8 @@ mod tests {
             nullable: true,
             ..ColumnDef::default()
         });
+        new.options.remove("compress");
+        new.options.insert("volatile".into(), "1".into());
         assert_eq!(
             alter(&old, &new, Quote::Needed),
             [
@@ -693,6 +974,8 @@ mod tests {
                 "CALL SYSPROC.ADMIN_CMD('REORG TABLE HYDRO.STATIONS')",
                 "ALTER TABLE HYDRO.STATIONS ADD COLUMN NOTE VARCHAR(200)",
                 "ALTER TABLE HYDRO.STATIONS ADD CONSTRAINT LEVEL_POSITIVE CHECK (LEVEL_CM >= 0)",
+                "ALTER TABLE HYDRO.STATIONS COMPRESS NO",
+                "ALTER TABLE HYDRO.STATIONS VOLATILE CARDINALITY",
             ]
         );
     }

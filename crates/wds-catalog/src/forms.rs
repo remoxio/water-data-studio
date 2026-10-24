@@ -362,6 +362,32 @@ impl TypeModifiers {
     }
 }
 
+/// A setting of a dialect's own on a table's Storage page or an index's
+/// Options, shown under its group. Its value is kept in the definition's
+/// `options` by its key, left out for the server's default.
+#[derive(Debug, Clone, Copy)]
+pub struct ObjectOption {
+    pub group: &'static str,
+    pub key: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub kind: OptionKind,
+    /// Alter changes it; else it is set only when the object is made.
+    pub alters: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OptionKind {
+    /// "1" when on.
+    Check,
+    /// One of these.
+    Choice(&'static [&'static str]),
+    /// One of the form's tablespaces.
+    Tablespace,
+    /// Typed; the placeholder says what an empty one means.
+    Text(&'static str),
+}
+
 /// Which table fields apply.
 pub struct TableFeatures {
     /// What a new column's type is.
@@ -598,6 +624,10 @@ pub trait Forms: Sync {
     fn drop_schema(&self, schema: &str, quote: Quote) -> String;
 
     fn table_features(&self) -> TableFeatures;
+    /// Settings of the dialect's own on a table's Storage page.
+    fn table_options(&self) -> &'static [ObjectOption] {
+        &[]
+    }
     /// The dropdowns of the table form, in order: schemas, tablespaces,
     /// roles with whether they log in, data types of `schema`, and one row
     /// of whether NOT NULL constraints have names.
@@ -640,6 +670,10 @@ pub trait Forms: Sync {
     fn drop_constraint(&self, schema: &str, table: &str, name: &str, quote: Quote) -> String;
 
     fn index_features(&self) -> IndexFeatures;
+    /// Settings of the dialect's own on an index's Options page.
+    fn index_options(&self) -> &'static [ObjectOption] {
+        &[]
+    }
     /// The dropdowns of the index form, in order: schemas, tables of
     /// `schema`, tablespaces, methods, and one row of the default
     /// tablespace.

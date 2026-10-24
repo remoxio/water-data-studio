@@ -161,6 +161,10 @@ impl Catalog for Db2 {
         CONNECTIONS
     }
 
+    fn activity_nodes(&self) -> Vec<Node> {
+        vec![Node::ProcessInfo, server_folder(Folder::Locks)]
+    }
+
     fn storage_nodes(&self) -> Vec<Node> {
         vec![server_folder(Folder::BufferPools), Node::Tablespaces]
     }
@@ -210,6 +214,7 @@ impl Catalog for Db2 {
             Folder::Wrappers => (WRAPPERS, false),
             Folder::RemoteServers => (REMOTE_SERVERS, false),
             Folder::Groups => (GROUPS, false),
+            Folder::Locks => (LOCKS, false),
             _ => (NONE, false),
         }
     }
@@ -330,6 +335,19 @@ select varchar(application_handle), application_handle || ' - ' || coalesce(sess
   || ' (' || coalesce(application_name, '') || ')'
 from table(mon_get_connection(null, -2))
 order by application_handle";
+
+/// The tables connections hold locks on, as "handle - user: table (mode)".
+const LOCKS: &str = "\
+select null, varchar(l.application_handle) || ' - ' || coalesce(c.session_auth_id, '') || ': '
+  || rtrim(t.tabschema) || '.' || t.tabname || ' (' || case rtrim(l.lock_mode)
+    when 'IN' then 'Intent None' when 'IS' then 'Intent Share' when 'IX' then 'Intent Exclusive'
+    when 'S' then 'Share' when 'SIX' then 'Share with Intent Exclusive' when 'U' then 'Update'
+    when 'X' then 'Exclusive' when 'Z' then 'Super Exclusive' else rtrim(l.lock_mode) end || ')'
+from table(mon_get_locks(null, -2)) l
+join syscat.tables t on t.tbspaceid = l.tbsp_id and t.tableid = l.tab_file_id
+left join table(mon_get_connection(null, -2)) c on c.application_handle = l.application_handle
+where l.lock_object_type = 'TABLE'
+order by l.application_handle, t.tabschema, t.tabname";
 
 /// A schema's tables: regular, typed, created temporary ones; not the
 /// hierarchy tables Db2 keeps typed tables in.

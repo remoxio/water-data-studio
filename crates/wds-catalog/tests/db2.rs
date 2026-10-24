@@ -177,6 +177,18 @@ fn walks_the_server() {
         sessions.iter().any(|s| s.contains(" - DB2INST1")),
         "{sessions:?}"
     );
+    let activity = children(&conn, &Node::CurrentActivity);
+    assert_eq!(labels(&activity), ["Process Info", "Locks"]);
+    // A lock of this session's, to be listed.
+    conn.begin().unwrap();
+    run(&conn, &["LOCK TABLE HYDRO.RIVERS IN SHARE MODE".into()]);
+    let locks = labels(&children(&conn, &activity[1].node));
+    conn.rollback().unwrap();
+    println!("locks: {locks:?}");
+    assert!(
+        locks.iter().any(|l| l.ends_with(": HYDRO.RIVERS (Share)")),
+        "{locks:?}"
+    );
     let security = children(&conn, &Node::Security);
     assert_eq!(labels(&security), ["Groups", "Roles", "Users"]);
     let roles = labels(&children(&conn, &security[1].node));
@@ -645,6 +657,21 @@ fn reads_makes_and_alters_tables() {
                 ..c.clone()
             })
             .collect(),
+        options: [
+            ("index_tablespace", "USERSPACE1"),
+            ("long_tablespace", "USERSPACE1"),
+            ("append", "1"),
+            ("pctfree", "10"),
+            ("data_capture", "CHANGES"),
+            ("compress", "ADAPTIVE"),
+            ("value_compression", "1"),
+            ("locksize", "TABLE"),
+            ("volatile", "1"),
+            ("restrict_on_drop", "1"),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect(),
         ..old.clone()
     };
     let made = forms.create_table(&copy, Quote::Needed);
@@ -674,6 +701,14 @@ fn reads_makes_and_alters_tables() {
         "{:?}",
         again.constraints
     );
+    assert_eq!(again.options, copy.options);
+    // Alter turns off what it can; the table spaces stay.
+    let mut plain = again.clone();
+    plain.options.retain(|key, _| key.ends_with("tablespace"));
+    let altered = forms.alter_table(&again, &plain, Quote::Needed);
+    println!("{}", altered.join(";\n"));
+    run(&conn, &altered);
+    assert_eq!(def("WDS_FORM_TAB2").options, plain.options);
 
     let mut new = old.clone();
     let code = new.columns.iter_mut().find(|c| c.name == "CODE").unwrap();
@@ -946,9 +981,23 @@ fn makes_and_alters_other_objects() {
             descending: true,
         }],
         comment: "Newest first".into(),
+        options: [
+            ("disallow_reverse_scans", "1"),
+            ("pctfree", "20"),
+            ("level2_pctfree", "15"),
+            ("minpctused", "10"),
+            ("page_split", "HIGH"),
+            ("compress", "YES"),
+            ("collect_statistics", "1"),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect(),
         ..IndexDef::default()
     };
-    run(&conn, &forms.create_index(&index, q));
+    let made = forms.create_index(&index, q);
+    println!("{}", made.join(";\n"));
+    run(&conn, &made);
     let read = forms
         .index_def(
             HYDRO,
@@ -958,9 +1007,22 @@ fn makes_and_alters_other_objects() {
         )
         .unwrap();
     assert!(read.columns[0].descending && read.comment == "Newest first");
+    let mut options = index.options.clone();
+    options.remove("collect_statistics");
+    assert_eq!(read.options, options);
     let mut renamed = read.clone();
     renamed.name = "WDS_FORM_IX2".into();
+    renamed.options.remove("compress");
     run(&conn, &forms.alter_index(&read, &renamed, "", q));
+    let read = forms
+        .index_def(
+            HYDRO,
+            "ALERTS",
+            "WDS_FORM_IX2",
+            &read_all(&conn, &forms.index_reads(HYDRO, "ALERTS", "WDS_FORM_IX2")),
+        )
+        .unwrap();
+    assert!(!read.options.contains_key("compress"), "{:?}", read.options);
 
     for sql in [
         "drop index hydro.wds_form_ix2",

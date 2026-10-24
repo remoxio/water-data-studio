@@ -2,7 +2,9 @@
 //! its definition as the table form reads it; a view, MQT, trigger or SQL
 //! routine is the statement Db2 kept of it.
 
-use super::forms::{alter_grants, made_by, named_after, routine_name, sequence_options};
+use super::forms::{
+    alter_grants, index_options, made_by, named_after, routine_name, sequence_options,
+};
 use super::{DATA_COLUMNS, Db2, ddl, table};
 use crate::forms::Forms;
 use crate::index::{IndexColumn, IndexDef};
@@ -365,10 +367,12 @@ from syscat.references r, p
 where (p.s = '' or r.tabschema = p.s)";
 
 /// The indexes of a table its constraints did not make: (schema, name,
-/// unique rule, type, column, A/D/I order, expression, comment), a row per
-/// column. Takes the schema and the table.
+/// unique rule, type, column, A/D/I order, expression, comment, then the
+/// options as the index form reads them), a row per column. Takes the
+/// schema and the table.
 const TABLE_INDEXES: &str = "\
-select rtrim(i.indschema), i.indname, i.uniquerule, i.indextype, u.colname, u.colorder, u.text, i.remarks
+select rtrim(i.indschema), i.indname, i.uniquerule, i.indextype, u.colname, u.colorder, u.text,
+  i.remarks, i.reverse_scans, i.pctfree, i.level2pctfree, i.minpctused, i.pagesplit, i.compression
 from syscat.indexes i
 join syscat.indexcoluse u on u.indschema = i.indschema and u.indname = i.indname
 where i.tabschema = ? and i.tabname = ? and i.system_required = 0
@@ -488,9 +492,10 @@ fn indexes(schema: &str, table: &str, rows: &[Row]) -> Vec<IndexDef> {
                 unique: text(row, 2) != "D",
                 method: match text(row, 3).as_str() {
                     "CLUS" => "CLUSTER".into(),
-                    _ => String::new(),
+                    _ => "REGULAR".into(),
                 },
                 comment: text(row, 7),
+                options: index_options(row, 8),
                 ..IndexDef::default()
             });
         }

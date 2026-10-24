@@ -398,6 +398,7 @@ pub fn table_def(
         suffix: field(11),
         lob_tablespace: field(12),
         dependents: Vec::new(),
+        options: Default::default(),
     }
 }
 
@@ -571,6 +572,7 @@ pub fn indexes(schema: &str, table: &str, indexes: &[Row], keys: &[Row]) -> Vec<
                     comment: text(row, 13),
                     definition,
                     opclasses: Vec::new(),
+                    options: Default::default(),
                 },
                 constraint: text(row, 4),
                 memory_optimized: text(row, 14) == "1",

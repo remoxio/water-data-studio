@@ -15,6 +15,7 @@ use wds_catalog::{Kind, Node, Row};
 use crate::grid::{self, Cell, EditGrid, GridState, section};
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
+use crate::object_options::{self, ObjectOptions};
 use crate::options::Options;
 use crate::permissions::{self, GrantsEditor, Target};
 use crate::property_grid::{Property, PropertyGrid, PropertyGridState};
@@ -197,6 +198,8 @@ pub struct TableForm {
     tablespace: Choice,
     storage_parameters: Entity<InputState>,
     temporary: bool,
+    /// The dialect's own, on the Storage page.
+    options: ObjectOptions,
     comment: Entity<EditorState>,
     permissions: Entity<GrantsEditor>,
     /// Table Properties: (kind, schema, name) of what depends on the table.
@@ -253,6 +256,13 @@ impl TableForm {
             cx,
         );
         let storage_parameters = input(&def.storage_parameters, window, cx);
+        let options = ObjectOptions::new(
+            dialect.forms().table_options(),
+            &def.options,
+            &lists.tablespaces,
+            window,
+            cx,
+        );
         let comment = cx.new(|cx| EditorState::new(window, cx).default_value(def.comment.clone()));
         let roles = lists.roles.clone();
         let grants = def.grants.clone();
@@ -305,6 +315,7 @@ impl TableForm {
             tablespace,
             storage_parameters,
             temporary: def.temporary,
+            options,
             comment,
             permissions,
             dependencies: Vec::new(),
@@ -704,6 +715,7 @@ impl TableForm {
                 .as_ref()
                 .map(|def| def.dependents.clone())
                 .unwrap_or_default(),
+            options: self.options.values(cx),
         }
     }
 
@@ -1400,28 +1412,44 @@ impl TableForm {
                 grid::input(&self.storage_parameters, true, cx),
             ));
         }
-        let mut grid = PropertyGrid::new("storage", &self.storage).group("General", general);
+        let own = self.options.properties(
+            ro,
+            self.is_create(),
+            |this: &mut Self| &mut this.options,
+            cx,
+        );
+        let mut groups = object_options::merged(vec![("General", general)], own);
         if features.temporary {
-            grid = grid.group(
-                "Options",
-                [Property::new(
-                    "Temporary",
-                    "Only the session that creates the table sees it, and the table is \
+            let temporary = Property::new(
+                "Temporary",
+                "Only the session that creates the table sees it, and the table is \
                      dropped when that session ends. It can be set only when the table is \
                      created.",
-                    grid::check(
-                        "temporary",
-                        self.temporary,
-                        !self.is_create(),
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.temporary = *checked;
-                            cx.notify();
-                        }),
-                    ),
-                )],
+                grid::check(
+                    "temporary",
+                    self.temporary,
+                    !self.is_create(),
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        this.temporary = *checked;
+                        cx.notify();
+                    }),
+                ),
             );
+            // First of the options.
+            match groups.iter_mut().find(|(title, _)| *title == "Options") {
+                Some((_, options)) => options.insert(0, temporary),
+                None => groups.push(("Options", vec![temporary])),
+            }
         }
-        grid.size_full().into_any_element()
+        groups
+            .into_iter()
+            .filter(|(_, properties)| !properties.is_empty())
+            .fold(
+                PropertyGrid::new("storage", &self.storage),
+                |grid, (title, properties)| grid.group(title, properties),
+            )
+            .size_full()
+            .into_any_element()
     }
 
     fn pick_collation(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {

@@ -29,6 +29,9 @@ pub struct TableDef {
     /// What makes again what making the table again drops: SQLite's
     /// indexes and triggers of the table.
     pub dependents: Vec<String>,
+    /// The dialect's own settings, by [`crate::forms::ObjectOption::key`];
+    /// a missing one is the server's default.
+    pub options: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

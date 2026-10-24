@@ -13,6 +13,7 @@ use wds_catalog::{Dialect, Folder, Node, Row, TablePart};
 use crate::grid::{self, Cell, EditGrid, GridState, section};
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
+use crate::object_options::{self, ObjectOptions};
 use crate::options::Options;
 use crate::property_grid::{Property, PropertyGrid, PropertyGridState};
 use crate::register_dialog::field;
@@ -141,6 +142,8 @@ pub struct IndexForm {
     include: Vec<(SharedString, bool)>,
     include_grid: Entity<GridState>,
     options: Entity<PropertyGridState>,
+    /// The dialect's own, on the Options page.
+    own_options: ObjectOptions,
     unique: bool,
     method: Choice,
     tablespace: Choice,
@@ -191,6 +194,13 @@ impl IndexForm {
             sql_highlighter::install(&mut editor, Some(dialect), cx);
             editor
         });
+        let own_options = ObjectOptions::new(
+            dialect.forms().index_options(),
+            &def.options,
+            &lists.tablespaces,
+            window,
+            cx,
+        );
         let mut this = Self {
             servers,
             dialect,
@@ -210,6 +220,7 @@ impl IndexForm {
             include: Vec::new(),
             include_grid: cx.new(GridState::new),
             options: cx.new(|_| PropertyGridState::new(true)),
+            own_options,
             unique: def.unique,
             method: choice(&lists.methods, &def.method, window, cx),
             tablespace: choice(&tablespaces, tablespace, window, cx),
@@ -446,6 +457,7 @@ impl IndexForm {
             },
             predicate: text(&self.predicate),
             comment: self.comment.read(cx).value().trim().to_owned(),
+            options: self.own_options.values(cx),
             ..original
         })
     }
@@ -614,45 +626,54 @@ impl IndexForm {
     fn render_options(&self, cx: &mut Context<Self>) -> AnyElement {
         let create = self.is_create();
         let features = self.dialect.forms().index_features();
-        PropertyGrid::new("index-options", &self.options)
-            .group(
-                "General",
-                [Property::new(
-                    "Unique",
-                    "No two rows may have the same values in the indexed columns.",
-                    grid::check(
-                        "unique",
-                        self.unique,
-                        !create,
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.unique = *checked;
-                            cx.notify();
-                        }),
-                    ),
-                )]
-                .into_iter()
-                // Where indexes are of one kind, none is chosen.
-                .chain((!features.method.is_empty()).then(|| {
-                    Property::new(
-                        features.method,
-                        features.method_hint,
-                        grid::select(&self.method, !create, cx),
-                    )
-                }))
-                .chain(features.tablespace.map(|tablespace| {
-                    Property::new(
-                        tablespace,
-                        "Where the index is stored.",
-                        grid::select(&self.tablespace, self.mode == Mode::Properties, cx),
-                    )
-                }))
-                .chain(features.predicate.then(|| {
-                    Property::new(
-                        "Where",
-                        "A partial index's condition: only the rows that meet it are indexed.",
-                        grid::input(&self.predicate, !create, cx),
-                    )
-                })),
+        let general: Vec<Property> = [Property::new(
+            "Unique",
+            "No two rows may have the same values in the indexed columns.",
+            grid::check(
+                "unique",
+                self.unique,
+                !create,
+                cx.listener(|this, checked: &bool, _, cx| {
+                    this.unique = *checked;
+                    cx.notify();
+                }),
+            ),
+        )]
+        .into_iter()
+        // Where indexes are of one kind, none is chosen.
+        .chain((!features.method.is_empty()).then(|| {
+            Property::new(
+                features.method,
+                features.method_hint,
+                grid::select(&self.method, !create, cx),
+            )
+        }))
+        .chain(features.tablespace.map(|tablespace| {
+            Property::new(
+                tablespace,
+                "Where the index is stored.",
+                grid::select(&self.tablespace, self.mode == Mode::Properties, cx),
+            )
+        }))
+        .chain(features.predicate.then(|| {
+            Property::new(
+                "Where",
+                "A partial index's condition: only the rows that meet it are indexed.",
+                grid::input(&self.predicate, !create, cx),
+            )
+        }))
+        .collect();
+        let own = self.own_options.properties(
+            self.mode == Mode::Properties,
+            create,
+            |this: &mut Self| &mut this.own_options,
+            cx,
+        );
+        object_options::merged(vec![("General", general)], own)
+            .into_iter()
+            .fold(
+                PropertyGrid::new("index-options", &self.options),
+                |grid, (title, properties)| grid.group(title, properties),
             )
             .size_full()
             .into_any_element()

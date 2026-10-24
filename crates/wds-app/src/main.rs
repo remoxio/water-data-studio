@@ -40,6 +40,7 @@ mod menus;
 mod message;
 mod minimap;
 mod name_dialog;
+mod object_options;
 mod operator_form;
 mod options;
 mod options_dialog;

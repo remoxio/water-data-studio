@@ -47,11 +47,13 @@ Features left for later, by area.
 
 ## Db2
 
-- **Table storage options**: the Storage page has the table space only.
-  INDEX IN, LONG IN and ORGANIZE BY COLUMN are kept as read, but COMPRESS,
-  DATA CAPTURE, APPEND, PARTITION BY and DISTRIBUTE BY are not read, and
-  CREATE scripts leave them and system-period versioning (`ADD VERSIONING`)
-  out.
+- **Table storage**: the Storage page sets table spaces, organization,
+  compression, data capture, append, percent free, lock size and the like;
+  multidimensional clustering (ORGANIZE BY DIMENSIONS), PARTITION BY and
+  DISTRIBUTE BY are not read, and CREATE scripts leave them and
+  system-period versioning (`ADD VERSIONING`) out.
+- **Sequences**: ORDER is not set; a DECIMAL sequence is made with Db2's
+  default precision.
 - **External routines**: Db2 keeps no statement of a C, Java or CLR routine;
   CREATE could be made from the catalog as it is for sourced functions.
 - **Modules**: listed and dropped; their functions, procedures, types and

@@ -3,11 +3,14 @@
 //! and runs it as CREATE OR REPLACE, which keeps grants. An index is
 //! renamed or commented; its columns are its making's.
 
+use std::collections::BTreeMap;
+
 use super::{Db2, ddl, table};
 use crate::forms::{
-    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, RoutineDef, SampleType,
-    SequenceDef, SequenceFeatures, SynonymDef, SyntaxCheck, TABLE_PLACEHOLDER, TableFeatures,
-    TriggerDef, TypeModifiers, ViewDef, exact, sample, sized, timed,
+    DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, ObjectOption, OptionKind,
+    RoutineDef, SampleType, SequenceDef, SequenceFeatures, SynonymDef, SyntaxCheck,
+    TABLE_PLACEHOLDER, TableFeatures, TriggerDef, TypeModifiers, ViewDef, exact, sample, sized,
+    timed,
 };
 use crate::index::{IndexColumn, IndexDef};
 use crate::scripts::{ColumnPrivilege, Reads, replace_create};
@@ -144,10 +147,12 @@ const INDEX_TYPES: &str = "values 'REGULAR', 'CLUSTER'";
 const DEFAULT_TABLESPACE: &str = "select '' from sysibm.sysdummy1";
 
 /// One row: whether the index is unique (P, U) or not (D), its type and
-/// comment. Takes the schema, the table and the index.
+/// comment, then its [`INDEX_OPTIONS`] as [`index_options`] reads them.
+/// Takes the schema, the table and the index.
 const INDEX: &str = "\
 with p(s, t, n) as (values (cast(? as varchar(128)), cast(? as varchar(128)), cast(? as varchar(128))))
-select i.uniquerule, i.indextype, i.remarks
+select i.uniquerule, i.indextype, i.remarks, i.reverse_scans, i.pctfree, i.level2pctfree,
+  i.minpctused, i.pagesplit, i.compression
 from syscat.indexes i, p
 where i.indname = p.n and i.tabname = p.t and (i.indschema = p.s or i.tabschema = p.s)";
 
@@ -275,6 +280,134 @@ pub(super) fn made_by(statement: &str, create: &str) -> String {
         _ => after,
     };
     format!("{before}{create}{rest}")
+}
+
+/// The settings of an index beyond its columns.
+const INDEX_OPTIONS: &[ObjectOption] = &[
+    ObjectOption {
+        group: "Options",
+        key: "disallow_reverse_scans",
+        label: "Disallow Reverse Scans",
+        description: "The index is read in its own order only; by default Db2 reads it \
+            backwards too.",
+        kind: OptionKind::Check,
+        alters: false,
+    },
+    ObjectOption {
+        group: "Options",
+        key: "pctfree",
+        label: "Percent Free",
+        description: "How much of each leaf page is left free as the index is built, for \
+            later inserts, in percent.",
+        kind: OptionKind::Text("10"),
+        alters: false,
+    },
+    ObjectOption {
+        group: "Options",
+        key: "level2_pctfree",
+        label: "Level 2 Percent Free",
+        description: "How much of each page of the level above the leaves is left free as \
+            the index is built, in percent.",
+        kind: OptionKind::Text("as Percent Free"),
+        alters: false,
+    },
+    ObjectOption {
+        group: "Options",
+        key: "minpctused",
+        label: "Minimum Percent Used",
+        description: "Leaf pages less full than this, in percent, are merged with their \
+            neighbors as keys are deleted; empty merges none.",
+        kind: OptionKind::Text("none"),
+        alters: false,
+    },
+    ObjectOption {
+        group: "Options",
+        key: "page_split",
+        label: "Page Split",
+        description: "How a full page splits: SYMMETRIC in halves; HIGH and LOW keep pages \
+            full for keys that only grow or only shrink.",
+        kind: OptionKind::Choice(&["SYMMETRIC", "HIGH", "LOW"]),
+        alters: false,
+    },
+    ObjectOption {
+        group: "Options",
+        key: "compress",
+        label: "Compress",
+        description: "The index's keys and row lists take less space. <DEFAULT> compresses \
+            the indexes of a table with row compression.",
+        kind: OptionKind::Choice(&["YES", "NO"]),
+        alters: true,
+    },
+    ObjectOption {
+        group: "Options",
+        key: "collect_statistics",
+        label: "Collect Statistics",
+        description: "The index's statistics are gathered as it is built.",
+        kind: OptionKind::Check,
+        alters: false,
+    },
+];
+
+/// The [`INDEX_OPTIONS`] of an index's row from `at` on: reverse scans,
+/// percent free, level 2 percent free, minimum percent used, page split and
+/// compression; Db2's defaults left out.
+pub(super) fn index_options(row: &Row, at: usize) -> BTreeMap<String, String> {
+    let value = |ix: usize| text(row, at + ix);
+    let percent = |ix: usize| match value(ix).as_str() {
+        "-1" => String::new(),
+        percent => percent.to_owned(),
+    };
+    let merged = match value(3).as_str() {
+        "0" => String::new(),
+        used => used.to_owned(),
+    };
+    [
+        (
+            "disallow_reverse_scans",
+            if value(0) == "N" { "1" } else { "" }.into(),
+        ),
+        ("pctfree", percent(1)),
+        ("level2_pctfree", percent(2)),
+        ("minpctused", merged),
+        (
+            "page_split",
+            match value(4).as_str() {
+                "H" => "HIGH",
+                "L" => "LOW",
+                _ => "",
+            }
+            .into(),
+        ),
+        ("compress", if value(5) == "Y" { "YES" } else { "" }.into()),
+    ]
+    .into_iter()
+    .filter(|(_, value)| !value.is_empty())
+    .map(|(key, value)| (key.to_owned(), value))
+    .collect()
+}
+
+/// What CREATE INDEX writes of the [`INDEX_OPTIONS`].
+fn index_clauses(options: &BTreeMap<String, String>) -> String {
+    let option = |key: &str| options.get(key).map_or("", |value| value.trim());
+    let mut clauses = String::new();
+    for (clause, key) in [
+        ("PCTFREE", "pctfree"),
+        ("LEVEL2 PCTFREE", "level2_pctfree"),
+        ("MINPCTUSED", "minpctused"),
+        ("PAGE SPLIT", "page_split"),
+        ("COMPRESS", "compress"),
+    ] {
+        if !option(key).is_empty() {
+            clauses.push_str(&format!(" {clause} {}", option(key)));
+        }
+    }
+    if option("disallow_reverse_scans") == "1" {
+        clauses.push_str(" DISALLOW REVERSE SCANS");
+    }
+    if option("collect_statistics") == "1" {
+        clauses.push_str(" COLLECT STATISTICS");
+    }
+    clauses
 }
 
 /// `statement` with the name after its first `word` (VIEW, TRIGGER) as
@@ -496,6 +629,10 @@ impl Forms for Db2 {
         Some(SyntaxCheck::RolledBack)
     }
 
+    fn table_options(&self) -> &'static [ObjectOption] {
+        table::OPTIONS
+    }
+
     fn table_features(&self) -> TableFeatures {
         TableFeatures {
             new_column_type: "VARCHAR",
@@ -618,6 +755,10 @@ impl Forms for Db2 {
         )
     }
 
+    fn index_options(&self) -> &'static [ObjectOption] {
+        INDEX_OPTIONS
+    }
+
     fn index_features(&self) -> IndexFeatures {
         IndexFeatures {
             method: "Type",
@@ -680,7 +821,7 @@ impl Forms for Db2 {
             unique: text(row, 0) != "D",
             method: match text(row, 1).as_str() {
                 "CLUS" => "CLUSTER".into(),
-                _ => String::new(),
+                _ => "REGULAR".into(),
             },
             columns,
             include: parts
@@ -689,6 +830,7 @@ impl Forms for Db2 {
                 .map(|row| text(row, 0))
                 .collect(),
             comment: text(row, 2),
+            options: index_options(row, 3),
             ..IndexDef::default()
         })
     }
@@ -722,6 +864,7 @@ impl Forms for Db2 {
         if def.method == "CLUSTER" {
             statement.push_str(" CLUSTER");
         }
+        statement.push_str(&index_clauses(&def.options));
         let mut statements = vec![statement];
         if !def.comment.trim().is_empty() {
             statements.push(comment_on("INDEX", &index, def.comment.trim()));
@@ -729,9 +872,17 @@ impl Forms for Db2 {
         statements
     }
 
-    /// Renamed, or commented.
+    /// Renamed, compressed or not, or commented.
     fn alter_index(&self, old: &IndexDef, new: &IndexDef, _: &str, quote: Quote) -> Vec<String> {
         let mut statements = Vec::new();
+        let compress = |def: &IndexDef| def.options.get("compress").cloned().unwrap_or_default();
+        if compress(old) != compress(new) {
+            let compressed = if compress(new) == "YES" { "YES" } else { "NO" };
+            statements.push(format!(
+                "ALTER INDEX {} COMPRESS {compressed}",
+                ddl::qualified(&old.schema, &old.name, quote)
+            ));
+        }
         if old.name != new.name {
             statements.push(format!(
                 "RENAME INDEX {} TO {}",

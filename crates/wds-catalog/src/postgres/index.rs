@@ -98,6 +98,7 @@ pub fn index_def(schema: &str, name: &str, index: &[Row], columns: &[Row]) -> Op
         comment: text(row, 5),
         definition: text(row, 6),
         opclasses: text_array(&text(row, 7)),
+        options: Default::default(),
     })
 }
 

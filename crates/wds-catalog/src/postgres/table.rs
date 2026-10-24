@@ -319,6 +319,7 @@ pub fn table_def(
         suffix: String::new(),
         lob_tablespace: String::new(),
         dependents: Vec::new(),
+        options: Default::default(),
     }
 }
 
