@@ -2,3 +2,8 @@
 # Release builds look for ./drivers next to the executable.
 [env]
 WDS_DRIVERS_DIR = { value = "drivers", relative = true }
+
+# macOS: `cargo run` starts the app from a bundle in target/, for its name in
+# the Dock (packaging/macos/run.sh).
+[target.'cfg(target_os = "macos")']
+runner = "packaging/macos/run.sh"

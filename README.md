@@ -167,7 +167,9 @@ Icons are [Tabler](https://tabler.io/icons) (MIT) and, where Tabler has none,
 [Material Design Icons](https://pictogrammers.com/library/mdi/) (Apache-2.0),
 bundled in `crates/wds-app/assets/icons` with their licenses. Toolbar icons are
 18 px on every platform. The binary is `target/debug/waterdatastudio`; run outside Cargo,
-it needs `WDS_DRIVERS_DIR` or a `drivers` folder next to it.
+it needs `WDS_DRIVERS_DIR` or a `drivers` folder next to it. On macOS
+`cargo run` starts it from `target/debug/Water Data Studio.app`
+(`packaging/macos/run.sh`), as the Dock names a bare executable after its file.
 
 The app follows the operating system's look: light or dark mode (switching
 live), the desktop's UI and fixed-width fonts at their sizes, its accent
