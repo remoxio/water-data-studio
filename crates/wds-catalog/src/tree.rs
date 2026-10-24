@@ -677,7 +677,8 @@ fn relation(node: &Node) -> Option<(&String, &String, &String, Parts)> {
         } => {
             let parts = match folder {
                 Folder::Tables => Parts::Table,
-                Folder::Views => Parts::View,
+                // Db2's nicknames are remote tables, read as views are.
+                Folder::Views | Folder::Nicknames => Parts::View,
                 Folder::MaterializedViews => Parts::MaterializedView,
                 _ => return None,
             };

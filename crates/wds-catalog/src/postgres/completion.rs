@@ -9,6 +9,7 @@ pub const QUERIES: Queries = Queries {
     objects_params: 3,
     columns: COLUMNS,
     default_schema: "public",
+    current_schema: None,
 };
 
 /// The server's SQL keywords, upper case. No parameters.

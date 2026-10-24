@@ -29,7 +29,7 @@ pub fn def(schema: &str, name: &str, rows: &[Vec<Row>]) -> Option<SynonymDef> {
         name: name.to_owned(),
         public: schema == PUBLIC,
         target: (0..3).map(|ix| text(row, ix)).collect(),
-        grants: Vec::new(),
+        ..SynonymDef::default()
     })
 }
 

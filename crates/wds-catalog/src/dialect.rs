@@ -3,7 +3,7 @@
 use crate::forms::Forms;
 use crate::scripts::Scripts;
 use crate::tree::{self, Catalog};
-use crate::{Expand, Node, Quote, mssql, mysql, oracle, postgres, sqlite};
+use crate::{Expand, Node, Quote, db2, mssql, mysql, oracle, postgres, sqlite};
 
 /// What statements print to a buffer of the session, read after each.
 #[derive(Debug, Clone, Copy)]
@@ -22,6 +22,7 @@ pub enum Dialect {
     MariaDb,
     Oracle,
     Sqlite,
+    Db2,
 }
 
 impl Dialect {
@@ -33,6 +34,7 @@ impl Dialect {
             Dialect::MariaDb => &mysql::MARIADB,
             Dialect::Oracle => &oracle::Oracle,
             Dialect::Sqlite => &sqlite::Sqlite,
+            Dialect::Db2 => &db2::Db2,
         }
     }
 
@@ -44,6 +46,7 @@ impl Dialect {
             Dialect::MariaDb => &mysql::MARIADB,
             Dialect::Oracle => &oracle::Oracle,
             Dialect::Sqlite => &sqlite::Sqlite,
+            Dialect::Db2 => &db2::Db2,
         }
     }
 
@@ -55,6 +58,7 @@ impl Dialect {
             Dialect::MariaDb => &mysql::MARIADB,
             Dialect::Oracle => &oracle::Oracle,
             Dialect::Sqlite => &sqlite::Sqlite,
+            Dialect::Db2 => &db2::Db2,
         }
     }
 
@@ -66,7 +70,7 @@ impl Dialect {
             Dialect::MySql => Some(&mysql::MYSQL),
             Dialect::MariaDb => Some(&mysql::MARIADB),
             Dialect::Oracle => Some(&oracle::Oracle),
-            Dialect::Sqlite => None,
+            Dialect::Sqlite | Dialect::Db2 => None,
         }
     }
 
@@ -84,7 +88,8 @@ impl Dialect {
             (Dialect::Oracle, false) => Some(&oracle::plan::EXPLAIN),
             (Dialect::Oracle, true) => Some(&oracle::plan::ANALYZE),
             (Dialect::Sqlite, false) => Some(&sqlite::plan::EXPLAIN),
-            (Dialect::Sqlite, true) => None,
+            (Dialect::Db2, false) => Some(&db2::plan::EXPLAIN),
+            (Dialect::Sqlite | Dialect::Db2, true) => None,
         }
     }
 
@@ -96,7 +101,7 @@ impl Dialect {
             Dialect::Oracle => Some(&oracle::Oracle),
             Dialect::Postgres => Some(&postgres::Postgres),
             Dialect::SqlServer => Some(&mssql::SqlServer),
-            Dialect::Sqlite => None,
+            Dialect::Sqlite | Dialect::Db2 => None,
         }
     }
 
@@ -115,6 +120,7 @@ impl Dialect {
             Dialect::MySql | Dialect::MariaDb => mysql::completion::queries(),
             Dialect::Oracle => oracle::completion::QUERIES,
             Dialect::Sqlite => sqlite::completion::queries(),
+            Dialect::Db2 => db2::completion::queries(),
         }
     }
 
@@ -135,6 +141,7 @@ impl Dialect {
             Dialect::MySql | Dialect::MariaDb => mysql::ddl::name(name, quote),
             Dialect::Oracle => oracle::ddl::name(name, quote),
             Dialect::Sqlite => sqlite::ddl::name(name, quote),
+            Dialect::Db2 => db2::ddl::name(name, quote),
         }
     }
 
@@ -180,6 +187,7 @@ impl Dialect {
             Dialect::MySql | Dialect::MariaDb => mysql::VERSION,
             Dialect::Oracle => oracle::VERSION,
             Dialect::Sqlite => sqlite::VERSION,
+            Dialect::Db2 => db2::VERSION,
         }
     }
 
@@ -191,6 +199,7 @@ impl Dialect {
             Dialect::MySql | Dialect::MariaDb => mysql::DATA_TABLES,
             Dialect::Oracle => oracle::DATA_TABLES,
             Dialect::Sqlite => sqlite::DATA_TABLES,
+            Dialect::Db2 => db2::DATA_TABLES,
         }
     }
 
@@ -204,6 +213,7 @@ impl Dialect {
             Dialect::MySql | Dialect::MariaDb => mysql::DATA_COLUMNS,
             Dialect::Oracle => oracle::DATA_COLUMNS,
             Dialect::Sqlite => sqlite::DATA_COLUMNS,
+            Dialect::Db2 => db2::DATA_COLUMNS,
         }
     }
 
@@ -236,6 +246,7 @@ impl Dialect {
             Dialect::MySql | Dialect::MariaDb => mysql::ddl::select_top(schema, table, rows, quote),
             Dialect::Oracle => oracle::ddl::select_top(schema, table, rows, quote),
             Dialect::Sqlite => sqlite::ddl::select_top(schema, table, rows, quote),
+            Dialect::Db2 => db2::ddl::select_top(schema, table, rows, quote),
         }
     }
 
@@ -246,6 +257,7 @@ impl Dialect {
             Dialect::MySql | Dialect::MariaDb => mysql::ddl::create_database(schema, quote),
             Dialect::Oracle => oracle::ddl::create_schema(schema, quote),
             Dialect::Sqlite => sqlite::ddl::create_schema(schema, quote),
+            Dialect::Db2 => db2::ddl::create_schema(schema, quote),
         }
     }
 
@@ -256,6 +268,7 @@ impl Dialect {
             Dialect::MySql | Dialect::MariaDb => mysql::ddl::drop_database(schema, quote),
             Dialect::Oracle => oracle::ddl::drop_schema(schema, quote),
             Dialect::Sqlite => sqlite::ddl::drop_schema(schema, quote),
+            Dialect::Db2 => db2::ddl::drop_schema(schema, quote),
         }
     }
 
@@ -266,6 +279,7 @@ impl Dialect {
             Dialect::MySql | Dialect::MariaDb => mysql::ddl::drop_database(database, quote),
             Dialect::Oracle => oracle::ddl::drop_database(database, quote),
             Dialect::Sqlite => sqlite::ddl::drop_schema(database, quote),
+            Dialect::Db2 => db2::ddl::drop_database(database, quote),
         }
     }
 
@@ -280,11 +294,13 @@ impl Dialect {
         }
     }
 
-    /// The statements of a batch, each run on its own: Oracle runs one at a
-    /// time, SQL without its `;`, and SQLite's driver only the first.
+    /// The statements of a batch, each run on its own: Oracle and Db2 run
+    /// one at a time, SQL without its `;`, and SQLite's driver only the
+    /// first.
     pub fn statements(self, batch: &str) -> Vec<String> {
         match self {
             Dialect::Oracle => oracle::ddl::statements(batch),
+            Dialect::Db2 => db2::ddl::statements(batch),
             Dialect::Sqlite => sqlite::ddl::statements(batch),
             _ => vec![batch.to_owned()],
         }

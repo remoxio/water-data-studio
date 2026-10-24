@@ -173,6 +173,7 @@ impl Forms for SqlServer {
             key_index_types: &["CLUSTERED", "NONCLUSTERED"],
             owner: true,
             constraint_comments: true,
+            key_tablespace: true,
         }
     }
 

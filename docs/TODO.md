@@ -26,16 +26,34 @@ Features left for later, by area.
 
 ## Execution plans
 
-- Execute Explain reads the plans of every dialect WDS browses. Db2 (its
-  explain tables, and `SYSPROC.DESIGN_ADVISOR` for index advice), SAP ASE
+- Execute Explain reads the plans of every dialect WDS browses. SAP ASE
   (`SET SHOWPLAN`), Derby (runtime statistics) and Informix (`SET EXPLAIN`)
   come with their dialects.
+- Db2's plans are read from the explain tables in SYSTOOLS, which WDS makes
+  when neither the user nor SYSTOOLS has them. A user with explain tables of
+  their own gets them filled, and WDS finds no plan in SYSTOOLS.
 - **Execute Explain Analyze** runs each statement in a transaction it rolls
   back. SQLite tells no plan of a run; MySQL tells one only for queries and
   for UPDATE or DELETE of several tables; Oracle's needs SELECT on
   `V$SESSION` and `V$SQL_PLAN_STATISTICS_ALL`, and runs only queries and DML.
+  Db2 tells what a run did only through an activity event monitor with
+  section actuals (`EXPLAIN_FROM_ACTIVITY`), which WDS does not set up.
 - Only SQL Server suggests indexes itself; for the others WDS guesses from
   tables read whole to keep the rows a condition picks. Oracle's SQL Tuning
-  Advisor could suggest them where its Tuning Pack is licensed. On
-  PostgreSQL with the `hypopg` extension installed, the plan could be
-  explained again with the suggested index to show what it would save.
+  Advisor could suggest them where its Tuning Pack is licensed, Db2's
+  Design Advisor (`SYSPROC.DESIGN_ADVISOR`) everywhere. On PostgreSQL with
+  the `hypopg` extension installed, the plan could be explained again with
+  the suggested index to show what it would save.
+
+## Db2
+
+- **Table storage options**: the Storage page has the table space only.
+  INDEX IN, LONG IN and ORGANIZE BY COLUMN are kept as read, but COMPRESS,
+  DATA CAPTURE, APPEND, PARTITION BY and DISTRIBUTE BY are not read, and
+  CREATE scripts leave them and system-period versioning (`ADD VERSIONING`)
+  out.
+- **External routines**: Db2 keeps no statement of a C, Java or CLR routine;
+  CREATE could be made from the catalog as it is for sourced functions.
+- **Modules**: listed and dropped; their functions, procedures, types and
+  variables are not browsed, and modules are not scripted.
+- **Users, roles and groups** have no forms; the debugger is not there yet.

@@ -29,6 +29,7 @@ const LIMIT: usize = 300;
 enum List {
     Keywords,
     Schemas,
+    CurrentSchema,
     Objects(String),
     Columns(String, String),
 }
@@ -39,6 +40,7 @@ impl List {
         match self {
             List::Keywords => (queries.keywords, vec![]),
             List::Schemas => (queries.schemas, vec![]),
+            List::CurrentSchema => (queries.current_schema.unwrap_or_default(), vec![]),
             List::Objects(schema) => (
                 queries.objects,
                 vec![schema.clone(); queries.objects_params],
@@ -86,8 +88,12 @@ impl SqlCompletions {
     /// Reads what every completion needs, ahead of the first one.
     pub fn preload(&self, cx: &mut App) {
         let inner = self.0.clone();
-        cx.spawn(async move |cx| inner.load(inner.base_lists(), cx).await)
-            .detach();
+        cx.spawn(async move |cx| {
+            inner.load(inner.base_lists(), cx).await;
+            // The session's schema is known now: its objects.
+            inner.load(inner.base_lists(), cx).await
+        })
+        .detach();
     }
 
     pub fn set_database(&self, database: String, cx: &mut App) {
@@ -189,7 +195,11 @@ impl Inner {
                 default => vec![default.into()],
             };
         }
-        let current = self.location.borrow().schema.clone();
+        let current = self.location.borrow().schema.clone().or_else(|| {
+            self.list(&List::CurrentSchema)?
+                .first()
+                .map(|(schema, _)| schema.clone())
+        });
         let mut schemas = vec![current.unwrap_or_else(|| default.into())];
         if schemas[0] != default {
             schemas.push(default.into());
@@ -199,6 +209,9 @@ impl Inner {
 
     fn base_lists(&self) -> Vec<List> {
         let mut lists = vec![List::Keywords, List::Schemas];
+        if self.dialect.completion().current_schema.is_some() {
+            lists.push(List::CurrentSchema);
+        }
         lists.extend(self.search_schemas().into_iter().map(List::Objects));
         lists
     }

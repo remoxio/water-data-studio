@@ -108,6 +108,16 @@ pub fn script_keys(dialect: Dialect) -> ScriptKeys {
             completion_case: "sqlite.completion_case",
             completion_schema: None,
         },
+        Dialect::Db2 => ScriptKeys {
+            page: SCRIPTS_DB2,
+            quote: "db2.quote_identifier",
+            qualify: "db2.qualify_with_schema",
+            separator: "db2.statement_separator",
+            quote_table_completion: "db2.quote_table_completion",
+            quote_column_completion: "db2.quote_column_completion",
+            completion_case: "db2.completion_case",
+            completion_schema: None,
+        },
     }
 }
 pub const AUTO_COMPLETE: &str = "auto_completion.enabled";
@@ -125,7 +135,8 @@ pub const SCRIPTS_MYSQL: usize = 5;
 pub const SCRIPTS_MARIADB: usize = 6;
 pub const SCRIPTS_ORACLE: usize = 7;
 pub const SCRIPTS_SQLITE: usize = 8;
-pub const AI_ASSISTANT: usize = 9;
+pub const SCRIPTS_DB2: usize = 9;
+pub const AI_ASSISTANT: usize = 10;
 /// Off, or the provider the AI Assist panel talks with.
 pub const AI_PROVIDER: &str = "ai.provider";
 pub const AI_OFF: &str = "Off";
@@ -416,6 +427,42 @@ pub const PAGES: &[Page] = &[
         ],
     },
     Page {
+        path: ["Scripts", "Db2"],
+        settings: &[
+            Setting {
+                key: "db2.quote_identifier",
+                label: "Quote Identifier",
+                kind: Kind::Choice(QUOTE_DOUBLE, "None"),
+            },
+            Setting {
+                key: "db2.qualify_with_schema",
+                label: "Qualify Object w/ Schema",
+                kind: Kind::Check(true),
+            },
+            Setting {
+                key: "db2.quote_table_completion",
+                label: "Quote Identifier for Table Completion",
+                kind: Kind::Choice(QUOTE_DOUBLE, "None"),
+            },
+            Setting {
+                key: "db2.quote_column_completion",
+                label: "Quote Identifier for Column Completion",
+                kind: Kind::Choice(QUOTE_DOUBLE, "None"),
+            },
+            // Statements end at their `;`, compound ones at their END.
+            Setting {
+                key: "db2.statement_separator",
+                label: "Statement Separator",
+                kind: Kind::Text(""),
+            },
+            Setting {
+                key: "db2.completion_case",
+                label: "Case for Auto Completion",
+                kind: Kind::Choice(COMPLETION_CASE, "Default"),
+            },
+        ],
+    },
+    Page {
         path: ["General", "AI Assistant"],
         settings: &[
             Setting {
@@ -612,6 +659,7 @@ mod tests {
             Dialect::MariaDb,
             Dialect::Oracle,
             Dialect::Sqlite,
+            Dialect::Db2,
         ] {
             let keys = script_keys(dialect);
             let page = &PAGES[keys.page];

@@ -13,6 +13,7 @@ pub fn queries() -> Queries {
         objects_params: 2,
         columns: COLUMNS,
         default_schema: "",
+        current_schema: None,
     }
 }
 

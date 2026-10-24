@@ -1304,6 +1304,7 @@ impl TableForm {
             }
             let mut general = Vec::new();
             if let Some(tablespace) = self.features.tablespace
+                && self.features.key_tablespace
                 && (keys || kind == ConstraintKind::Exclusion)
             {
                 general.push(Property::new(

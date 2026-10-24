@@ -209,6 +209,7 @@ impl Forms for MySql {
             key_index_types: &[],
             owner: false,
             constraint_comments: false,
+            key_tablespace: false,
         }
     }
 

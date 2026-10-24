@@ -94,6 +94,9 @@ pub struct SynonymDef {
     /// Oracle's, for every schema.
     pub public: bool,
     pub target: Vec<String>,
+    /// What it stands for, where CREATE names that (Db2: SEQUENCE, MODULE);
+    /// empty for a table.
+    pub kind: String,
     pub grants: Vec<crate::table::Grant>,
 }
 
@@ -391,6 +394,8 @@ pub struct TableFeatures {
     /// The index of a primary key or unique constraint: "CLUSTERED", ….
     /// Empty: not chosen.
     pub key_index_types: &'static [&'static str],
+    /// That index goes to a tablespace of its own, not the table's.
+    pub key_tablespace: bool,
     /// Tables have owners.
     pub owner: bool,
     pub constraint_comments: bool,

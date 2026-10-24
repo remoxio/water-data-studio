@@ -116,6 +116,7 @@ impl Forms for Postgres {
             key_index_types: &[],
             owner: true,
             constraint_comments: true,
+            key_tablespace: true,
         }
     }
 

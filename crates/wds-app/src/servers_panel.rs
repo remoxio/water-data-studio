@@ -1662,6 +1662,12 @@ fn object_icon(folder: Folder) -> AppIcon {
         Folder::AgentOperators => AppIcon::User,
         Folder::LinkedServers => AppIcon::LayersLinked,
         Folder::RemoteServers => AppIcon::Server,
+        Folder::Nicknames => AppIcon::Table2,
+        Folder::Modules => AppIcon::Box,
+        Folder::Variables => AppIcon::Variable,
+        Folder::BufferPools => AppIcon::Layers,
+        Folder::Wrappers => AppIcon::PlugZap,
+        Folder::Groups => AppIcon::Users,
         Folder::ServerAudits | Folder::ServerAuditSpecifications => AppIcon::ReportSearch,
     }
 }

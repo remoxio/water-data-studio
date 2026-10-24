@@ -132,6 +132,7 @@ pub fn dialect(server_type: &str) -> Option<Dialect> {
         "MariaDB 10.x" => Some(Dialect::MariaDb),
         "Oracle" => Some(Dialect::Oracle),
         "SQLite" => Some(Dialect::Sqlite),
+        "DB2 - LUW 8.x/9.x/10.x/11.x" => Some(Dialect::Db2),
         _ => None,
     }
 }

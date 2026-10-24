@@ -9,6 +9,7 @@ pub const QUERIES: Queries = Queries {
     objects_params: 1,
     columns: COLUMNS,
     default_schema: "",
+    current_schema: Some("select sys_context('USERENV', 'CURRENT_SCHEMA') from dual"),
 };
 
 /// The server's reserved words and keywords. No parameters.

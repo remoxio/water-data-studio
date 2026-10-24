@@ -14,6 +14,9 @@ pub struct Queries {
     pub columns: &'static str,
     /// Objects of this schema need no schema, besides the window's own.
     pub default_schema: &'static str,
+    /// One row: the session's schema, which names without one are of where
+    /// the window has none (Oracle's and Db2's login's schema).
+    pub current_schema: Option<&'static str>,
 }
 
 /// `hydro.alerts.le|` has the qualifiers `hydro` and `alerts` and the word `le`.

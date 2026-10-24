@@ -380,6 +380,11 @@ impl SynonymForm {
             name,
             public: self.public,
             target,
+            kind: self
+                .original
+                .as_ref()
+                .map(|def| def.kind.clone())
+                .unwrap_or_default(),
             grants: self
                 .permissions
                 .as_ref()

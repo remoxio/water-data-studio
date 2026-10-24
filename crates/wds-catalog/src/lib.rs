@@ -8,6 +8,7 @@ pub mod accounts;
 pub mod completion;
 pub mod data_compare;
 pub mod data_export;
+pub mod db2;
 pub mod debugger;
 pub mod describe;
 mod dialect;
@@ -385,7 +386,7 @@ impl Node {
             Node::Object { folder, table, .. } => {
                 !matches!(
                     folder,
-                    Folder::Tables | Folder::Views | Folder::MaterializedViews
+                    Folder::Tables | Folder::Views | Folder::MaterializedViews | Folder::Nicknames
                 ) && !(matches!(folder, Folder::Indexes | Folder::Constraints) && !table.is_empty())
             }
             Node::Item { kind, .. } => !matches!(
@@ -463,6 +464,11 @@ pub enum Folder {
     Packages,
     Events,
     DatabaseLinks,
+    /// Db2's: remote tables of a federated server, its modules (packages
+    /// of routines, types and variables) and global variables.
+    Nicknames,
+    Modules,
+    Variables,
     /// Not listed under a schema: what Script Object scripts of the
     /// server's tablespaces and sessions.
     Tablespaces,
@@ -504,6 +510,10 @@ pub enum Folder {
     ServerAuditSpecifications,
     /// The server's databases, as the Server Script Generator scripts them.
     Databases,
+    /// Db2's, under Storage, Management and Security.
+    BufferPools,
+    Wrappers,
+    Groups,
 }
 
 impl Folder {
@@ -550,6 +560,12 @@ impl Folder {
             Folder::Jobs => "Jobs",
             Folder::Locks => "Locks",
             Folder::DatabaseLinks => "Database Links",
+            Folder::Nicknames => "Nicknames",
+            Folder::Modules => "Modules",
+            Folder::Variables => "Global Variables",
+            Folder::BufferPools => "Buffer Pools",
+            Folder::Wrappers => "Wrappers",
+            Folder::Groups => "Groups",
             Folder::Assemblies => "Assemblies",
             Folder::XmlSchemaCollections => "XML Schema Collections",
             Folder::AsymmetricKeys => "Asymmetric Keys",
@@ -615,6 +631,12 @@ impl Folder {
             Folder::Jobs => "Job",
             Folder::Locks => "Lock",
             Folder::DatabaseLinks => "Database Link",
+            Folder::Nicknames => "Nickname",
+            Folder::Modules => "Module",
+            Folder::Variables => "Global Variable",
+            Folder::BufferPools => "Buffer Pool",
+            Folder::Wrappers => "Wrapper",
+            Folder::Groups => "Group",
             Folder::Assemblies => "Assembly",
             Folder::XmlSchemaCollections => "XML Schema Collection",
             Folder::AsymmetricKeys => "Asymmetric Key",
@@ -702,6 +724,9 @@ impl Folder {
                 | Folder::RemoteServers
                 | Folder::ServerAudits
                 | Folder::ServerAuditSpecifications
+                | Folder::BufferPools
+                | Folder::Wrappers
+                | Folder::Groups
         )
     }
 

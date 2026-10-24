@@ -15,14 +15,14 @@ pub fn rows_per_insert(dialect: Dialect, wanted: usize) -> usize {
     }
 }
 
-/// What starts a transaction, and what ends it; Oracle's start on their
-/// own.
+/// What starts a transaction, and what ends it; Oracle's and Db2's start
+/// on their own.
 pub fn transaction(dialect: Dialect) -> (Option<&'static str>, &'static str) {
     match dialect {
         Dialect::Postgres | Dialect::Sqlite => (Some("BEGIN"), "COMMIT"),
         Dialect::SqlServer => (Some("BEGIN TRANSACTION"), "COMMIT TRANSACTION"),
         Dialect::MySql | Dialect::MariaDb => (Some("START TRANSACTION"), "COMMIT"),
-        Dialect::Oracle => (None, "COMMIT"),
+        Dialect::Oracle | Dialect::Db2 => (None, "COMMIT"),
     }
 }
 

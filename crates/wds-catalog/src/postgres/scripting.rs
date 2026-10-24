@@ -52,6 +52,12 @@ impl Scripts for Postgres {
                 | Folder::Schemas
                 | Folder::SystemSchemas
                 | Folder::DatabaseLinks
+                | Folder::Nicknames
+                | Folder::Modules
+                | Folder::Variables
+                | Folder::BufferPools
+                | Folder::Wrappers
+                | Folder::Groups
                 | Folder::Datafiles
                 | Folder::Directories
                 | Folder::RedoLogs
