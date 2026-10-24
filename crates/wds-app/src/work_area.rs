@@ -81,6 +81,7 @@ trait DocumentHandle {
     fn server(&self, cx: &App) -> Option<String>;
     fn discard_text(&self, cx: &App) -> &'static str;
     fn focus(&self, window: &mut Window, cx: &mut App);
+    fn contains_focus(&self, window: &Window, cx: &App) -> bool;
 }
 
 impl<T: Document> DocumentHandle for Entity<T> {
@@ -125,6 +126,10 @@ impl<T: Document> DocumentHandle for Entity<T> {
 
     fn focus(&self, window: &mut Window, cx: &mut App) {
         self.read(cx).focus_handle(cx).focus(window, cx);
+    }
+
+    fn contains_focus(&self, window: &Window, cx: &App) -> bool {
+        self.read(cx).focus_handle(cx).contains_focused(window, cx)
     }
 }
 
@@ -457,6 +462,12 @@ impl WorkArea {
         if let Some(tab) = self.tabs.get(self.active) {
             tab.focus(window, cx);
         }
+    }
+
+    pub fn contains_focus(&self, window: &Window, cx: &App) -> bool {
+        self.tabs
+            .get(self.active)
+            .is_some_and(|tab| tab.contains_focus(window, cx))
     }
 }
 

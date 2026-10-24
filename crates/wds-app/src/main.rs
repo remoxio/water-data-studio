@@ -35,6 +35,8 @@ mod format_options;
 mod grid;
 mod icons;
 mod index_form;
+mod keymap;
+mod keys_dialog;
 mod login_dialog;
 mod menus;
 mod message;
@@ -127,8 +129,6 @@ fn main() {
         desktop_entry::set_dock_icon();
         cx.set_global(options::Options::load());
         menus::init(cx);
-        debugger_window::bind_keys(cx);
-        find_bar::bind_keys(cx);
 
         let (registry, mut load_error) = match ServerRegistry::load() {
             Ok(registry) => (registry, None),

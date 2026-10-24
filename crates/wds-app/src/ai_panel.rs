@@ -203,6 +203,7 @@ impl AiPanel {
         if let Some(home) = dirs::home_dir() {
             lines.push(format!("Home folder: {}", home.display()));
         }
+        lines.push(crate::shortcuts::summary(cx));
         if let Some(workspace) = self.services.workspace.upgrade() {
             lines.extend(workspace.read(cx).ai_context(cx));
         }

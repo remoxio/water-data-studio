@@ -36,6 +36,7 @@ use crate::event_form::{self, EventTarget};
 use crate::fields_form::{self, FieldsTarget};
 use crate::icons::AppIcon;
 use crate::index_form::{self, IndexForm};
+use crate::keymap::Keymap;
 use crate::login_dialog::{self, Login};
 use crate::menus::{
     About, CloseTab, CloseWindow, Connect, DataCompare, DataMasking, DatabaseSynchronization,
@@ -63,6 +64,7 @@ use crate::servers::Registration;
 use crate::servers_panel::ServersPanel;
 use crate::servers_panel::error_text;
 use crate::session::{self, Session};
+use crate::shortcuts::keys_text;
 use crate::synonym_form::{self, SynonymTarget};
 use crate::table_form::{Lists, TableForm};
 use crate::tablespace_form::{self, TablespaceTarget};
@@ -98,13 +100,25 @@ enum SidePanel {
     Ai,
 }
 
-/// Each panel's tab, title and key.
-const SIDE_TABS: [(SidePanel, &str, AppIcon, &str); 4] = [
-    (SidePanel::Servers, "Servers", AppIcon::Server, "F1"),
-    (SidePanel::Files, "Files", AppIcon::Files, "F2"),
-    (SidePanel::Projects, "Projects", AppIcon::FolderKanban, "F3"),
-    (SidePanel::Ai, "AI Assist", AppIcon::Sparkles, "F4"),
+/// Each panel's tab and title.
+const SIDE_TABS: [(SidePanel, &str, AppIcon); 4] = [
+    (SidePanel::Servers, "Servers", AppIcon::Server),
+    (SidePanel::Files, "Files", AppIcon::Files),
+    (SidePanel::Projects, "Projects", AppIcon::FolderKanban),
+    (SidePanel::Ai, "AI Assist", AppIcon::Sparkles),
 ];
+
+/// The first key that shows or hides `panel`.
+fn panel_key(panel: SidePanel, cx: &App) -> Option<String> {
+    let keymap = cx.global::<Keymap>();
+    let keys = match panel {
+        SidePanel::Servers => keymap.keys_of(&ToggleServerPanel),
+        SidePanel::Files => keymap.keys_of(&ToggleFilePanel),
+        SidePanel::Projects => keymap.keys_of(&ToggleProjectPanel),
+        SidePanel::Ai => keymap.keys_of(&ToggleAiPanel),
+    };
+    keys.first().map(|keys| keys_text(keys))
+}
 
 /// Where the AI Assist tab is: nowhere until a provider and its key are set.
 #[derive(Clone, Copy, PartialEq)]
@@ -129,13 +143,16 @@ fn ai_place(cx: &App) -> Option<AiPlace> {
 fn side_tab(
     id: &'static str,
     label: &'static str,
-    key: &'static str,
+    key: Option<String>,
     icon: AppIcon,
     active: bool,
     cx: &App,
 ) -> Stateful<Div> {
     let theme = cx.theme();
-    let tip: SharedString = format!("{label} ({key})").into();
+    let tip: SharedString = match key {
+        Some(key) => format!("{label} ({key})").into(),
+        None => label.into(),
+    };
     v_flex()
         .id(id)
         .mx_1()
@@ -483,8 +500,11 @@ impl Workspace {
     fn toggle_ai_panel(&mut self, _: &ToggleAiPanel, window: &mut Window, cx: &mut Context<Self>) {
         match ai_place(cx) {
             None => options_dialog::open(options::AI_ASSISTANT, window, cx),
-            Some(AiPlace::Left) => self.toggle(SidePanel::Ai, cx),
+            Some(AiPlace::Left) => self.toggle(SidePanel::Ai, window, cx),
             Some(AiPlace::Right) => {
+                if self.ai_shown {
+                    self.keep_focus(window, cx);
+                }
                 self.ai_shown = !self.ai_shown;
                 cx.notify();
             }
@@ -557,7 +577,7 @@ impl Workspace {
                 side_tab(
                     "ai-assist-tab",
                     "AI Assist",
-                    "F4",
+                    panel_key(SidePanel::Ai, cx),
                     AppIcon::Sparkles,
                     self.ai_shown,
                     cx,
@@ -570,22 +590,44 @@ impl Workspace {
     }
 
     /// Clicking the open panel's tab hides it, as in Aqua Data Studio.
-    fn toggle(&mut self, panel: SidePanel, cx: &mut Context<Self>) {
+    fn toggle(&mut self, panel: SidePanel, window: &mut Window, cx: &mut Context<Self>) {
+        let hidden = self.side;
         self.side = if self.side == Some(panel) {
             None
         } else {
             Some(panel)
         };
         self.last_side = panel;
+        if hidden.is_some() {
+            self.keep_focus(window, cx);
+        }
         cx.notify();
     }
 
-    fn toggle_all_panels(&mut self, _: &ToggleAllPanels, _: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_all_panels(
+        &mut self,
+        _: &ToggleAllPanels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.side = match self.side {
-            Some(_) => None,
+            Some(_) => {
+                self.keep_focus(window, cx);
+                None
+            }
             None => Some(self.last_side),
         };
         cx.notify();
+    }
+
+    /// Keys go only where the focus is: from a panel about to hide, it moves
+    /// to the document.
+    fn keep_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let area = self.work_area();
+        if !area.read(cx).contains_focus(window, cx) {
+            window.focus(&self.focus, cx);
+            area.update(cx, |area, cx| area.focus(window, cx));
+        }
     }
 
     fn restore_panel_layout(
@@ -910,7 +952,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let view = cx.new(crate::shortcuts::ShortcutsView::new);
+        let view = cx.new(|cx| crate::shortcuts::ShortcutsView::new(window, cx));
         self.open_document(view, window, cx);
     }
 
@@ -940,16 +982,18 @@ impl Workspace {
                 SIDE_TABS
                     .into_iter()
                     .filter(|(panel, ..)| *panel != SidePanel::Ai || ai_left)
-                    .map(|(panel, label, icon, key)| {
-                        side_tab(label, label, key, icon, self.side == Some(panel), cx)
-                            .on_click(cx.listener(move |this, _, _, cx| this.toggle(panel, cx)))
+                    .map(|(panel, label, icon)| {
+                        let key = panel_key(panel, cx);
+                        side_tab(label, label, key, icon, self.side == Some(panel), cx).on_click(
+                            cx.listener(move |this, _, window, cx| this.toggle(panel, window, cx)),
+                        )
                     }),
             )
     }
 
     /// The panel under its title; closing it gives its room to the work area.
     fn render_side_panel(&self, panel: SidePanel, cx: &mut Context<Self>) -> impl IntoElement {
-        let (_, title, _, _) = SIDE_TABS
+        let (_, title, _) = SIDE_TABS
             .into_iter()
             .find(|(side, ..)| *side == panel)
             .expect("every panel has a tab");
@@ -3800,18 +3844,16 @@ impl Render for Workspace {
                 this.work_area()
                     .update(cx, |area, cx| area.cycle(-1, window, cx))
             }))
-            .on_action(
-                cx.listener(|this, _: &ToggleServerPanel, _, cx| {
-                    this.toggle(SidePanel::Servers, cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &ToggleFilePanel, _, cx| this.toggle(SidePanel::Files, cx)),
-            )
+            .on_action(cx.listener(|this, _: &ToggleServerPanel, window, cx| {
+                this.toggle(SidePanel::Servers, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFilePanel, window, cx| {
+                this.toggle(SidePanel::Files, window, cx)
+            }))
             .on_action(cx.listener(Self::toggle_ai_panel))
             .on_action(cx.listener(Self::query_builder))
-            .on_action(cx.listener(|this, _: &ToggleProjectPanel, _, cx| {
-                this.toggle(SidePanel::Projects, cx)
+            .on_action(cx.listener(|this, _: &ToggleProjectPanel, window, cx| {
+                this.toggle(SidePanel::Projects, window, cx)
             }))
             .when(!cfg!(target_os = "macos"), |el| {
                 el.child(

@@ -1,135 +1,115 @@
-//! Help › Keyboard shortcuts: every shortcut, under the menu its command
-//! is in, and the editor's and grids' own.
+//! Help › Keyboard shortcuts: every command under the menu it is in, with
+//! its keys in the chosen profile, which a double click changes; and the
+//! editor's own keys.
 
-use gpui_kit::component::v_flex;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, IndexPath, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::menus::{QUERY_WINDOW, SERVER_TREE};
+use crate::icons::AppIcon;
+use crate::keymap::{self, Keymap, Os, PROFILES, Place, Profile};
+use crate::message::Message;
 use crate::property_grid::{Property, PropertyGrid, PropertyGridState};
 use crate::work_area::{Document, DocumentEvent};
 
-/// A command's shortcut, as the menus bind it.
-pub struct Shortcut {
-    /// "Edit › Code Folding"; a group of its own for keys of no menu.
-    pub group: SharedString,
-    pub label: SharedString,
-    /// As a key binding writes them; empty for those the command has
-    /// elsewhere, as the editor's Undo.
-    pub keys: String,
-    /// The key context it works in.
-    pub context: Option<&'static str>,
-    pub action: Option<Box<dyn Action>>,
-}
-
-/// The shortcuts, as the menus were built.
-#[derive(Default)]
-pub struct Shortcuts(pub Vec<Shortcut>);
-
-impl Global for Shortcuts {}
-
-/// Keys of no menu: the server tree's, the grids', the editor's own.
-pub const OTHERS: &[(&str, &str, &str, Option<&str>)] = &[
-    ("Servers Panel", "Refresh", "f5", Some(SERVER_TREE)),
-    ("Grids", "Copy", "secondary-c", Some("DataTable")),
-    (
-        "Grids",
-        "Copy with Headers",
-        "secondary-shift-c",
-        Some("DataTable"),
-    ),
-    ("Grids", "Select All", "secondary-a", Some("DataTable")),
-    ("Editor", "Show Completions", "ctrl-space", Some("Input")),
-    ("Editor", "Indent", "tab", Some("Input")),
-    ("Editor", "Indent", "ctrl-]", Some("Input")),
-    ("Editor", "Outdent", "shift-tab", Some("Input")),
-    ("Editor", "Outdent", "ctrl-[", Some("Input")),
-    ("Editor", "Previous Word", "ctrl-left", Some("Input")),
-    ("Editor", "Next Word", "ctrl-right", Some("Input")),
-    (
-        "Editor",
-        "Select to Previous Word",
-        "ctrl-shift-left",
-        Some("Input"),
-    ),
-    (
-        "Editor",
-        "Select to Next Word",
-        "ctrl-shift-right",
-        Some("Input"),
-    ),
-    (
-        "Editor",
-        "Delete Previous Word",
-        "ctrl-backspace",
-        Some("Input"),
-    ),
-    ("Editor", "Delete Next Word", "ctrl-delete", Some("Input")),
-    ("Editor", "Start of Line", "home", Some("Input")),
-    ("Editor", "End of Line", "end", Some("Input")),
-    (
-        "Editor",
-        "Select to Start of Line",
-        "shift-home",
-        Some("Input"),
-    ),
-    (
-        "Editor",
-        "Select to End of Line",
-        "shift-end",
-        Some("Input"),
-    ),
-    ("Editor", "Start of Text", "ctrl-home", Some("Input")),
-    ("Editor", "End of Text", "ctrl-end", Some("Input")),
-    (
-        "Editor",
-        "Select to Start of Text",
-        "ctrl-shift-home",
-        Some("Input"),
-    ),
-    (
-        "Editor",
-        "Select to End of Text",
-        "ctrl-shift-end",
-        Some("Input"),
-    ),
-    (
-        "Editor",
-        "Add Cursor Above",
-        ADD_CURSOR_ABOVE,
-        Some("Input"),
-    ),
-    (
-        "Editor",
-        "Add Cursor Below",
-        ADD_CURSOR_BELOW,
-        Some("Input"),
-    ),
+/// The editor's own keys, which stay.
+const EDITOR: &[(&str, &str)] = &[
+    ("Indent", "tab"),
+    ("Indent", "secondary-]"),
+    ("Outdent", "shift-tab"),
+    ("Outdent", "secondary-["),
+    ("Previous Word", WORD_LEFT),
+    ("Next Word", WORD_RIGHT),
+    ("Select to Previous Word", SELECT_WORD_LEFT),
+    ("Select to Next Word", SELECT_WORD_RIGHT),
+    ("Delete Previous Word", WORD_BACKSPACE),
+    ("Delete Next Word", WORD_DELETE),
+    ("Start of Line", "home"),
+    ("End of Line", "end"),
+    ("Select to Start of Line", "shift-home"),
+    ("Select to End of Line", "shift-end"),
+    ("Start of Text", TEXT_START),
+    ("End of Text", TEXT_END),
+    ("Select to Start of Text", SELECT_TEXT_START),
+    ("Select to End of Text", SELECT_TEXT_END),
+    ("Add Cursor Above", ADD_CURSOR_ABOVE),
+    ("Add Cursor Below", ADD_CURSOR_BELOW),
 ];
 
+#[cfg(target_os = "macos")]
+const WORD_LEFT: &str = "alt-left";
+#[cfg(not(target_os = "macos"))]
+const WORD_LEFT: &str = "ctrl-left";
+#[cfg(target_os = "macos")]
+const WORD_RIGHT: &str = "alt-right";
+#[cfg(not(target_os = "macos"))]
+const WORD_RIGHT: &str = "ctrl-right";
+#[cfg(target_os = "macos")]
+const SELECT_WORD_LEFT: &str = "alt-shift-left";
+#[cfg(not(target_os = "macos"))]
+const SELECT_WORD_LEFT: &str = "ctrl-shift-left";
+#[cfg(target_os = "macos")]
+const SELECT_WORD_RIGHT: &str = "alt-shift-right";
+#[cfg(not(target_os = "macos"))]
+const SELECT_WORD_RIGHT: &str = "ctrl-shift-right";
+#[cfg(target_os = "macos")]
+const WORD_BACKSPACE: &str = "alt-backspace";
+#[cfg(not(target_os = "macos"))]
+const WORD_BACKSPACE: &str = "ctrl-backspace";
+#[cfg(target_os = "macos")]
+const WORD_DELETE: &str = "alt-delete";
+#[cfg(not(target_os = "macos"))]
+const WORD_DELETE: &str = "ctrl-delete";
+#[cfg(target_os = "macos")]
+const TEXT_START: &str = "cmd-up";
+#[cfg(not(target_os = "macos"))]
+const TEXT_START: &str = "ctrl-home";
+#[cfg(target_os = "macos")]
+const TEXT_END: &str = "cmd-down";
+#[cfg(not(target_os = "macos"))]
+const TEXT_END: &str = "ctrl-end";
+#[cfg(target_os = "macos")]
+const SELECT_TEXT_START: &str = "cmd-shift-up";
+#[cfg(not(target_os = "macos"))]
+const SELECT_TEXT_START: &str = "ctrl-shift-home";
+#[cfg(target_os = "macos")]
+const SELECT_TEXT_END: &str = "cmd-shift-down";
+#[cfg(not(target_os = "macos"))]
+const SELECT_TEXT_END: &str = "ctrl-shift-end";
 #[cfg(target_os = "windows")]
 const ADD_CURSOR_ABOVE: &str = "ctrl-alt-up";
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+const ADD_CURSOR_ABOVE: &str = "cmd-alt-up";
+#[cfg(target_os = "linux")]
 const ADD_CURSOR_ABOVE: &str = "shift-alt-up";
 #[cfg(target_os = "windows")]
 const ADD_CURSOR_BELOW: &str = "ctrl-alt-down";
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+const ADD_CURSOR_BELOW: &str = "cmd-alt-down";
+#[cfg(target_os = "linux")]
 const ADD_CURSOR_BELOW: &str = "shift-alt-down";
 
-/// `secondary-k secondary-0` as people write it: Ctrl+K, Ctrl+0.
+/// `ctrl-k ctrl-0` as people write it: Ctrl+K, Ctrl+0.
 pub fn keys_text(keys: &str) -> String {
+    let mac = Os::current() == Os::Mac;
     keys.split_whitespace()
         .map(|stroke| {
             let mut rest = stroke;
             let mut parts = Vec::new();
-            // `secondary--` is the minus key.
+            // `ctrl--` is the minus key.
             while let Some((modifier, after)) = rest.split_once('-')
                 && !after.is_empty()
             {
                 let name = match modifier {
-                    "secondary" if cfg!(target_os = "macos") => "Cmd",
+                    "secondary" if mac => "Cmd",
                     "secondary" | "ctrl" => "Ctrl",
+                    "alt" if mac => "Option",
                     "alt" => "Alt",
                     "shift" => "Shift",
+                    "cmd" | "super" | "win" if mac => "Cmd",
                     "cmd" | "super" | "win" => "Super",
                     "fn" => "Fn",
                     _ => break,
@@ -157,6 +137,7 @@ fn key_name(key: &str) -> String {
         "end" => "End".into(),
         "pageup" => "Page Up".into(),
         "pagedown" => "Page Down".into(),
+        "pause" => "Pause".into(),
         "up" => "Up".into(),
         "down" => "Down".into(),
         "left" => "Left".into(),
@@ -165,87 +146,209 @@ fn key_name(key: &str) -> String {
     }
 }
 
-/// Where keys of `context` work.
-fn where_text(context: Option<&str>) -> &'static str {
-    match context {
-        None => "Anywhere in Water Data Studio.",
-        Some(context) if context.contains(QUERY_WINDOW) => "In a Query Analyzer.",
-        Some(context) if context.contains(SERVER_TREE) => {
-            "In the server tree of the Servers panel."
-        }
-        Some(context) if context.contains("DataTable") => "In a grid of rows.",
-        Some(_) => "While typing in an editor or a field.",
-    }
+/// Several keys, each as people write it.
+pub fn all_keys_text(keys: &[String]) -> String {
+    keys.iter()
+        .map(|keys| keys_text(keys))
+        .collect::<Vec<_>>()
+        .join("   or   ")
 }
 
-/// One row: the command, its keys, where they work.
+/// The profile and the main commands' keys, for the AI assistant.
+pub fn summary(cx: &App) -> String {
+    use crate::menus::{
+        Execute, KeyboardShortcuts, QueryAnalyzer, ResultsGrid, ResultsText, ResultsToggle,
+        SaveResults, ShowSettings,
+    };
+    let keymap = cx.global::<Keymap>();
+    let actions: [&dyn Action; 8] = [
+        &QueryAnalyzer,
+        &Execute,
+        &ResultsGrid,
+        &ResultsText,
+        &ResultsToggle,
+        &SaveResults,
+        &ShowSettings,
+        &KeyboardShortcuts,
+    ];
+    let keys: Vec<String> = actions
+        .into_iter()
+        .filter_map(|action| {
+            let ix = keymap.index_of(action)?;
+            let (group, label) = &keymap.commands[ix].entries[0];
+            match keymap.keys[ix].as_slice() {
+                [] => None,
+                keys => Some(format!(
+                    "{group} › {label}: {}",
+                    keys.iter()
+                        .map(|keys| keys_text(keys))
+                        .collect::<Vec<_>>()
+                        .join(" or ")
+                )),
+            }
+        })
+        .collect();
+    let changed = match keymap.custom() {
+        true => ", with the user's changes",
+        false => "",
+    };
+    format!(
+        "Keyboard shortcuts: the {} profile{changed}. {}.",
+        keymap.profile.name(),
+        keys.join("; ")
+    )
+}
+
+/// One row: a command, or one of the editor's own keys.
 struct Row {
     label: SharedString,
-    keys: Vec<String>,
-    place: &'static str,
+    keys: String,
+    place: SharedString,
+    command: Option<usize>,
+    changed: bool,
 }
 
+type ProfileSelect = Entity<SelectState<SearchableVec<&'static str>>>;
+
 pub struct ShortcutsView {
-    groups: Vec<(SharedString, Vec<Row>)>,
+    profile: ProfileSelect,
+    search: Entity<InputState>,
     grid: Entity<PropertyGridState>,
     focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl ShortcutsView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        let mut groups: Vec<(SharedString, Vec<Row>)> = Vec::new();
-        let keymap = cx.key_bindings();
-        let keymap = keymap.borrow();
-        for shortcut in &cx.global::<Shortcuts>().0 {
-            // A command without keys of the menu's takes those bound elsewhere.
-            let (keys, context) = match (&shortcut.keys, &shortcut.action) {
-                (keys, _) if !keys.is_empty() => (keys_text(keys), shortcut.context),
-                (_, Some(action)) => {
-                    match keymap.bindings_for_action(action.as_ref()).next_back() {
-                        Some(binding) => {
-                            let strokes: Vec<String> = binding
-                                .keystrokes()
-                                .iter()
-                                .map(|stroke| keys_text(&stroke.inner().unparse()))
-                                .collect();
-                            let editor = binding.predicate().is_some();
-                            (strokes.join(", "), editor.then_some("Input"))
-                        }
-                        None => continue,
-                    }
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let current = cx.global::<Keymap>().profile as usize;
+        let profile = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(PROFILES.to_vec()),
+                Some(IndexPath::new(current)),
+                window,
+                cx,
+            )
+        });
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let subscriptions = vec![
+            cx.subscribe(&profile, |_, _, event, cx| {
+                if let SelectEvent::Confirm(Some(name)) = event {
+                    keymap::set_profile(Profile::named(name), cx);
                 }
-                _ => continue,
+            }),
+            cx.subscribe(&search, |_, _, event, cx| {
+                if let InputEvent::Change = event {
+                    cx.notify();
+                }
+            }),
+            // Settings may pick another profile.
+            cx.observe_global_in::<Keymap>(window, |this, window, cx| {
+                let current = cx.global::<Keymap>().profile as usize;
+                this.profile.update(cx, |select, cx| {
+                    if select.selected_index(cx).map(|ix| ix.row) != Some(current) {
+                        select.set_selected_index(Some(IndexPath::new(current)), window, cx);
+                    }
+                });
+                cx.notify();
+            }),
+        ];
+        Self {
+            profile,
+            search,
+            grid: cx.new(|_| PropertyGridState::new(true)),
+            focus: cx.focus_handle(),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn groups(&self, cx: &App) -> Vec<(SharedString, Vec<Row>)> {
+        let keymap = cx.global::<Keymap>();
+        let mut groups: Vec<(SharedString, Vec<Row>)> = keymap
+            .groups
+            .iter()
+            .map(|group| (group.clone(), Vec::new()))
+            .collect();
+        let mut add = |group: &SharedString, row: Row| match groups
+            .iter_mut()
+            .find(|(name, _)| name == group)
+        {
+            Some((_, rows)) => rows.push(row),
+            None => groups.push((group.clone(), vec![row])),
+        };
+        for (ix, command) in keymap.commands.iter().enumerate() {
+            if command.pending {
+                continue;
+            }
+            // Without keys of its own, those GPUI Kit gives it, as Copy's.
+            let (keys, place) = match &keymap.keys[ix] {
+                keys if keys.is_empty() => match keymap::built_in(command.action.as_ref(), cx) {
+                    built_in if built_in.is_empty() => (Vec::new(), command.place),
+                    built_in => (built_in, Place::Editor),
+                },
+                keys => (keys.clone(), command.place),
             };
-            // A submenu's group after its menu's, whose items may come later.
-            if let Some((menu, _)) = shortcut.group.rsplit_once(" › ")
-                && !groups.iter().any(|(group, _)| group == menu)
-            {
-                groups.push((menu.to_owned().into(), Vec::new()));
+            for (group, label) in &command.entries {
+                add(
+                    group,
+                    Row {
+                        label: label.clone(),
+                        keys: all_keys_text(&keys),
+                        place: format!("{} Double-click to change its keys.", place.text()).into(),
+                        command: Some(ix),
+                        changed: keymap.changed(ix),
+                    },
+                );
             }
-            if !groups.iter().any(|(group, _)| *group == shortcut.group) {
-                groups.push((shortcut.group.clone(), Vec::new()));
+        }
+        let editor: SharedString = "Editor".into();
+        for (label, keys) in EDITOR {
+            add(
+                &editor,
+                Row {
+                    label: (*label).into(),
+                    keys: keys_text(&keymap::normal(keys, Os::current())),
+                    place: "In an editor. These keys stay as they are.".into(),
+                    command: None,
+                    changed: false,
+                },
+            );
+        }
+        // An editor command's keys in one row.
+        for (_, rows) in &mut groups {
+            let mut merged: Vec<Row> = Vec::new();
+            for row in rows.drain(..) {
+                match merged.iter_mut().find(|other| {
+                    other.command.is_none() && row.command.is_none() && other.label == row.label
+                }) {
+                    Some(other) => other.keys = format!("{}   or   {}", other.keys, row.keys),
+                    None => merged.push(row),
+                }
             }
-            let rows = &mut groups
-                .iter_mut()
-                .find(|(group, _)| *group == shortcut.group)
-                .expect("pushed above")
-                .1;
-            match rows.iter_mut().find(|row| row.label == shortcut.label) {
-                Some(row) if !row.keys.contains(&keys) => row.keys.push(keys),
-                Some(_) => {}
-                None => rows.push(Row {
-                    label: shortcut.label.clone(),
-                    keys: vec![keys],
-                    place: where_text(context),
-                }),
+            *rows = merged;
+        }
+        let query = self.search.read(cx).value().to_lowercase();
+        if !query.is_empty() {
+            for (group, rows) in &mut groups {
+                let in_group = group.to_lowercase().contains(&query);
+                rows.retain(|row| {
+                    in_group
+                        || row.label.to_lowercase().contains(&query)
+                        || row.keys.to_lowercase().contains(&query)
+                });
             }
         }
         groups.retain(|(_, rows)| !rows.is_empty());
-        Self {
-            groups,
-            grid: cx.new(|_| PropertyGridState::new(true)),
-            focus: cx.focus_handle(),
-        }
+        groups
+    }
+
+    fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = cx.global::<Keymap>().profile.name();
+        let text = format!("Drop your changes and take {name}'s keys again?");
+        Message::question("Keyboard shortcuts", text).ask(window, cx, |answer, _, cx| {
+            if answer == Some(0) {
+                keymap::reset(cx);
+            }
+        });
     }
 }
 
@@ -264,18 +367,27 @@ impl Document for ShortcutsView {
 }
 
 impl Render for ShortcutsView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let grid = self.groups.iter().fold(
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let keymap = cx.global::<Keymap>();
+        let custom = keymap.custom();
+        let name = keymap.profile.name();
+        let muted = cx.theme().muted_foreground;
+        let grid = self.groups(cx).into_iter().fold(
             PropertyGrid::new("shortcuts", &self.grid).label_width(280.),
             |grid, (group, rows)| {
                 grid.group(
-                    group.clone(),
-                    rows.iter().map(|row| {
-                        Property::new(
-                            row.label.clone(),
-                            row.place,
-                            SharedString::from(row.keys.join("   or   ")),
-                        )
+                    group,
+                    rows.into_iter().map(|row| {
+                        let keys = h_flex().gap_2().child(row.keys).when(row.changed, |keys| {
+                            keys.child(div().text_xs().text_color(muted).child("changed"))
+                        });
+                        let property = Property::new(row.label, row.place, keys);
+                        match row.command {
+                            Some(ix) => property.on_open(move |window, cx| {
+                                crate::keys_dialog::open(ix, window, cx)
+                            }),
+                            None => property.disabled(true),
+                        }
                     }),
                 )
             },
@@ -283,7 +395,37 @@ impl Render for ShortcutsView {
         v_flex()
             .size_full()
             .p_2()
+            .gap_2()
             .track_focus(&self.focus)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child("Profile")
+                    .child(
+                        div()
+                            .w(px(280.))
+                            .flex_none()
+                            .child(Select::new(&self.profile).small()),
+                    )
+                    .child(
+                        Button::new("reset-keys")
+                            .small()
+                            .outline()
+                            .flex_none()
+                            .label(format!("Reset to {name}"))
+                            .disabled(!custom)
+                            .on_click(cx.listener(|this, _, window, cx| this.reset(window, cx))),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div().w(px(240.)).flex_none().child(
+                            Input::new(&self.search)
+                                .small()
+                                .prefix(Icon::new(AppIcon::Search).small()),
+                        ),
+                    ),
+            )
             .child(grid.flex_1())
     }
 }
@@ -294,11 +436,12 @@ mod tests {
 
     #[test]
     fn keys_as_people_write_them() {
-        assert_eq!(keys_text("secondary-k secondary-0"), "Ctrl+K, Ctrl+0");
-        assert_eq!(keys_text("secondary-alt--"), "Ctrl+Alt+-");
-        assert_eq!(keys_text("secondary-shift-["), "Ctrl+Shift+[");
+        assert_eq!(keys_text("ctrl-k ctrl-0"), "Ctrl+K, Ctrl+0");
+        assert_eq!(keys_text("ctrl-alt--"), "Ctrl+Alt+-");
+        assert_eq!(keys_text("ctrl-shift-["), "Ctrl+Shift+[");
         assert_eq!(keys_text("f5"), "F5");
         assert_eq!(keys_text("shift-f3"), "Shift+F3");
         assert_eq!(keys_text("ctrl-space"), "Ctrl+Space");
+        assert_eq!(keys_text("alt-pause"), "Alt+Pause");
     }
 }

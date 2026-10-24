@@ -129,14 +129,14 @@ const QUOTE_BACKTICKS: &[&str] = &["None", "`name`"];
 
 pub const GENERAL_APPEARANCE: usize = 0;
 pub const GENERAL_SCRIPTING: usize = 1;
-pub const SCRIPTS_POSTGRES: usize = 3;
-pub const SCRIPTS_SQL_SERVER: usize = 4;
-pub const SCRIPTS_MYSQL: usize = 5;
-pub const SCRIPTS_MARIADB: usize = 6;
-pub const SCRIPTS_ORACLE: usize = 7;
-pub const SCRIPTS_SQLITE: usize = 8;
-pub const SCRIPTS_DB2: usize = 9;
-pub const AI_ASSISTANT: usize = 10;
+pub const SCRIPTS_POSTGRES: usize = 4;
+pub const SCRIPTS_SQL_SERVER: usize = 5;
+pub const SCRIPTS_MYSQL: usize = 6;
+pub const SCRIPTS_MARIADB: usize = 7;
+pub const SCRIPTS_ORACLE: usize = 8;
+pub const SCRIPTS_SQLITE: usize = 9;
+pub const SCRIPTS_DB2: usize = 10;
+pub const AI_ASSISTANT: usize = 11;
 /// Off, or the provider the AI Assist panel talks with.
 pub const AI_PROVIDER: &str = "ai.provider";
 pub const AI_OFF: &str = "Off";
@@ -145,6 +145,10 @@ pub const AI_SIDE: &str = "ai.panel_side";
 pub const TAB_POSITION: &str = "documents.tab_position";
 /// "Follow system" follows the desktop's light or dark mode.
 pub const THEME: &str = "appearance.theme";
+/// The keyboard shortcuts' profile, by name.
+pub const KEYMAP_PROFILE: &str = "keyboard.profile";
+/// The user's keys, per profile and command.
+pub const KEYMAP_CUSTOM: &str = "keyboard.custom";
 const COMPLETION_CASE: &[&str] = &["Default", "Upper", "Lower"];
 
 pub const PAGES: &[Page] = &[
@@ -200,6 +204,14 @@ pub const PAGES: &[Page] = &[
                 kind: Kind::Check(false),
             },
         ],
+    },
+    Page {
+        path: ["General", "Keyboard"],
+        settings: &[Setting {
+            key: KEYMAP_PROFILE,
+            label: "Keyboard Shortcuts",
+            kind: Kind::Choice(crate::keymap::PROFILES, "Water Data Studio"),
+        }],
     },
     Page {
         path: ["General", "Auto Completion"],

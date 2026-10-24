@@ -17,6 +17,7 @@ use gpui_kit::*;
 use crate::editor_colors;
 use crate::find::{Finder, LIMIT, Options};
 use crate::icons::AppIcon;
+use crate::keymap::Keymap;
 
 actions!(
     find_bar,
@@ -60,8 +61,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-alt-enter", ReplaceAll, keys),
         KeyBinding::new("up", OlderSearch, keys),
         KeyBinding::new("down", NewerSearch, keys),
-        KeyBinding::new("secondary-h", Replace, keys),
     ]);
+    // Edit › Replace's keys, here too.
+    let replace: Vec<KeyBinding> = cx
+        .global::<Keymap>()
+        .keys_of(&Replace)
+        .iter()
+        .map(|replace| KeyBinding::new(replace, Replace, keys))
+        .collect();
+    cx.bind_keys(replace);
 }
 
 /// Searches of this run of the app, newest last.

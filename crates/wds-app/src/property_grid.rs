@@ -1,6 +1,7 @@
 //! Grouped property grid with a description panel.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, Toggle, ToggleVariants};
 use gpui_kit::component::scroll::ScrollableElement;
@@ -15,11 +16,14 @@ use crate::toolbar::{separator, toolbar};
 
 const LABEL_WIDTH: f32 = 180.;
 
+type Open = Rc<dyn Fn(&mut Window, &mut App)>;
+
 pub struct Property {
     label: SharedString,
     description: SharedString,
     editor: AnyElement,
     disabled: bool,
+    open: Option<Open>,
 }
 
 impl Property {
@@ -33,7 +37,14 @@ impl Property {
             description: description.into(),
             editor: editor.into_any_element(),
             disabled: false,
+            open: None,
         }
+    }
+
+    /// What a double click on the row does.
+    pub fn on_open(mut self, open: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.open = Some(Rc::new(open));
+        self
     }
 
     /// A property that does not apply: its label is dimmed.
@@ -188,6 +199,7 @@ impl RenderOnce for PropertyGrid {
             let state = state.clone();
             let label = property.label;
             let disabled = property.disabled;
+            let open = property.open;
             h_flex()
                 .id(SharedString::from(format!("{}/{label}", key.0)))
                 .flex_none()
@@ -201,6 +213,13 @@ impl RenderOnce for PropertyGrid {
                         if grid.selected.as_ref() != Some(&key) {
                             grid.selected = Some(key.clone());
                             cx.notify();
+                        }
+                    })
+                })
+                .when_some(open, |row, open| {
+                    row.on_click(move |event, window, cx| {
+                        if event.click_count() == 2 {
+                            open(window, cx);
                         }
                     })
                 })

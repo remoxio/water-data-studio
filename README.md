@@ -137,8 +137,8 @@ registered in ADS (`~/.datastudio/connections`) with their groups; it opens
 once by itself when that folder is there, and can be run again.
 
 In the server tree, right-click selects a node and opens its menu (a schema,
-a folder of objects, an object). F5 refreshes the selected node while the tree
-has focus. Ctrl and Shift click select several nodes; dragging them into a
+a folder of objects, an object). F5 (DataGrip's keys: Ctrl+F5) refreshes the
+selected node while the tree has focus. Ctrl and Shift click select several nodes; dragging them into a
 query window drops their names, comma separated, where they are dropped.
 The server tree, scripts, forms and auto completion work on PostgreSQL,
 SQL Server, MySQL, MariaDB, Oracle and SQLite; a MySQL or MariaDB database is a
@@ -160,7 +160,7 @@ statements, and which form fields apply (`Catalog`, `Scripts` and `Forms` in
 queries but cannot be browsed yet.
 Query windows complete the server's keywords, schemas, their
 objects after `schema.`, and columns after a table or its alias and `.`
-(Query › Auto Complete, Ctrl+Space); the lists are read as needed and kept
+(Query › Auto Complete; Ctrl+Space shows the list); the lists are read as needed and kept
 until Query › Refresh Auto Schema. A schema's menu creates, drops and shows schemas, and writes their
 CREATE and DROP scripts into a query window. A table's menu writes its
 SELECT, INSERT, UPDATE and DELETE templates, CREATE (Full adds storage,
@@ -188,6 +188,18 @@ unsaved input asks first. Query Analyzer as opens a query window logged in as
 another user. F5 or Ctrl+E runs the query.
 Settings (Ctrl+,; File › Settings, or Water Data Studio › Settings on
 macOS) are saved to `options.json` next to `connections/`.
+Keyboard shortcuts come in profiles (Settings › General › Keyboard, or the
+top of Help › Keyboard shortcuts): Water Data Studio's own, and those of SQL
+Server Management Studio, JetBrains DataGrip, Aqua Data Studio and Visual
+Studio Code, each for Windows and Linux and for macOS. A profile gives its
+keys to the commands it knows; the others keep Water Data Studio's unless the
+profile uses those keys, and keys the system keeps (macOS's ⌘Q and ⌘H,
+Linux's Ctrl+Alt+F1…F12) go only to the commands they belong to. Help ›
+Keyboard shortcuts lists every command; a double click changes its keys,
+pressed in a box that takes them before any command does, with a warning
+when other commands or the desktop use them. The changes are kept per
+profile, and Reset drops them. The keys are written as GPUI binds them in
+`menus.rs` (Water Data Studio's) and `keymap.rs` (the other profiles).
 Icons are [Tabler](https://tabler.io/icons) (MIT) and, where Tabler has none,
 [Material Design Icons](https://pictogrammers.com/library/mdi/) (Apache-2.0),
 bundled in `crates/wds-app/assets/icons` with their licenses. Toolbar icons are
