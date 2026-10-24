@@ -14,7 +14,7 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, FocusableExt, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_ai::{Call, Chat, Event, Provider, Reply, Stop};
@@ -619,11 +619,14 @@ impl Render for AiPanel {
             .child(
                 div()
                     .flex_none()
-                    .p_2()
                     .border_t_1()
                     .border_color(theme.border)
                     .child(
+                        // The panel's full width, without a frame of its own.
                         InputGroup::new("ai-input")
+                            .rounded_none()
+                            .border_0()
+                            .focus_ring(false)
                             .input(Textarea::new(&self.input))
                             .addon(
                                 InputGroupAddon::new("ai-actions")
