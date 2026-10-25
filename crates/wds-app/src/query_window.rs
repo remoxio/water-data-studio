@@ -40,8 +40,9 @@ use crate::large_values::{self, Origin, Request};
 use crate::menus::{
     CopyWithHeaders, Describe, Execute, ExecuteExplain, ExecuteExplainAnalyze, FindNext,
     FindPrevious, FindWordAtCaret, Fold, FoldAll, FoldSelection, Pending, QUERY_WINDOW,
-    RefreshAutoSchema, ResultsForm, ResultsGrid, ResultsText, ResultsToggle, SaveResults,
-    ToLowerCase, ToUpperCase, ToggleAutoComplete, Unfold, UnfoldAll, UnfoldSelection, ViewValue,
+    RefreshAutoSchema, ResultsForm, ResultsGrid, ResultsText, ResultsToggle, Save, SaveAs,
+    SaveResults, ToLowerCase, ToUpperCase, ToggleAutoComplete, Unfold, UnfoldAll, UnfoldSelection,
+    ViewValue,
 };
 use crate::message::Message;
 use crate::minimap::Minimap;
@@ -55,6 +56,7 @@ use crate::servers::Registration;
 use crate::servers_panel::{ServersPanel, error_text};
 use crate::session::{self, Session};
 use crate::sql_highlighter;
+use crate::text_file::TextFile;
 use crate::toolbar::{self, separator, toolbar};
 use crate::tree_row::DraggedObjects;
 use crate::value_viewer::{self, SaveWhole};
@@ -461,6 +463,9 @@ pub struct QueryWindow {
     /// The server's databases; picking one connects the next run to it.
     databases: Entity<SelectState<Vec<SharedString>>>,
     editor: Entity<EditorState>,
+    /// The file the script is saved in, and whether it changed since.
+    file: Option<TextFile>,
+    edited: bool,
     folds: Rc<RefCell<sql_highlighter::Folds>>,
     max_results: Entity<InputState>,
     /// The window's own connection, opened on the first run.
@@ -553,8 +558,9 @@ impl QueryWindow {
             editor.set_cursor_position(Position::new(0, 0), window, cx);
             editor
         });
-        let changes = cx.subscribe(&editor, |_, _, event, cx| {
+        let changes = cx.subscribe(&editor, |this, _, event, cx| {
             if let InputEvent::Change = event {
+                this.edited = true;
                 cx.notify();
             }
         });
@@ -603,6 +609,8 @@ impl QueryWindow {
             password: None,
             databases,
             editor,
+            file: None,
+            edited: false,
             folds: folds.unwrap_or_default(),
             max_results: cx.new(|cx| InputState::new(window, cx).placeholder("Max Results")),
             session: None,
@@ -2269,6 +2277,41 @@ impl QueryWindow {
     fn text_is_empty(&self, cx: &App) -> bool {
         self.editor.read(cx).text().len() == 0
     }
+
+    /// The script is `file`'s, as just read or saved.
+    pub fn set_file(&mut self, file: TextFile, cx: &mut Context<Self>) {
+        crate::recent::add(&file.path, cx);
+        self.file = Some(file);
+        self.edited = false;
+        cx.notify();
+    }
+
+    /// File › Save, into the script's file; Save As, or Save of a script
+    /// without one, asks where.
+    fn save(&mut self, as_new: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match (&self.file, as_new) {
+            (Some(file), false) => self.write(file.clone(), window, cx),
+            (current, _) => {
+                let current = current.as_ref();
+                let name = current.map_or("Untitled.sql".into(), TextFile::name);
+                let this = cx.entity().downgrade();
+                TextFile::ask(name, current, window, cx, move |file, window, cx| {
+                    let _ = this.update(cx, |this, cx| this.write(file, window, cx));
+                });
+            }
+        }
+    }
+
+    fn write(&mut self, file: TextFile, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.editor.read(cx).value();
+        match file.write(&text) {
+            Ok(()) => self.set_file(file, cx),
+            Err(err) => {
+                let text = format!("{} could not be saved: {err}", file.path.display());
+                Message::error("Save", text).show(window, cx);
+            }
+        }
+    }
 }
 
 fn tinted(icon: AppIcon, tint: Tint, cx: &App) -> Icon {
@@ -2573,11 +2616,15 @@ impl Document for QueryWindow {
 
     fn title(&self, cx: &App) -> SharedString {
         let changed = if self.has_changes(cx) { "*" } else { "" };
-        format!("{} [Untitled]{changed}", self.title).into()
+        let name = self.file.as_ref().map_or("Untitled".into(), TextFile::name);
+        format!("{} [{name}]{changed}", self.title).into()
     }
 
     fn has_changes(&self, cx: &App) -> bool {
-        !self.text_is_empty(cx)
+        match self.file {
+            Some(_) => self.edited,
+            None => !self.text_is_empty(cx),
+        }
     }
 
     fn discard_text(&self) -> &'static str {
@@ -2707,6 +2754,8 @@ impl Render for QueryWindow {
                 cx.listener(|this, _: &ResultsForm, _, cx| this.show_output(Output::Form, cx)),
             )
             .on_action(cx.listener(|this, _: &ResultsToggle, _, cx| this.toggle_output(cx)))
+            .on_action(cx.listener(|this, _: &Save, window, cx| this.save(false, window, cx)))
+            .on_action(cx.listener(|this, _: &SaveAs, window, cx| this.save(true, window, cx)))
             .on_action(
                 cx.listener(|this, _: &SaveResults, window, cx| {
                     this.save_results(None, window, cx)

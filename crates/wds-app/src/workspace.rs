@@ -69,6 +69,7 @@ use crate::shortcuts::keys_text;
 use crate::synonym_form::{self, SynonymTarget};
 use crate::table_form::{Lists, TableForm};
 use crate::tablespace_form::{self, TablespaceTarget};
+use crate::text_file::TextFile;
 use crate::tree_menu::{
     AggregateProperties, AlterAccount, AlterAggregate, AlterBound, AlterDatabase, AlterDatatype,
     AlterDomain, AlterIndex, AlterOperator, AlterRoutine, AlterRule, AlterSequence, AlterSynonym,
@@ -2901,28 +2902,26 @@ impl Workspace {
             }
             return;
         }
-        let text = match std::fs::read(&path) {
-            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-            Err(err) => {
-                if err.kind() == std::io::ErrorKind::NotFound {
+        let (file, text) = match TextFile::read(&path, None) {
+            Ok(read) => read,
+            Err(text) => {
+                if !path.exists() {
                     crate::recent::remove(&path, cx);
                 }
-                let text = format!("{} could not be opened: {err}", path.display());
                 return Message::error("Open", text).show(window, cx);
             }
         };
-        if let Some(place) = self.query_place(window, cx) {
-            let opened = self.open_query(
+        if let Some(place) = self.query_place(window, cx)
+            && let Some(query) = self.open_query(
                 &place.reg.name,
                 place.database,
                 place.schema,
                 &text,
                 window,
                 cx,
-            );
-            if opened.is_some() {
-                crate::recent::add(&path, cx);
-            }
+            )
+        {
+            query.update(cx, |query, cx| query.set_file(file, cx));
         }
     }
 
