@@ -111,6 +111,8 @@ impl Dialect {
         match self {
             Dialect::SqlServer => Some(&mssql::SqlServer),
             Dialect::Postgres => Some(&postgres::Postgres),
+            Dialect::MySql => Some(&mysql::MYSQL),
+            Dialect::MariaDb => Some(&mysql::MARIADB),
             Dialect::Sqlite => Some(&sqlite::Sqlite),
             _ => None,
         }

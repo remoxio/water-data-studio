@@ -666,8 +666,10 @@ fn databases_menu(
         CreateDatabase,
     );
     let menu = menu.menu_icon("Create Database", AppIcon::Plus, create);
+    // Restored as a new database: from a server's backup, or a client's.
     let restores = target.dialect().and_then(|d| d.admin()).is_some_and(|a| {
-        a.tasks().restore && a.backup_files() == wds_catalog::admin::Files::Server
+        a.tasks().restore
+            && (a.backup_files() == wds_catalog::admin::Files::Server || a.client().is_some())
     });
     let menu = menu.when(restores, |menu| {
         menu.menu_icon(

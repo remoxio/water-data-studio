@@ -6,6 +6,7 @@ use std::{fs, io};
 
 use gpui_kit::Global;
 use serde_json::Value;
+use wds_catalog::admin::Client;
 use wds_catalog::{Dialect, Quote};
 
 use wds_servers::registry::config_dir;
@@ -18,6 +19,8 @@ pub enum Kind {
     Choice(&'static [&'static str], &'static str),
     /// Kept sealed, shown masked.
     Secret,
+    /// The folder of a client's tools; empty to find them.
+    Folder(Client),
 }
 
 pub struct Setting {
@@ -137,6 +140,7 @@ pub const SCRIPTS_ORACLE: usize = 8;
 pub const SCRIPTS_SQLITE: usize = 9;
 pub const SCRIPTS_DB2: usize = 10;
 pub const AI_ASSISTANT: usize = 11;
+pub const CLIENT_TOOLS: usize = 12;
 /// Off, or the provider the AI Assist panel talks with.
 pub const AI_PROVIDER: &str = "ai.provider";
 pub const AI_OFF: &str = "Off";
@@ -509,6 +513,26 @@ pub const PAGES: &[Page] = &[
             },
         ],
     },
+    Page {
+        path: ["General", "Client Tools"],
+        settings: &[
+            Setting {
+                key: "clients.postgres",
+                label: "PostgreSQL",
+                kind: Kind::Folder(Client::Postgres),
+            },
+            Setting {
+                key: "clients.mysql",
+                label: "MySQL",
+                kind: Kind::Folder(Client::MySql),
+            },
+            Setting {
+                key: "clients.mariadb",
+                label: "MariaDB",
+                kind: Kind::Folder(Client::MariaDb),
+            },
+        ],
+    },
 ];
 
 /// Values set by the user; the others are the defaults.
@@ -630,7 +654,7 @@ fn default(key: &str) -> Value {
         Kind::Check(default) => Value::Bool(default),
         Kind::Text(default) | Kind::Choice(_, default) => Value::String(default.to_owned()),
         Kind::Number(default) => Value::from(default),
-        Kind::Secret => Value::String(String::new()),
+        Kind::Secret | Kind::Folder(_) => Value::String(String::new()),
     }
 }
 
@@ -689,6 +713,21 @@ mod tests {
                 assert!(page.settings.iter().any(|s| s.key == key), "{key}");
             }
         }
+    }
+
+    #[test]
+    fn client_tools_have_their_folders() {
+        for client in [Client::Postgres, Client::MySql, Client::MariaDb] {
+            let key = crate::client_tools::key(client);
+            assert!(
+                PAGES[CLIENT_TOOLS]
+                    .settings
+                    .iter()
+                    .any(|s| s.key == key && matches!(s.kind, Kind::Folder(c) if c == client)),
+                "{key}"
+            );
+        }
+        assert_eq!(PAGES[AI_ASSISTANT].path[1], "AI Assistant");
     }
 
     #[test]

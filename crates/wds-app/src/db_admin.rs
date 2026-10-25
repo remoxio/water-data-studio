@@ -1,5 +1,6 @@
 //! A database's Tasks: Take Offline, Bring Online, Shrink Database, Shrink
-//! Files, Back Up and Restore, as the dialect's [`Admin`] gives them. Each
+//! Files, Back Up and Restore, as the dialect's [`Admin`] gives them; a
+//! client's tools back up and restore in [`crate::dump_dialog`]. Each
 //! dialog works on a connection of its own, so a long backup leaves the
 //! tree free; a database going offline or restored over loses the tree's
 //! connection first.
@@ -30,6 +31,8 @@ use wds_catalog::admin::{
 };
 use wds_catalog::{Dialect, Row};
 
+use crate::client_tools::Heard;
+use crate::dump_dialog;
 use crate::icons::AppIcon;
 use crate::message::Message;
 use crate::options::Options;
@@ -59,13 +62,13 @@ pub struct Place {
 }
 
 impl Place {
-    fn admin(&self) -> &'static dyn Admin {
+    pub(crate) fn admin(&self) -> &'static dyn Admin {
         self.dialect
             .admin()
             .expect("only dialects with tasks offer them")
     }
 
-    fn quote(&self, cx: &App) -> wds_catalog::Quote {
+    pub(crate) fn quote(&self, cx: &App) -> wds_catalog::Quote {
         cx.global::<Options>().quote(self.dialect)
     }
 
@@ -82,7 +85,7 @@ impl Place {
 
     /// Closes the tree's connection to the database, then reads the
     /// server's databases again once `done` is.
-    fn closing(&self, cx: &mut App) -> impl Future<Output = ()> + use<> {
+    pub(crate) fn closing(&self, cx: &mut App) -> impl Future<Output = ()> + use<> {
         let closed = self
             .servers
             .update(cx, |servers, _| {
@@ -96,7 +99,7 @@ impl Place {
         }
     }
 
-    fn reload(&self, window: &mut Window, cx: &mut App) {
+    pub(crate) fn reload(&self, window: &mut Window, cx: &mut App) {
         let server = self.server.clone();
         let _ = self.servers.update(cx, |servers, cx| {
             servers.reload(&server, &wds_catalog::Node::Databases, window, cx)
@@ -105,14 +108,14 @@ impl Place {
 }
 
 /// A read and its parameters.
-type Query = (String, Vec<String>);
+pub(crate) type Query = (String, Vec<String>);
 
-fn query(sql: impl Into<String>) -> Query {
+pub(crate) fn query(sql: impl Into<String>) -> Query {
     (sql.into(), Vec::new())
 }
 
 /// Reads on a connection of the dialog's own.
-fn read(
+pub(crate) fn read(
     session: &Session,
     reg: Registration,
     queries: Vec<Query>,
@@ -140,7 +143,8 @@ fn execute(
     statements: Vec<String>,
     update: bool,
     stop: Arc<AtomicBool>,
-    heard: mpsc::UnboundedSender<String>,
+    heard: mpsc::UnboundedSender<Heard>,
+    admin: &'static dyn Admin,
 ) -> oneshot::Receiver<Result<(), String>> {
     session.run(move |conn| {
         session::connect(conn, &reg).map_err(|err| error_text(&err.to_string()))?;
@@ -156,7 +160,10 @@ fn execute(
                     sql,
                     None,
                     |message| {
-                        let _ = heard.unbounded_send(message);
+                        if let Some(percent) = admin.progress(&message) {
+                            let _ = heard.unbounded_send(Heard::Percent(percent));
+                        }
+                        let _ = heard.unbounded_send(Heard::Said(message));
                     },
                     &stop,
                 )
@@ -173,14 +180,14 @@ fn execute(
 
 /// A task running: its progress and how to stop it.
 #[derive(Default)]
-struct Run {
+pub(crate) struct Run {
     running: bool,
     progress: Option<u8>,
     status: Option<String>,
     stop: Arc<AtomicBool>,
 }
 
-trait Task: Render + Sized + 'static {
+pub(crate) trait Task: Render + Sized + 'static {
     fn place(&self) -> &Place;
     fn session(&self) -> &Session;
     fn run(&self) -> &Run;
@@ -200,6 +207,29 @@ fn start<T: Task>(
     cx: &mut Context<T>,
     after: impl FnOnce(&Place, &mut Window, &mut App) + 'static,
 ) {
+    let session = this.session().clone();
+    let (reg, admin) = (this.place().reg.clone(), this.place().admin());
+    launch(this, title, told, window, cx, after, move |stop, heard| {
+        execute(&session, reg, statements, update, stop, heard, admin)
+    });
+}
+
+/// Starts `job`, given the stop flag and where it tells its progress, its
+/// progress shown; once it ran, closes the dialog, tells `told` and does
+/// `after`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn launch<T: Task>(
+    this: &mut T,
+    title: &'static str,
+    told: String,
+    window: &mut Window,
+    cx: &mut Context<T>,
+    after: impl FnOnce(&Place, &mut Window, &mut App) + 'static,
+    job: impl FnOnce(
+        Arc<AtomicBool>,
+        mpsc::UnboundedSender<Heard>,
+    ) -> oneshot::Receiver<Result<(), String>>,
+) {
     let stop = Arc::new(AtomicBool::new(false));
     *this.run_mut() = Run {
         running: true,
@@ -210,22 +240,14 @@ fn start<T: Task>(
     cx.notify();
     let place = this.place().clone();
     let (heard, mut messages) = mpsc::unbounded();
-    let done = execute(
-        this.session(),
-        place.reg.clone(),
-        statements,
-        update,
-        stop.clone(),
-        heard,
-    );
-    let admin = place.admin();
+    let done = job(stop.clone(), heard);
     cx.spawn_in(window, async move |this, cx| {
-        while let Some(message) = messages.next().await {
+        while let Some(heard) = messages.next().await {
             let _ = this.update(cx, |this, cx| {
-                if let Some(percent) = admin.progress(&message) {
-                    this.run_mut().progress = Some(percent);
+                match heard {
+                    Heard::Percent(percent) => this.run_mut().progress = Some(percent),
+                    Heard::Said(said) => this.run_mut().status = Some(said),
                 }
-                this.run_mut().status = Some(message);
                 cx.notify();
             });
         }
@@ -252,7 +274,7 @@ fn start<T: Task>(
     .detach();
 }
 
-fn show<V: Render>(title: String, view: Entity<V>, window: &mut Window, cx: &mut App) {
+pub(crate) fn show<V: Render>(title: String, view: Entity<V>, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, window, _| {
         let free = window.viewport_size().height - px(560.);
         dialog
@@ -265,7 +287,7 @@ fn show<V: Render>(title: String, view: Entity<V>, window: &mut Window, cx: &mut
 }
 
 /// Progress, or what a running task said last.
-fn progress_row(run: &Run, cx: &App) -> Option<AnyElement> {
+pub(crate) fn progress_row(run: &Run, cx: &App) -> Option<AnyElement> {
     run.running.then(|| {
         v_flex()
             .gap_1()
@@ -286,7 +308,7 @@ fn progress_row(run: &Run, cx: &App) -> Option<AnyElement> {
 
 /// Script on the left; the task's own button and Cancel, or Stop while it
 /// runs, on the right.
-fn footer<T: Task>(
+pub(crate) fn footer<T: Task>(
     this: &T,
     ok: &'static str,
     ok_enabled: bool,
@@ -332,7 +354,7 @@ fn footer<T: Task>(
         })
 }
 
-fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
+pub(crate) fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .text_sm()
         .text_color(cx.theme().muted_foreground)
@@ -489,6 +511,7 @@ pub fn bring_online(place: Place, window: &mut Window, cx: &mut App) {
         false,
         Arc::default(),
         heard,
+        place.admin(),
     );
     window
         .spawn(cx, async move |cx| {
@@ -899,6 +922,9 @@ impl Render for ShrinkFileDialog {
 
 pub fn backup(place: Place, window: &mut Window, cx: &mut App) {
     let admin = place.admin();
+    if let Some(client) = admin.client() {
+        return dump_dialog::backup(place, client, window, cx);
+    }
     let session = Session::new();
     let mut queries = Vec::new();
     let local = admin.backup_files() == Files::Local;
@@ -1214,6 +1240,9 @@ impl Render for BackupDialog {
 
 pub fn restore(place: Place, window: &mut Window, cx: &mut App) {
     let admin = place.admin();
+    if let Some(client) = admin.client() {
+        return dump_dialog::restore(place, client, window, cx);
+    }
     let session = Session::new();
     let local = admin.backup_files() == Files::Local;
     let queries = match local {

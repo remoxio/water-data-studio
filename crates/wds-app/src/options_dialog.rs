@@ -13,7 +13,9 @@ use gpui_kit::component::{ActiveTheme, IndexPath, Sizable, WindowExt, h_flex, v_
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::Value;
+use wds_catalog::admin::Client;
 
+use crate::client_tools::{self, Found};
 use crate::icons::AppIcon;
 use crate::message::Message;
 use crate::options::{Kind, Options, PAGES};
@@ -41,6 +43,13 @@ pub fn open(page: usize, window: &mut Window, cx: &mut App) {
     });
 }
 
+/// A client's tools, as their folder setting finds them.
+enum Finding {
+    Looking,
+    Found(Found),
+    Missing(String),
+}
+
 struct OptionsDialog {
     options: Options,
     page: usize,
@@ -48,6 +57,7 @@ struct OptionsDialog {
     tree: Entity<TreeState>,
     texts: HashMap<&'static str, Entity<InputState>>,
     choices: HashMap<&'static str, Choice>,
+    findings: HashMap<&'static str, Finding>,
     collapsed: HashSet<&'static str>,
     _subscriptions: Vec<Subscription>,
 }
@@ -88,12 +98,16 @@ impl OptionsDialog {
                     });
                     texts.insert(setting.key, input);
                 }
+                Kind::Folder(_) => {
+                    let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
+                    texts.insert(setting.key, input);
+                }
                 Kind::Check(_) => {}
             }
         }
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let tree = cx.new(|cx| TreeState::new(cx));
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.subscribe(&search, |this, _, event, cx| {
                 if let InputEvent::Change = event {
                     this.filter(cx);
@@ -107,6 +121,26 @@ impl OptionsDialog {
                 }
             }),
         ];
+        let folders: Vec<(&'static str, Client)> = PAGES
+            .iter()
+            .flat_map(|page| page.settings)
+            .filter_map(|setting| match setting.kind {
+                Kind::Folder(client) => Some((setting.key, client)),
+                _ => None,
+            })
+            .collect();
+        for (key, client) in &folders {
+            let (key, client) = (*key, *client);
+            subscriptions.push(cx.subscribe_in(
+                &texts[key],
+                window,
+                move |this, _, event, window, cx| {
+                    if let InputEvent::Change = event {
+                        this.find(key, client, window, cx);
+                    }
+                },
+            ));
+        }
         let mut this = Self {
             options,
             page,
@@ -114,11 +148,76 @@ impl OptionsDialog {
             tree,
             texts,
             choices,
+            findings: HashMap::new(),
             collapsed: HashSet::new(),
             _subscriptions: subscriptions,
         };
+        for (key, client) in folders {
+            this.find(key, client, window, cx);
+        }
         this.filter(cx);
         this
+    }
+
+    /// Finds a client's tools where its folder setting says, off the UI
+    /// thread; an empty one shows the folder they were found in.
+    fn find(
+        &mut self,
+        key: &'static str,
+        client: Client,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = self.texts[key].clone();
+        let folder = input.read(cx).value().to_string();
+        self.findings.insert(key, Finding::Looking);
+        cx.notify();
+        let finding = {
+            let folder = folder.clone();
+            cx.background_spawn(async move { client_tools::find(client, &folder) })
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let found = finding.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if input.read(cx).value() != folder.as_str() {
+                    return;
+                }
+                let placeholder = match (&found, folder.trim().is_empty()) {
+                    (Ok(found), true) => found.folder.display().to_string(),
+                    _ => String::new(),
+                };
+                input.update(cx, |input, cx| {
+                    input.set_placeholder(placeholder, window, cx)
+                });
+                let finding = match found {
+                    Ok(found) => Finding::Found(found),
+                    Err(reason) => Finding::Missing(reason),
+                };
+                this.findings.insert(key, finding);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn browse(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.texts[key].clone();
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Select".into()),
+        });
+        cx.spawn_in(window, async move |_, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await
+                && let Some(folder) = paths.into_iter().next()
+            {
+                let _ = input.update_in(cx, |input, window, cx| {
+                    input.set_value(folder.display().to_string(), window, cx)
+                });
+            }
+        })
+        .detach();
     }
 
     /// Shows the pages whose name or settings contain the search text.
@@ -206,6 +305,9 @@ impl OptionsDialog {
                     Some(choice) => Value::String((*choice).to_owned()),
                     None => continue,
                 },
+                Kind::Folder(_) => {
+                    Value::String(self.texts[setting.key].read(cx).value().trim().into())
+                }
                 Kind::Secret => {
                     let text = self.texts[setting.key].read(cx).value().trim().to_owned();
                     if Some(&text) == options.secret(setting.key).as_ref() {
@@ -301,6 +403,49 @@ impl OptionsDialog {
                     .appearance(false)
                     .mask_toggle()
                     .into_any_element(),
+                Kind::Folder(client) => {
+                    let key = setting.key;
+                    let (status, missing) = match self.findings.get(key) {
+                        Some(Finding::Found(found)) => (
+                            format!("{} {}", client_tools::dump_program(client), found.version),
+                            false,
+                        ),
+                        Some(Finding::Missing(_)) => ("Not found".to_owned(), true),
+                        Some(Finding::Looking) | None => ("Looking…".to_owned(), false),
+                    };
+                    h_flex()
+                        .w_full()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&self.texts[key]).small().appearance(false)),
+                        )
+                        .child(
+                            Button::new(("option-browse", ix))
+                                .ghost()
+                                .xsmall()
+                                .label("…")
+                                .tooltip("Browse")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.browse(key, window, cx)
+                                })),
+                        )
+                        .child(
+                            div()
+                                .w(px(150.))
+                                .flex_none()
+                                .px_1()
+                                .text_color(if missing {
+                                    theme.danger
+                                } else {
+                                    theme.muted_foreground
+                                })
+                                .child(status),
+                        )
+                        .into_any_element()
+                }
             };
             h_flex()
                 .h(px(ROW_HEIGHT))
@@ -330,6 +475,22 @@ impl OptionsDialog {
                         .child(value),
                 )
         });
+        let grid = v_flex()
+            .id("options-grid")
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.table)
+            .children(rows);
+        // A page with notes has a few rows, the notes right below them.
+        let notes = self.client_notes(cx);
+        let grid = match notes {
+            Some(_) => grid.into_any_element(),
+            None => grid
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                .into_any_element(),
+        };
         v_flex()
             .flex_1()
             .min_w_0()
@@ -340,17 +501,52 @@ impl OptionsDialog {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(page.path.join(" › ")),
             )
-            .child(
+            .child(grid)
+            .children(notes)
+    }
+
+    /// What the client tools do, and how to get those not found.
+    fn client_notes(&self, cx: &App) -> Option<Div> {
+        let clients: Vec<(&'static str, Client)> = PAGES[self.page]
+            .settings
+            .iter()
+            .filter_map(|setting| match setting.kind {
+                Kind::Folder(client) => Some((setting.key, client)),
+                _ => None,
+            })
+            .collect();
+        if clients.is_empty() {
+            return None;
+        }
+        let muted = cx.theme().muted_foreground;
+        let missing = clients.into_iter().filter_map(|(key, client)| {
+            let Some(Finding::Missing(reason)) = self.findings.get(key) else {
+                return None;
+            };
+            Some(
                 v_flex()
-                    .id("options-grid")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.table)
-                    .children(rows),
+                    .gap_0p5()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(client.name()))
+                    .child(div().text_color(muted).child(reason.clone()))
+                    .child(
+                        div()
+                            .text_color(muted)
+                            .child(client_tools::install_hint(client)),
+                    ),
             )
+        });
+        Some(
+            v_flex()
+                .gap_3()
+                .text_sm()
+                .child(div().text_color(muted).child(
+                    "PostgreSQL, MySQL and MariaDB databases are backed up and restored with \
+                     their client tools: pg_dump, pg_restore and psql; mysqldump and mysql; \
+                     mariadb-dump and mariadb. Leave a folder empty to use the newest found \
+                     on this computer.",
+                ))
+                .children(missing),
+        )
     }
 }
 

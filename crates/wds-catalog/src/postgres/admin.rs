@@ -1,23 +1,39 @@
 //! PostgreSQL's database tasks: a database refusing connections is as good
-//! as offline, and VACUUM FULL rewrites its tables, giving their free
-//! space back.
+//! as offline, VACUUM FULL rewrites its tables, giving their free space
+//! back, and pg_dump backs it up.
 
 use super::Postgres;
 use super::ddl::name;
 use crate::Quote;
-use crate::admin::{Admin, Tasks, literal};
+use crate::admin::{Admin, Client, Files, Tasks, literal};
 
 const SESSIONS: &str = "\
 select count(*) from pg_catalog.pg_stat_activity
 where datname = ? and pid <> pg_catalog.pg_backend_pid()";
+
+const EXISTS: &str = "select 1 from pg_catalog.pg_database where datname = ?";
 
 impl Admin for Postgres {
     fn tasks(&self) -> Tasks {
         Tasks {
             offline: true,
             shrink_database: true,
+            backup: true,
+            restore: true,
             ..Tasks::default()
         }
+    }
+
+    fn backup_files(&self) -> Files {
+        Files::Local
+    }
+
+    fn client(&self) -> Option<Client> {
+        Some(Client::Postgres)
+    }
+
+    fn exists(&self) -> &'static str {
+        EXISTS
     }
 
     fn sessions(&self) -> &'static str {

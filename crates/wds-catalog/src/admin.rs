@@ -17,11 +17,30 @@ pub struct Tasks {
 }
 
 /// Where backup files are: on the server, as its own paths, or on this
-/// computer (SQLite).
+/// computer (SQLite, and what client tools write).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Files {
     Server,
     Local,
+}
+
+/// The client tools that back a dialect's databases up and restore them,
+/// run on this computer: pg_dump, mysqldump and the like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Client {
+    Postgres,
+    MySql,
+    MariaDb,
+}
+
+impl Client {
+    pub fn name(self) -> &'static str {
+        match self {
+            Client::Postgres => "PostgreSQL",
+            Client::MySql => "MySQL",
+            Client::MariaDb => "MariaDB",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +136,17 @@ pub trait Admin: Sync {
 
     fn backup_files(&self) -> Files {
         Files::Server
+    }
+
+    /// The client tools that back up and restore, where they do it rather
+    /// than SQL.
+    fn client(&self) -> Option<Client> {
+        None
+    }
+
+    /// One row where the database is there. Takes the database.
+    fn exists(&self) -> &'static str {
+        ""
     }
 
     /// One row: how many other sessions use the database. Takes the

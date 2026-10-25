@@ -142,7 +142,7 @@ In the server tree, right-click selects a node and opens its menu (a schema,
 a folder of objects, an object). F5 (DataGrip's keys: Ctrl+F5) refreshes the
 selected node while the tree has focus. Ctrl and Shift click select several nodes; dragging them into a
 query window drops their names, comma separated, where they are dropped.
-A database's Tasks (its menu; for SQL Server also Server › DBA Tools) take it
+A database's Tasks (its menu, and Server › DBA Tools) take it
 offline and bring it online, shrink it or its files, back it up and restore
 it, each dialog with a Script button that opens its statements in a Query
 Analyzer instead. SQL Server has them all: Take Offline closes the other
@@ -159,6 +159,21 @@ or restoring. A database's state shows in the tree: (Offline), (Restoring),
 there if asked) and its Shrink is VACUUM FULL; SQLite shrinks with VACUUM,
 backs up into a file of this computer and restores from one. Tasks run on a
 connection of their own.
+PostgreSQL, MySQL and MariaDB are backed up and restored on this computer with
+their own client tools, which WDS does not ship: pg_dump, pg_restore and psql;
+mysqldump and mysql; mariadb-dump and mariadb. Settings › General › Client
+Tools finds the newest in the PATH and where installers put them, or takes a
+folder, and says how to install those missing; Back Up and Restore point
+there when a tool is missing, or pg_dump is older than the server. Back Up
+writes pg_dump's custom format or plain SQL (schema, data or both; owners,
+privileges, DROP and CREATE DATABASE as asked) or a mysqldump script
+(consistent snapshot, routines, events, triggers); Restore (also Restore
+Database on the Databases folder) reads the format a file has, runs
+pg_restore, psql or mysql, creating the database first when it is not
+there. The password goes to the tool in a file only the user can read,
+deleted after; Script shows the command, which asks for it. A MariaDB dump
+whose column defaults use sequences names their database, so it restores
+only under its own name.
 Typing in the tree is a quick search, as in Total Commander: each character
 goes to the first node below whose name starts with all typed so far (shown
 at the panel's foot; one no node starts with is dropped), Backspace takes

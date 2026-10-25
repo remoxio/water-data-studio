@@ -411,29 +411,57 @@ impl Builder {
     /// The selected server's DBA tools.
     fn dba_tools(&mut self) -> MenuItem {
         let server_type = self.server_type.clone();
-        self.submenu("DBA Tools", move |b| match server_type {
-            Some(kind) if crate::servers::is_postgres(&kind) => b.grouped(POSTGRES_DBA_TOOLS),
-            Some(kind)
-                if crate::servers::dialect(&kind) == Some(wds_catalog::Dialect::SqlServer) =>
-            {
-                use crate::tree_menu::{
-                    BackUpDatabase, BringOnline, RestoreDatabase, ShrinkDatabase, ShrinkFiles,
-                    TakeOffline,
-                };
-                vec![
-                    b.action("Take Offline…", "", TakeOffline),
-                    b.action("Bring Online", "", BringOnline),
-                    MenuItem::separator(),
-                    b.action("Shrink Database…", "", ShrinkDatabase),
-                    b.action("Shrink Files…", "", ShrinkFiles),
-                    MenuItem::separator(),
-                    b.action("Back Up…", "", BackUpDatabase),
-                    b.action("Restore…", "", RestoreDatabase),
-                ]
+        self.submenu("DBA Tools", move |b| {
+            let Some(kind) = server_type else {
+                return vec![MenuItem::action("No server selected", About).disabled(true)];
+            };
+            let mut items = crate::servers::dialect(&kind)
+                .and_then(|dialect| dialect.admin())
+                .map(|admin| b.database_tasks(admin.tasks()))
+                .unwrap_or_default();
+            if crate::servers::is_postgres(&kind) {
+                if !items.is_empty() {
+                    items.push(MenuItem::separator());
+                }
+                items.extend(b.grouped(POSTGRES_DBA_TOOLS));
             }
-            Some(_) => vec![b.pending("Not available yet", "")],
-            None => vec![MenuItem::action("No server selected", About).disabled(true)],
+            if items.is_empty() {
+                items.push(b.pending("Not available yet", ""));
+            }
+            items
         })
+    }
+
+    /// The database tasks a dialect has, as the tree's Tasks menu.
+    fn database_tasks(&mut self, tasks: wds_catalog::admin::Tasks) -> Vec<MenuItem> {
+        use crate::tree_menu::{
+            BackUpDatabase, BringOnline, RestoreDatabase, ShrinkDatabase, ShrinkFiles, TakeOffline,
+        };
+        let mut groups = vec![Vec::new(), Vec::new(), Vec::new()];
+        if tasks.offline {
+            groups[0].push(self.action("Take Offline…", "", TakeOffline));
+            groups[0].push(self.action("Bring Online", "", BringOnline));
+        }
+        if tasks.shrink_database {
+            groups[1].push(self.action("Shrink Database…", "", ShrinkDatabase));
+        }
+        if tasks.shrink_files {
+            groups[1].push(self.action("Shrink Files…", "", ShrinkFiles));
+        }
+        if tasks.backup {
+            groups[2].push(self.action("Back Up…", "", BackUpDatabase));
+        }
+        if tasks.restore {
+            groups[2].push(self.action("Restore…", "", RestoreDatabase));
+        }
+        let mut items = Vec::new();
+        for group in groups.into_iter().filter(|group| !group.is_empty()) {
+            if !items.is_empty() {
+                items.push(MenuItem::separator());
+            }
+            items.extend(group);
+        }
+        items
     }
 
     /// Items without shortcuts, with a separator between groups.
