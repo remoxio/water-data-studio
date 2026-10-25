@@ -142,6 +142,23 @@ In the server tree, right-click selects a node and opens its menu (a schema,
 a folder of objects, an object). F5 (DataGrip's keys: Ctrl+F5) refreshes the
 selected node while the tree has focus. Ctrl and Shift click select several nodes; dragging them into a
 query window drops their names, comma separated, where they are dropped.
+A database's Tasks (its menu; for SQL Server also Server › DBA Tools) take it
+offline and bring it online, shrink it or its files, back it up and restore
+it, each dialog with a Script button that opens its statements in a Query
+Analyzer instead. SQL Server has them all: Take Offline closes the other
+sessions if asked, else fails while there are some; Shrink Database and
+Shrink File show the allocated and free space and release unused space,
+reorganize to a size, or empty a file; Back Up writes a full, differential or
+log backup (copy-only, overwriting or adding, verified, with checksums,
+compressed) to a file on the server, picked from the server's folders, with
+its progress and Stop; Restore (also Restore Database on the Databases
+folder) reads the backup sets a file holds and restores one, under another
+name with its files renamed after it, replacing a database, leaving it ready
+or restoring. A database's state shows in the tree: (Offline), (Restoring),
+(Single User). PostgreSQL's Take Offline refuses connections (closing those
+there if asked) and its Shrink is VACUUM FULL; SQLite shrinks with VACUUM,
+backs up into a file of this computer and restores from one. Tasks run on a
+connection of their own.
 Typing in the tree is a quick search, as in Total Commander: each character
 goes to the first node below whose name starts with all typed so far (shown
 at the panel's foot; one no node starts with is dropped), Backspace takes

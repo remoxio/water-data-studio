@@ -413,6 +413,24 @@ impl Builder {
         let server_type = self.server_type.clone();
         self.submenu("DBA Tools", move |b| match server_type {
             Some(kind) if crate::servers::is_postgres(&kind) => b.grouped(POSTGRES_DBA_TOOLS),
+            Some(kind)
+                if crate::servers::dialect(&kind) == Some(wds_catalog::Dialect::SqlServer) =>
+            {
+                use crate::tree_menu::{
+                    BackUpDatabase, BringOnline, RestoreDatabase, ShrinkDatabase, ShrinkFiles,
+                    TakeOffline,
+                };
+                vec![
+                    b.action("Take Offline…", "", TakeOffline),
+                    b.action("Bring Online", "", BringOnline),
+                    MenuItem::separator(),
+                    b.action("Shrink Database…", "", ShrinkDatabase),
+                    b.action("Shrink Files…", "", ShrinkFiles),
+                    MenuItem::separator(),
+                    b.action("Back Up…", "", BackUpDatabase),
+                    b.action("Restore…", "", RestoreDatabase),
+                ]
+            }
             Some(_) => vec![b.pending("Not available yet", "")],
             None => vec![MenuItem::action("No server selected", About).disabled(true)],
         })

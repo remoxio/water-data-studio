@@ -33,6 +33,12 @@ actions!(
         CreateDatabase,
         DropDatabase,
         DatabaseProperties,
+        TakeOffline,
+        BringOnline,
+        ShrinkDatabase,
+        ShrinkFiles,
+        BackUpDatabase,
+        RestoreDatabase,
         CreateView,
         AlterView,
         DropView,
@@ -589,8 +595,60 @@ fn database_menu(
                 pending("Database", "Database Properties")
             },
         );
+    let menu = tasks(menu, target, window, cx);
     let menu = tools(menu, target, window, cx);
     refresh(queries(menu).separator())
+}
+
+/// A database's Tasks, as its dialect has them; an offline database is
+/// only brought online or restored.
+fn tasks(
+    menu: PopupMenu,
+    target: &Target,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let Some(admin) = target.dialect().and_then(|d| d.admin()) else {
+        return menu;
+    };
+    let tasks = admin.tasks();
+    let offline = target.state.as_deref() == Some("Offline");
+    menu.separator()
+        .submenu("Tasks", window, cx, move |menu, window, cx| {
+            let shrink = !offline && (tasks.shrink_database || tasks.shrink_files);
+            menu.when(tasks.offline && !offline, |menu| {
+                menu.menu("Take Offline…", Box::new(TakeOffline))
+            })
+            .when(tasks.offline && offline, |menu| {
+                menu.menu("Bring Online", Box::new(BringOnline))
+            })
+            .when(tasks.offline, |menu| menu.separator())
+            .when(shrink, |menu| {
+                menu.submenu("Shrink", window, cx, move |menu, _, _| {
+                    menu.when(tasks.shrink_database, |menu| {
+                        menu.menu("Database…", Box::new(ShrinkDatabase))
+                    })
+                    .when(tasks.shrink_files, |menu| {
+                        menu.menu("Files…", Box::new(ShrinkFiles))
+                    })
+                })
+                .separator()
+            })
+            .when(tasks.backup && !offline, |menu| {
+                menu.menu_icon(
+                    "Back Up…",
+                    AppIcon::DatabaseExport,
+                    Box::new(BackUpDatabase),
+                )
+            })
+            .when(tasks.restore, |menu| {
+                menu.menu_icon(
+                    "Restore…",
+                    AppIcon::DatabaseImport,
+                    Box::new(RestoreDatabase),
+                )
+            })
+        })
 }
 
 /// The server's Databases folder.
@@ -608,6 +666,16 @@ fn databases_menu(
         CreateDatabase,
     );
     let menu = menu.menu_icon("Create Database", AppIcon::Plus, create);
+    let restores = target.dialect().and_then(|d| d.admin()).is_some_and(|a| {
+        a.tasks().restore && a.backup_files() == wds_catalog::admin::Files::Server
+    });
+    let menu = menu.when(restores, |menu| {
+        menu.menu_icon(
+            "Restore Database…",
+            AppIcon::DatabaseImport,
+            Box::new(RestoreDatabase),
+        )
+    });
     let menu = tools(menu, target, window, cx);
     refresh(queries(menu).separator())
 }
