@@ -61,6 +61,8 @@ struct TreeNode {
     /// Known to have no children, such as a database that accepts no
     /// connections: a reload keeps it so.
     empty: bool,
+    /// Shown after its name: a database's state.
+    note: Option<SharedString>,
 }
 
 impl TreeNode {
@@ -74,6 +76,7 @@ impl TreeNode {
             load: Load::Loaded,
             children: Vec::new(),
             empty: false,
+            note: None,
         }
     }
 
@@ -117,7 +120,7 @@ impl TreeNode {
 
     /// Ids are paths: one object can be listed in several places.
     fn catalog(parent_id: &str, server: &str, dialect: Option<Dialect>, child: Child) -> Self {
-        let Child { node, empty } = child;
+        let Child { node, empty, note } = child;
         let label = match (&node, dialect) {
             (Node::Server, _) => server.into(),
             (other, Some(dialect)) => dialect.label(other).into(),
@@ -135,6 +138,7 @@ impl TreeNode {
             expanded: false,
             children: Vec::new(),
             empty,
+            note: note.map(Into::into),
         }
     }
 
@@ -287,6 +291,8 @@ struct Look {
     server: Option<SharedString>,
     /// The root's or a group's row: where dropped servers go.
     group: Option<SharedString>,
+    /// Muted after the name: a database's state.
+    after: Option<SharedString>,
 }
 
 pub struct ServersPanel {
@@ -361,6 +367,7 @@ impl ServersPanel {
                 load: Load::Loaded,
                 children: Vec::new(),
                 empty: false,
+                note: None,
             },
             known: HashMap::new(),
             sessions: HashMap::new(),
@@ -405,10 +412,12 @@ impl ServersPanel {
         let Kind::Catalog { server, node } = &self.root.find(id)?.kind else {
             return None;
         };
+        let found = self.root.find(id)?;
         Some(Target {
             server: server.clone(),
             node: node.as_object().unwrap_or_else(|| node.clone()),
             server_type: self.known.get(server)?.server_type.clone(),
+            state: found.note.as_ref().map(ToString::to_string),
         })
     }
 
@@ -1557,6 +1566,7 @@ fn note(
             text: None,
             server: None,
             group: None,
+            after: None,
         },
     );
     TreeItem::new(id, text.to_owned())
@@ -1621,6 +1631,7 @@ fn look(node: &TreeNode, naming: &Naming) -> Look {
         text: Some(text),
         server,
         group,
+        after: node.note.clone(),
     }
 }
 
@@ -1751,6 +1762,7 @@ impl Render for ServersPanel {
                         text: None,
                         server: None,
                         group: None,
+                        after: None,
                     });
                     let is_selected = selected.contains(&item.id);
                     // A selected row drags the whole selection.
@@ -1788,7 +1800,12 @@ impl Render for ServersPanel {
                         .text_sm()
                         .text_color(text_color)
                         .child(Icon::new(look.icon).small().text_color(icon_color))
-                        .child(item.label.clone());
+                        .child(item.label.clone())
+                        .children(look.after.clone().map(|after| {
+                            div()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("({after})"))
+                        }));
                     let (id, panel) = (item.id.clone(), clicks.clone());
                     let on_click = move |click, window: &mut Window, cx: &mut App| {
                         let _ = panel

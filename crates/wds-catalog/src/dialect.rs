@@ -106,6 +106,16 @@ impl Dialect {
         }
     }
 
+    /// Database tasks: offline, shrink, backup and restore.
+    pub fn admin(self) -> Option<&'static dyn crate::admin::Admin> {
+        match self {
+            Dialect::SqlServer => Some(&mssql::SqlServer),
+            Dialect::Postgres => Some(&postgres::Postgres),
+            Dialect::Sqlite => Some(&sqlite::Sqlite),
+            _ => None,
+        }
+    }
+
     /// The users and roles of a database, where they are its own.
     pub fn database_accounts(self) -> Option<&'static dyn crate::accounts::Accounts> {
         match self {

@@ -207,6 +207,7 @@ pub fn expand(dialect: Dialect, node: &Node) -> Expand {
                 .map(|row| Child {
                     node: Node::Database { db: text(row, 0) },
                     empty: text(row, 1) == "0",
+                    note: Some(text(row, 2)).filter(|note| !note.is_empty()),
                 })
                 .collect()
         }),
@@ -277,6 +278,7 @@ pub fn expand(dialect: Dialect, node: &Node) -> Expand {
                                 schema: text(row, 0),
                             },
                             empty,
+                            note: None,
                         }))
                         .collect();
                 }
@@ -294,6 +296,7 @@ pub fn expand(dialect: Dialect, node: &Node) -> Expand {
                         Child {
                             empty: node.is_leaf() && !expands,
                             node,
+                            note: None,
                         }
                     }))
                     .collect()
@@ -315,6 +318,7 @@ pub fn expand(dialect: Dialect, node: &Node) -> Expand {
                             db: db.clone(),
                         },
                         empty: !members,
+                        note: None,
                     })
                     .collect()
             })
@@ -571,6 +575,7 @@ pub fn expand(dialect: Dialect, node: &Node) -> Expand {
                                 function: text(row, 2) == "1",
                             },
                             empty: false,
+                            note: None,
                         })
                         .collect()
                 },
@@ -895,10 +900,16 @@ mod tests {
         };
         let children = query.children.list(
             &Node::Databases,
-            &[row(&["postgres", "1"]), row(&["template0", "0"])],
+            &[
+                row(&["postgres", "1"]),
+                row(&["template0", "0"]),
+                row(&["closed", "0", "Offline"]),
+            ],
         );
         assert!(!children[0].empty);
         assert!(children[1].empty);
+        assert_eq!(children[1].note, None);
+        assert_eq!(children[2].note.as_deref(), Some("Offline"));
     }
 
     #[test]

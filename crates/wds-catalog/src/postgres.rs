@@ -78,6 +78,7 @@ macro_rules! operator_name {
 }
 
 mod accounts;
+mod admin;
 mod aggregate;
 pub mod completion;
 mod database;
@@ -344,8 +345,11 @@ order by a.attnum";
 /// Every database's name, for picking a template. No parameters.
 pub const DATABASE_NAMES: &str = "select datname from pg_catalog.pg_database order by 1";
 
+/// (name, '1' when it takes connections, 'Offline' when it refuses them
+/// though no template).
 const DATABASES: &str = "\
-select datname, case when datallowconn then '1' else '0' end
+select datname, case when datallowconn then '1' else '0' end,
+case when not datallowconn and not datistemplate then 'Offline' end
 from pg_catalog.pg_database
 order by 1";
 

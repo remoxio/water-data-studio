@@ -7,6 +7,7 @@ use crate::tree::{Catalog, Layout, Parts};
 use crate::{Folder, Node, TablePart};
 
 mod accounts;
+mod admin;
 mod alter;
 mod bound;
 pub use accounts::DATABASE_ACCOUNTS;
@@ -373,8 +374,14 @@ select cast(n as varchar(10)), convert(varchar(23), logged, 121) + ' - ' + cast(
 from @lines order by n";
 
 /// Offline databases and those the login cannot use are not browsed.
+/// (name, '1' when it can be opened, its state when not the usual one).
 const DATABASES: &str = "\
-select name, case when state = 0 and has_dbaccess(name) = 1 then '1' else '0' end
+select name, case when state = 0 and has_dbaccess(name) = 1 then '1' else '0' end,
+case state_desc
+  when 'ONLINE' then case user_access_desc when 'SINGLE_USER' then 'Single User'
+    when 'RESTRICTED_USER' then 'Restricted User' end
+  when 'RECOVERY_PENDING' then 'Recovery Pending'
+  else upper(left(state_desc, 1)) + lower(substring(state_desc, 2, 60)) end
 from sys.databases
 order by name";
 

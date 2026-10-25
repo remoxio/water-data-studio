@@ -5,6 +5,7 @@
 //! must run in, and the caller runs it there.
 
 pub mod accounts;
+pub mod admin;
 pub mod completion;
 pub mod data_compare;
 pub mod data_export;
@@ -747,6 +748,8 @@ impl Folder {
 pub struct Child {
     pub node: Node,
     pub empty: bool,
+    /// Shown after its name: a database's state, such as Offline.
+    pub note: Option<String>,
 }
 
 impl Child {
@@ -755,6 +758,7 @@ impl Child {
         Self {
             empty: node.is_leaf(),
             node,
+            note: None,
         }
     }
 }

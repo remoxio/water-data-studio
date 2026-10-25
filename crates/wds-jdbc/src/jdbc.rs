@@ -690,6 +690,17 @@ impl Connection {
         max_rows: Option<usize>,
         heard: impl FnMut(String) + Send,
     ) -> Result<Vec<StatementResult>> {
+        self.execute_stoppable(sql, max_rows, heard, &AtomicBool::new(false))
+    }
+
+    /// [`Self::execute_watched`], cancelled once `stop` is set.
+    pub fn execute_stoppable(
+        &self,
+        sql: &str,
+        max_rows: Option<usize>,
+        heard: impl FnMut(String) + Send,
+        stop: &AtomicBool,
+    ) -> Result<Vec<StatementResult>> {
         let multiple = self.multiple_results()?;
         with_env(|env| {
             use_loader(env, &self.loader)?;
@@ -705,7 +716,7 @@ impl Connection {
             let done = AtomicBool::new(false);
             let results = thread::scope(|scope| {
                 let (watched, done) = (&watched, &done);
-                scope.spawn(move || watch(watched, done, heard));
+                scope.spawn(move || watch(watched, done, stop, heard));
                 let results = run_statement(env, &stmt, sql, max_rows, multiple, Values::Whole)
                     .map_err(|err| take_exception(env, err));
                 done.store(true, Ordering::Release);
@@ -718,6 +729,39 @@ impl Connection {
                 env.exception_clear();
             }
             results
+        })
+    }
+
+    /// Runs a statement as an update: for driver commands that give no
+    /// result, as SQLite's RESTORE.
+    pub fn execute_update(&self, sql: &str) -> Result<i64> {
+        with_env(|env| {
+            use_loader(env, &self.loader)?;
+            let stmt = env
+                .call_method(
+                    &self.inner,
+                    jni_str!("createStatement"),
+                    jni_sig!("()Ljava/sql/Statement;"),
+                    &[],
+                )?
+                .l()?;
+            let sql = env.new_string(sql)?;
+            let count = env
+                .call_method(
+                    &stmt,
+                    jni_str!("executeUpdate"),
+                    jni_sig!("(Ljava/lang/String;)I"),
+                    &[JValue::Object(&sql)],
+                )
+                .and_then(|count| count.i())
+                .map_err(|err| take_exception(env, err.into()));
+            if env
+                .call_method(&stmt, jni_str!("close"), jni_sig!("()V"), &[])
+                .is_err()
+            {
+                env.exception_clear();
+            }
+            Ok(i64::from(count?))
         })
     }
 
@@ -970,11 +1014,25 @@ fn more_results(env: &mut Env, stmt: &JObject) -> Result<bool> {
 
 /// Hands on the statement's new warnings from another thread until `done`.
 /// Drivers whose `getWarnings` waits for the statement hand them on at the end.
-fn watch(stmt: &Global<JObject<'static>>, done: &AtomicBool, mut heard: impl FnMut(String)) {
+fn watch(
+    stmt: &Global<JObject<'static>>,
+    done: &AtomicBool,
+    stop: &AtomicBool,
+    mut heard: impl FnMut(String),
+) {
     let _ = with_env(|env| {
-        let mut seen = 0;
+        let (mut seen, mut cancelled) = (0, false);
         loop {
             let last = done.load(Ordering::Acquire);
+            if !last && !cancelled && stop.load(Ordering::Acquire) {
+                cancelled = true;
+                if env
+                    .call_method(stmt, jni_str!("cancel"), jni_sig!("()V"), &[])
+                    .is_err()
+                {
+                    env.exception_clear();
+                }
+            }
             let messages = warnings(env, stmt)?;
             for message in messages.iter().skip(seen) {
                 heard(message.clone());

@@ -129,6 +129,8 @@ pub struct Target {
     pub server: String,
     pub node: Node,
     pub server_type: String,
+    /// A database's state when not the usual one: Offline.
+    pub state: Option<String>,
 }
 
 impl Target {
