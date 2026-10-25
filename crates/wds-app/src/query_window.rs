@@ -1,6 +1,7 @@
 //! Query Analyzer: toolbars, an SQL editor, and the results of a run.
 
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -34,6 +35,7 @@ use wds_catalog::{Dialect, Row, ServerOutput, TablePart, describe, sql_edit};
 use wds_jdbc::{Connection, ResultTable, StatementResult, Values};
 
 use crate::completion::{Location, SqlCompletions};
+use crate::files_panel::FileKind;
 use crate::find_bar::FindBar;
 use crate::icons::AppIcon;
 use crate::large_values::{self, Origin, Request};
@@ -2086,7 +2088,19 @@ impl QueryWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = objects.text.to_string();
+        // A file's text, or for a file of another kind its path.
+        let text = match &objects.file {
+            Some(path) => match crate::files_panel::kind(path) {
+                FileKind::Sql | FileKind::Text => {
+                    match TextFile::read(path, Some(crate::text_editor::LIMIT)) {
+                        Ok((_, text)) => text,
+                        Err(text) => return Message::error("Insert", text).show(window, cx),
+                    }
+                }
+                _ => path.display().to_string(),
+            },
+            None => objects.text.to_string(),
+        };
         let position = window.mouse_position();
         let editor = self.editor.clone();
         window.defer(cx, move |window, cx| {
@@ -2618,6 +2632,19 @@ impl Document for QueryWindow {
         let changed = if self.has_changes(cx) { "*" } else { "" };
         let name = self.file.as_ref().map_or("Untitled".into(), TextFile::name);
         format!("{} [{name}]{changed}", self.title).into()
+    }
+
+    fn file_moved(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
+        if let Some(file) = self.file.as_mut()
+            && let Some(path) = crate::work_area::moved(&file.path, from, to)
+        {
+            file.path = path;
+            cx.notify();
+        }
+    }
+
+    fn file(&self) -> Option<&std::path::Path> {
+        self.file.as_ref().map(|file| file.path.as_path())
     }
 
     fn has_changes(&self, cx: &App) -> bool {

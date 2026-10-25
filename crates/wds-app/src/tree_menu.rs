@@ -1191,7 +1191,7 @@ fn refresh(menu: PopupMenu) -> PopupMenu {
     menu.menu_icon("Refresh", AppIcon::RefreshCw, Box::new(Refresh))
 }
 
-trait MenuIcon {
+pub(crate) trait MenuIcon {
     fn menu_icon(
         self,
         label: impl Into<SharedString>,

@@ -35,6 +35,7 @@ use crate::domain_form::{self, DomainTarget};
 use crate::er_view;
 use crate::event_form::{self, EventTarget};
 use crate::fields_form::{self, FieldsTarget};
+use crate::files_panel::{self, FileKind, FilesEvent, FilesPanel};
 use crate::icons::AppIcon;
 use crate::index_form::{self, IndexForm};
 use crate::keymap::Keymap;
@@ -66,9 +67,11 @@ use crate::servers_panel::ServersPanel;
 use crate::servers_panel::error_text;
 use crate::session::{self, Session};
 use crate::shortcuts::keys_text;
+use crate::sql_open_dialog::{self, Choice};
 use crate::synonym_form::{self, SynonymTarget};
 use crate::table_form::{Lists, TableForm};
 use crate::tablespace_form::{self, TablespaceTarget};
+use crate::text_editor::{self, TextEditor};
 use crate::text_file::TextFile;
 use crate::tree_menu::{
     AggregateProperties, AlterAccount, AlterAggregate, AlterBound, AlterDatabase, AlterDatatype,
@@ -89,6 +92,7 @@ use crate::tree_menu::{
 use crate::tree_menu::{AlterEvent, CreateEvent, DropEvent, EventProperties};
 use crate::tree_menu::{AlterWithFields, CreateWithFields, DropWithFields, FieldsProperties};
 use crate::trigger_form::{self, TriggerTarget};
+use crate::value_viewer;
 use crate::view_form::{self, ViewForm};
 use crate::work_area::{self, Document, WorkArea};
 use wds_servers::registry::ServerRegistry;
@@ -180,6 +184,8 @@ pub struct Workspace {
     menu_bar: Entity<AppMenuBar>,
     registry: Entity<ServerRegistry>,
     servers: Entity<ServersPanel>,
+    files: Entity<FilesPanel>,
+    _files: Subscription,
     ai: Entity<AiPanel>,
     /// The AI Assist panel on the right.
     ai_shown: bool,
@@ -241,6 +247,10 @@ pub fn open(registry: Entity<ServerRegistry>, load_error: Option<String>, cx: &m
 }
 
 const ADS_IMPORT_OFFERED: &str = "ads_import.offered";
+/// The server an SQL file last opened on.
+const SQL_SERVER: &str = "files.sql_server";
+/// The largest picture file the picture viewer shows.
+const PICTURE_LIMIT: u64 = 32 << 20;
 
 /// Where Aqua Data Studio has registered servers, its import opens once.
 fn offer_ads_import(registry: Entity<ServerRegistry>, window: &mut Window, cx: &mut App) {
@@ -283,6 +293,17 @@ impl Workspace {
         });
         cx.on_next_frame(window, |this, _, cx| this.keep_side_width(cx));
         let servers = cx.new(|cx| ServersPanel::new(registry.clone(), window, cx));
+        let files = cx.new(|cx| FilesPanel::new(window, cx));
+        let files_opened =
+            cx.subscribe_in(&files, window, |this, _, event, window, cx| match event {
+                FilesEvent::Open(path) => this.open_file(path.clone(), window, cx),
+                FilesEvent::Moved { from, to } => {
+                    for area in &this.areas {
+                        area.view
+                            .update(cx, |area, cx| area.file_moved(from, to, cx));
+                    }
+                }
+            });
         let services = data_compare::Services {
             servers: servers.downgrade(),
             workspace: cx.weak_entity(),
@@ -292,6 +313,8 @@ impl Workspace {
             focus,
             menu_bar,
             servers,
+            files,
+            _files: files_opened,
             ai: cx.new(|cx| AiPanel::new(services, window, cx)),
             ai_shown: false,
             active_area: area.view.entity_id(),
@@ -1002,9 +1025,7 @@ impl Workspace {
             .expect("every panel has a tab");
         let content = match panel {
             SidePanel::Servers => self.servers.clone().into_any_element(),
-            SidePanel::Files => {
-                placeholder_panel("Browsing local SQL files is not available yet.", cx)
-            }
+            SidePanel::Files => self.files.clone().into_any_element(),
             SidePanel::Projects => placeholder_panel("Projects are not available yet.", cx),
             SidePanel::Ai => self.ai.clone().into_any_element(),
         };
@@ -2892,37 +2913,107 @@ impl Workspace {
         self.open_file(PathBuf::from(recent.path.as_ref()), window, cx);
     }
 
-    fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if path
-            .extension()
-            .is_some_and(|ext| ext == er_view::EXTENSION)
-        {
-            if let Some(view) = er_view::open_file(self.services(cx), path, window, cx) {
-                self.open_document(view, window, cx);
+    /// Opens a file by its kind; one open in a tab already shows there.
+    pub(crate) fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let areas: Vec<Entity<WorkArea>> =
+            self.areas.iter().map(|area| area.view.clone()).collect();
+        for area in areas {
+            if area.update(cx, |area, cx| area.show_file(&path, window, cx)) {
+                self.active_area = area.entity_id();
+                return;
             }
-            return;
         }
+        if !path.exists() {
+            crate::recent::remove(&path, cx);
+            let text = format!("{} is not there.", path.display());
+            return Message::error("Open", text).show(window, cx);
+        }
+        match files_panel::kind(&path) {
+            FileKind::Diagram => {
+                if let Some(view) = er_view::open_file(self.services(cx), path, window, cx) {
+                    self.open_document(view, window, cx);
+                }
+            }
+            FileKind::Sql => self.open_sql(path, window, cx),
+            FileKind::Text => self.open_text(path, window, cx),
+            FileKind::Picture => {
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let shown = std::fs::metadata(&path).is_ok_and(|m| m.len() <= PICTURE_LIMIT)
+                    && std::fs::read(&path)
+                        .is_ok_and(|bytes| value_viewer::open_picture(name, bytes, window, cx));
+                if !shown {
+                    files_panel::open_with_system(&path, window, cx);
+                }
+            }
+            FileKind::Program | FileKind::Other => files_panel::open_with_system(&path, window, cx),
+        }
+    }
+
+    /// An SQL file, in a Query Analyzer on the server picked for it or in a
+    /// text editor.
+    fn open_sql(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let (file, text) = match TextFile::read(&path, None) {
             Ok(read) => read,
-            Err(text) => {
-                if !path.exists() {
-                    crate::recent::remove(&path, cx);
-                }
-                return Message::error("Open", text).show(window, cx);
-            }
+            Err(text) => return Message::error("Open", text).show(window, cx),
         };
-        if let Some(place) = self.query_place(window, cx)
-            && let Some(query) = self.open_query(
-                &place.reg.name,
-                place.database,
-                place.schema,
-                &text,
-                window,
-                cx,
-            )
-        {
-            query.update(cx, |query, cx| query.set_file(file, cx));
+        let selected = self
+            .servers
+            .read(cx)
+            .selected_server(cx)
+            .unwrap_or_else(|| match cx.global::<Options>().kept(SQL_SERVER) {
+                Some(serde_json::Value::String(server)) => server.clone(),
+                _ => String::new(),
+            });
+        let this = cx.entity().downgrade();
+        let name = file.name();
+        sql_open_dialog::open(
+            name,
+            self.registry.clone(),
+            &selected,
+            window,
+            cx,
+            move |choice, window, cx| {
+                let _ = this.update(cx, |this, cx| match choice {
+                    Choice::Query(server) => {
+                        let options = cx.global_mut::<Options>();
+                        options.keep(SQL_SERVER, server.clone().into());
+                        let _ = options.save();
+                        let Some(reg) = this.registry.read(cx).find(&server).cloned() else {
+                            return;
+                        };
+                        let opened =
+                            this.open_query(&server, reg.database, None, &text, window, cx);
+                        if let Some(query) = opened {
+                            query.update(cx, |query, cx| query.set_file(file, cx));
+                        }
+                    }
+                    Choice::Text => this.open_text_editor(file, text, window, cx),
+                });
+            },
+        );
+    }
+
+    fn open_text(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        match TextFile::read(&path, Some(text_editor::LIMIT)) {
+            Ok((file, text)) => self.open_text_editor(file, text, window, cx),
+            Err(text) => Message::error("Open", text).show(window, cx),
         }
+    }
+
+    fn open_text_editor(
+        &mut self,
+        file: TextFile,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        crate::recent::add(&file.path, cx);
+        let editor = cx.new(|cx| TextEditor::new(file, text, window, cx));
+        self.open_document(editor, window, cx);
     }
 
     /// File › Save and Save As where the document does not save itself.

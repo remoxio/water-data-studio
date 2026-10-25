@@ -190,8 +190,23 @@ read the database again: the boxes stay, new tables come in to the right. A
 double click opens a table's Alter Table form or a view's Alter View; New
 Table opens Create Table in the diagram's schema; Remove from Diagram
 (Delete) leaves a box out; Script opens the Schema Script Generator at the
-diagram's tables. File › Open also opens SQL files into a new Query Analyzer
-on the server selected.
+diagram's tables.
+The Files panel (Alt+2) shows the folders mounted in it (right-click File
+System › Mount Folder…), each folder read as it is opened; F5 reads the open
+ones again, and typing is a quick search as in the server tree. A double
+click, Enter, File › Open and Open Recent open a file by its kind: an SQL
+file in a Query Analyzer on the server picked for it (the last one, or the
+one selected in the Servers panel), or in a text editor; JSON, XML, CSV,
+text, log, Markdown, YAML and settings files in a text editor tab (JSON and
+XML coloured and folding; up to 10 MB); pictures in the picture viewer;
+anything else in the system's application for it. Programs and scripts are
+never started. A file already open shows its tab. A Query Analyzer or text
+editor opened from a file saves back to it (File › Save, Ctrl+S; Save As),
+its tab showing the file's name and * once changed; files are read as UTF-8
+and keep their byte order mark and line endings. The panel's menus make new
+files and folders, rename (open tabs follow), delete (Delete, asked first),
+show a file in the file manager and open it in the system's application;
+dragging an SQL or text file into a Query Analyzer inserts its text.
 A Query Analyzer's results show as grids, a record at a time (Form: each
 column's name and value, with the record's number to go to), or as text. A
 grid's Chart button shows its result set as bars, a line, an area or a pie

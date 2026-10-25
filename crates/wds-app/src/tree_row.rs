@@ -18,6 +18,8 @@ pub enum Click {
     Release,
     /// Expand (`true`) or collapse.
     Toggle(bool),
+    /// Double-clicked, and not a folder.
+    Open,
 }
 
 /// What a row does with dragged objects dropped on it.
@@ -31,6 +33,8 @@ pub struct DraggedObjects {
     pub servers: Vec<SharedString>,
     /// The server groups among them, which another group takes.
     pub groups: Vec<SharedString>,
+    /// A file from the Files panel, whose text a Query Analyzer takes.
+    pub file: Option<std::path::PathBuf>,
 }
 
 impl DraggedObjects {
@@ -104,8 +108,10 @@ pub fn tree_row(
         .on_mouse_down(MouseButton::Left, move |event, window, cx| {
             cx.stop_propagation();
             on_click(Click::Select(event.modifiers), window, cx);
-            if folder && event.click_count == 2 {
-                on_click(Click::Toggle(!expanded), window, cx);
+            match (folder, event.click_count) {
+                (true, 2) => on_click(Click::Toggle(!expanded), window, cx),
+                (false, 2) => on_click(Click::Open, window, cx),
+                _ => {}
             }
         })
         .on_mouse_up(MouseButton::Left, move |_, window, cx| {

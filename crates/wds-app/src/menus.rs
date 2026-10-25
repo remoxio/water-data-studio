@@ -261,6 +261,20 @@ impl Builder {
             Place::ServerTree,
         );
         other(
+            "Files Panel",
+            "Refresh",
+            "f5",
+            Box::new(Refresh),
+            Place::FileTree,
+        );
+        other(
+            "Files Panel",
+            "Delete",
+            "pc:delete | mac:cmd-backspace",
+            Box::new(crate::files_panel::DeleteFile),
+            Place::FileTree,
+        );
+        other(
             "Editor",
             "Show Completions",
             "ctrl-space | mac:alt-escape",
@@ -328,6 +342,15 @@ impl Builder {
         action: A,
     ) -> MenuItem {
         self.bind(label, keys, action, Place::QueryWindow)
+    }
+
+    fn document_action<A: Action + Clone>(
+        &mut self,
+        label: &'static str,
+        keys: &str,
+        action: A,
+    ) -> MenuItem {
+        self.bind(label, keys, action, Place::Documents)
     }
 
     /// Keys of an editor's own, which the panels' keys leave to it.
@@ -519,14 +542,14 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.action("Select All", "", SelectAll),
                 sep(),
                 b.action("Find", "secondary-f", Search),
-                b.query_action("Find Next", "pc:f3 | mac:cmd-g", FindNext),
-                b.query_action(
+                b.document_action("Find Next", "pc:f3 | mac:cmd-g", FindNext),
+                b.document_action(
                     "Find Previous",
                     "pc:shift-f3 | mac:cmd-shift-g",
                     FindPrevious,
                 ),
                 b.action("Replace", "pc:secondary-h | mac:cmd-alt-f", Replace),
-                b.query_action(
+                b.document_action(
                     "Find Word at Caret",
                     "pc:secondary-f3 | mac:cmd-e",
                     FindWordAtCaret,

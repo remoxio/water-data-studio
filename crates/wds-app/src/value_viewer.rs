@@ -45,6 +45,25 @@ enum Saved {
     Whole(SaveWhole),
 }
 
+/// Colours and folds `editor`'s text as JSON or XML.
+pub(crate) fn highlight(editor: &mut EditorState, format: Format, cx: &mut Context<EditorState>) {
+    editor.set_highlighter_factory(
+        Rc::new(move |_| Some(Box::new(Colors::new(format)) as Box<dyn InputHighlighter>)),
+        cx,
+    );
+}
+
+/// Opens a picture file's `bytes`; false when they are not a picture.
+pub fn open_picture(title: String, bytes: Vec<u8>, window: &mut Window, cx: &mut App) -> bool {
+    let Some(format) = picture(&bytes) else {
+        return false;
+    };
+    let height = (window.viewport_size().height - px(200.)).min(px(BODY));
+    let view = cx.new(|_| PictureViewer::new(format, bytes, height));
+    show(title, view, window, cx);
+    true
+}
+
 /// What a value holds, by its column's type and its text.
 enum Held {
     Text(Option<Format>),
@@ -359,12 +378,7 @@ impl TextViewer {
                 .folding(format.is_some())
                 .soft_wrap(format.is_none());
             if let Some(format) = format {
-                editor.set_highlighter_factory(
-                    Rc::new(move |_| {
-                        Some(Box::new(Colors::new(format)) as Box<dyn InputHighlighter>)
-                    }),
-                    cx,
-                );
+                highlight(&mut editor, format, cx);
             }
             editor.set_value(shown, window, cx);
             editor

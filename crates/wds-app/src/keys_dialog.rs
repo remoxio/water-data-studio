@@ -52,7 +52,9 @@ fn short(place: Place) -> &'static str {
     match place {
         Place::Anywhere => "anywhere",
         Place::QueryWindow => "in a Query Analyzer",
+        Place::Documents => "in Query Analyzers and text editors",
         Place::ServerTree => "in the Servers panel",
+        Place::FileTree => "in the Files panel",
         Place::Editor => "in editors and fields",
         Place::Grid => "in grids",
         Place::Diagram => "in ER diagrams",

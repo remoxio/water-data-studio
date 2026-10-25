@@ -70,6 +70,32 @@ pub trait Document: Render + Focusable + EventEmitter<DocumentEvent> {
     fn discard_text(&self) -> &'static str {
         "Closing the dialog will discard changes you've made."
     }
+
+    /// The file it edits.
+    fn file(&self) -> Option<&std::path::Path> {
+        None
+    }
+
+    /// Its file, or a folder holding it, was renamed from `from` to `to`.
+    fn file_moved(&mut self, _from: &std::path::Path, _to: &std::path::Path, _: &mut Context<Self>)
+    where
+        Self: Sized,
+    {
+    }
+}
+
+/// Where `path` is once `from` is renamed to `to`; `None` when it is not
+/// `from` or within it.
+pub fn moved(
+    path: &std::path::Path,
+    from: &std::path::Path,
+    to: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    let within = path.strip_prefix(from).ok()?;
+    Some(match within.as_os_str().is_empty() {
+        true => to.to_path_buf(),
+        false => to.join(within),
+    })
 }
 
 trait DocumentHandle {
@@ -80,6 +106,8 @@ trait DocumentHandle {
     fn has_changes(&self, cx: &App) -> bool;
     fn server(&self, cx: &App) -> Option<String>;
     fn discard_text(&self, cx: &App) -> &'static str;
+    fn edits(&self, path: &std::path::Path, cx: &App) -> bool;
+    fn file_moved(&self, from: &std::path::Path, to: &std::path::Path, cx: &mut App);
     fn focus(&self, window: &mut Window, cx: &mut App);
     fn contains_focus(&self, window: &Window, cx: &App) -> bool;
 }
@@ -122,6 +150,14 @@ impl<T: Document> DocumentHandle for Entity<T> {
 
     fn discard_text(&self, cx: &App) -> &'static str {
         self.read(cx).discard_text()
+    }
+
+    fn edits(&self, path: &std::path::Path, cx: &App) -> bool {
+        self.read(cx).file() == Some(path)
+    }
+
+    fn file_moved(&self, from: &std::path::Path, to: &std::path::Path, cx: &mut App) {
+        self.update(cx, |document, cx| document.file_moved(from, to, cx));
     }
 
     fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -340,6 +376,34 @@ impl WorkArea {
 
     pub fn current<T: 'static>(&self) -> Option<Entity<T>> {
         self.tabs.get(self.active)?.view().downcast::<T>().ok()
+    }
+
+    /// Shows the tab editing `path`; whether there is one.
+    pub fn show_file(
+        &mut self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match self.tabs.iter().position(|tab| tab.edits(path, cx)) {
+            Some(ix) => {
+                self.activate(ix, window, cx);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Tells the tabs a file or folder was renamed.
+    pub fn file_moved(
+        &mut self,
+        from: &std::path::Path,
+        to: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) {
+        for tab in &self.tabs {
+            tab.file_moved(from, to, cx);
+        }
     }
 
     /// The tab `step` places after the active one, round the ends.

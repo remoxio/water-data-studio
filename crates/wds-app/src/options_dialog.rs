@@ -165,7 +165,7 @@ impl OptionsDialog {
             Click::Select(_) => self
                 .tree
                 .update(cx, |tree, cx| tree.set_selected_index(Some(ix), cx)),
-            Click::Release => {}
+            Click::Release | Click::Open => {}
             Click::Toggle(expand) => {
                 let Some(group) = PAGES
                     .iter()

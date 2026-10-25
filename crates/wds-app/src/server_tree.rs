@@ -17,6 +17,9 @@ const ROOT: &str = "Local Database Servers";
 /// A server was picked.
 pub struct Picked(pub String);
 
+/// A server was double-clicked.
+pub struct Chosen(pub String);
+
 pub struct ServerTree {
     tree: Entity<TreeState>,
     registry: Entity<ServerRegistry>,
@@ -27,6 +30,7 @@ pub struct ServerTree {
 }
 
 impl EventEmitter<Picked> for ServerTree {}
+impl EventEmitter<Chosen> for ServerTree {}
 
 impl ServerTree {
     pub fn new(
@@ -86,6 +90,11 @@ impl ServerTree {
                 }
             }
             Click::Release => {}
+            Click::Open => {
+                if let Some(server) = id.strip_prefix("server:") {
+                    cx.emit(Chosen(server.to_owned()));
+                }
+            }
             Click::Toggle(expand) => {
                 if let Some(path) = id.strip_prefix("group:") {
                     if expand {

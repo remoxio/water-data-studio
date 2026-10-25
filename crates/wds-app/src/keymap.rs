@@ -50,7 +50,10 @@ impl Os {
 pub enum Place {
     Anywhere,
     QueryWindow,
+    /// A Query Analyzer or a text editor tab.
+    Documents,
     ServerTree,
+    FileTree,
     /// Any text field, the Query Analyzer's editor too.
     Editor,
     Grid,
@@ -63,7 +66,14 @@ impl Place {
         match self {
             Place::Anywhere => &[None],
             Place::QueryWindow => &[Some(QUERY_WINDOW), Some("QueryWindow > Input")],
+            Place::Documents => &[
+                Some(QUERY_WINDOW),
+                Some("QueryWindow > Input"),
+                Some(crate::text_editor::CONTEXT),
+                Some("TextEditor > Input"),
+            ],
             Place::ServerTree => &[Some(SERVER_TREE)],
+            Place::FileTree => &[Some(crate::files_panel::CONTEXT)],
             Place::Editor => &[Some("Input")],
             Place::Grid => &[Some("DataTable")],
             Place::Diagram => &[Some(crate::er_view::CONTEXT)],
@@ -75,7 +85,8 @@ impl Place {
         use Place::*;
         match (self, other) {
             (Anywhere, _) | (_, Anywhere) => true,
-            (QueryWindow, Editor | Grid) | (Editor | Grid, QueryWindow) => true,
+            (QueryWindow | Documents, Editor | Grid | QueryWindow | Documents)
+            | (Editor | Grid, QueryWindow | Documents) => true,
             _ => self == other,
         }
     }
@@ -84,7 +95,9 @@ impl Place {
         match self {
             Place::Anywhere => "Anywhere in Water Data Studio.",
             Place::QueryWindow => "In a Query Analyzer.",
+            Place::Documents => "In a Query Analyzer or a text editor.",
             Place::ServerTree => "In the Servers panel.",
+            Place::FileTree => "In the Files panel.",
             Place::Editor => "While typing in an editor or a field.",
             Place::Grid => "In a grid of rows.",
             Place::Diagram => "In an ER diagram.",
@@ -200,6 +213,7 @@ const DATAGRIP: &[(&str, &str)] = &[
     ("wds::Execute", "secondary-enter"),
     ("Query › Stop", "secondary-f2"),
     ("Servers Panel › Refresh", "pc:secondary-f5 | mac:cmd-r"),
+    ("Files Panel › Refresh", "pc:secondary-f5 | mac:cmd-r"),
     ("input::Replace", "pc:secondary-r | mac:cmd-r"),
     ("Edit › Go to Line...", "pc:secondary-g | mac:cmd-l"),
     (
