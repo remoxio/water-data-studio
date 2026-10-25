@@ -1,12 +1,13 @@
 //! SQL Server's database tasks: offline and online, shrink, backup and
-//! restore, as Management Studio's Tasks menu has them.
+//! restore, detach and attach, as Management Studio's Tasks menu has them.
 
 use super::SqlServer;
 use super::ddl::name;
 use crate::Quote;
 use crate::Row;
 use crate::admin::{
-    Admin, Backup, BackupFile, BackupKind, BackupSet, FileShrink, Restore, Tasks, literal, text,
+    Admin, Attach, Backup, BackupFile, BackupKind, BackupSet, DatabaseFile, FileShrink, Restore,
+    Tasks, literal, text,
 };
 
 const SESSIONS: &str = "\
@@ -27,6 +28,10 @@ cast(serverproperty('InstanceDefaultLogPath') as nvarchar(4000))";
 
 const RECOVERY_MODEL: &str = "select recovery_model_desc from sys.databases where name = ?";
 
+const FILE_PATHS: &str = "\
+select name, type_desc, physical_name from sys.master_files
+where database_id = db_id(?) order by file_id";
+
 fn string(text: &str) -> String {
     format!("N{}", literal(text))
 }
@@ -40,6 +45,7 @@ impl Admin for SqlServer {
             shrink_files: true,
             backup: true,
             restore: true,
+            detach: true,
         }
     }
 
@@ -71,7 +77,13 @@ impl Admin for SqlServer {
         FILES
     }
 
-    fn shrink_database(&self, database: &str, free_percent: Option<u8>, _: Quote) -> Vec<String> {
+    fn shrink_database(
+        &self,
+        database: &str,
+        free_percent: Option<u8>,
+        _: &[DatabaseFile],
+        _: Quote,
+    ) -> Vec<String> {
         let target = match free_percent {
             Some(percent) => percent.min(99).to_string(),
             None => "TRUNCATEONLY".into(),
@@ -235,12 +247,86 @@ impl Admin for SqlServer {
         let percent = message.trim().strip_suffix(" percent processed.")?;
         percent.trim().parse().ok()
     }
+
+    fn file_paths(&self) -> &'static str {
+        FILE_PATHS
+    }
+
+    fn detach(
+        &self,
+        database: &str,
+        close: bool,
+        update_statistics: bool,
+        quote: Quote,
+    ) -> Vec<String> {
+        let mut statements = Vec::new();
+        // Closed this way, it is attached again for everyone, not a single
+        // user.
+        if close {
+            let name = name(database, quote);
+            statements.push(format!(
+                "ALTER DATABASE {name} SET SINGLE_USER WITH ROLLBACK IMMEDIATE"
+            ));
+            statements.push(format!("ALTER DATABASE {name} SET MULTI_USER"));
+        }
+        let skip = if update_statistics { "false" } else { "true" };
+        statements.push(format!(
+            "EXEC master.dbo.sp_detach_db @dbname = {}, @skipchecks = '{skip}'",
+            string(database)
+        ));
+        statements
+    }
+
+    fn attach_name(&self, path: &str) -> String {
+        format!("DBCC CHECKPRIMARYFILE ({}, 2)", string(path))
+    }
+
+    fn read_attach_name(&self, rows: &[Row]) -> String {
+        rows.iter()
+            .find(|row| text(row, 0) == "Database name")
+            .map(|row| text(row, 1).trim().to_owned())
+            .unwrap_or_default()
+    }
+
+    fn attach_files(&self, path: &str) -> String {
+        format!("DBCC CHECKPRIMARYFILE ({}, 3)", string(path))
+    }
+
+    fn read_attach_files(&self, rows: &[Row]) -> Vec<BackupFile> {
+        rows.iter()
+            .map(|row| BackupFile {
+                logical: text(row, 2).trim().to_owned(),
+                physical: text(row, 3).trim().to_owned(),
+                log: text(row, 0)
+                    .parse::<u32>()
+                    .is_ok_and(|status| status & 0x40 != 0),
+            })
+            .collect()
+    }
+
+    fn attach(&self, attach: &Attach, quote: Quote) -> Vec<String> {
+        let files: Vec<String> = attach
+            .files
+            .iter()
+            .map(|path| format!("(FILENAME = {})", string(path)))
+            .collect();
+        let how = if attach.rebuild_log {
+            "ATTACH_REBUILD_LOG"
+        } else {
+            "ATTACH"
+        };
+        vec![format!(
+            "CREATE DATABASE {} ON {} FOR {how}",
+            name(&attach.database, quote),
+            files.join(", ")
+        )]
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::Quote;
-    use crate::admin::{Admin, Backup, BackupKind, FileShrink, Restore};
+    use crate::admin::{Admin, Attach, Backup, BackupKind, FileShrink, Restore};
     use crate::mssql::SqlServer;
 
     #[test]
@@ -259,11 +345,11 @@ mod tests {
             ["ALTER DATABASE sales SET ONLINE"]
         );
         assert_eq!(
-            admin.shrink_database("O'Neil", Some(10), Quote::Needed),
+            admin.shrink_database("O'Neil", Some(10), &[], Quote::Needed),
             ["DBCC SHRINKDATABASE(N'O''Neil', 10)"]
         );
         assert_eq!(
-            admin.shrink_database("sales", None, Quote::Needed),
+            admin.shrink_database("sales", None, &[], Quote::Needed),
             ["DBCC SHRINKDATABASE(N'sales', TRUNCATEONLY)"]
         );
         assert_eq!(
@@ -324,6 +410,50 @@ mod tests {
         assert_eq!(
             admin.progress("BACKUP DATABASE successfully processed 450 pages"),
             None
+        );
+    }
+
+    #[test]
+    fn detach_and_attach() {
+        let admin = SqlServer;
+        assert_eq!(
+            admin.detach("Sales DB", true, false, Quote::Needed),
+            [
+                "ALTER DATABASE [Sales DB] SET SINGLE_USER WITH ROLLBACK IMMEDIATE",
+                "ALTER DATABASE [Sales DB] SET MULTI_USER",
+                "EXEC master.dbo.sp_detach_db @dbname = N'Sales DB', @skipchecks = 'true'",
+            ]
+        );
+        assert_eq!(
+            admin.detach("sales", false, true, Quote::Needed),
+            ["EXEC master.dbo.sp_detach_db @dbname = N'sales', @skipchecks = 'false'"]
+        );
+        let row = |cells: &[&str]| cells.iter().map(|c| Some(c.to_string())).collect();
+        assert_eq!(
+            admin.read_attach_name(&[
+                row(&["Database name", "sales                "]),
+                row(&["Collation", "872468488"]),
+            ]),
+            "sales"
+        );
+        let files = admin.read_attach_files(&[
+            row(&["2", "1", "sales   ", "/data/sales.mdf   "]),
+            row(&["66", "2", "sales_log", "/data/sales_log.ldf"]),
+        ]);
+        assert_eq!(
+            (files[0].physical.as_str(), files[0].log, files[1].log),
+            ("/data/sales.mdf", false, true)
+        );
+        let attach = Attach {
+            database: "sales copy".into(),
+            files: vec!["/moved/sales.mdf".into()],
+            rebuild_log: true,
+        };
+        assert_eq!(
+            admin.attach(&attach, Quote::Needed),
+            [
+                "CREATE DATABASE [sales copy] ON (FILENAME = N'/moved/sales.mdf') FOR ATTACH_REBUILD_LOG"
+            ]
         );
     }
 }

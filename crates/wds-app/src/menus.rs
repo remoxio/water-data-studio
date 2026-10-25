@@ -435,12 +435,17 @@ impl Builder {
     /// The database tasks a dialect has, as the tree's Tasks menu.
     fn database_tasks(&mut self, tasks: wds_catalog::admin::Tasks) -> Vec<MenuItem> {
         use crate::tree_menu::{
-            BackUpDatabase, BringOnline, RestoreDatabase, ShrinkDatabase, ShrinkFiles, TakeOffline,
+            AttachDatabase, BackUpDatabase, BringOnline, DetachDatabase, RestoreDatabase,
+            ShrinkDatabase, ShrinkFiles, TakeOffline,
         };
-        let mut groups = vec![Vec::new(), Vec::new(), Vec::new()];
+        let mut groups = vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()];
         if tasks.offline {
             groups[0].push(self.action("Take Offline…", "", TakeOffline));
             groups[0].push(self.action("Bring Online", "", BringOnline));
+        }
+        if tasks.detach {
+            groups[3].push(self.action("Detach…", "", DetachDatabase));
+            groups[3].push(self.action("Attach Database…", "", AttachDatabase));
         }
         if tasks.shrink_database {
             groups[1].push(self.action("Shrink Database…", "", ShrinkDatabase));

@@ -39,6 +39,8 @@ actions!(
         ShrinkFiles,
         BackUpDatabase,
         RestoreDatabase,
+        DetachDatabase,
+        AttachDatabase,
         CreateView,
         AlterView,
         DropView,
@@ -622,7 +624,10 @@ fn tasks(
             .when(tasks.offline && offline, |menu| {
                 menu.menu("Bring Online", Box::new(BringOnline))
             })
-            .when(tasks.offline, |menu| menu.separator())
+            .when(tasks.detach, |menu| {
+                menu.menu("Detach…", Box::new(DetachDatabase))
+            })
+            .when(tasks.offline || tasks.detach, |menu| menu.separator())
             .when(shrink, |menu| {
                 menu.submenu("Shrink", window, cx, move |menu, _, _| {
                     menu.when(tasks.shrink_database, |menu| {
@@ -667,17 +672,23 @@ fn databases_menu(
     );
     let menu = menu.menu_icon("Create Database", AppIcon::Plus, create);
     // Restored as a new database: from a server's backup, or a client's.
-    let restores = target.dialect().and_then(|d| d.admin()).is_some_and(|a| {
+    let admin = target.dialect().and_then(|d| d.admin());
+    let restores = admin.is_some_and(|a| {
         a.tasks().restore
             && (a.backup_files() == wds_catalog::admin::Files::Server || a.client().is_some())
     });
-    let menu = menu.when(restores, |menu| {
-        menu.menu_icon(
-            "Restore Database…",
-            AppIcon::DatabaseImport,
-            Box::new(RestoreDatabase),
-        )
-    });
+    let attaches = admin.is_some_and(|a| a.tasks().detach);
+    let menu = menu
+        .when(restores, |menu| {
+            menu.menu_icon(
+                "Restore Database…",
+                AppIcon::DatabaseImport,
+                Box::new(RestoreDatabase),
+            )
+        })
+        .when(attaches, |menu| {
+            menu.menu("Attach Database…", Box::new(AttachDatabase))
+        });
     let menu = tools(menu, target, window, cx);
     refresh(queries(menu).separator())
 }
@@ -704,8 +715,21 @@ fn schema_menu(
             ),
         );
     let menu = scripting(menu, owner, None, target, window, cx);
+    // Where a dialect backs up schemas, not databases.
+    let menu = match exports(target) {
+        true => tasks(menu, target, window, cx),
+        false => menu,
+    };
     let menu = tools(menu, target, window, cx);
     refresh(queries(menu).separator())
+}
+
+/// The dialect backs up and restores schemas by export jobs.
+fn exports(target: &Target) -> bool {
+    target
+        .dialect()
+        .and_then(|d| d.admin())
+        .is_some_and(|admin| admin.exports())
 }
 
 fn folder_menu(
@@ -761,6 +785,14 @@ fn folder_menu(
         };
         menu.menu_icon(create, AppIcon::Plus, action).separator()
     };
+    let menu = menu.when(folder == Folder::Schemas && exports(target), |menu| {
+        menu.menu_icon(
+            "Restore Schema…",
+            AppIcon::DatabaseImport,
+            Box::new(RestoreDatabase),
+        )
+        .separator()
+    });
     let menu = tools(menu, target, window, cx);
     refresh(queries(menu).separator())
 }

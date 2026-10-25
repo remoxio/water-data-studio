@@ -155,10 +155,26 @@ its progress and Stop; Restore (also Restore Database on the Databases
 folder) reads the backup sets a file holds and restores one, under another
 name with its files renamed after it, replacing a database, leaving it ready
 or restoring. A database's state shows in the tree: (Offline), (Restoring),
-(Single User). PostgreSQL's Take Offline refuses connections (closing those
-there if asked) and its Shrink is VACUUM FULL; SQLite shrinks with VACUUM,
-backs up into a file of this computer and restores from one. Tasks run on a
-connection of their own.
+(Single User). Detach takes a database off the server, leaving its files
+(closing connections and updating statistics first if asked); Attach Database
+on the Databases folder reads the name and files of a primary data file picked
+from the server's folders, finds a file moved along with it, and attaches it
+under any name, making a new log file where the old one is gone.
+PostgreSQL's Take Offline refuses connections (closing those there if asked)
+and its Shrink is VACUUM FULL; MySQL's and MariaDB's Shrink runs OPTIMIZE
+TABLE on each table, a step each, telling what fails; SQLite shrinks with
+VACUUM, backs up into a file of this computer and restores from one. Tasks run
+on a connection of their own.
+Oracle backs up a schema (Tasks on the schema; Restore Schema on the Schemas
+folder) with Data Pump jobs running on the server, so nothing is installed
+here: Back Up exports to a file in a directory the login may use (definitions
+and data or definitions only, consistent as of its start), asking before
+writing over one; Restore reads which schemas a file holds and imports one
+into the same schema or another (new type identifiers for a copy), replacing,
+emptying, adding to or leaving the tables there, creating the schema where
+the backup holds its user. Once a job ends its log is read back and what did
+not go through is told; Stop stops the job on the server, deleting what an
+export wrote.
 PostgreSQL, MySQL and MariaDB are backed up and restored on this computer with
 their own client tools, which WDS does not ship: pg_dump, pg_restore and psql;
 mysqldump and mysql; mariadb-dump and mariadb. Settings › General › Client

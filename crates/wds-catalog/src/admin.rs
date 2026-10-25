@@ -1,6 +1,7 @@
 //! Database administration: a database taken offline and brought back,
-//! shrunk, backed up and restored. A dialect's [`Admin`] gives the reads
-//! and statements; the tasks it leaves out are not offered.
+//! shrunk, backed up and restored, detached and attached. A dialect's
+//! [`Admin`] gives the reads and statements; the tasks it leaves out are
+//! not offered.
 
 use crate::{Quote, Row};
 
@@ -14,6 +15,8 @@ pub struct Tasks {
     pub shrink_files: bool,
     pub backup: bool,
     pub restore: bool,
+    /// Detach, leaving the files, and Attach them again.
+    pub detach: bool,
 }
 
 /// Where backup files are: on the server, as its own paths, or on this
@@ -86,7 +89,8 @@ pub struct BackupSet {
     pub bytes: u64,
 }
 
-/// A database file a backup holds: data or log.
+/// A database file a backup holds, or a detached database's primary file
+/// lists: data or log.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BackupFile {
     pub logical: String,
@@ -107,6 +111,64 @@ pub struct Restore {
     pub recovery: bool,
     /// Disconnects the database's other sessions first.
     pub close_connections: bool,
+}
+
+/// A detached database's files, attached again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Attach {
+    pub database: String,
+    /// Each file's path, the primary data file first.
+    pub files: Vec<String>,
+    /// Leaves the log files out, for the server to make a new one.
+    pub rebuild_log: bool,
+}
+
+/// A schema exported to a file on the server, by a job running there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Export {
+    /// The job's name, to stop it by.
+    pub job: String,
+    pub schema: String,
+    /// The directory, as the database names it.
+    pub directory: String,
+    pub file: String,
+    pub log: String,
+    /// Definitions without rows.
+    pub definitions_only: bool,
+    /// The rows as they were when it started.
+    pub consistent: bool,
+}
+
+/// A job on the server: what starts it, not to be cancelled, and what
+/// waits for it to end, which is cancelled to stop it; the job goes on
+/// until [`Admin::stop_job`] stops it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Job {
+    pub start: String,
+    pub wait: String,
+}
+
+/// What an import does with a table that is there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Existing {
+    Replace,
+    Truncate,
+    Append,
+    Skip,
+}
+
+/// An export file imported into a schema.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Import {
+    /// The job's name, to stop it by.
+    pub job: String,
+    pub directory: String,
+    pub file: String,
+    pub log: String,
+    /// The schema in the file.
+    pub from: String,
+    pub into: String,
+    pub existing: Existing,
 }
 
 /// How Shrink File frees space.
@@ -144,6 +206,12 @@ pub trait Admin: Sync {
         None
     }
 
+    /// A schema is backed up by an export job on the server, and restored
+    /// by an import job, rather than BACKUP and RESTORE.
+    fn exports(&self) -> bool {
+        false
+    }
+
     /// One row where the database is there. Takes the database.
     fn exists(&self) -> &'static str {
         ""
@@ -170,14 +238,28 @@ pub trait Admin: Sync {
     }
 
     /// Run in the database; with `free_percent`, pages move to the front
-    /// first, leaving that much free.
+    /// first, leaving that much free. `files` are what [`Admin::files`]
+    /// read.
     fn shrink_database(
         &self,
         _database: &str,
         _free_percent: Option<u8>,
+        _files: &[DatabaseFile],
         _quote: Quote,
     ) -> Vec<String> {
         Vec::new()
+    }
+
+    /// Each statement run is a step of the progress, where messages tell
+    /// none.
+    fn stepped(&self) -> bool {
+        false
+    }
+
+    /// What failed, where a statement tells it in the rows it returns
+    /// rather than failing.
+    fn failed(&self, _rows: &[Row]) -> Option<String> {
+        None
     }
 
     /// Run in the file's database.
@@ -235,6 +317,89 @@ pub trait Admin: Sync {
     /// The progress a message tells, in percent: "10 percent processed.".
     fn progress(&self, _message: &str) -> Option<u8> {
         None
+    }
+
+    /// One row per file of a database, offline too: name, 'LOG' or another
+    /// type, path. Takes the database.
+    fn file_paths(&self) -> &'static str {
+        ""
+    }
+
+    fn detach(
+        &self,
+        _database: &str,
+        _close: bool,
+        _update_statistics: bool,
+        _quote: Quote,
+    ) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// What reads the name of the database a primary data file is of.
+    fn attach_name(&self, _path: &str) -> String {
+        String::new()
+    }
+
+    fn read_attach_name(&self, _rows: &[Row]) -> String {
+        String::new()
+    }
+
+    /// What reads the files of the database a primary data file is of.
+    fn attach_files(&self, _path: &str) -> String {
+        String::new()
+    }
+
+    fn read_attach_files(&self, _rows: &[Row]) -> Vec<BackupFile> {
+        Vec::new()
+    }
+
+    fn attach(&self, _attach: &Attach, _quote: Quote) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// The directories export files go to: rows of name and path.
+    fn directories(&self) -> &'static str {
+        ""
+    }
+
+    /// One row: a file's size in bytes, null where it is not there. Takes
+    /// the directory and the file.
+    fn file_size(&self) -> &'static str {
+        ""
+    }
+
+    /// One row: a text file's contents. Takes the directory and the file.
+    fn file_text(&self) -> &'static str {
+        ""
+    }
+
+    /// One row: the schemas an export file holds, separated by commas.
+    /// Takes the directory and the file.
+    fn file_schemas(&self) -> &'static str {
+        ""
+    }
+
+    fn export(&self, _export: &Export) -> Option<Job> {
+        None
+    }
+
+    fn import(&self, _import: &Import) -> Option<Job> {
+        None
+    }
+
+    /// Stops an export or import job by its name, if it is still there.
+    fn stop_job(&self, _job: &str) -> String {
+        String::new()
+    }
+
+    /// One row while a job is there: its state. Takes the job's name.
+    fn job_state(&self) -> &'static str {
+        ""
+    }
+
+    /// The problems an export or import job's log tells.
+    fn log_problems(&self, _log: &str) -> Vec<String> {
+        Vec::new()
     }
 }
 

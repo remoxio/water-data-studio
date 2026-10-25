@@ -32,6 +32,7 @@ use crate::database_properties;
 use crate::datatype_form::{self, DatatypeTarget};
 use crate::db_admin;
 use crate::desktop_entry;
+use crate::detach_dialog;
 use crate::domain_form::{self, DomainTarget};
 use crate::er_view;
 use crate::event_form::{self, EventTarget};
@@ -93,7 +94,8 @@ use crate::tree_menu::{
 use crate::tree_menu::{AlterEvent, CreateEvent, DropEvent, EventProperties};
 use crate::tree_menu::{AlterWithFields, CreateWithFields, DropWithFields, FieldsProperties};
 use crate::tree_menu::{
-    BackUpDatabase, BringOnline, RestoreDatabase, ShrinkDatabase, ShrinkFiles, TakeOffline,
+    AttachDatabase, BackUpDatabase, BringOnline, DetachDatabase, RestoreDatabase, ShrinkDatabase,
+    ShrinkFiles, TakeOffline,
 };
 use crate::trigger_form::{self, TriggerTarget};
 use crate::value_viewer;
@@ -1219,10 +1221,9 @@ impl Workspace {
             .detach();
     }
 
-    /// Runs on another database: the tree's own connection to this one
-    /// closes first; other sessions on it make the server refuse.
-    /// A database's task, on the database selected in the tree; Restore
-    /// also on its Databases folder.
+    /// A database's task, on the database selected in the tree, or the
+    /// schema where the dialect's tasks are a schema's; Restore and Attach
+    /// also on the folder listing them.
     fn database_task(
         &mut self,
         window: &mut Window,
@@ -1231,13 +1232,27 @@ impl Workspace {
         on_folder: bool,
     ) {
         let target = self.servers.read(cx).selected_target(cx);
-        let database = match target.as_ref().map(|t| &t.node) {
-            Some(Node::Database { db }) => Some(db.clone()),
-            Some(Node::Databases) if on_folder => Some(String::new()),
+        let schemas = target
+            .as_ref()
+            .and_then(|t| t.dialect())
+            .and_then(|d| d.admin())
+            .is_some_and(|admin| admin.exports());
+        let place = match target.as_ref().map(|t| &t.node) {
+            Some(Node::Database { db }) if !schemas => Some((db.clone(), db.clone())),
+            Some(Node::Databases) if on_folder && !schemas => Some((String::new(), String::new())),
+            Some(Node::Schema { db, schema }) if schemas => Some((schema.clone(), db.clone())),
+            Some(Node::Folder {
+                db,
+                folder: wds_catalog::Folder::Schemas,
+                ..
+            }) if on_folder && schemas => Some((String::new(), db.clone())),
             _ => None,
         };
-        let (Some(target), Some(database)) = (target, database) else {
-            let text = "Select a database in the Servers panel first.";
+        let (Some(target), Some((database, db))) = (target, place) else {
+            let text = match schemas {
+                true => "Select a schema in the Servers panel first.",
+                false => "Select a database in the Servers panel first.",
+            };
             return window.push_notification(Notification::info(text), cx);
         };
         let Some(dialect) = target.dialect().filter(|d| d.admin().is_some()) else {
@@ -1249,7 +1264,8 @@ impl Workspace {
         let other = dialect
             .forms()
             .other_database(&registered.database, &database);
-        let own = if database.is_empty() {
+        // A schema's tasks run in its database.
+        let own = if database.is_empty() || schemas {
             &other
         } else {
             &database
@@ -1270,6 +1286,7 @@ impl Workspace {
         let place = db_admin::Place {
             server: target.server,
             database,
+            db,
             dialect,
             reg,
             own,
@@ -3973,6 +3990,12 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &RestoreDatabase, window, cx| {
                 this.database_task(window, cx, db_admin::restore, true)
+            }))
+            .on_action(cx.listener(|this, _: &DetachDatabase, window, cx| {
+                this.database_task(window, cx, detach_dialog::detach, false)
+            }))
+            .on_action(cx.listener(|this, _: &AttachDatabase, window, cx| {
+                this.database_task(window, cx, detach_dialog::attach, true)
             }))
             .on_action(cx.listener(Self::database_properties))
             .on_action(cx.listener(Self::data_compare))

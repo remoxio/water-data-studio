@@ -5,7 +5,7 @@
 use super::Sqlite;
 use super::ddl::name;
 use crate::Quote;
-use crate::admin::{Admin, Backup, Files, Restore, Tasks, literal};
+use crate::admin::{Admin, Backup, DatabaseFile, Files, Restore, Tasks, literal};
 
 impl Admin for Sqlite {
     fn tasks(&self) -> Tasks {
@@ -21,7 +21,13 @@ impl Admin for Sqlite {
         Files::Local
     }
 
-    fn shrink_database(&self, database: &str, _: Option<u8>, quote: Quote) -> Vec<String> {
+    fn shrink_database(
+        &self,
+        database: &str,
+        _: Option<u8>,
+        _: &[DatabaseFile],
+        quote: Quote,
+    ) -> Vec<String> {
         vec![format!("VACUUM {}", name(database, quote))]
     }
 
@@ -75,7 +81,7 @@ mod tests {
             ["VACUUM main INTO '/home/me/it''s.db'"]
         );
         assert_eq!(
-            Sqlite.shrink_database("main", None, Quote::Needed),
+            Sqlite.shrink_database("main", None, &[], Quote::Needed),
             ["VACUUM main"]
         );
         assert_eq!(super::command_path("/a b/c.db"), "'/a b/c.db'");

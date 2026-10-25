@@ -1,9 +1,10 @@
 //! A database's Tasks: Take Offline, Bring Online, Shrink Database, Shrink
 //! Files, Back Up and Restore, as the dialect's [`Admin`] gives them; a
-//! client's tools back up and restore in [`crate::dump_dialog`]. Each
-//! dialog works on a connection of its own, so a long backup leaves the
-//! tree free; a database going offline or restored over loses the tree's
-//! connection first.
+//! client's tools back up and restore in [`crate::dump_dialog`], export
+//! jobs in [`crate::pump_dialog`], and Detach and Attach are in
+//! [`crate::detach_dialog`]. Each dialog works on a connection of its own,
+//! so a long backup leaves the tree free; a database going offline or
+//! restored over loses the tree's connection first.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -32,7 +33,6 @@ use wds_catalog::admin::{
 use wds_catalog::{Dialect, Row};
 
 use crate::client_tools::Heard;
-use crate::dump_dialog;
 use crate::icons::AppIcon;
 use crate::message::Message;
 use crate::options::Options;
@@ -42,6 +42,7 @@ use crate::servers_panel::{ServersPanel, error_text};
 use crate::session::{self, Session};
 use crate::value_viewer::size_text;
 use crate::workspace::Workspace;
+use crate::{dump_dialog, pump_dialog};
 
 const WIDTH: f32 = 600.;
 
@@ -50,7 +51,10 @@ const WIDTH: f32 = 600.;
 pub struct Place {
     pub server: String,
     /// "" where it is still to be named: Restore on the Databases folder.
+    /// A schema, where the dialect's tasks are a schema's.
     pub database: String,
+    /// The tree's database holding it: itself, or a schema's.
+    pub db: String,
     pub dialect: Dialect,
     /// Logged in, in the database its connection opens: the server's other
     /// one for what a database cannot do to itself.
@@ -73,7 +77,7 @@ impl Place {
     }
 
     /// The statements in a new Query Analyzer, to change or run.
-    fn script(&self, statements: &[String], window: &mut Window, cx: &mut App) {
+    pub(crate) fn script(&self, statements: &[String], window: &mut Window, cx: &mut App) {
         let separator = cx.global::<Options>().separator_for(Some(self.dialect));
         let sql = wds_catalog::script(statements, &separator);
         let (server, database) = (self.server.clone(), self.reg.database.clone());
@@ -99,11 +103,16 @@ impl Place {
         }
     }
 
+    /// Reads the server's databases again, or the schemas.
     pub(crate) fn reload(&self, window: &mut Window, cx: &mut App) {
         let server = self.server.clone();
-        let _ = self.servers.update(cx, |servers, cx| {
-            servers.reload(&server, &wds_catalog::Node::Databases, window, cx)
-        });
+        let node = match self.admin().exports() {
+            true => self.dialect.schemas_node(&self.db),
+            false => wds_catalog::Node::Databases,
+        };
+        let _ = self
+            .servers
+            .update(cx, |servers, cx| servers.reload(&server, &node, window, cx));
     }
 }
 
@@ -136,7 +145,8 @@ pub(crate) fn read(
 }
 
 /// Runs `statements`, each message to `heard`, until `stop` is set; as
-/// updates with `update`.
+/// updates with `update`. What fails in a statement's rows is told once
+/// all ran.
 fn execute(
     session: &Session,
     reg: Registration,
@@ -149,7 +159,17 @@ fn execute(
     session.run(move |conn| {
         session::connect(conn, &reg).map_err(|err| error_text(&err.to_string()))?;
         let conn = conn.as_ref().expect("connected above");
-        for sql in &statements {
+        let stepped = admin.stepped() && statements.len() > 1;
+        let mut failed = Vec::new();
+        for (ix, sql) in statements.iter().enumerate() {
+            if stop.load(Ordering::Acquire) {
+                return Err("Stopped.".into());
+            }
+            if stepped {
+                let percent = (ix * 100 / statements.len()) as u8;
+                let _ = heard.unbounded_send(Heard::Percent(percent));
+                let _ = heard.unbounded_send(Heard::Said(sql.clone()));
+            }
             if update {
                 conn.execute_update(sql)
                     .map_err(|err| error_text(&err.to_string()))?;
@@ -169,12 +189,21 @@ fn execute(
                 )
                 .map_err(|err| error_text(&err.to_string()))?;
             for result in results {
-                if let wds_jdbc::StatementResult::Error(message) = result {
-                    return Err(error_text(&message));
+                match result {
+                    wds_jdbc::StatementResult::Error(message) => {
+                        return Err(error_text(&message));
+                    }
+                    wds_jdbc::StatementResult::Rows(table) => {
+                        failed.extend(admin.failed(&table.rows));
+                    }
+                    _ => {}
                 }
             }
         }
-        Ok(())
+        match failed.is_empty() {
+            true => Ok(()),
+            false => Err(failed.join("\n")),
+        }
     })
 }
 
@@ -197,7 +226,7 @@ pub(crate) trait Task: Render + Sized + 'static {
 /// Starts `statements` on the dialog's connection, its progress shown;
 /// once they ran, closes the dialog, tells `told` and does `after`.
 #[allow(clippy::too_many_arguments)]
-fn start<T: Task>(
+pub(crate) fn start<T: Task>(
     this: &mut T,
     title: &'static str,
     statements: Vec<String>,
@@ -604,6 +633,7 @@ impl ShrinkDialog {
         place.admin().shrink_database(
             &place.database,
             self.reorganize.then_some(percent),
+            self.files.as_deref().unwrap_or_default(),
             place.quote(cx),
         )
     }
@@ -615,6 +645,9 @@ fn shrink_note(dialect: Dialect) -> &'static str {
         Dialect::Sqlite => "VACUUM rebuilds the database file, giving its free pages back.",
         Dialect::Postgres => {
             "VACUUM FULL rewrites every table of the database, giving their free space back. Each table is locked while it is rewritten."
+        }
+        Dialect::MySql | Dialect::MariaDb => {
+            "OPTIMIZE TABLE rebuilds each table of the database, giving its free space back; the free space shown is the server's estimate. InnoDB tables stay in use while they are rebuilt, MyISAM ones are locked, and each rebuild needs free disk space about the table's size."
         }
         _ => {
             "Shrinking moves pages about and fragments indexes: it suits a one-off clean-up after a large delete, not a routine."
@@ -924,6 +957,9 @@ pub fn backup(place: Place, window: &mut Window, cx: &mut App) {
     let admin = place.admin();
     if let Some(client) = admin.client() {
         return dump_dialog::backup(place, client, window, cx);
+    }
+    if admin.exports() {
+        return pump_dialog::backup(place, window, cx);
     }
     let session = Session::new();
     let mut queries = Vec::new();
@@ -1242,6 +1278,9 @@ pub fn restore(place: Place, window: &mut Window, cx: &mut App) {
     let admin = place.admin();
     if let Some(client) = admin.client() {
         return dump_dialog::restore(place, client, window, cx);
+    }
+    if admin.exports() {
+        return pump_dialog::restore(place, window, cx);
     }
     let session = Session::new();
     let local = admin.backup_files() == Files::Local;
@@ -1723,7 +1762,7 @@ impl Render for RestoreDialog {
 
 type Picked = Box<dyn FnOnce(String, &mut Window, &mut App)>;
 
-struct ServerFiles {
+pub(crate) struct ServerFiles {
     place: Place,
     session: Session,
     folder: Entity<InputState>,
@@ -1737,7 +1776,7 @@ struct ServerFiles {
 
 impl ServerFiles {
     #[allow(clippy::too_many_arguments)]
-    fn open(
+    pub(crate) fn open(
         place: Place,
         session: Session,
         path: String,

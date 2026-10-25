@@ -5,7 +5,7 @@
 use super::Postgres;
 use super::ddl::name;
 use crate::Quote;
-use crate::admin::{Admin, Client, Files, Tasks, literal};
+use crate::admin::{Admin, Client, DatabaseFile, Files, Tasks, literal};
 
 const SESSIONS: &str = "\
 select count(*) from pg_catalog.pg_stat_activity
@@ -62,7 +62,7 @@ impl Admin for Postgres {
         )]
     }
 
-    fn shrink_database(&self, _: &str, _: Option<u8>, _: Quote) -> Vec<String> {
+    fn shrink_database(&self, _: &str, _: Option<u8>, _: &[DatabaseFile], _: Quote) -> Vec<String> {
         vec!["VACUUM FULL".into()]
     }
 }
