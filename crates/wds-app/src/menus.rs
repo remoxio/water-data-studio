@@ -722,8 +722,6 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                         b.pending("Results Compare", "secondary-shift-k"),
                     ]
                 }),
-                b.pending("Compress Tool", ""),
-                b.pending("Key Generator", ""),
                 sep(),
                 b.pending("Explain WhiteBoard", ""),
                 b.pending("Execution Monitor", ""),
@@ -736,10 +734,6 @@ fn build(b: &mut Builder) -> Vec<Menu> {
         }),
         menu(b, "Window", |b| {
             vec![
-                b.pending("MultiTab/SplitPane Results", ""),
-                b.pending("Show/Hide Application Toolbar", ""),
-                sep(),
-                b.pending("Show/Hide Query Toolbar", ""),
                 b.pending("Show/Hide Editor Window", ""),
                 b.pending("Show/Hide Query Results", ""),
                 sep(),
