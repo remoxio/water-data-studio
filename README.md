@@ -257,6 +257,12 @@ show a file in the file manager and open it in the system's application;
 dragging an SQL or text file into a Query Analyzer inserts its text.
 A Query Analyzer's results show as grids, a record at a time (Form: each
 column's name and value, with the record's number to go to), or as text. A
+grid's column header sorts its rows (ascending, descending, then as read;
+numbers as numbers, NULLs last; when the result was cut off at Max Results,
+only the rows read). The Filter box shows the rows with a value containing
+its text; a cell's menu keeps only the rows with its value or leaves them
+out (`name = 'x'`, `name <> 'x'`, `is NULL`; more values of a column add
+up), each filter shown above the grid and taken off by a click. A
 grid's Chart button shows its result set as bars, a line, an area or a pie
 of one column's values by another's, totalled (sum, average, count, minimum,
 maximum) where a label repeats, over the rows its filter shows; saved as PNG

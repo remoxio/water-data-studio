@@ -1,3 +1,6 @@
+// Modified for Water Data Studio (Apache-2.0, section 4b): a cell can have a
+// context menu of its own. Changes are marked "WDS patch".
+
 use std::ops::Range;
 
 use gpui::{
@@ -106,6 +109,19 @@ pub trait TableDelegate: Sized + 'static {
         cx: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
         menu
+    }
+
+    /// WDS patch: the context menu of the cell at the given row and column;
+    /// its row's, unless given.
+    fn cell_context_menu(
+        &mut self,
+        row_ix: usize,
+        col_ix: usize,
+        menu: PopupMenu,
+        window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> PopupMenu {
+        self.context_menu(row_ix, menu, window, cx)
     }
 
     /// Render cell at the given row and column.

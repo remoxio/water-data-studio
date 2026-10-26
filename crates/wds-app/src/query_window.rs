@@ -52,7 +52,7 @@ use crate::options::{self, Options};
 use crate::output_text::{self, OutputText};
 use crate::plan_view::{Entry, PlanView};
 use crate::result_chart::{self, Kind as ChartKind, Total};
-use crate::result_grid::{self, OpenValue, ResultGrid};
+use crate::result_grid::{self, ClearFilters, FilterByValue, OpenValue, ResultGrid};
 use crate::save_results;
 use crate::servers::Registration;
 use crate::servers_panel::{ServersPanel, error_text};
@@ -317,6 +317,28 @@ fn export_button(ix: usize, window: WeakEntity<QueryWindow>) -> impl IntoElement
         })
 }
 
+/// A result's filters, each taken off by a click.
+fn filter_buttons(ix: usize, grid: &ResultGrid, window: WeakEntity<QueryWindow>) -> Vec<Button> {
+    grid.filters()
+        .iter()
+        .enumerate()
+        .map(|(filter, condition)| {
+            let window = window.clone();
+            Button::new(("filter", ix * 1000 + filter))
+                .outline()
+                .xsmall()
+                .label(grid.condition(condition))
+                .child(Icon::new(AppIcon::X).xsmall())
+                .tooltip("Remove this filter")
+                .on_click(move |_, win, cx| {
+                    let _ = window.update(cx, |this, cx| {
+                        this.refilter(ix, |grid| grid.remove_filter(filter), win, cx)
+                    });
+                })
+        })
+        .collect()
+}
+
 /// The selected cells as text, onto the clipboard.
 fn copy(grid: &Entity<TableState<ResultGrid>>, headers: bool, cx: &mut App) {
     if let Some(text) = result_grid::selected_text(grid.read(cx), headers, cx) {
@@ -403,10 +425,15 @@ struct ChartView {
 
 impl ResultView {
     fn summary(&self, cx: &App) -> String {
-        let (shown, total) = self.grid.read(cx).delegate().counts();
+        let grid = self.grid.read(cx).delegate();
+        let (shown, total) = grid.counts();
+        let partly = match grid.sorted_partly() {
+            true => " · only the rows read are sorted",
+            false => "",
+        };
         match shown == total {
-            true => format!("{total} record(s){}", self.timing),
-            false => format!("{shown} of {total} record(s){}", self.timing),
+            true => format!("{total} record(s){}{partly}", self.timing),
+            false => format!("{shown} of {total} record(s){}{partly}", self.timing),
         }
     }
 
@@ -867,6 +894,17 @@ impl QueryWindow {
                     };
                     let mut table = ResultGrid::new(table);
                     table.set_open(opens(false));
+                    table.set_filterable();
+                    table.set_sorted({
+                        let this = cx.entity().downgrade();
+                        Rc::new(move |window, cx| {
+                            let this = this.clone();
+                            window.defer(cx, move |window, cx| {
+                                let _ = this
+                                    .update(cx, |this, cx| this.refilter(ix, |_| {}, window, cx));
+                            });
+                        })
+                    });
                     let count = table.table().rows.len();
                     let more = if table.table().truncated {
                         " (more available)"
@@ -898,17 +936,7 @@ impl QueryWindow {
                         cx.subscribe_in(&filter, window, move |this, filter, event, window, cx| {
                             if let InputEvent::Change = event {
                                 let text = filter.read(cx).value().to_string();
-                                let Some(result) = this.results.get_mut(ix) else {
-                                    return;
-                                };
-                                result.grid.update(cx, |grid, cx| {
-                                    grid.clear_selection(cx);
-                                    grid.delegate_mut().set_filter(&text);
-                                    grid.refresh(cx);
-                                });
-                                result.read_chart(cx);
-                                result.show_record(0, window, cx);
-                                cx.notify();
+                                this.refilter(ix, |grid| grid.set_filter(&text), window, cx);
                             }
                         });
                     let record_number = cx.new(|cx| {
@@ -1186,6 +1214,19 @@ impl QueryWindow {
                     let grid = result.grid.clone();
                     move |_: &ViewValue, window, cx| result_grid::view_value(&grid, window, cx)
                 })
+                .on_action(
+                    cx.listener(move |this, action: &FilterByValue, window, cx| {
+                        let (row, col, only) = (action.row, action.col, action.only);
+                        let filter = |grid: &mut ResultGrid| {
+                            let value = grid.shown_value(row, col).map(str::to_owned);
+                            grid.filter_by(col, value, only);
+                        };
+                        this.refilter(ix, filter, window, cx);
+                    }),
+                )
+                .on_action(cx.listener(move |this, _: &ClearFilters, window, cx| {
+                    this.refilter(ix, ResultGrid::clear_filters, window, cx)
+                }))
                 .child(
                     h_flex()
                         .px_2()
@@ -1197,6 +1238,11 @@ impl QueryWindow {
                             summary.bg(muted_bg).border_b_1().border_color(border)
                         })
                         .child(div().flex_1().child(result.summary(cx)))
+                        .children(filter_buttons(
+                            ix,
+                            result.grid.read(cx).delegate(),
+                            cx.entity().downgrade(),
+                        ))
                         .child(chart_button(
                             ix,
                             result.chart.is_some(),
@@ -1385,6 +1431,28 @@ impl QueryWindow {
                 .overflow_y_scrollbar()
                 .into_any_element()
         }
+    }
+
+    /// Changes which rows result `ix` shows or their order, and shows its
+    /// first record.
+    fn refilter(
+        &mut self,
+        ix: usize,
+        change: impl FnOnce(&mut ResultGrid),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(result) = self.results.get_mut(ix) else {
+            return;
+        };
+        result.grid.update(cx, |grid, cx| {
+            grid.clear_selection(cx);
+            change(grid.delegate_mut());
+            cx.notify();
+        });
+        result.read_chart(cx);
+        result.show_record(0, window, cx);
+        cx.notify();
     }
 
     /// Shows result `ix` as a chart, or as its grid again.

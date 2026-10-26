@@ -1,8 +1,9 @@
 // Modified for Water Data Studio (Apache-2.0, section 4b): in cell selection,
 // the row header shows row numbers, and the selected cell's row number and
 // column header are highlighted; a range of cells can be selected; cells have
-// the row's context menu; lines between columns. Changes are marked
-// "WDS patch".
+// the row's context menu, or their own; lines between columns; a column sorts
+// ascending first; clearing the selection clears the right-click. Changes are
+// marked "WDS patch".
 
 use gpui_base::TestSupportExt as _;
 use std::{ops::Range, rc::Rc, time::Duration};
@@ -674,6 +675,9 @@ where
         self.selected_row = None;
         self.selected_col = None;
         self.selected_cell = None;
+        // WDS patch: and the right-clicked cell's outline.
+        self.right_clicked_row = None;
+        self.right_clicked_cell = None;
         cx.emit(TableEvent::ClearSelection);
         cx.notify();
     }
@@ -1399,10 +1403,11 @@ where
         }
 
         let sort = sort.unwrap();
+        // WDS patch: ascending, descending, then as it was.
         let sort = match sort {
-            ColumnSort::Ascending => ColumnSort::Default,
-            ColumnSort::Descending => ColumnSort::Ascending,
-            ColumnSort::Default => ColumnSort::Descending,
+            ColumnSort::Default => ColumnSort::Ascending,
+            ColumnSort::Ascending => ColumnSort::Descending,
+            ColumnSort::Descending => ColumnSort::Default,
         };
 
         for (ix, col_group) in self.col_groups.iter_mut().enumerate() {
@@ -2733,19 +2738,20 @@ where
             .context_menu({
                 let view = cx.entity().clone();
                 move |this, window: &mut Window, cx: &mut Context<PopupMenu>| {
-                    // WDS patch: a right-clicked cell has its row's menu, and
-                    // the menu's actions go to the table.
+                    // WDS patch: a right-clicked cell has its own menu (its
+                    // row's by default), and the menu's actions go to the
+                    // table.
                     let table = view.read(cx);
-                    let row_ix = table
-                        .right_clicked_row
-                        .or(table.right_clicked_cell.map(|(row_ix, _)| row_ix));
-                    if let Some(row_ix) = row_ix {
-                        let this = this.action_context(table.focus_handle.clone());
-                        view.update(cx, |menu, cx| {
+                    let this = this.action_context(table.focus_handle.clone());
+                    match (table.right_clicked_row, table.right_clicked_cell) {
+                        (Some(row_ix), _) => view.update(cx, |menu, cx| {
                             menu.delegate_mut().context_menu(row_ix, this, window, cx)
-                        })
-                    } else {
-                        this
+                        }),
+                        (None, Some((row_ix, col_ix))) => view.update(cx, |menu, cx| {
+                            menu.delegate_mut()
+                                .cell_context_menu(row_ix, col_ix, this, window, cx)
+                        }),
+                        (None, None) => this,
                     }
                 }
             })

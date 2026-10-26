@@ -20,7 +20,8 @@ a notice, and every change is marked `WDS patch`.
 | `src/root.rs` | notifications paint above dialogs (deferred, priority 90) |
 | `src/tab/tab_bar.rs` | the segmented tab bar's indicator uses the theme's `tab_active` colour instead of the background, so the app can tint the active tab |
 | `src/table/data_table.rs` | `DataTable::column_lines` draws lines between columns; shift and an arrow extends a range of cells; no focus ring, the selected cell shows where the keys go |
-| `src/table/state.rs` | in cell selection, the row header shows row numbers, and the selected cell's row number and column header are highlighted; the selected cell gets a background instead of an overlay, which hid the text under an opaque `table_active`; a range of cells is selected by dragging or a shift click (`selected_range`, `set_selected_range`), and right-clicking outside it selects that cell; a right-clicked cell gets its row's context menu, whose actions go to the table; column lines |
+| `src/table/delegate.rs` | `TableDelegate::cell_context_menu`: a right-clicked cell's menu knows its column (by default its row's menu) |
+| `src/table/state.rs` | a column sorts ascending first, then descending, then as it was (upstream: descending first); clearing the selection drops the right-clicked cell's outline, which otherwise stayed after an action of its menu; in cell selection, the row header shows row numbers, and the selected cell's row number and column header are highlighted; the selected cell gets a background instead of an overlay, which hid the text under an opaque `table_active`; a range of cells is selected by dragging or a shift click (`selected_range`, `set_selected_range`), and right-clicking outside it selects that cell; a right-clicked cell gets its row's context menu, whose actions go to the table; column lines |
 
 ## gpui-base
 

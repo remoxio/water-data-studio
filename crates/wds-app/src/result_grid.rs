@@ -1,14 +1,16 @@
 //! One result set in a DataTable. The table numbers the rows; a filter
-//! shows those with a value that has its text. A large value shows as a
-//! placeholder with a button that reads it.
+//! shows those with a value that has its text, and filters by a column's
+//! values keep or leave out rows. A column sorts the rows shown. A large
+//! value shows as a placeholder with a button that reads it.
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Copy, SelectAll};
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::table::{Column, TableDelegate, TableSelection, TableState};
+use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableSelection, TableState};
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex};
 use gpui_kit::*;
 use wds_jdbc::ResultTable;
@@ -44,15 +46,64 @@ pub(crate) fn is_numeric(column: &wds_jdbc::Column) -> bool {
 /// column.
 pub type OpenValue = Rc<dyn Fn(usize, usize, &mut Window, &mut App)>;
 
+/// Told once a column sorted the rows.
+pub type Sorted = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Keeps the rows with the value of a shown row's cell, or those without it.
+#[derive(Action, Clone, PartialEq)]
+#[action(namespace = wds, no_json)]
+pub struct FilterByValue {
+    pub row: usize,
+    pub col: usize,
+    pub only: bool,
+}
+
+actions!(wds, [ClearFilters]);
+
+/// Rows kept by their value in a column: those with one of `values`, or
+/// with none of them. `None` is NULL.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Filter {
+    pub col: usize,
+    pub only: bool,
+    pub values: Vec<Option<String>>,
+}
+
+/// What a sorted column's value is compared by.
+enum Key<'a> {
+    Number(f64, &'a str),
+    Text(String, &'a str),
+}
+
+impl Key<'_> {
+    fn order(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Key::Number(a, x), Key::Number(b, y)) => a.total_cmp(b).then_with(|| x.cmp(y)),
+            (Key::Number(..), Key::Text(..)) => Ordering::Less,
+            (Key::Text(..), Key::Number(..)) => Ordering::Greater,
+            (Key::Text(a, x), Key::Text(b, y)) => a.cmp(b).then_with(|| x.cmp(y)),
+        }
+    }
+}
+
 pub struct ResultGrid {
     table: ResultTable,
-    /// The rows the filter lets through, by their place in the table.
+    /// The rows the filters let through, in the order shown, by their place
+    /// in the table.
     shown: Vec<usize>,
+    /// The rows with a value containing it, any case.
+    search: String,
+    filters: Vec<Filter>,
+    /// The column the rows are sorted by.
+    sort: Option<(usize, ColumnSort)>,
+    /// Its cells' menu has filters.
+    filterable: bool,
     /// The last column takes the room left, as a record's values.
     wide_last: bool,
     /// The values shown as placeholders, by row and column in the table.
     large: HashMap<(usize, usize), Summary>,
     open: Option<OpenValue>,
+    sorted: Option<Sorted>,
 }
 
 impl ResultGrid {
@@ -81,10 +132,23 @@ impl ResultGrid {
         Self {
             table,
             shown,
+            search: String::new(),
+            filters: Vec::new(),
+            sort: None,
+            filterable: false,
             wide_last: false,
             large,
             open: None,
+            sorted: None,
         }
+    }
+
+    pub fn set_filterable(&mut self) {
+        self.filterable = true;
+    }
+
+    pub fn set_sorted(&mut self, sorted: Sorted) {
+        self.sorted = Some(sorted);
     }
 
     pub fn table(&self) -> &ResultTable {
@@ -165,16 +229,138 @@ impl ResultGrid {
     /// Shows the rows with a value containing `filter`, any case; all for
     /// an empty one.
     pub fn set_filter(&mut self, filter: &str) {
-        let filter = filter.trim().to_lowercase();
-        self.shown = (0..self.table.rows.len())
-            .filter(|row| {
-                filter.is_empty()
-                    || (0..self.table.columns.len()).any(|col| {
-                        self.value(*row, col)
-                            .is_some_and(|value| value.to_lowercase().contains(&filter))
-                    })
-            })
+        self.search = filter.trim().to_lowercase();
+        self.show();
+    }
+
+    pub fn filters(&self) -> &[Filter] {
+        &self.filters
+    }
+
+    /// Keeps the rows with `value` in column `col`, or with `only` false
+    /// those without it; with the column's other values kept or left out
+    /// the same way.
+    pub fn filter_by(&mut self, col: usize, value: Option<String>, only: bool) {
+        match self.filters.iter_mut().find(|filter| filter.col == col) {
+            Some(filter) if filter.only == only => {
+                if !filter.values.contains(&value) {
+                    filter.values.push(value);
+                }
+            }
+            Some(filter) => {
+                filter.only = only;
+                filter.values = vec![value];
+            }
+            None => self.filters.push(Filter {
+                col,
+                only,
+                values: vec![value],
+            }),
+        }
+        self.show();
+    }
+
+    pub fn remove_filter(&mut self, ix: usize) {
+        if ix < self.filters.len() {
+            self.filters.remove(ix);
+            self.show();
+        }
+    }
+
+    pub fn clear_filters(&mut self) {
+        self.filters.clear();
+        self.show();
+    }
+
+    /// The rows the filters let through, sorted.
+    fn show(&mut self) {
+        let mut shown: Vec<usize> = (0..self.table.rows.len())
+            .filter(|row| self.searched(*row) && self.filters.iter().all(|f| self.kept(*row, f)))
             .collect();
+        if let Some((col, sort)) = self.sort {
+            let descending = sort == ColumnSort::Descending;
+            let mut keyed: Vec<_> = shown
+                .iter()
+                .map(|row| (self.key(*row, col), *row))
+                .collect();
+            // NULLs last either way.
+            keyed.sort_by(|(a, _), (b, _)| match (a, b) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(_), None) => Ordering::Less,
+                (Some(a), Some(b)) if descending => b.order(a),
+                (Some(a), Some(b)) => a.order(b),
+            });
+            shown = keyed.into_iter().map(|(_, row)| row).collect();
+        }
+        self.shown = shown;
+    }
+
+    fn searched(&self, row: usize) -> bool {
+        self.search.is_empty()
+            || (0..self.table.columns.len()).any(|col| {
+                self.value(row, col)
+                    .is_some_and(|value| value.to_lowercase().contains(&self.search))
+            })
+    }
+
+    fn kept(&self, row: usize, filter: &Filter) -> bool {
+        let value = self.value(row, filter.col);
+        filter.values.iter().any(|kept| kept.as_deref() == value) == filter.only
+    }
+
+    fn key(&self, row: usize, col: usize) -> Option<Key<'_>> {
+        let value = self.value(row, col)?;
+        let number = match self.numeric(col) {
+            true => value.trim().parse::<f64>().ok(),
+            false => None,
+        };
+        Some(match number {
+            Some(number) => Key::Number(number, value),
+            None => Key::Text(value.to_lowercase(), value),
+        })
+    }
+
+    /// Sorts the rows shown by column `col`; as read with `Default`.
+    pub fn set_sort(&mut self, col: usize, sort: ColumnSort) {
+        self.sort = (sort != ColumnSort::Default).then_some((col, sort));
+        self.show();
+    }
+
+    /// Only the rows read are sorted, when there are more.
+    pub fn sorted_partly(&self) -> bool {
+        self.sort.is_some() && self.table.truncated
+    }
+
+    /// A filter as SQL would say it, its values cut short.
+    pub fn condition(&self, filter: &Filter) -> String {
+        let name = &self.table.columns[filter.col].name;
+        let literal = |value: &str| {
+            let short: String = match value.chars().count() > 30 {
+                true => value.chars().take(30).chain(['…']).collect(),
+                false => value.to_owned(),
+            };
+            match self.numeric(filter.col) {
+                true => short,
+                false => format!("'{}'", short.replace('\'', "''")),
+            }
+        };
+        let values: Vec<String> = filter.values.iter().flatten().map(|v| literal(v)).collect();
+        let mut parts = Vec::new();
+        match (values.len(), filter.only) {
+            (0, _) => {}
+            (1, true) => parts.push(format!("{name} = {}", values[0])),
+            (1, false) => parts.push(format!("{name} <> {}", values[0])),
+            (_, true) => parts.push(format!("{name} in ({})", values.join(", "))),
+            (_, false) => parts.push(format!("{name} not in ({})", values.join(", "))),
+        }
+        if filter.values.contains(&None) {
+            parts.push(match filter.only {
+                true => format!("{name} is NULL"),
+                false => format!("{name} is not NULL"),
+            });
+        }
+        parts.join(if filter.only { " or " } else { " and " })
     }
 
     /// The rows shown, and all of them.
@@ -243,6 +429,8 @@ impl ResultGrid {
         let button =
             (0..self.table.rows.len().min(100)).any(|row| self.large.contains_key(&(row, col)));
         let width = widest as f32 * 7.5 + if button { 52. } else { 24. };
+        // And for the sort button.
+        let width = width + if self.wide_last { 0. } else { 18. };
         match self.wide_last && col == self.table.columns.len() - 1 {
             true => px(width.clamp(480., 1600.)),
             false => px(width.clamp(60., 360.)),
@@ -325,10 +513,28 @@ impl TableDelegate for ResultGrid {
         self.shown.len()
     }
 
+    fn perform_sort(
+        &mut self,
+        col_ix: usize,
+        sort: ColumnSort,
+        window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) {
+        self.set_sort(col_ix, sort);
+        if let Some(sorted) = self.sorted.clone() {
+            sorted(window, cx);
+        }
+    }
+
     fn column(&self, col_ix: usize, _: &App) -> Column {
         let column = &self.table.columns[col_ix];
         let header =
             Column::new(format!("col{col_ix}"), column.name.clone()).width(self.width(col_ix));
+        let header = match self.sort {
+            _ if self.wide_last => header,
+            Some((col, sort)) if col == col_ix => header.sort(sort),
+            _ => header.sortable(),
+        };
         if self.numeric(col_ix) {
             header.text_right()
         } else {
@@ -424,9 +630,158 @@ impl TableDelegate for ResultGrid {
             .menu("View Value…", Box::new(ViewValue))
     }
 
+    /// With filters by its value, but for a placeholder's.
+    fn cell_context_menu(
+        &mut self,
+        row_ix: usize,
+        col_ix: usize,
+        menu: PopupMenu,
+        window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> PopupMenu {
+        let menu = self.context_menu(row_ix, menu, window, cx);
+        let large = self
+            .table_row(row_ix)
+            .is_some_and(|row| self.large.contains_key(&(row, col_ix)));
+        if !self.filterable || large || row_ix >= self.shown.len() {
+            return menu;
+        }
+        let value = self.shown_value(row_ix, col_ix).map(str::to_owned);
+        let condition = |only: bool| {
+            self.condition(&Filter {
+                col: col_ix,
+                only,
+                values: vec![value.clone()],
+            })
+        };
+        let filter = |only: bool| {
+            Box::new(FilterByValue {
+                row: row_ix,
+                col: col_ix,
+                only,
+            })
+        };
+        let menu = menu
+            .separator()
+            .menu_with_icon(
+                format!("Filter: {}", condition(true)),
+                AppIcon::Filter,
+                filter(true),
+            )
+            .menu(format!("Filter: {}", condition(false)), filter(false));
+        match self.filters.is_empty() {
+            true => menu,
+            false => menu.menu("Clear Filters", Box::new(ClearFilters)),
+        }
+    }
+
     fn cell_text(&self, row_ix: usize, col_ix: usize, _: &App) -> String {
         self.shown_value(row_ix, col_ix)
             .unwrap_or_default()
             .to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::component::table::ColumnSort;
+    use wds_jdbc::{Column, ResultTable};
+
+    use super::ResultGrid;
+
+    fn grid() -> ResultGrid {
+        let column = |name: &str, type_name: &str, sql_type| Column {
+            name: name.to_owned(),
+            type_name: type_name.to_owned(),
+            sql_type,
+            auto_increment: false,
+            source: Default::default(),
+            summarized: false,
+        };
+        let row = |id: Option<&str>, name: Option<&str>| {
+            vec![id.map(str::to_owned), name.map(str::to_owned)]
+        };
+        ResultGrid::new(ResultTable {
+            columns: vec![column("ID", "int4", 4), column("NAME", "varchar", 12)],
+            rows: vec![
+                row(Some("10"), Some("beta")),
+                row(None, Some("Alpha")),
+                row(Some("9"), None),
+                row(Some("-2"), Some("gamma")),
+                row(Some("10"), Some("alpha")),
+            ],
+            truncated: false,
+        })
+    }
+
+    fn column(grid: &ResultGrid, col: usize) -> Vec<Option<&str>> {
+        (0..grid.counts().0)
+            .map(|row| grid.shown_value(row, col))
+            .collect()
+    }
+
+    #[test]
+    fn sorts_numbers_and_text_with_nulls_last() {
+        let mut grid = grid();
+        grid.set_sort(0, ColumnSort::Ascending);
+        assert_eq!(
+            column(&grid, 0),
+            [Some("-2"), Some("9"), Some("10"), Some("10"), None]
+        );
+        // Equal values keep their order.
+        assert_eq!(grid.shown_value(2, 1), Some("beta"));
+        grid.set_sort(0, ColumnSort::Descending);
+        assert_eq!(
+            column(&grid, 0),
+            [Some("10"), Some("10"), Some("9"), Some("-2"), None]
+        );
+        grid.set_sort(1, ColumnSort::Ascending);
+        assert_eq!(
+            column(&grid, 1),
+            [
+                Some("Alpha"),
+                Some("alpha"),
+                Some("beta"),
+                Some("gamma"),
+                None
+            ]
+        );
+        grid.set_sort(1, ColumnSort::Default);
+        assert_eq!(column(&grid, 0)[..2], [Some("10"), None]);
+        assert!(!grid.sorted_partly());
+    }
+
+    #[test]
+    fn filters_by_values() {
+        let mut grid = grid();
+        grid.filter_by(0, Some("10".into()), true);
+        assert_eq!(column(&grid, 1), [Some("beta"), Some("alpha")]);
+        assert_eq!(grid.condition(&grid.filters()[0]), "ID = 10");
+
+        // The other way round replaces it; more values add up.
+        grid.filter_by(0, Some("10".into()), false);
+        grid.filter_by(0, None, false);
+        assert_eq!(column(&grid, 0), [Some("9"), Some("-2")]);
+        assert_eq!(
+            grid.condition(&grid.filters()[0]),
+            "ID <> 10 and ID is not NULL"
+        );
+
+        // With the quick filter and a sort.
+        grid.set_filter("GAM");
+        assert_eq!(column(&grid, 1), [Some("gamma")]);
+        grid.set_filter("");
+        grid.filter_by(1, Some("it's".into()), false);
+        assert_eq!(grid.condition(&grid.filters()[1]), "NAME <> 'it''s'");
+        grid.set_sort(0, ColumnSort::Ascending);
+        assert_eq!(column(&grid, 0), [Some("-2"), Some("9")]);
+
+        grid.remove_filter(0);
+        assert_eq!(grid.counts(), (5, 5));
+        grid.filter_by(1, None, true);
+        assert_eq!(grid.condition(&grid.filters()[0]), "NAME is NULL");
+        assert_eq!(column(&grid, 0), [Some("9")]);
+        grid.clear_filters();
+        assert_eq!(grid.counts(), (5, 5));
     }
 }
