@@ -88,6 +88,7 @@ mod sql_highlighter;
 mod sql_open_dialog;
 mod storage_dialog;
 mod synonym_form;
+mod table_data;
 mod table_form;
 mod tablespace_form;
 mod text_editor;

@@ -403,6 +403,12 @@ impl Inner {
             [] => {
                 if !tables_only {
                     add(&List::Keywords, Kind::Keyword, &mut wanted);
+                    // The columns of the statement's tables.
+                    for table_ref in refs {
+                        if let Some((schema, table)) = self.table(&table_ref.name, &mut wanted) {
+                            add(&List::Columns(schema, table), Kind::Column, &mut wanted);
+                        }
+                    }
                 }
                 add(&List::Schemas, Kind::Schema, &mut wanted);
                 for schema in self.search_schemas() {
@@ -431,12 +437,13 @@ impl Inner {
     }
 }
 
+/// In the order offers of the same name are listed.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
+    Column,
     Keyword,
     Schema,
     Object,
-    Column,
 }
 
 struct Offer {
@@ -543,6 +550,53 @@ impl CompletionProvider for SqlCompletions {
 
     fn is_completion_trigger(&self, _: usize, new_text: &str, cx: &mut App) -> bool {
         !new_text.is_empty() && cx.global::<Options>().check(options::AUTO_COMPLETE)
+    }
+}
+
+/// Completes a statement's part, as if `prefix` came before it: a WHERE
+/// condition after `SELECT * FROM table WHERE `. The prefix is one line.
+pub struct PartCompletions {
+    pub inner: Rc<SqlCompletions>,
+    pub prefix: String,
+}
+
+impl CompletionProvider for PartCompletions {
+    fn completions(
+        &self,
+        text: &Rope,
+        offset: usize,
+        trigger: CompletionContext,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<CompletionResponse>> {
+        let whole = Rope::from_str(&format!("{}{}", self.prefix, text));
+        let shift = whole.offset_to_position(self.prefix.len()).character;
+        let found = (self.inner.clone() as Rc<dyn CompletionProvider>).completions(
+            &whole,
+            offset + self.prefix.len(),
+            trigger,
+            window,
+            cx,
+        );
+        cx.spawn(async move |_| {
+            let CompletionResponse::Array(mut items) = found.await? else {
+                return Ok(CompletionResponse::Array(Vec::new()));
+            };
+            for item in &mut items {
+                if let Some(CompletionTextEdit::Edit(edit)) = &mut item.text_edit {
+                    for at in [&mut edit.range.start, &mut edit.range.end] {
+                        if at.line == 0 {
+                            at.character = at.character.saturating_sub(shift);
+                        }
+                    }
+                }
+            }
+            Ok(CompletionResponse::Array(items))
+        })
+    }
+
+    fn is_completion_trigger(&self, offset: usize, new_text: &str, cx: &mut App) -> bool {
+        self.inner.is_completion_trigger(offset, new_text, cx)
     }
 }
 

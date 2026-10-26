@@ -32,6 +32,7 @@ pub mod server_script;
 pub mod sql_edit;
 pub mod sqlite;
 pub mod table;
+pub mod table_data;
 pub mod tree;
 
 pub use dialect::{Dialect, ServerOutput};

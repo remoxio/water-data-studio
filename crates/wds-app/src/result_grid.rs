@@ -46,8 +46,11 @@ pub(crate) fn is_numeric(column: &wds_jdbc::Column) -> bool {
 /// column.
 pub type OpenValue = Rc<dyn Fn(usize, usize, &mut Window, &mut App)>;
 
-/// Told once a column sorted the rows.
-pub type Sorted = Rc<dyn Fn(&mut Window, &mut App)>;
+/// Told once a column sorted the rows: by which, and how; `None` as read.
+pub type Sorted = Rc<dyn Fn(Option<(usize, ColumnSort)>, &mut Window, &mut App)>;
+
+/// Asked for more rows as the grid nears its last.
+pub type LoadMore = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Keeps the rows with the value of a shown row's cell, or those without it.
 #[derive(Action, Clone, PartialEq)]
@@ -96,6 +99,8 @@ pub struct ResultGrid {
     filters: Vec<Filter>,
     /// The column the rows are sorted by.
     sort: Option<(usize, ColumnSort)>,
+    /// The server sorts them, reading the rows again.
+    server_sorted: bool,
     /// Its cells' menu has filters.
     filterable: bool,
     /// The last column takes the room left, as a record's values.
@@ -104,30 +109,15 @@ pub struct ResultGrid {
     large: HashMap<(usize, usize), Summary>,
     open: Option<OpenValue>,
     sorted: Option<Sorted>,
+    /// Reads the rows after the table's, when it was cut off.
+    more: Option<LoadMore>,
 }
 
 impl ResultGrid {
     /// Summed up values show as placeholders; short binary ones whole.
     pub fn new(mut table: ResultTable) -> Self {
         let mut large = HashMap::new();
-        let summarized: Vec<usize> = (0..table.columns.len())
-            .filter(|col| table.columns[*col].summarized)
-            .collect();
-        for (row, values) in table.rows.iter_mut().enumerate() {
-            for &col in &summarized {
-                let Some(summary) = values[col].as_deref().and_then(Summary::parse) else {
-                    continue;
-                };
-                values[col] = Some(match summary.short() {
-                    Some(short) => short,
-                    None => {
-                        let placeholder = summary.placeholder();
-                        large.insert((row, col), summary);
-                        placeholder
-                    }
-                });
-            }
-        }
+        summarize(&mut table, 0, &mut large);
         let shown = (0..table.rows.len()).collect();
         Self {
             table,
@@ -135,12 +125,39 @@ impl ResultGrid {
             search: String::new(),
             filters: Vec::new(),
             sort: None,
+            server_sorted: false,
             filterable: false,
             wide_last: false,
             large,
             open: None,
             sorted: None,
+            more: None,
         }
+    }
+
+    /// Shows `table`'s rows in place of its own.
+    pub fn set_rows(&mut self, mut table: ResultTable) {
+        self.large.clear();
+        summarize(&mut table, 0, &mut self.large);
+        self.table = table;
+        self.show();
+    }
+
+    /// Adds the rows read after its own; `more` tells whether there are
+    /// more still.
+    pub fn append(&mut self, mut more: ResultTable) {
+        summarize(&mut more, self.table.rows.len(), &mut self.large);
+        self.table.rows.append(&mut more.rows);
+        self.table.truncated = more.truncated;
+        self.show();
+    }
+
+    pub fn set_server_sorted(&mut self) {
+        self.server_sorted = true;
+    }
+
+    pub fn set_load_more(&mut self, more: LoadMore) {
+        self.more = Some(more);
     }
 
     pub fn set_filterable(&mut self) {
@@ -277,7 +294,7 @@ impl ResultGrid {
         let mut shown: Vec<usize> = (0..self.table.rows.len())
             .filter(|row| self.searched(*row) && self.filters.iter().all(|f| self.kept(*row, f)))
             .collect();
-        if let Some((col, sort)) = self.sort {
+        if let Some((col, sort)) = self.sort.filter(|_| !self.server_sorted) {
             let descending = sort == ColumnSort::Descending;
             let mut keyed: Vec<_> = shown
                 .iter()
@@ -329,7 +346,7 @@ impl ResultGrid {
 
     /// Only the rows read are sorted, when there are more.
     pub fn sorted_partly(&self) -> bool {
-        self.sort.is_some() && self.table.truncated
+        self.sort.is_some() && self.table.truncated && !self.server_sorted
     }
 
     /// A filter as SQL would say it, its values cut short.
@@ -438,6 +455,29 @@ impl ResultGrid {
     }
 }
 
+/// Shows summed up values from row `first` on as placeholders, which
+/// `large` keeps; short ones whole.
+fn summarize(table: &mut ResultTable, first: usize, large: &mut HashMap<(usize, usize), Summary>) {
+    let summarized: Vec<usize> = (0..table.columns.len())
+        .filter(|col| table.columns[*col].summarized)
+        .collect();
+    for (row, values) in table.rows.iter_mut().enumerate() {
+        for &col in &summarized {
+            let Some(summary) = values[col].as_deref().and_then(Summary::parse) else {
+                continue;
+            };
+            values[col] = Some(match summary.short() {
+                Some(short) => short,
+                None => {
+                    let placeholder = summary.placeholder();
+                    large.insert((first + row, col), summary);
+                    placeholder
+                }
+            });
+        }
+    }
+}
+
 /// The selected cells, a row or a column as tab-separated lines; the
 /// column names first with `headers`.
 pub fn selected_text(grid: &TableState<ResultGrid>, headers: bool, cx: &App) -> Option<String> {
@@ -464,6 +504,13 @@ pub fn selected_text(grid: &TableState<ResultGrid>, headers: bool, cx: &App) -> 
         }))
         .collect();
     Some(lines.join("\n"))
+}
+
+/// The selected cells as text, onto the clipboard.
+pub fn copy(grid: &Entity<TableState<ResultGrid>>, headers: bool, cx: &mut App) {
+    if let Some(text) = selected_text(grid.read(cx), headers, cx) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
 }
 
 /// Opens the selected cell's value in a viewer.
@@ -522,7 +569,17 @@ impl TableDelegate for ResultGrid {
     ) {
         self.set_sort(col_ix, sort);
         if let Some(sorted) = self.sorted.clone() {
-            sorted(window, cx);
+            sorted(self.sort, window, cx);
+        }
+    }
+
+    fn has_more(&self, _: &App) -> bool {
+        self.more.is_some() && self.table.truncated
+    }
+
+    fn load_more(&mut self, window: &mut Window, cx: &mut Context<TableState<Self>>) {
+        if let Some(more) = self.more.clone() {
+            more(window, cx);
         }
     }
 

@@ -213,7 +213,8 @@ statements, and which form fields apply (`Catalog`, `Scripts` and `Forms` in
 `wds-catalog`); the tree, menus and forms are shared. Other server types run
 queries but cannot be browsed yet.
 Query windows complete the server's keywords, schemas, their
-objects after `schema.`, and columns after a table or its alias and `.`
+objects after `schema.`, columns after a table or its alias and `.`, and the
+columns of the statement's tables on their own
 (Query › Auto Complete; Ctrl+Space shows the list); the lists are read as needed and kept
 until Query › Refresh Auto Schema. A schema's menu creates, drops and shows schemas, and writes their
 CREATE and DROP scripts into a query window. A table's menu writes its
@@ -263,6 +264,13 @@ only the rows read). The Filter box shows the rows with a value containing
 its text; a cell's menu keeps only the rows with its value or leaves them
 out (`name = 'x'`, `name <> 'x'`, `is NULL`; more values of a column add
 up), each filter shown above the grid and taken off by a click. A
+table's Edit Table Data (its menu in the Servers panel) opens its rows in a
+tab of their own, read 500 at a time as the grid scrolls, in the order of
+the primary key. Its WHERE and ORDER BY boxes take SQL, completed as in a
+query window, and run on the server (Enter, Run, F5): a column header's
+sort fills in ORDER BY and a cell's filters add to WHERE (Oracle's dates as
+`TIMESTAMP` literals); Count counts the rows the condition lets through.
+Their values cannot be changed there yet. A
 grid's Chart button shows its result set as bars, a line, an area or a pie
 of one column's values by another's, totalled (sum, average, count, minimum,
 maximum) where a label repeats, over the rows its filter shows; saved as PNG

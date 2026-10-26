@@ -339,13 +339,6 @@ fn filter_buttons(ix: usize, grid: &ResultGrid, window: WeakEntity<QueryWindow>)
         .collect()
 }
 
-/// The selected cells as text, onto the clipboard.
-fn copy(grid: &Entity<TableState<ResultGrid>>, headers: bool, cx: &mut App) {
-    if let Some(text) = result_grid::selected_text(grid.read(cx), headers, cx) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-    }
-}
-
 /// What runs once the databases are listed.
 type Then = Box<dyn FnOnce(&mut QueryWindow, &mut Window, &mut Context<QueryWindow>)>;
 
@@ -897,7 +890,7 @@ impl QueryWindow {
                     table.set_filterable();
                     table.set_sorted({
                         let this = cx.entity().downgrade();
-                        Rc::new(move |window, cx| {
+                        Rc::new(move |_, window, cx| {
                             let this = this.clone();
                             window.defer(cx, move |window, cx| {
                                 let _ = this
@@ -1200,11 +1193,11 @@ impl QueryWindow {
                 })
                 .on_action({
                     let grid = result.grid.clone();
-                    move |_: &Copy, _, cx| copy(&grid, false, cx)
+                    move |_: &Copy, _, cx| result_grid::copy(&grid, false, cx)
                 })
                 .on_action({
                     let grid = result.grid.clone();
-                    move |_: &CopyWithHeaders, _, cx| copy(&grid, true, cx)
+                    move |_: &CopyWithHeaders, _, cx| result_grid::copy(&grid, true, cx)
                 })
                 .on_action({
                     let grid = result.grid.clone();
@@ -1349,11 +1342,11 @@ impl QueryWindow {
                 })
                 .on_action({
                     let form = result.form.clone();
-                    move |_: &Copy, _, cx| copy(&form, false, cx)
+                    move |_: &Copy, _, cx| result_grid::copy(&form, false, cx)
                 })
                 .on_action({
                     let form = result.form.clone();
-                    move |_: &CopyWithHeaders, _, cx| copy(&form, true, cx)
+                    move |_: &CopyWithHeaders, _, cx| result_grid::copy(&form, true, cx)
                 })
                 .on_action({
                     let form = result.form.clone();

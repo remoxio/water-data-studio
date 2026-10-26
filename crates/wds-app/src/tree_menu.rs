@@ -21,6 +21,7 @@ actions!(
         SchemaProperties,
         ScriptingOptions,
         SelectTopRows,
+        EditTableData,
         CreateTable,
         AlterTable,
         DropTable,
@@ -903,9 +904,9 @@ fn object_menu(
     }
     if folder == Folder::Tables {
         menu = menu.menu_icon(
-            "Edit Table Data (Top 1000)",
+            "Edit Table Data",
             AppIcon::SquarePen,
-            pending(owner, "Edit Table Data (Top 1000)"),
+            Box::new(EditTableData),
         );
     }
     if matches!(

@@ -71,6 +71,7 @@ use crate::session::{self, Session};
 use crate::shortcuts::keys_text;
 use crate::sql_open_dialog::{self, Choice};
 use crate::synonym_form::{self, SynonymTarget};
+use crate::table_data::{TableAt, TableData};
 use crate::table_form::{Lists, TableForm};
 use crate::tablespace_form::{self, TablespaceTarget};
 use crate::text_editor::{self, TextEditor};
@@ -85,11 +86,11 @@ use crate::tree_menu::{
     DatatypeProperties, DebugProcedure, DeleteServerGroup, DomainProperties, DropAccount,
     DropAggregate, DropBound, DropConstraint, DropDatabase, DropDatatype, DropDomain, DropIndex,
     DropOperator, DropRoutine, DropRule, DropSchema, DropSequence, DropSynonym, DropTable,
-    DropTablespace, DropTrigger, DropView, IndexProperties, MoveToServerGroup, NewServerGroup,
-    OperatorProperties, RenameServerGroup, RoutineProperties, RuleProperties, RunCommand,
-    SchemaProperties, ScriptObject, ScriptTo, ScriptingOptions, SelectTopRows, SequenceProperties,
-    SynonymProperties, TableProperties, TablespaceProperties, Target, TriggerProperties,
-    ViewProperties,
+    DropTablespace, DropTrigger, DropView, EditTableData, IndexProperties, MoveToServerGroup,
+    NewServerGroup, OperatorProperties, RenameServerGroup, RoutineProperties, RuleProperties,
+    RunCommand, SchemaProperties, ScriptObject, ScriptTo, ScriptingOptions, SelectTopRows,
+    SequenceProperties, SynonymProperties, TableProperties, TablespaceProperties, Target,
+    TriggerProperties, ViewProperties,
 };
 use crate::tree_menu::{AlterEvent, CreateEvent, DropEvent, EventProperties};
 use crate::tree_menu::{AlterWithFields, CreateWithFields, DropWithFields, FieldsProperties};
@@ -2286,6 +2287,41 @@ impl Workspace {
         self.open_query(&server, db, Some(schema), &script, window, cx);
     }
 
+    /// Opens the selected table's rows in a tab of their own.
+    fn edit_table_data(&mut self, _: &EditTableData, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+            return;
+        };
+        let Some(dialect) = target.dialect() else {
+            return;
+        };
+        let Node::Object {
+            db, schema, name, ..
+        } = target.node
+        else {
+            return;
+        };
+        let reg = self.servers.update(cx, |servers, _| {
+            servers.registration_for(&target.server, &db)
+        });
+        let Some(reg) = reg else {
+            let text = format!(
+                "Not connected to {}; expand it in the Servers panel first.",
+                target.server
+            );
+            return window.push_notification(Notification::info(text), cx);
+        };
+        let at = TableAt {
+            server: target.server,
+            database: db,
+            schema,
+            table: name,
+        };
+        let servers = self.servers.downgrade();
+        let view = cx.new(|cx| TableData::new(at, dialect, reg, servers, window, cx));
+        self.open_document(view, window, cx);
+    }
+
     fn create_table(&mut self, _: &CreateTable, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.servers.read(cx).selected_target(cx) else {
             return;
@@ -4022,6 +4058,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::query_analyzer))
             .on_action(cx.listener(Self::query_analyzer_as))
             .on_action(cx.listener(Self::select_top_rows))
+            .on_action(cx.listener(Self::edit_table_data))
             .on_action(cx.listener(Self::create_table))
             .on_action(cx.listener(Self::alter_table))
             .on_action(cx.listener(Self::drop_table))
