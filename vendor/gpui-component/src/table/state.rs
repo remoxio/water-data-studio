@@ -3,7 +3,8 @@
 // column header are highlighted; a range of cells can be selected; cells have
 // the row's context menu, or their own; lines between columns; a column sorts
 // ascending first; clearing the selection clears the right-click; a cell can
-// have a background of its own. Changes are marked "WDS patch".
+// have a background of its own; the horizontal scrollbar starts after the row
+// numbers. Changes are marked "WDS patch".
 
 use gpui_base::TestSupportExt as _;
 use std::{ops::Range, rc::Rc, time::Duration};
@@ -2662,11 +2663,17 @@ where
     fn render_horizontal_scrollbar(
         &mut self,
         _: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        // WDS patch: after the row numbers too, as the viewport the
+        // scrollbar measures its range by; else it stops short of the end.
+        let row_header = match self.cell_selectable && self.row_header {
+            true => self.row_header_width(cx),
+            false => px(0.),
+        };
         div()
             .absolute()
-            .left(self.fixed_head_cols_bounds.size.width)
+            .left(row_header + self.fixed_head_cols_bounds.size.width)
             .right_0()
             .bottom_0()
             .h(Scrollbar::width())
