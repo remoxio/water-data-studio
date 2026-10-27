@@ -13,10 +13,10 @@ use gpui_kit::component::table::{ColumnSort, DataTable, TableState};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use wds_catalog::Dialect;
 use wds_catalog::data_compare::{primary_key, table_columns};
 use wds_catalog::table_data::{Page, RowChange};
-use wds_jdbc::{ResultTable, StatementResult, Values};
+use wds_catalog::{Dialect, Quote};
+use wds_jdbc::{Connection, ResultTable, StatementResult, Values};
 
 use crate::completion::{Location, PartCompletions, SqlCompletions};
 use crate::grid::tool_button;
@@ -26,7 +26,7 @@ use crate::menus::{CopyWithHeaders, Execute, ViewValue};
 use crate::message::Message;
 use crate::options::Options;
 use crate::result_grid::{
-    self, AddRow, EditCell, FilterByValue, RemoveRows, ResultGrid, RevertRows, SetNull,
+    self, AddRow, EditCell, FilterByValue, Pending, RemoveRows, ResultGrid, RevertRows, SetNull,
 };
 use crate::servers::Registration;
 use crate::servers_panel::{ServersPanel, error_text};
@@ -477,64 +477,40 @@ impl TableData {
                         .any(|name| name.eq_ignore_ascii_case(&column.name))
             })
             .collect();
-        self.grid
-            .update(cx, |grid, _| grid.delegate_mut().set_writable(writable));
-    }
-
-    /// Edits the selected cell.
-    fn edit_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.grid.update(cx, |grid, cx| {
-            if let Some((rows, cols)) = grid.selected_range() {
-                grid.delegate_mut()
-                    .start_edit(rows.start, cols.start, window, cx);
-            }
+        let names = columns.iter().map(|column| column.name.clone()).collect();
+        self.grid.update(cx, |grid, _| {
+            grid.delegate_mut().set_writable(writable, names)
         });
     }
 
-    /// Adds a row after the selected one, else after the last, and edits
-    /// its first value.
+    fn edit_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.grid
+            .update(cx, |grid, cx| ResultGrid::edit_selected(grid, window, cx));
+    }
+
     fn add_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.grid.update(cx, |grid, cx| {
-            let Some(col) = grid.delegate().first_writable() else {
-                return;
-            };
-            let after = grid.selected_range().map(|(rows, _)| rows.end - 1);
-            let Some(row) = grid.delegate_mut().add_row(after) else {
-                return;
-            };
-            grid.scroll_to_row(row, cx);
-            grid.set_selected_range((row, col), (row, col), cx);
-            grid.delegate_mut().start_edit(row, col, window, cx);
+            ResultGrid::add_row_after_selection(grid, window, cx)
         });
         cx.notify();
     }
 
-    /// The statements of the changes, each with whether it must change
-    /// exactly one row.
     fn statements(&self, cx: &App) -> Vec<(String, bool)> {
         let quote = cx.global::<Options>().quote(self.dialect);
-        let (schema, table) = (&self.at.schema, &self.at.table);
-        self.grid
-            .read(cx)
-            .delegate()
-            .row_changes(&self.key_cols)
-            .iter()
-            .map(|change| {
-                let sql = self.dialect.row_change(schema, table, change, quote);
-                (sql, !matches!(change, RowChange::Insert(_)))
-            })
-            .collect()
+        let at = (self.at.schema.as_str(), self.at.table.as_str());
+        statements(
+            self.grid.read(cx).delegate(),
+            self.dialect,
+            at,
+            &self.key_cols,
+            quote,
+        )
     }
 
     fn preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.grid
             .update(cx, |grid, cx| grid.delegate_mut().finish_edit(true, cx));
-        let sql: Vec<String> = self
-            .statements(cx)
-            .into_iter()
-            .map(|(sql, _)| format!("{sql};"))
-            .collect();
-        sql_preview::open("Preview SQL", sql.join("\n"), self.dialect, window, cx);
+        preview(&self.statements(cx), self.dialect, window, cx);
     }
 
     /// Submits the changes, asking first when rows are to be deleted.
@@ -545,28 +521,9 @@ impl TableData {
         if !pending.any() || self.saving {
             return;
         }
-        if pending.deleted == 0 {
-            return self.save(window, cx);
-        }
-        let mut parts = vec![format!("delete {} row(s)", pending.deleted)];
-        if pending.changed > 0 {
-            parts.push(format!("change {}", pending.changed));
-        }
-        if pending.added > 0 {
-            parts.push(format!("add {}", pending.added));
-        }
-        let last = parts.pop().expect("deletes");
-        let text = match parts.is_empty() {
-            true => last,
-            false => format!("{} and {last}", parts.join(", ")),
-        };
-        let mut text = format!("{text}?");
-        text[..1].make_ascii_uppercase();
         let this = cx.entity().downgrade();
-        Message::question("Submit Changes", text).ask(window, cx, move |answer, window, cx| {
-            if answer == Some(0) {
-                let _ = this.update(cx, |this, cx| this.save(window, cx));
-            }
+        confirm(pending, window, cx, move |window, cx| {
+            let _ = this.update(cx, |this, cx| this.save(window, cx));
         });
     }
 
@@ -580,28 +537,9 @@ impl TableData {
             return cx.notify();
         }
         let reg = self.reg.clone();
-        let done = self.session.run(move |conn| -> Result<(), String> {
-            session::connect(conn, &reg).map_err(|err| error_text(&err.to_string()))?;
-            let conn = conn.as_ref().expect("connected above");
-            conn.begin().map_err(|err| error_text(&err.to_string()))?;
-            for (sql, one) in &statements {
-                let failed = match conn.execute_update(sql) {
-                    // Not told, as with SET NOCOUNT ON.
-                    Ok(n) if n == 1 || n < 0 || !one => None,
-                    Ok(0) => Some(
-                        "No row was found to change: it may have changed since it was read."
-                            .to_owned(),
-                    ),
-                    Ok(n) => Some(format!("It would change {n} rows instead of one.")),
-                    Err(err) => Some(error_text(&err.to_string())),
-                };
-                if let Some(failed) = failed {
-                    let _ = conn.rollback();
-                    return Err(format!("{failed}\n\n{sql}\n\nNothing was saved."));
-                }
-            }
-            conn.commit().map_err(|err| error_text(&err.to_string()))
-        });
+        let done = self
+            .session
+            .run(move |conn| run_changes(conn, &reg, &statements));
         self.saving = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -981,6 +919,97 @@ impl Render for TableData {
                     ),
             )
     }
+}
+
+/// The statements of a grid's changes to table `at`, finding rows by the
+/// columns `key`; each with whether it must change exactly one row.
+pub(crate) fn statements(
+    grid: &ResultGrid,
+    dialect: Dialect,
+    at: (&str, &str),
+    key: &[usize],
+    quote: Quote,
+) -> Vec<(String, bool)> {
+    grid.row_changes(key)
+        .iter()
+        .map(|change| {
+            let sql = dialect.row_change(at.0, at.1, change, quote);
+            (sql, !matches!(change, RowChange::Insert(_)))
+        })
+        .collect()
+}
+
+pub(crate) fn preview(
+    statements: &[(String, bool)],
+    dialect: Dialect,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let sql: Vec<String> = statements
+        .iter()
+        .map(|(sql, _)| format!("{sql};"))
+        .collect();
+    sql_preview::open("Preview SQL", sql.join("\n"), dialect, window, cx);
+}
+
+/// Asks before rows are deleted ("Delete 3 row(s) and change 5?"), then
+/// submits, once the view asking is done.
+pub(crate) fn confirm(
+    pending: Pending,
+    window: &mut Window,
+    cx: &mut App,
+    submit: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
+    if pending.deleted == 0 {
+        return window.defer(cx, submit);
+    }
+    let mut parts = vec![format!("delete {} row(s)", pending.deleted)];
+    if pending.changed > 0 {
+        parts.push(format!("change {}", pending.changed));
+    }
+    if pending.added > 0 {
+        parts.push(format!("add {}", pending.added));
+    }
+    let last = parts.pop().expect("deletes");
+    let text = match parts.is_empty() {
+        true => last,
+        false => format!("{} and {last}", parts.join(", ")),
+    };
+    let mut text = format!("{text}?");
+    text[..1].make_ascii_uppercase();
+    Message::question("Submit Changes", text).ask(window, cx, move |answer, window, cx| {
+        if answer == Some(0) {
+            submit(window, cx);
+        }
+    });
+}
+
+/// Runs the statements in one transaction; none is kept when one fails,
+/// or changes no row or more than one where it must change one.
+pub(crate) fn run_changes(
+    conn: &mut Option<Connection>,
+    reg: &Registration,
+    statements: &[(String, bool)],
+) -> Result<(), String> {
+    session::connect(conn, reg).map_err(|err| error_text(&err.to_string()))?;
+    let conn = conn.as_ref().expect("connected above");
+    conn.begin().map_err(|err| error_text(&err.to_string()))?;
+    for (sql, one) in statements {
+        let failed = match conn.execute_update(sql) {
+            // Not told, as with SET NOCOUNT ON.
+            Ok(n) if n == 1 || n < 0 || !one => None,
+            Ok(0) => Some(
+                "No row was found to change: it may have changed since it was read.".to_owned(),
+            ),
+            Ok(n) => Some(format!("It would change {n} rows instead of one.")),
+            Err(err) => Some(error_text(&err.to_string())),
+        };
+        if let Some(failed) = failed {
+            let _ = conn.rollback();
+            return Err(format!("{failed}\n\n{sql}\n\nNothing was saved."));
+        }
+    }
+    conn.commit().map_err(|err| error_text(&err.to_string()))
 }
 
 /// Runs `f` on the tab once the grid asking for it is done.

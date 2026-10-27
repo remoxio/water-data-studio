@@ -3,7 +3,7 @@
 //! statements that change them.
 
 use crate::data_compare::{ValueKind, literal};
-use crate::{Dialect, Quote};
+use crate::{Dialect, Quote, Row};
 
 /// One page of a table's rows.
 pub struct Page<'a> {
@@ -36,7 +36,43 @@ pub enum RowChange<'a> {
     },
 }
 
+/// Where a result's column comes from: its schema, table and column; none
+/// for an expression's.
+pub type ColumnSource = Option<(String, String, String)>;
+
+/// The sources of a result's columns from what [`Dialect::describe_result`]
+/// read, `names` its columns: the columns shown, in order.
+pub fn described_sources(names: &[String], rows: &[Row]) -> Vec<ColumnSource> {
+    let at = |name: &str| names.iter().position(|n| n.eq_ignore_ascii_case(name));
+    let (Some(hidden), Some(schema), Some(table), Some(column)) = (
+        at("is_hidden"),
+        at("source_schema"),
+        at("source_table"),
+        at("source_column"),
+    ) else {
+        return Vec::new();
+    };
+    let text = |row: &Row, ix: usize| row.get(ix).cloned().flatten();
+    rows.iter()
+        .filter(|row| !matches!(text(row, hidden).as_deref(), Some("1" | "true")))
+        .map(|row| Some((text(row, schema)?, text(row, table)?, text(row, column)?)))
+        .collect()
+}
+
 impl Dialect {
+    /// What asks the server where the columns of `sql`'s first result come
+    /// from, where the driver does not tell: SQL Server's.
+    pub fn describe_result(self, sql: &str) -> Option<String> {
+        match self {
+            Dialect::SqlServer => Some(format!(
+                "EXEC sp_describe_first_result_set @tsql = N'{}', @params = NULL, \
+                 @browse_information_mode = 1",
+                sql.replace('\'', "''")
+            )),
+            _ => None,
+        }
+    }
+
     /// The statement that makes `change`.
     pub fn row_change(self, schema: &str, table: &str, change: &RowChange, quote: Quote) -> String {
         let table = self.qualified(schema, table, quote);
@@ -176,6 +212,40 @@ mod tests {
             offset,
             rows: 501,
         }
+    }
+
+    #[test]
+    fn describes_sources() {
+        let names: Vec<String> = [
+            "is_hidden",
+            "name",
+            "source_schema",
+            "source_table",
+            "source_column",
+        ]
+        .map(String::from)
+        .into();
+        let row = |values: [Option<&str>; 5]| values.map(|v| v.map(String::from)).to_vec();
+        let rows = [
+            row([Some("0"), Some("id"), Some("dbo"), Some("t"), Some("id")]),
+            row([Some("0"), Some("two"), None, None, None]),
+            row([
+                Some("1"),
+                Some("part"),
+                Some("dbo"),
+                Some("t"),
+                Some("part"),
+            ]),
+        ];
+        assert_eq!(
+            super::described_sources(&names, &rows),
+            [Some(("dbo".into(), "t".into(), "id".into())), None]
+        );
+        assert_eq!(
+            Dialect::SqlServer.describe_result("select 'a'").unwrap(),
+            "EXEC sp_describe_first_result_set @tsql = N'select ''a''', @params = NULL, \
+             @browse_information_mode = 1"
+        );
     }
 
     #[test]

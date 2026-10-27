@@ -281,7 +281,14 @@ to be deleted; Preview SQL shows its statements and Revert drops them. A
 statement that fails, or finds no row or more than one, rolls them all back
 and keeps the changes. Columns numbered or computed by the server, masked
 ones and large values are read only, and a table without a primary key is
-only read. A
+only read. A Query Analyzer's result is edited the same way when its
+columns are one table's, its primary key among them (an alias is written to
+its column; Revert, Preview SQL and Submit show above the grid once
+something changed). The drivers tell where the columns come from, but SQL
+Server's, which describes the query instead (`sp_describe_first_result_set`,
+for a batch's first result), and Oracle's, whose results stay read only; a
+read-only cell's menu says why. A result's changes run on a connection of
+its own, apart from a transaction the script may have left open. A
 grid's Chart button shows its result set as bars, a line, an area or a pie
 of one column's values by another's, totalled (sum, average, count, minimum,
 maximum) where a label repeats, over the rows its filter shows; saved as PNG

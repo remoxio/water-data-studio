@@ -28,9 +28,11 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::completion::table_refs;
+use wds_catalog::data_compare::{primary_key, table_columns};
 use wds_catalog::index::IndexDef;
 use wds_catalog::plan::Explain;
 use wds_catalog::scripts::Reads;
+use wds_catalog::table_data::{ColumnSource, described_sources};
 use wds_catalog::{Dialect, Row, ServerOutput, TablePart, describe, sql_edit};
 use wds_jdbc::{Connection, ResultTable, StatementResult, Values};
 
@@ -52,12 +54,16 @@ use crate::options::{self, Options};
 use crate::output_text::{self, OutputText};
 use crate::plan_view::{Entry, PlanView};
 use crate::result_chart::{self, Kind as ChartKind, Total};
-use crate::result_grid::{self, ClearFilters, FilterByValue, OpenValue, ResultGrid};
+use crate::result_grid::{
+    self, AddRow, ClearFilters, EditCell, FilterByValue, OpenValue, RemoveRows, ResultGrid,
+    RevertRows, SetNull,
+};
 use crate::save_results;
 use crate::servers::Registration;
 use crate::servers_panel::{ServersPanel, error_text};
 use crate::session::{self, Session};
 use crate::sql_highlighter;
+use crate::table_data;
 use crate::text_file::TextFile;
 use crate::toolbar::{self, separator, toolbar};
 use crate::tree_row::DraggedObjects;
@@ -276,6 +282,8 @@ enum Outcome {
         table: ResultTable,
         millis: u128,
         origin: Origin,
+        /// The columns data masking hid.
+        masked: Vec<usize>,
     },
     Count {
         count: i64,
@@ -406,7 +414,11 @@ struct ResultView {
     chart: Option<ChartView>,
     /// Where its large values are read again from.
     origin: Origin,
-    _subscriptions: [Subscription; 2],
+    /// The table its rows are changed in, once found: its schema and name,
+    /// and the key's columns among the result's.
+    table: Option<(String, String, Vec<usize>)>,
+    saving: bool,
+    _subscriptions: [Subscription; 3],
 }
 
 /// A result set's chart: what it shows, and its points as last read.
@@ -492,6 +504,11 @@ pub struct QueryWindow {
     max_results: Entity<InputState>,
     /// The window's own connection, opened on the first run.
     session: Option<Session>,
+    /// Another one, which finds the tables of results and changes their
+    /// rows, apart from a transaction a script may leave open.
+    edit_session: Option<Session>,
+    /// Runs shown, which drop the tables found for older ones.
+    runs: usize,
     running: bool,
     status: Option<SharedString>,
     results: Vec<ResultView>,
@@ -636,6 +653,8 @@ impl QueryWindow {
             folds: folds.unwrap_or_default(),
             max_results: cx.new(|cx| InputState::new(window, cx).placeholder("Max Results")),
             session: None,
+            edit_session: None,
+            runs: 0,
             running: false,
             status: None,
             results: Vec::new(),
@@ -681,26 +700,19 @@ impl QueryWindow {
         cx: &mut Context<Self>,
     ) {
         if !ask {
-            return self.read_databases(then, None, window, cx);
+            return self.read_databases(then, window, cx);
         }
         let (this, server) = (cx.entity().downgrade(), self.server.clone());
         let _ = self.servers.update(cx, |servers, cx| {
             servers.log_in(&server, window, cx, move |window, cx| {
-                let _ = this.update(cx, |this, cx| this.read_databases(then, None, window, cx));
+                let _ = this.update(cx, |this, cx| this.read_databases(then, window, cx));
             })
         });
     }
 
     /// Fills the Database list; with none chosen yet, the first database
-    /// that is not the server's own is. `moved` is the database a run
-    /// moved the connection to (USE), chosen when listed: it may be new.
-    fn read_databases(
-        &mut self,
-        then: Option<Then>,
-        moved: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// that is not the server's own is.
+    fn read_databases(&mut self, then: Option<Then>, window: &mut Window, cx: &mut Context<Self>) {
         let listed = self
             .servers
             .update(cx, |servers, _| servers.databases(&self.server));
@@ -714,12 +726,6 @@ impl QueryWindow {
             let names = listed.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if let Ok(mut names) = names {
-                    let moved = moved.and_then(|moved| {
-                        names.iter().find(|name| name.eq_ignore_ascii_case(&moved))
-                    });
-                    if let Some(moved) = moved.cloned() {
-                        this.in_database(moved, cx);
-                    }
                     if this.database.is_empty() {
                         let first = names
                             .iter()
@@ -762,6 +768,7 @@ impl QueryWindow {
         }
         self.database = database;
         self.schema = None;
+        self.edit_session = None;
         cx.notify();
     }
 
@@ -859,10 +866,11 @@ impl QueryWindow {
                 (vec![Outcome::Error { message }], None)
             });
             let _ = this.update_in(cx, |this, window, cx| {
-                this.show(started, outcomes, window, cx);
                 if let Some(database) = database.filter(|database| *database != this.database) {
-                    this.read_databases(None, Some(database), window, cx);
+                    this.in_database(database, cx);
+                    this.read_databases(None, window, cx);
                 }
+                this.show(started, outcomes, window, cx);
             });
         })
         .detach();
@@ -891,6 +899,9 @@ impl QueryWindow {
         self.results.clear();
         self.messages.clear();
         self.sheet = None;
+        self.runs += 1;
+        // The results whose table is looked for.
+        let mut lookups = Vec::new();
         // The text page: each result as text, between the messages.
         let mut text: Vec<(String, bool)> = Vec::new();
         for outcome in outcomes {
@@ -899,8 +910,10 @@ impl QueryWindow {
                     table,
                     millis,
                     origin,
+                    masked,
                 } => {
                     let ix = self.results.len();
+                    lookups.push((ix, origin.clone(), table.columns.clone(), masked));
                     let this = cx.entity().downgrade();
                     // The grid is being updated when it asks: read after.
                     let opens = move |record: bool| -> OpenValue {
@@ -916,6 +929,8 @@ impl QueryWindow {
                         })
                     };
                     let mut table = ResultGrid::new(table);
+                    let editor = cx.new(|cx| InputState::new(window, cx));
+                    table.set_editor(editor.clone());
                     table.set_open(opens(false));
                     table.set_filterable();
                     table.set_sorted({
@@ -980,6 +995,25 @@ impl QueryWindow {
                             }
                         },
                     );
+                    let editing =
+                        cx.subscribe_in(&editor, window, move |this, _, event, window, cx| {
+                            let Some(result) = this.results.get(ix) else {
+                                return;
+                            };
+                            match event {
+                                InputEvent::PressEnter { .. } => {
+                                    result.grid.update(cx, |grid, cx| {
+                                        grid.delegate_mut().finish_edit(true, cx);
+                                        window.focus(&grid.focus_handle(cx), cx);
+                                    })
+                                }
+                                InputEvent::Blur => result.grid.update(cx, |grid, cx| {
+                                    grid.delegate_mut().finish_edit(true, cx)
+                                }),
+                                _ => return,
+                            }
+                            cx.notify();
+                        });
                     self.results.push(ResultView {
                         timing: format!("{more} [Time: {millis}ms]"),
                         grid,
@@ -989,7 +1023,9 @@ impl QueryWindow {
                         record_number,
                         chart: None,
                         origin,
-                        _subscriptions: [filtering, numbering],
+                        table: None,
+                        saving: false,
+                        _subscriptions: [filtering, numbering, editing],
                     });
                 }
                 Outcome::Count { count, millis } => {
@@ -1035,7 +1071,184 @@ impl QueryWindow {
         } else {
             0
         };
+        self.find_tables(lookups, window, cx);
         cx.notify();
+    }
+
+    /// The registration the window runs as, without asking for a login.
+    fn current_registration(&self, cx: &mut App) -> Option<Registration> {
+        let (server, database) = (&self.server, &self.database);
+        self.servers
+            .update(cx, |servers, _| match &self.password {
+                Some(password) => servers.registration_as(server, database, &self.login, password),
+                None => servers.registration_for(server, database),
+            })
+            .ok()
+            .flatten()
+    }
+
+    /// Finds the tables the results' rows can be changed in, on the edit
+    /// connection; the others are told read only, with why.
+    fn find_tables(
+        &mut self,
+        lookups: Vec<(usize, Origin, Vec<wds_jdbc::Column>, Vec<usize>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(dialect), Some(reg)) = (self.dialect, self.current_registration(cx)) else {
+            return;
+        };
+        if lookups.is_empty() {
+            return;
+        }
+        let session = self.edit_session.get_or_insert_with(Session::new);
+        let found = session.run(move |conn| {
+            if let Err(err) = session::connect(conn, &reg) {
+                let why = error_text(&err.to_string());
+                return lookups
+                    .into_iter()
+                    .map(|(ix, ..)| (ix, Err(why.clone())))
+                    .collect();
+            }
+            let conn = conn.as_ref().expect("connected above");
+            lookups
+                .into_iter()
+                .map(|(ix, origin, columns, masked)| {
+                    let found = writable(conn, dialect, &origin, &columns, &masked);
+                    (ix, found)
+                })
+                .collect::<Vec<_>>()
+        });
+        let runs = self.runs;
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(found) = found.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.runs != runs {
+                    return;
+                }
+                for (ix, found) in found {
+                    let Some(result) = this.results.get_mut(ix) else {
+                        continue;
+                    };
+                    match found {
+                        Ok(Writable {
+                            schema,
+                            table,
+                            key,
+                            writable,
+                            names,
+                        }) => {
+                            result.table = Some((schema, table, key));
+                            result.grid.update(cx, |grid, _| {
+                                grid.delegate_mut().set_writable(writable, names)
+                            });
+                        }
+                        Err(why) => result
+                            .grid
+                            .update(cx, |grid, _| grid.delegate_mut().set_read_only(why)),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The statements of result `ix`'s changes.
+    fn result_statements(&self, ix: usize, cx: &App) -> Option<Vec<(String, bool)>> {
+        let result = self.results.get(ix)?;
+        let (schema, table, key) = result.table.as_ref()?;
+        let dialect = self.dialect?;
+        let quote = cx.global::<Options>().quote(dialect);
+        let grid = result.grid.read(cx).delegate();
+        Some(table_data::statements(
+            grid,
+            dialect,
+            (schema, table),
+            key,
+            quote,
+        ))
+    }
+
+    fn preview_result(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(result) = self.results.get(ix) else {
+            return;
+        };
+        result
+            .grid
+            .update(cx, |grid, cx| grid.delegate_mut().finish_edit(true, cx));
+        if let (Some(statements), Some(dialect)) = (self.result_statements(ix, cx), self.dialect) {
+            table_data::preview(&statements, dialect, window, cx);
+        }
+    }
+
+    /// Submits result `ix`'s changes, asking first when rows are to be
+    /// deleted.
+    fn submit_result(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(result) = self.results.get(ix) else {
+            return;
+        };
+        result
+            .grid
+            .update(cx, |grid, cx| grid.delegate_mut().finish_edit(true, cx));
+        let pending = result.grid.read(cx).delegate().pending();
+        if !pending.any() || result.saving {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        table_data::confirm(pending, window, cx, move |window, cx| {
+            let _ = this.update(cx, |this, cx| this.save_result(ix, window, cx));
+        });
+    }
+
+    /// Runs result `ix`'s changes in one transaction; they are kept in the
+    /// grid as submitted, or as they were when one failed.
+    fn save_result(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(statements), Some(reg)) = (
+            self.result_statements(ix, cx),
+            self.current_registration(cx),
+        ) else {
+            return;
+        };
+        let Some(result) = self.results.get_mut(ix) else {
+            return;
+        };
+        if statements.is_empty() {
+            result
+                .grid
+                .update(cx, |grid, _| grid.delegate_mut().revert(None));
+            return cx.notify();
+        }
+        result.saving = true;
+        let session = self.edit_session.get_or_insert_with(Session::new);
+        let done = session.run(move |conn| table_data::run_changes(conn, &reg, &statements));
+        let runs = self.runs;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let saved = done
+                .await
+                .unwrap_or_else(|_| Err("The connection thread stopped unexpectedly.".into()));
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(result) = this.results.get_mut(ix).filter(|_| this.runs == runs) else {
+                    return;
+                };
+                result.saving = false;
+                match saved {
+                    Ok(()) => {
+                        result.grid.update(cx, |grid, cx| {
+                            grid.clear_selection(cx);
+                            grid.delegate_mut().accept();
+                        });
+                        this.refilter(ix, |_| {}, window, cx);
+                    }
+                    Err(err) => Message::error("Submit Changes", err).show(window, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Reads the large value of result `ix`'s row `row` and column `col`
@@ -1187,6 +1400,52 @@ impl QueryWindow {
             .into_any_element()
     }
 
+    /// A result's changes not submitted, with Revert, Preview SQL and
+    /// Submit.
+    fn pending_buttons(&self, ix: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(result) = self.results.get(ix) else {
+            return Vec::new();
+        };
+        let pending = result.grid.read(cx).delegate().pending();
+        if !pending.any() {
+            return Vec::new();
+        }
+        let button = |id: &'static str, icon: AppIcon, label: &'static str| {
+            Button::new((id, ix))
+                .ghost()
+                .xsmall()
+                .icon(icon)
+                .label(label)
+        };
+        vec![
+            div().child(pending.text()).into_any_element(),
+            button("revert", AppIcon::Undo2, "Revert")
+                .tooltip("Drop the changes not submitted")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(result) = this.results.get(ix) {
+                        result
+                            .grid
+                            .update(cx, |grid, _| grid.delegate_mut().revert(None));
+                    }
+                    this.refilter(ix, |_| {}, window, cx);
+                }))
+                .into_any_element(),
+            button("preview", AppIcon::FileCode, "Preview SQL")
+                .tooltip("Show the statements Submit runs")
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.preview_result(ix, window, cx)),
+                )
+                .into_any_element(),
+            button("submit", AppIcon::Check, "Submit")
+                .tooltip("Save the changes in one transaction")
+                .loading(result.saving)
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.submit_result(ix, window, cx)),
+                )
+                .into_any_element(),
+        ]
+    }
+
     /// The result sets one below the other, each grid as tall as its rows up
     /// to [`STACKED_ROWS`]; one alone fills the page.
     fn render_grids(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1250,6 +1509,42 @@ impl QueryWindow {
                 .on_action(cx.listener(move |this, _: &ClearFilters, window, cx| {
                     this.refilter(ix, ResultGrid::clear_filters, window, cx)
                 }))
+                .on_action({
+                    let grid = result.grid.clone();
+                    move |_: &EditCell, window, cx| {
+                        grid.update(cx, |grid, cx| ResultGrid::edit_selected(grid, window, cx))
+                    }
+                })
+                .on_action(cx.listener({
+                    let grid = result.grid.clone();
+                    move |_, _: &SetNull, _, cx| {
+                        grid.update(cx, ResultGrid::set_null);
+                        cx.notify();
+                    }
+                }))
+                .on_action(cx.listener({
+                    let grid = result.grid.clone();
+                    move |_, _: &AddRow, window, cx| {
+                        grid.update(cx, |grid, cx| {
+                            ResultGrid::add_row_after_selection(grid, window, cx)
+                        });
+                        cx.notify();
+                    }
+                }))
+                .on_action(cx.listener({
+                    let grid = result.grid.clone();
+                    move |_, _: &RemoveRows, _, cx| {
+                        grid.update(cx, ResultGrid::remove_rows);
+                        cx.notify();
+                    }
+                }))
+                .on_action(cx.listener({
+                    let grid = result.grid.clone();
+                    move |_, _: &RevertRows, _, cx| {
+                        grid.update(cx, ResultGrid::revert_rows);
+                        cx.notify();
+                    }
+                }))
                 .child(
                     h_flex()
                         .px_2()
@@ -1261,6 +1556,7 @@ impl QueryWindow {
                             summary.bg(muted_bg).border_b_1().border_color(border)
                         })
                         .child(div().flex_1().child(result.summary(cx)))
+                        .children(self.pending_buttons(ix, cx))
                         .children(filter_buttons(
                             ix,
                             result.grid.read(cx).delegate(),
@@ -2624,6 +2920,134 @@ fn text_of(row: &Row, ix: usize) -> String {
 }
 
 /// Runs on the window's session thread; stops at the first error.
+/// What a result's rows are changed through.
+struct Writable {
+    schema: String,
+    table: String,
+    /// The primary key's columns among the result's.
+    key: Vec<usize>,
+    writable: Vec<bool>,
+    /// Each column's name in the table.
+    names: Vec<String>,
+}
+
+/// Whether the rows of the result `origin` gave can be changed: when its
+/// columns are one table's, with its primary key among them.
+fn writable(
+    conn: &Connection,
+    dialect: Dialect,
+    origin: &Origin,
+    columns: &[wds_jdbc::Column],
+    masked: &[usize],
+) -> Result<Writable, String> {
+    let unknown = || "the server does not tell where its columns come from".to_owned();
+    let sources: Vec<ColumnSource> = match dialect.describe_result(&origin.sql) {
+        Some(_) if origin.result > 0 => {
+            return Err("only the first result of a batch can be changed".into());
+        }
+        Some(describe) => {
+            let described = conn.query(&describe, &[]).map_err(|_| unknown())?;
+            let names: Vec<String> = described.columns.iter().map(|c| c.name.clone()).collect();
+            described_sources(&names, &described.rows)
+        }
+        None if dialect == Dialect::Oracle => {
+            return Err("Oracle's driver does not tell which table a column comes from".into());
+        }
+        None => columns
+            .iter()
+            .map(|column| {
+                let source = &column.source;
+                let schema = match dialect {
+                    Dialect::MySql | Dialect::MariaDb => source.catalog.trim(),
+                    Dialect::Sqlite if source.schema.trim().is_empty() => "main",
+                    _ => source.schema.trim(),
+                };
+                let known = !schema.is_empty() && !source.table.is_empty();
+                (known && !source.column.is_empty()).then(|| {
+                    (
+                        schema.to_owned(),
+                        source.table.clone(),
+                        source.column.clone(),
+                    )
+                })
+            })
+            .collect(),
+    };
+    if sources.len() != columns.len() {
+        return Err(unknown());
+    }
+    let mut tables: Vec<(&str, &str)> = sources
+        .iter()
+        .flatten()
+        .map(|(schema, table, _)| (schema.as_str(), table.as_str()))
+        .collect();
+    tables.sort_unstable();
+    tables.dedup();
+    let (schema, table) = match tables.as_slice() {
+        [] => return Err("its columns are not a table's".into()),
+        [one] => *one,
+        _ => return Err("its columns come from more than one table".into()),
+    };
+    let described = conn
+        .query(dialect.data_columns(), &[schema, table])
+        .map_err(|err| error_text(&err.to_string()))?;
+    let described = table_columns(&described.rows);
+    let key = primary_key(&described);
+    if key.is_empty() {
+        return Err(format!("{table} has no primary key"));
+    }
+    let at = |name: &str| {
+        sources.iter().position(|source| {
+            source
+                .as_ref()
+                .is_some_and(|(_, _, column)| column.eq_ignore_ascii_case(name))
+        })
+    };
+    let Some(key_cols) = key
+        .iter()
+        .map(|name| at(name))
+        .collect::<Option<Vec<usize>>>()
+    else {
+        return Err(format!(
+            "the primary key's columns ({}) are not all read",
+            key.join(", ")
+        ));
+    };
+    if key_cols.iter().any(|col| masked.contains(col)) {
+        return Err("the primary key is masked".into());
+    }
+    let generated = |name: &str| {
+        described
+            .iter()
+            .any(|column| column.generated && column.name.eq_ignore_ascii_case(name))
+    };
+    let writable = sources
+        .iter()
+        .zip(columns)
+        .enumerate()
+        .map(|(ix, (source, column))| {
+            source.as_ref().is_some_and(|(_, _, name)| !generated(name))
+                && !column.auto_increment
+                && !masked.contains(&ix)
+        })
+        .collect();
+    let names = sources
+        .iter()
+        .zip(columns)
+        .map(|(source, column)| match source {
+            Some((_, _, name)) => name.clone(),
+            None => column.name.clone(),
+        })
+        .collect();
+    Ok(Writable {
+        schema: schema.to_owned(),
+        table: table.to_owned(),
+        key: key_cols,
+        writable,
+        names,
+    })
+}
+
 fn run_script(
     conn: &mut Option<Connection>,
     reg: &Registration,
@@ -2666,7 +3090,7 @@ fn run_script(
             .collect();
         match result {
             Ok(mut results) => {
-                crate::data_masking::apply(reg, &sql, &mut results);
+                let masked = crate::data_masking::apply(reg, &sql, &mut results);
                 let mut sets = 0;
                 outcomes.extend(results.into_iter().map(|result| match result {
                     StatementResult::Rows(table) => {
@@ -2674,11 +3098,13 @@ fn run_script(
                             sql: sql.clone(),
                             result: sets,
                         };
+                        let masked = masked.get(sets).cloned().unwrap_or_default();
                         sets += 1;
                         Outcome::Rows {
                             table,
                             millis,
                             origin,
+                            masked,
                         }
                     }
                     StatementResult::UpdateCount(count) => Outcome::Count { count, millis },
@@ -2742,11 +3168,17 @@ impl Document for QueryWindow {
         self.file.as_ref().map(|file| file.path.as_path())
     }
 
+    /// Its script, or a result's rows not submitted.
     fn has_changes(&self, cx: &App) -> bool {
-        match self.file {
+        let script = match self.file {
             Some(_) => self.edited,
             None => !self.text_is_empty(cx),
-        }
+        };
+        script
+            || self
+                .results
+                .iter()
+                .any(|result| result.grid.read(cx).delegate().pending().any())
     }
 
     fn discard_text(&self) -> &'static str {
