@@ -38,12 +38,13 @@ const ADD_HEIGHT: f32 = 500.;
 /// What a masked column's header gets.
 const MASKED: &str = " (masked)";
 
-/// Masks what `sql` gave on the server of `reg`, as its rules say.
-pub fn apply(reg: &Registration, sql: &str, results: &mut [StatementResult]) {
+/// Masks what `sql` gave on the server of `reg`, as its rules say: the
+/// columns masked, of each result set.
+pub fn apply(reg: &Registration, sql: &str, results: &mut [StatementResult]) -> Vec<Vec<usize>> {
     let masking = &reg.masking;
     let rules: Vec<&MaskRule> = masking.rules.iter().filter(|r| r.enabled).collect();
     if !masking.enabled || rules.is_empty() {
-        return;
+        return Vec::new();
     }
     let targets: Vec<Target> = rules
         .iter()
@@ -78,11 +79,14 @@ pub fn apply(reg: &Registration, sql: &str, results: &mut [StatementResult]) {
         StatementResult::Rows(table) => Some(table),
         _ => None,
     });
+    let mut masked = Vec::new();
     for (table, found) in tables.zip(found) {
+        masked.push(Vec::new());
         for (ix, target) in found.into_iter().enumerate() {
             let Some(target) = target else {
                 continue;
             };
+            masked.last_mut().expect("pushed above").push(ix);
             let with = Some(rules[target].with.clone()).filter(|with| !with.is_empty());
             for row in &mut table.rows {
                 if let Some(cell) = row.get_mut(ix) {
@@ -94,6 +98,7 @@ pub fn apply(reg: &Registration, sql: &str, results: &mut [StatementResult]) {
             }
         }
     }
+    masked
 }
 
 /// The servers the tool offers: those of a known type.

@@ -272,7 +272,16 @@ the primary key. Its WHERE and ORDER BY boxes take SQL, completed as in a
 query window, and run on the server (Enter, Run, F5): a column header's
 sort fills in ORDER BY and a cell's filters add to WHERE (Oracle's dates as
 `TIMESTAMP` literals); Count counts the rows the condition lets through.
-Their values cannot be changed there yet. A
+With a primary key, its values change in their cells (double click or F2;
+Enter keeps the value, Esc drops it; an empty value is NULL but in text
+columns; Set to NULL in a cell's menu), Add Row adds one after the selected
+row and Remove Rows marks the selected ones for deleting. The changes stay
+marked till Submit runs them in one transaction, asking first when rows are
+to be deleted; Preview SQL shows its statements and Revert drops them. A
+statement that fails, or finds no row or more than one, rolls them all back
+and keeps the changes. Columns numbered or computed by the server, masked
+ones and large values are read only, and a table without a primary key is
+only read. A
 grid's Chart button shows its result set as bars, a line, an area or a pie
 of one column's values by another's, totalled (sum, average, count, minimum,
 maximum) where a label repeats, over the rows its filter shows; saved as PNG

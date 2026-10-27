@@ -1,33 +1,39 @@
 //! A table's rows in a tab of their own, read a page at a time as the grid
 //! scrolls. A typed WHERE condition filters them and a typed ORDER BY
 //! sorts them on the server; a column header and a cell's filters fill
-//! those in.
+//! those in. With a primary key its rows can be changed, added and
+//! deleted, and the changes submitted in one transaction.
 
 use std::rc::Rc;
 use std::time::Instant;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Copy, Editor, EditorState, InputEvent, SelectAll};
+use gpui_kit::component::input::{Copy, Editor, EditorState, InputEvent, InputState, SelectAll};
 use gpui_kit::component::table::{ColumnSort, DataTable, TableState};
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::Dialect;
 use wds_catalog::data_compare::{primary_key, table_columns};
-use wds_catalog::table_data::Page;
+use wds_catalog::table_data::{Page, RowChange};
 use wds_jdbc::{ResultTable, StatementResult, Values};
 
 use crate::completion::{Location, PartCompletions, SqlCompletions};
+use crate::grid::tool_button;
 use crate::icons::AppIcon;
 use crate::large_values::{self, Origin, Request};
 use crate::menus::{CopyWithHeaders, Execute, ViewValue};
 use crate::message::Message;
 use crate::options::Options;
-use crate::result_grid::{self, FilterByValue, ResultGrid};
+use crate::result_grid::{
+    self, AddRow, EditCell, FilterByValue, RemoveRows, ResultGrid, RevertRows, SetNull,
+};
 use crate::servers::Registration;
 use crate::servers_panel::{ServersPanel, error_text};
 use crate::session::{self, Session};
 use crate::sql_highlighter;
+use crate::sql_preview;
+use crate::toolbar::{separator, toolbar};
 use crate::value_viewer::{self, SaveWhole};
 use crate::work_area::{Document, DocumentEvent};
 
@@ -44,9 +50,28 @@ pub struct TableAt {
     pub table: String,
 }
 
-/// A page read: its SELECT, the rows, the time it took, and the table's
-/// primary key, read with the first.
-type Read = Result<(String, ResultTable, u128, Vec<String>), String>;
+/// What a read reads.
+#[derive(Clone, Copy, PartialEq)]
+enum How {
+    /// The first page, as typed.
+    Typed,
+    /// The page after the rows read.
+    More,
+    /// The rows read, again, after the changes are submitted.
+    Again,
+}
+
+/// A page read.
+struct Read {
+    sql: String,
+    rows: ResultTable,
+    millis: u128,
+    /// The table's primary key and generated columns, read with the first.
+    key: Vec<String>,
+    generated: Vec<String>,
+    /// The columns data masking hid.
+    masked: Vec<usize>,
+}
 
 pub struct TableData {
     at: TableAt,
@@ -56,6 +81,12 @@ pub struct TableData {
     /// The primary key's columns, which order the rows unless told; known
     /// once the first page is read.
     key: Option<Vec<String>>,
+    generated: Vec<String>,
+    /// The key's columns among those read, which find a row to change.
+    key_cols: Vec<usize>,
+    /// Why the rows cannot be changed.
+    read_only: Option<&'static str>,
+    saving: bool,
     filter: Entity<EditorState>,
     order: Entity<EditorState>,
     grid: Entity<TableState<ResultGrid>>,
@@ -130,12 +161,31 @@ impl TableData {
                       window: &mut Window,
                       cx: &mut Context<Self>| {
             if let InputEvent::PressEnter { shift: false, .. } = event {
-                this.read(false, window, cx);
+                this.read_typed(window, cx);
             }
+        };
+        let editor = cx.new(|cx| InputState::new(window, cx));
+        let edited = |this: &mut Self,
+                      _: &Entity<InputState>,
+                      event: &InputEvent,
+                      window: &mut Window,
+                      cx: &mut Context<Self>| {
+            match event {
+                InputEvent::PressEnter { .. } => this.grid.update(cx, |grid, cx| {
+                    grid.delegate_mut().finish_edit(true, cx);
+                    window.focus(&grid.focus_handle(cx), cx);
+                }),
+                InputEvent::Blur => this
+                    .grid
+                    .update(cx, |grid, cx| grid.delegate_mut().finish_edit(true, cx)),
+                _ => return,
+            }
+            cx.notify();
         };
         let subscriptions = vec![
             cx.subscribe_in(&filter, window, submit),
             cx.subscribe_in(&order, window, submit),
+            cx.subscribe_in(&editor, window, edited),
         ];
         let this = cx.entity().downgrade();
         let grid = cx.new(|cx| {
@@ -144,6 +194,7 @@ impl TableData {
                 rows: Vec::new(),
                 truncated: false,
             });
+            grid.set_editor(editor);
             grid.set_filterable();
             grid.set_server_sorted();
             let tab = this.clone();
@@ -155,7 +206,7 @@ impl TableData {
             let tab = this.clone();
             grid.set_load_more(Rc::new(move |window, cx| {
                 later(&tab, window, cx, |this, window, cx| {
-                    this.read(true, window, cx)
+                    this.read(How::More, window, cx)
                 })
             }));
             grid.set_open(Rc::new(move |row, col, window, cx| {
@@ -171,6 +222,10 @@ impl TableData {
             reg,
             session: Session::new(),
             key: None,
+            generated: Vec::new(),
+            key_cols: Vec::new(),
+            read_only: None,
+            saving: false,
             filter,
             order,
             grid,
@@ -185,45 +240,78 @@ impl TableData {
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
-        this.read(false, window, cx);
+        this.read(How::Typed, window, cx);
         this
     }
 
-    /// Reads the first page as typed, or with `more` the page after the
-    /// rows read.
-    fn read(&mut self, more: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.grid.read(cx).delegate().table().rows.len();
-        if more && (self.reading.is_some() || !self.grid.read(cx).delegate().table().truncated) {
+    /// Reads the first page as typed, asking first to drop the changes
+    /// not submitted.
+    fn read_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.grid
+            .update(cx, |grid, cx| grid.delegate_mut().finish_edit(true, cx));
+        let pending = self.grid.read(cx).delegate().pending();
+        if !pending.any() {
+            return self.read(How::Typed, window, cx);
+        }
+        let this = cx.entity().downgrade();
+        let text = format!(
+            "Read the rows again, dropping the changes not submitted ({})?",
+            pending.text()
+        );
+        Message::question("Read Again", text).ask(window, cx, move |answer, window, cx| {
+            if answer == Some(0) {
+                let _ = this.update(cx, |this, cx| this.read(How::Typed, window, cx));
+            }
+        });
+    }
+
+    fn read(&mut self, how: How, window: &mut Window, cx: &mut Context<Self>) {
+        let grid = self.grid.read(cx).delegate();
+        let read_rows = grid.read_rows();
+        if how == How::More && (self.reading.is_some() || !grid.table().truncated) {
             return;
         }
-        let (filter, order) = match more {
-            true => self.read_with.clone(),
-            false => (
+        let (filter, order) = match how {
+            How::Typed => (
                 self.filter.read(cx).value().trim().to_owned(),
                 self.order.read(cx).value().trim().to_owned(),
             ),
+            How::More | How::Again => self.read_with.clone(),
         };
         // An order typed over a header's leaves the header unsorted.
-        if !more && self.header_order.as_ref().is_some_and(|by| *by != order) {
+        if how == How::Typed && self.header_order.as_ref().is_some_and(|by| *by != order) {
             self.header_order = None;
             self.grid.update(cx, |grid, cx| {
                 grid.delegate_mut().set_sort(0, ColumnSort::Default);
                 grid.refresh(cx);
             });
         }
-        let (dialect, reg, key) = (self.dialect, self.reg.clone(), self.key.clone());
+        let (dialect, reg) = (self.dialect, self.reg.clone());
+        let described = self.key.clone().map(|key| (key, self.generated.clone()));
         let (schema, table) = (self.at.schema.clone(), self.at.table.clone());
         let quote = cx.global::<Options>().quote(dialect);
-        let offset = if more { rows } else { 0 };
-        let done = self.session.run(move |conn| -> Read {
+        let (offset, rows) = match how {
+            How::Typed => (0, PAGE),
+            How::More => (read_rows, PAGE),
+            How::Again => (0, read_rows.max(PAGE)),
+        };
+        let done = self.session.run(move |conn| -> Result<Read, String> {
             session::connect(conn, &reg).map_err(|err| error_text(&err.to_string()))?;
             let conn = conn.as_ref().expect("connected above");
-            let key = match key {
-                Some(key) => key,
-                None => conn
-                    .query(dialect.data_columns(), &[&schema, &table])
-                    .map(|described| primary_key(&table_columns(&described.rows)))
-                    .unwrap_or_default(),
+            let (key, generated) = match described {
+                Some(described) => described,
+                None => {
+                    let columns = conn
+                        .query(dialect.data_columns(), &[&schema, &table])
+                        .map(|described| table_columns(&described.rows))
+                        .unwrap_or_default();
+                    let generated = columns
+                        .iter()
+                        .filter(|column| column.generated)
+                        .map(|column| column.name.clone())
+                        .collect();
+                    (primary_key(&columns), generated)
+                }
             };
             let sql = dialect.table_page(
                 &Page {
@@ -234,16 +322,16 @@ impl TableData {
                     key: &key,
                     offset,
                     // One more tells there are more.
-                    rows: PAGE + 1,
+                    rows: rows + 1,
                 },
                 quote,
             );
             let start = Instant::now();
             let mut results = conn
-                .execute_as(&sql, Some(PAGE), Values::Summary)
+                .execute_as(&sql, Some(rows), Values::Summary)
                 .map_err(|err| error_text(&err.to_string()))?;
             let millis = start.elapsed().as_millis();
-            crate::data_masking::apply(&reg, &sql, &mut results);
+            let masked = crate::data_masking::apply(&reg, &sql, &mut results);
             let rows = results
                 .into_iter()
                 .find_map(|result| match result {
@@ -251,12 +339,19 @@ impl TableData {
                     _ => None,
                 })
                 .ok_or_else(|| "The query returns no rows.".to_owned())?;
-            Ok((sql, rows, millis, key))
+            Ok(Read {
+                sql,
+                rows,
+                millis,
+                key,
+                generated,
+                masked: masked.into_iter().next().unwrap_or_default(),
+            })
         });
         self.reads += 1;
         let read = self.reads;
         self.reading = Some(read);
-        if !more {
+        if how != How::More {
             self.count = None;
         }
         cx.notify();
@@ -269,7 +364,7 @@ impl TableData {
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.reading == Some(read) {
                     this.reading = None;
-                    this.show(more, typed, result, window, cx);
+                    this.show(how, typed, result, window, cx);
                 }
             });
         })
@@ -278,13 +373,20 @@ impl TableData {
 
     fn show(
         &mut self,
-        more: bool,
+        how: How,
         typed: (String, String),
-        result: Read,
+        result: Result<Read, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (sql, rows, millis, key) = match result {
+        let Read {
+            sql,
+            rows,
+            millis,
+            key,
+            generated,
+            masked,
+        } = match result {
             Ok(read) => read,
             Err(err) => {
                 self.error = Some(err);
@@ -303,10 +405,11 @@ impl TableData {
                 .update(cx, |editor, cx| editor.set_placeholder(hint, window, cx));
         }
         self.key = Some(key);
+        self.generated = generated;
         self.millis = millis;
         let first = self.grid.read(cx).delegate().table().rows.len();
         self.grid.update(cx, |grid, cx| {
-            if more {
+            if how == How::More {
                 grid.delegate_mut().append(rows);
                 return cx.notify();
             }
@@ -319,16 +422,200 @@ impl TableData {
             if new_columns {
                 grid.refresh(cx);
             }
-            grid.scroll_to_row(0, cx);
+            if how == How::Typed {
+                grid.scroll_to_row(0, cx);
+            }
         });
-        match more {
-            true => self.pages.push((sql, first)),
-            false => {
+        match how {
+            How::More => self.pages.push((sql, first)),
+            How::Typed => {
                 self.pages = vec![(sql, 0)];
                 self.read_with = typed;
+                self.writable(&masked, cx);
+            }
+            How::Again => {
+                self.pages = vec![(sql, 0)];
+                self.writable(&masked, cx);
             }
         }
         cx.notify();
+    }
+
+    /// Which columns may change: with a primary key read, not masked, and
+    /// neither numbered nor computed by the server.
+    fn writable(&mut self, masked: &[usize], cx: &mut Context<Self>) {
+        let key = self.key.clone().unwrap_or_default();
+        let grid = self.grid.read(cx).delegate();
+        let columns = grid.columns();
+        let index = |name: &str| {
+            columns.iter().position(|c| c.name == name).or_else(|| {
+                columns
+                    .iter()
+                    .position(|c| c.name.eq_ignore_ascii_case(name))
+            })
+        };
+        let key_cols: Option<Vec<usize>> = key.iter().map(|name| index(name)).collect();
+        self.read_only = match &key_cols {
+            _ if key.is_empty() => Some("Read only: the table has no primary key."),
+            None => Some("Read only: the primary key's columns are not read."),
+            Some(cols) if cols.iter().any(|col| masked.contains(col)) => {
+                Some("Read only: the primary key is masked.")
+            }
+            Some(_) => None,
+        };
+        self.key_cols = key_cols.unwrap_or_default();
+        let writable = columns
+            .iter()
+            .enumerate()
+            .map(|(ix, column)| {
+                self.read_only.is_none()
+                    && !column.auto_increment
+                    && !masked.contains(&ix)
+                    && !self
+                        .generated
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(&column.name))
+            })
+            .collect();
+        self.grid
+            .update(cx, |grid, _| grid.delegate_mut().set_writable(writable));
+    }
+
+    /// Edits the selected cell.
+    fn edit_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.grid.update(cx, |grid, cx| {
+            if let Some((rows, cols)) = grid.selected_range() {
+                grid.delegate_mut()
+                    .start_edit(rows.start, cols.start, window, cx);
+            }
+        });
+    }
+
+    /// Adds a row after the selected one, else after the last, and edits
+    /// its first value.
+    fn add_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.grid.update(cx, |grid, cx| {
+            let Some(col) = grid.delegate().first_writable() else {
+                return;
+            };
+            let after = grid.selected_range().map(|(rows, _)| rows.end - 1);
+            let Some(row) = grid.delegate_mut().add_row(after) else {
+                return;
+            };
+            grid.scroll_to_row(row, cx);
+            grid.set_selected_range((row, col), (row, col), cx);
+            grid.delegate_mut().start_edit(row, col, window, cx);
+        });
+        cx.notify();
+    }
+
+    /// The statements of the changes, each with whether it must change
+    /// exactly one row.
+    fn statements(&self, cx: &App) -> Vec<(String, bool)> {
+        let quote = cx.global::<Options>().quote(self.dialect);
+        let (schema, table) = (&self.at.schema, &self.at.table);
+        self.grid
+            .read(cx)
+            .delegate()
+            .row_changes(&self.key_cols)
+            .iter()
+            .map(|change| {
+                let sql = self.dialect.row_change(schema, table, change, quote);
+                (sql, !matches!(change, RowChange::Insert(_)))
+            })
+            .collect()
+    }
+
+    fn preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.grid
+            .update(cx, |grid, cx| grid.delegate_mut().finish_edit(true, cx));
+        let sql: Vec<String> = self
+            .statements(cx)
+            .into_iter()
+            .map(|(sql, _)| format!("{sql};"))
+            .collect();
+        sql_preview::open("Preview SQL", sql.join("\n"), self.dialect, window, cx);
+    }
+
+    /// Submits the changes, asking first when rows are to be deleted.
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.grid
+            .update(cx, |grid, cx| grid.delegate_mut().finish_edit(true, cx));
+        let pending = self.grid.read(cx).delegate().pending();
+        if !pending.any() || self.saving {
+            return;
+        }
+        if pending.deleted == 0 {
+            return self.save(window, cx);
+        }
+        let mut parts = vec![format!("delete {} row(s)", pending.deleted)];
+        if pending.changed > 0 {
+            parts.push(format!("change {}", pending.changed));
+        }
+        if pending.added > 0 {
+            parts.push(format!("add {}", pending.added));
+        }
+        let last = parts.pop().expect("deletes");
+        let text = match parts.is_empty() {
+            true => last,
+            false => format!("{} and {last}", parts.join(", ")),
+        };
+        let mut text = format!("{text}?");
+        text[..1].make_ascii_uppercase();
+        let this = cx.entity().downgrade();
+        Message::question("Submit Changes", text).ask(window, cx, move |answer, window, cx| {
+            if answer == Some(0) {
+                let _ = this.update(cx, |this, cx| this.save(window, cx));
+            }
+        });
+    }
+
+    /// Runs the statements in one transaction; the rows are read again
+    /// once they ran, and the changes kept when one failed.
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let statements = self.statements(cx);
+        if statements.is_empty() {
+            self.grid
+                .update(cx, |grid, _| grid.delegate_mut().revert(None));
+            return cx.notify();
+        }
+        let reg = self.reg.clone();
+        let done = self.session.run(move |conn| -> Result<(), String> {
+            session::connect(conn, &reg).map_err(|err| error_text(&err.to_string()))?;
+            let conn = conn.as_ref().expect("connected above");
+            conn.begin().map_err(|err| error_text(&err.to_string()))?;
+            for (sql, one) in &statements {
+                let failed = match conn.execute_update(sql) {
+                    // Not told, as with SET NOCOUNT ON.
+                    Ok(n) if n == 1 || n < 0 || !one => None,
+                    Ok(0) => Some(
+                        "No row was found to change: it may have changed since it was read."
+                            .to_owned(),
+                    ),
+                    Ok(n) => Some(format!("It would change {n} rows instead of one.")),
+                    Err(err) => Some(error_text(&err.to_string())),
+                };
+                if let Some(failed) = failed {
+                    let _ = conn.rollback();
+                    return Err(format!("{failed}\n\n{sql}\n\nNothing was saved."));
+                }
+            }
+            conn.commit().map_err(|err| error_text(&err.to_string()))
+        });
+        self.saving = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let saved = done.await.unwrap_or_else(|_| Err(CLOSED.into()));
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.saving = false;
+                match saved {
+                    Ok(()) => this.read(How::Again, window, cx),
+                    Err(err) => Message::error("Submit Changes", err).show(window, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// A column header sorted the rows: its order, read on the server.
@@ -351,7 +638,7 @@ impl TableData {
         self.order
             .update(cx, |editor, cx| editor.set_value(text, window, cx));
         self.header_order = order;
-        self.read(false, window, cx);
+        self.read_typed(window, cx);
     }
 
     /// Adds a cell's value to the condition, and reads again.
@@ -380,7 +667,7 @@ impl TableData {
         };
         self.filter
             .update(cx, |editor, cx| editor.set_value(text, window, cx));
-        self.read(false, window, cx);
+        self.read_typed(window, cx);
     }
 
     /// Counts the rows the condition lets through.
@@ -479,8 +766,8 @@ impl TableData {
 
     /// The rows read, with how many there are once counted.
     fn summary(&self, cx: &App) -> String {
-        let table = self.grid.read(cx).delegate().table();
-        let read = table.rows.len();
+        let grid = self.grid.read(cx).delegate();
+        let (table, read) = (grid.table(), grid.read_rows());
         let time = format!(" [Time: {}ms]", self.millis);
         match &self.count {
             Some(Ok(total)) if total != "…" => format!("{read} of {total} record(s){time}"),
@@ -506,6 +793,10 @@ impl Document for TableData {
     fn server(&self) -> Option<&str> {
         Some(&self.at.server)
     }
+
+    fn has_changes(&self, cx: &App) -> bool {
+        self.grid.read(cx).delegate().pending().any()
+    }
 }
 
 impl Render for TableData {
@@ -516,10 +807,52 @@ impl Render for TableData {
         let reading = self.reading.is_some();
         let counting = matches!(&self.count, Some(Ok(text)) if text == "…");
         let grid = self.grid.clone();
+        let pending = grid.read(cx).delegate().pending();
+        let editable = grid.read(cx).delegate().editable();
+        let selected = grid.read(cx).selected_range().is_some();
+        let tools = toolbar("data-tools")
+            .child(
+                tool_button("add-row", AppIcon::ListPlus, "Add Row")
+                    .tooltip("Add a row after the selected one (Insert)")
+                    .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx))),
+            )
+            .child(
+                tool_button("remove-rows", AppIcon::ListX, "Remove Rows")
+                    .tooltip("Delete the selected rows on Submit (Delete)")
+                    .disabled(!selected)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.grid.update(cx, ResultGrid::remove_rows);
+                        cx.notify();
+                    })),
+            )
+            .content(separator(cx))
+            .child(
+                tool_button("revert", AppIcon::Undo2, "Revert")
+                    .tooltip("Drop the changes not submitted")
+                    .disabled(!pending.any())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.grid
+                            .update(cx, |grid, _| grid.delegate_mut().revert(None));
+                        cx.notify();
+                    })),
+            )
+            .child(
+                tool_button("preview", AppIcon::FileCode, "Preview SQL")
+                    .tooltip("Show the statements Submit runs")
+                    .disabled(!pending.any())
+                    .on_click(cx.listener(|this, _, window, cx| this.preview(window, cx))),
+            )
+            .child(
+                tool_button("submit", AppIcon::Check, "Submit")
+                    .tooltip("Save the changes in one transaction")
+                    .disabled(!pending.any())
+                    .loading(self.saving)
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+            );
         v_flex()
             .size_full()
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &Execute, window, cx| this.read(false, window, cx)))
+            .on_action(cx.listener(|this, _: &Execute, window, cx| this.read_typed(window, cx)))
             .child(
                 h_flex()
                     .flex_none()
@@ -546,7 +879,7 @@ impl Render for TableData {
                             .tooltip("Read the rows with this condition and order (Enter)")
                             .loading(reading)
                             .on_click(
-                                cx.listener(|this, _, window, cx| this.read(false, window, cx)),
+                                cx.listener(|this, _, window, cx| this.read_typed(window, cx)),
                             ),
                     ),
             )
@@ -558,7 +891,23 @@ impl Render for TableData {
                     .py_1()
                     .text_sm()
                     .text_color(muted)
-                    .child(div().flex_1().child(self.summary(cx)))
+                    .when(editable, |bar| bar.child(tools))
+                    .when(pending.any(), |bar| {
+                        bar.child(div().flex_none().child(pending.text()))
+                    })
+                    .when_some(self.read_only, |bar, note| {
+                        bar.child(div().flex_none().child(note))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_right()
+                            .child(self.summary(cx)),
+                    )
                     .when_some(
                         self.count.as_ref().and_then(|count| count.as_ref().err()),
                         |bar, err| bar.child(div().text_color(danger).child(err.clone())),
@@ -607,6 +956,22 @@ impl Render for TableData {
                     })
                     .on_action(cx.listener(|this, action: &FilterByValue, window, cx| {
                         this.filter_by(action, window, cx)
+                    }))
+                    .on_action(
+                        cx.listener(|this, _: &EditCell, window, cx| this.edit_cell(window, cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &SetNull, _, cx| {
+                        this.grid.update(cx, ResultGrid::set_null);
+                        cx.notify();
+                    }))
+                    .on_action(cx.listener(|this, _: &AddRow, window, cx| this.add_row(window, cx)))
+                    .on_action(cx.listener(|this, _: &RemoveRows, _, cx| {
+                        this.grid.update(cx, ResultGrid::remove_rows);
+                        cx.notify();
+                    }))
+                    .on_action(cx.listener(|this, _: &RevertRows, _, cx| {
+                        this.grid.update(cx, ResultGrid::revert_rows);
+                        cx.notify();
                     }))
                     .child(
                         DataTable::new(&self.grid)

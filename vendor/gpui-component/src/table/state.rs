@@ -2,8 +2,8 @@
 // the row header shows row numbers, and the selected cell's row number and
 // column header are highlighted; a range of cells can be selected; cells have
 // the row's context menu, or their own; lines between columns; a column sorts
-// ascending first; clearing the selection clears the right-click. Changes are
-// marked "WDS patch".
+// ascending first; clearing the selection clears the right-click; a cell can
+// have a background of its own. Changes are marked "WDS patch".
 
 use gpui_base::TestSupportExt as _;
 use std::{ops::Range, rc::Rc, time::Duration};
@@ -2293,6 +2293,12 @@ where
                                                 self.render_cell(Some(row_ix), col_ix, window, cx)
                                                     .id(format!("table-cell:{}:{}", row_ix, col_ix))
                                                     .relative()
+                                                    // WDS patch: the delegate's background.
+                                                    .when_some(
+                                                        self.delegate
+                                                            .cell_background(row_ix, col_ix, cx),
+                                                        |this, bg| this.bg(bg),
+                                                    )
                                                     .child(self.measure_render_td(
                                                         row_ix, col_ix, window, cx,
                                                     ))
@@ -2420,6 +2426,13 @@ where
                                                             row_ix, col_ix
                                                         ))
                                                         .relative()
+                                                        // WDS patch: the delegate's background.
+                                                        .when_some(
+                                                            table.delegate.cell_background(
+                                                                row_ix, col_ix, cx,
+                                                            ),
+                                                            |this, bg| this.bg(bg),
+                                                        )
                                                         .child(table.measure_render_td(
                                                             row_ix, col_ix, window, cx,
                                                         ))

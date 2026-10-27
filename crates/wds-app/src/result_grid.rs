@@ -1,18 +1,21 @@
 //! One result set in a DataTable. The table numbers the rows; a filter
 //! shows those with a value that has its text, and filters by a column's
 //! values keep or leave out rows. A column sorts the rows shown. A large
-//! value shows as a placeholder with a button that reads it.
+//! value shows as a placeholder with a button that reads it. Given an
+//! editor, its values can be changed, rows added and removed, till the
+//! changes are submitted.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Copy, SelectAll};
+use gpui_kit::component::input::{Copy, Escape, Input, InputState, SelectAll};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableSelection, TableState};
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex};
 use gpui_kit::*;
+use wds_catalog::table_data::{Cell, RowChange};
 use wds_jdbc::ResultTable;
 
 use crate::icons::AppIcon;
@@ -61,7 +64,68 @@ pub struct FilterByValue {
     pub only: bool,
 }
 
-actions!(wds, [ClearFilters]);
+actions!(
+    wds,
+    [
+        ClearFilters,
+        EditCell,
+        SetNull,
+        AddRow,
+        RemoveRows,
+        RevertRows
+    ]
+);
+
+/// Changes to the rows not submitted yet, and what may change.
+#[derive(Default)]
+pub struct Edits {
+    /// By column: its values may be changed.
+    writable: Vec<bool>,
+    /// New values, by row and column in the table.
+    values: HashMap<(usize, usize), Option<String>>,
+    deleted: BTreeSet<usize>,
+    /// Rows added after those read, each shown after a row; deleted ones
+    /// are dropped.
+    added: BTreeMap<usize, usize>,
+    /// The cell being edited, by row and column in the table, with the
+    /// text it started with.
+    editing: Option<(usize, usize, String)>,
+}
+
+/// The changes not submitted: rows added, changed and deleted.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Pending {
+    pub added: usize,
+    pub changed: usize,
+    pub deleted: usize,
+}
+
+impl Pending {
+    pub fn any(&self) -> bool {
+        *self != Self::default()
+    }
+
+    /// "1 added, 2 changed, 3 to delete".
+    pub fn text(&self) -> String {
+        let mut parts = Vec::new();
+        if self.added > 0 {
+            parts.push(format!("{} added", self.added));
+        }
+        if self.changed > 0 {
+            parts.push(format!("{} changed", self.changed));
+        }
+        if self.deleted > 0 {
+            parts.push(format!("{} to delete", self.deleted));
+        }
+        parts.join(", ")
+    }
+}
+
+/// Typed empty, a value of these types is an empty text; of others NULL.
+fn texty(column: &wds_jdbc::Column) -> bool {
+    // CHAR, VARCHAR, LONGVARCHAR, NCHAR, NVARCHAR, LONGNVARCHAR, CLOB, NCLOB.
+    matches!(column.sql_type, 1 | 12 | -1 | -15 | -9 | -16 | 2005 | 2011)
+}
 
 /// Rows kept by their value in a column: those with one of `values`, or
 /// with none of them. `None` is NULL.
@@ -111,6 +175,9 @@ pub struct ResultGrid {
     sorted: Option<Sorted>,
     /// Reads the rows after the table's, when it was cut off.
     more: Option<LoadMore>,
+    edits: Option<Edits>,
+    /// Where a value is edited, in its cell.
+    editor: Option<Entity<InputState>>,
 }
 
 impl ResultGrid {
@@ -132,14 +199,23 @@ impl ResultGrid {
             open: None,
             sorted: None,
             more: None,
+            edits: None,
+            editor: None,
         }
     }
 
-    /// Shows `table`'s rows in place of its own.
+    /// Shows `table`'s rows in place of its own, without the changes to
+    /// them.
     pub fn set_rows(&mut self, mut table: ResultTable) {
         self.large.clear();
         summarize(&mut table, 0, &mut self.large);
         self.table = table;
+        if let Some(edits) = &mut self.edits {
+            edits.values.clear();
+            edits.deleted.clear();
+            edits.added.clear();
+            edits.editing = None;
+        }
         self.show();
     }
 
@@ -150,6 +226,272 @@ impl ResultGrid {
         self.table.rows.append(&mut more.rows);
         self.table.truncated = more.truncated;
         self.show();
+    }
+
+    /// Its values can be changed, in `editor`, once columns are writable.
+    pub fn set_editor(&mut self, editor: Entity<InputState>) {
+        self.edits = Some(Edits::default());
+        self.editor = Some(editor);
+    }
+
+    /// By column: its values may be changed.
+    pub fn set_writable(&mut self, writable: Vec<bool>) {
+        if let Some(edits) = &mut self.edits {
+            edits.writable = writable;
+        }
+    }
+
+    /// Any value may be changed.
+    pub fn editable(&self) -> bool {
+        self.edits
+            .as_ref()
+            .is_some_and(|edits| edits.writable.iter().any(|w| *w))
+    }
+
+    fn writable(&self, row: usize, col: usize) -> bool {
+        self.edits.as_ref().is_some_and(|edits| {
+            edits.writable.get(col).copied().unwrap_or_default()
+                && !edits.deleted.contains(&row)
+                && !self.large.contains_key(&(row, col))
+        })
+    }
+
+    pub fn first_writable(&self) -> Option<usize> {
+        self.edits.as_ref()?.writable.iter().position(|w| *w)
+    }
+
+    /// The rows read from the server, not those added.
+    pub fn read_rows(&self) -> usize {
+        self.table.rows.len() - self.edits.as_ref().map_or(0, |edits| edits.added.len())
+    }
+
+    pub fn pending(&self) -> Pending {
+        let Some(edits) = &self.edits else {
+            return Pending::default();
+        };
+        let changed: BTreeSet<usize> = edits
+            .values
+            .keys()
+            .map(|(row, _)| *row)
+            .filter(|row| !edits.added.contains_key(row) && !edits.deleted.contains(row))
+            .collect();
+        Pending {
+            added: edits
+                .added
+                .keys()
+                .filter(|row| !edits.deleted.contains(row))
+                .count(),
+            changed: changed.len(),
+            deleted: edits
+                .deleted
+                .iter()
+                .filter(|row| !edits.added.contains_key(row))
+                .count(),
+        }
+    }
+
+    /// Edits a shown row's value in its cell; not a large one, nor one
+    /// over more lines.
+    pub fn start_edit(
+        &mut self,
+        row: usize,
+        col: usize,
+        window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) {
+        let Some(row) = self.table_row(row) else {
+            return;
+        };
+        let text = self.value(row, col).unwrap_or_default().to_owned();
+        if !self.writable(row, col) || text.contains('\n') {
+            return;
+        }
+        let (Some(edits), Some(editor)) = (&mut self.edits, &self.editor) else {
+            return;
+        };
+        if edits.editing.is_some() {
+            return;
+        }
+        edits.editing = Some((row, col, text.clone()));
+        editor.update(cx, |editor, cx| {
+            editor.set_value(text, window, cx);
+            editor.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Ends editing a cell, keeping the value typed with `keep`. Typed
+    /// empty, a text is empty, any other value NULL.
+    pub fn finish_edit(&mut self, keep: bool, cx: &mut Context<TableState<Self>>) {
+        let Some((row, col, text)) = self.edits.as_mut().and_then(|edits| edits.editing.take())
+        else {
+            return;
+        };
+        let typed = self
+            .editor
+            .as_ref()
+            .map(|editor| editor.read(cx).value().to_string());
+        if keep && let Some(typed) = typed.filter(|typed| *typed != text) {
+            let value = match typed.is_empty() && !texty(&self.table.columns[col]) {
+                true => None,
+                false => Some(typed),
+            };
+            self.set_value(row, col, value);
+        }
+        cx.notify();
+    }
+
+    /// A value of row `row` in the table, as changed; the same as read
+    /// drops the change.
+    fn set_value(&mut self, row: usize, col: usize, value: Option<String>) {
+        let read = self.table.rows[row][col].clone();
+        let Some(edits) = &mut self.edits else {
+            return;
+        };
+        if !edits.added.contains_key(&row) && value == read {
+            edits.values.remove(&(row, col));
+        } else {
+            edits.values.insert((row, col), value);
+        }
+    }
+
+    /// The selected cells' rows and columns in the table.
+    fn selected_cells(state: &TableState<Self>, cx: &App) -> Vec<(usize, usize)> {
+        let grid = state.delegate();
+        let (rows, cols) = match state.selection() {
+            TableSelection::Row(row) => (row..row + 1, 0..grid.columns_count(cx)),
+            TableSelection::Cell(..) => match state.selected_range() {
+                Some(range) => range,
+                None => return Vec::new(),
+            },
+            _ => return Vec::new(),
+        };
+        rows.filter_map(|row| grid.table_row(row))
+            .flat_map(|row| cols.clone().map(move |col| (row, col)))
+            .collect()
+    }
+
+    /// The selected cells that may change become NULL.
+    pub fn set_null(state: &mut TableState<Self>, cx: &mut Context<TableState<Self>>) {
+        let cells = Self::selected_cells(state, cx);
+        let grid = state.delegate_mut();
+        for (row, col) in cells {
+            if grid.writable(row, col) {
+                grid.set_value(row, col, None);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Adds an empty row after shown row `after`, else after the last
+    /// shown; its place among those shown.
+    pub fn add_row(&mut self, after: Option<usize>) -> Option<usize> {
+        let row = self.table.rows.len();
+        let after = after.or(self.shown.len().checked_sub(1));
+        let after = after.and_then(|after| self.table_row(after)).unwrap_or(row);
+        self.edits.as_mut()?.added.insert(row, after);
+        self.table.rows.push(vec![None; self.table.columns.len()]);
+        self.show();
+        self.shown.iter().position(|shown| *shown == row)
+    }
+
+    /// The selected rows are deleted on submit; those added are dropped.
+    pub fn remove_rows(state: &mut TableState<Self>, cx: &mut Context<TableState<Self>>) {
+        let rows: BTreeSet<usize> = Self::selected_cells(state, cx)
+            .into_iter()
+            .map(|(row, _)| row)
+            .collect();
+        let grid = state.delegate_mut();
+        let Some(edits) = &mut grid.edits else {
+            return;
+        };
+        if edits
+            .editing
+            .as_ref()
+            .is_some_and(|(row, ..)| rows.contains(row))
+        {
+            edits.editing = None;
+        }
+        edits.deleted.extend(rows);
+        grid.show();
+        state.clear_selection(cx);
+        cx.notify();
+    }
+
+    /// The selected rows as read again; those added are dropped.
+    pub fn revert_rows(state: &mut TableState<Self>, cx: &mut Context<TableState<Self>>) {
+        let rows: BTreeSet<usize> = Self::selected_cells(state, cx)
+            .into_iter()
+            .map(|(row, _)| row)
+            .collect();
+        state.delegate_mut().revert(Some(&rows));
+        state.clear_selection(cx);
+        cx.notify();
+    }
+
+    /// Drops the changes to `rows`, or to every row.
+    pub fn revert(&mut self, rows: Option<&BTreeSet<usize>>) {
+        let Some(edits) = &mut self.edits else {
+            return;
+        };
+        let reverted = |row: &usize| rows.is_none_or(|rows| rows.contains(row));
+        edits.values.retain(|(row, _), _| !reverted(row));
+        let added: Vec<usize> = edits.added.keys().copied().filter(reverted).collect();
+        edits.deleted.retain(|row| !reverted(row));
+        edits.deleted.extend(added);
+        edits.editing = None;
+        self.show();
+    }
+
+    /// The changes as rows to delete, change and add, each found by the
+    /// values read of the columns `key`; a row added with no values is
+    /// left out.
+    pub fn row_changes(&self, key: &[usize]) -> Vec<RowChange<'_>> {
+        let Some(edits) = &self.edits else {
+            return Vec::new();
+        };
+        fn cell<'a>(
+            columns: &'a [wds_jdbc::Column],
+            col: usize,
+            value: Option<&'a str>,
+        ) -> Cell<'a> {
+            (columns[col].name.as_str(), columns[col].sql_type, value)
+        }
+        let columns = &self.table.columns;
+        let key_of = |row: usize| -> Vec<Cell<'_>> {
+            key.iter()
+                .map(|&col| cell(columns, col, self.table.rows[row][col].as_deref()))
+                .collect()
+        };
+        let values_of = |row: usize| -> Vec<Cell<'_>> {
+            (0..self.table.columns.len())
+                .filter_map(|col| {
+                    let value = edits.values.get(&(row, col))?;
+                    Some(cell(columns, col, value.as_deref()))
+                })
+                .collect()
+        };
+        let deletes = edits
+            .deleted
+            .iter()
+            .filter(|row| !edits.added.contains_key(row))
+            .map(|&row| RowChange::Delete { key: key_of(row) });
+        let changed: BTreeSet<usize> = edits.values.keys().map(|(row, _)| *row).collect();
+        let updates = changed
+            .into_iter()
+            .filter(|row| !edits.added.contains_key(row) && !edits.deleted.contains(row))
+            .map(|row| RowChange::Update {
+                key: key_of(row),
+                set: values_of(row),
+            });
+        let inserts = edits
+            .added
+            .keys()
+            .filter(|row| !edits.deleted.contains(row))
+            .map(|&row| values_of(row))
+            .filter(|values| !values.is_empty())
+            .map(RowChange::Insert);
+        deletes.chain(updates).chain(inserts).collect()
     }
 
     pub fn set_server_sorted(&mut self) {
@@ -291,7 +633,13 @@ impl ResultGrid {
 
     /// The rows the filters let through, sorted.
     fn show(&mut self) {
+        let added = |row: &usize| {
+            self.edits
+                .as_ref()
+                .is_some_and(|e| e.added.contains_key(row))
+        };
         let mut shown: Vec<usize> = (0..self.table.rows.len())
+            .filter(|row| !added(row))
             .filter(|row| self.searched(*row) && self.filters.iter().all(|f| self.kept(*row, f)))
             .collect();
         if let Some((col, sort)) = self.sort.filter(|_| !self.server_sorted) {
@@ -309,6 +657,16 @@ impl ResultGrid {
                 (Some(a), Some(b)) => a.order(b),
             });
             shown = keyed.into_iter().map(|(_, row)| row).collect();
+        }
+        // Rows added follow theirs, the others' last; but those dropped.
+        if let Some(edits) = &self.edits {
+            for (&row, after) in &edits.added {
+                if edits.deleted.contains(&row) {
+                    continue;
+                }
+                let at = shown.iter().position(|shown| shown == after);
+                shown.insert(at.map_or(shown.len(), |at| at + 1), row);
+            }
         }
         self.shown = shown;
     }
@@ -408,7 +766,11 @@ impl ResultGrid {
         self.value(*self.shown.get(row)?, col)
     }
 
+    /// As changed, if it is.
     fn value(&self, row: usize, col: usize) -> Option<&str> {
+        if let Some(changed) = self.edits.as_ref().and_then(|e| e.values.get(&(row, col))) {
+            return changed.as_deref();
+        }
         let value = self.table.rows.get(row)?.get(col)?.as_deref()?;
         // PostgreSQL's text form of a boolean.
         Some(match (self.table.columns[col].type_name.as_str(), value) {
@@ -606,7 +968,32 @@ impl TableDelegate for ResultGrid {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
+        let row = self.table_row(row_ix);
+        if let (Some(edits), Some(editor)) = (&self.edits, &self.editor)
+            && let Some((editing, col, _)) = &edits.editing
+            && Some(*editing) == row
+            && *col == col_ix
+        {
+            return div()
+                .w_full()
+                .on_action(cx.listener(|grid, _: &Escape, window, cx| {
+                    grid.delegate_mut().finish_edit(false, cx);
+                    window.focus(&grid.focus_handle(cx), cx);
+                }))
+                .child(Input::new(editor).xsmall().appearance(false))
+                .into_any_element();
+        }
         let muted = cx.theme().muted_foreground;
+        let changed = row.is_some_and(|row| {
+            self.edits
+                .as_ref()
+                .is_some_and(|edits| edits.values.contains_key(&(row, col_ix)))
+        });
+        let added = row.is_some_and(|row| {
+            self.edits
+                .as_ref()
+                .is_some_and(|edits| edits.added.contains_key(&row))
+        });
         let cell = h_flex().w_full().overflow_hidden().whitespace_nowrap();
         let cell = if self.numeric(col_ix) {
             cell.justify_end()
@@ -614,9 +1001,17 @@ impl TableDelegate for ResultGrid {
             cell
         };
         // A double click opens JSON, XML and pictures.
+        // A value that may change is edited instead.
         let cell = cell.id(("value", col_ix)).on_click(cx.listener(
             move |grid, event: &ClickEvent, window, cx| {
                 let delegate = grid.delegate();
+                let writable = delegate
+                    .table_row(row_ix)
+                    .is_some_and(|row| delegate.writable(row, col_ix));
+                if event.click_count() == 2 && writable {
+                    grid.delegate_mut().start_edit(row_ix, col_ix, window, cx);
+                    return;
+                }
                 let col = match delegate.wide_last {
                     true => delegate.table.columns.len() - 1,
                     false => col_ix,
@@ -641,10 +1036,8 @@ impl TableDelegate for ResultGrid {
                 }
             },
         ));
-        let large = self
-            .table_row(row_ix)
-            .is_some_and(|row| self.large.contains_key(&(row, col_ix)));
-        match self.shown_value(row_ix, col_ix) {
+        let large = row.is_some_and(|row| self.large.contains_key(&(row, col_ix)));
+        let cell = match self.shown_value(row_ix, col_ix) {
             Some(value) if large => cell
                 .gap_1()
                 .child(
@@ -669,7 +1062,42 @@ impl TableDelegate for ResultGrid {
                         })),
                 ),
             Some(value) => cell.text_ellipsis().child(value.replace('\n', " ")),
+            None if added && !changed => cell.text_color(muted).child("DEFAULT"),
             None => cell.text_color(muted).child("NULL"),
+        };
+        cell.into_any_element()
+    }
+
+    /// A changed value's cell is tinted.
+    fn cell_background(&self, row_ix: usize, col_ix: usize, cx: &App) -> Option<Hsla> {
+        let row = self.table_row(row_ix)?;
+        self.edits
+            .as_ref()?
+            .values
+            .contains_key(&(row, col_ix))
+            .then(|| cx.theme().warning.opacity(0.25))
+    }
+
+    /// Rows to delete struck through, rows added tinted.
+    fn render_tr(
+        &mut self,
+        row_ix: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        let tr = div().id(("row", row_ix));
+        let (Some(edits), Some(row)) = (&self.edits, self.table_row(row_ix)) else {
+            return tr;
+        };
+        let theme = cx.theme();
+        if edits.deleted.contains(&row) {
+            tr.bg(theme.danger.opacity(0.12))
+                .line_through()
+                .text_color(theme.muted_foreground)
+        } else if edits.added.contains_key(&row) {
+            tr.bg(theme.success.opacity(0.12))
+        } else {
+            tr
         }
     }
 
@@ -680,11 +1108,20 @@ impl TableDelegate for ResultGrid {
         _: &mut Window,
         _: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
-        menu.menu_with_icon("Copy", AppIcon::Copy, Box::new(Copy))
+        let menu = menu
+            .menu_with_icon("Copy", AppIcon::Copy, Box::new(Copy))
             .menu("Copy with Headers", Box::new(CopyWithHeaders))
             .menu_with_icon("Select All", AppIcon::SelectAll, Box::new(SelectAll))
             .separator()
-            .menu("View Value…", Box::new(ViewValue))
+            .menu("View Value…", Box::new(ViewValue));
+        match self.editable() {
+            true => menu
+                .separator()
+                .menu_with_icon("Add Row", AppIcon::ListPlus, Box::new(AddRow))
+                .menu_with_icon("Remove Rows", AppIcon::ListX, Box::new(RemoveRows))
+                .menu_with_icon("Revert Rows", AppIcon::Undo2, Box::new(RevertRows)),
+            false => menu,
+        }
     }
 
     /// With filters by its value, but for a placeholder's.
@@ -696,6 +1133,16 @@ impl TableDelegate for ResultGrid {
         window: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
+        let writable = self
+            .table_row(row_ix)
+            .is_some_and(|row| self.writable(row, col_ix));
+        let menu = match writable {
+            true => menu
+                .menu_with_icon("Edit Cell", AppIcon::Pencil, Box::new(EditCell))
+                .menu("Set to NULL", Box::new(SetNull))
+                .separator(),
+            false => menu,
+        };
         let menu = self.context_menu(row_ix, menu, window, cx);
         let large = self
             .table_row(row_ix)
@@ -806,6 +1253,53 @@ mod tests {
         grid.set_sort(1, ColumnSort::Default);
         assert_eq!(column(&grid, 0)[..2], [Some("10"), None]);
         assert!(!grid.sorted_partly());
+    }
+
+    #[test]
+    fn keeps_changes_till_submitted() {
+        use wds_catalog::table_data::RowChange;
+
+        let mut grid = grid();
+        grid.edits = Some(super::Edits {
+            writable: vec![true, true],
+            ..Default::default()
+        });
+        grid.set_value(0, 1, Some("BETA".into()));
+        grid.set_value(1, 1, Some("Alpha".into()));
+        grid.set_value(2, 1, None);
+        grid.edits.as_mut().unwrap().deleted.insert(3);
+        // Added after the second row shown; one dropped.
+        let row = grid.add_row(Some(1)).unwrap();
+        assert_eq!(row, 2);
+        grid.set_value(5, 0, Some("11".into()));
+        grid.add_row(None);
+        grid.edits.as_mut().unwrap().deleted.insert(6);
+        grid.show();
+        assert_eq!(grid.counts(), (6, 7));
+        assert_eq!(grid.read_rows(), 5);
+        assert_eq!(grid.pending().text(), "1 added, 1 changed, 1 to delete");
+
+        let changes = grid.row_changes(&[0]);
+        let text: Vec<String> = changes
+            .iter()
+            .map(|change| match change {
+                RowChange::Delete { key } => format!("delete {key:?}"),
+                RowChange::Update { key, set } => format!("update {set:?} at {key:?}"),
+                RowChange::Insert(values) => format!("insert {values:?}"),
+            })
+            .collect();
+        assert_eq!(
+            text,
+            [
+                r#"delete [("ID", 4, Some("-2"))]"#,
+                r#"update [("NAME", 12, Some("BETA"))] at [("ID", 4, Some("10"))]"#,
+                r#"insert [("ID", 4, Some("11"))]"#,
+            ]
+        );
+
+        grid.revert(None);
+        assert!(!grid.pending().any());
+        assert_eq!(grid.counts(), (5, 7));
     }
 
     #[test]

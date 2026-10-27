@@ -304,6 +304,27 @@ impl Builder {
             Place::Grid,
         );
         other(
+            "Grids",
+            "Edit Cell",
+            "f2",
+            Box::new(crate::result_grid::EditCell),
+            Place::Grid,
+        );
+        other(
+            "Grids",
+            "Add Row",
+            "pc:insert",
+            Box::new(crate::result_grid::AddRow),
+            Place::Grid,
+        );
+        other(
+            "Grids",
+            "Remove Rows",
+            "pc:delete | mac:cmd-backspace",
+            Box::new(crate::result_grid::RemoveRows),
+            Place::Grid,
+        );
+        other(
             "ER Diagrams",
             "Remove from Diagram",
             "pc:delete | mac:backspace",

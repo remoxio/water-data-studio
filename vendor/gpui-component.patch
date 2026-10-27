@@ -1,6 +1,6 @@
 diff -ruN a/src/dialog/dialog.rs b/src/dialog/dialog.rs
---- a/src/dialog/dialog.rs	2026-10-26 19:03:04.823113377 +0100
-+++ b/src/dialog/dialog.rs	2026-10-26 19:03:04.834730747 +0100
+--- a/src/dialog/dialog.rs	2026-10-27 12:13:40.440192046 +0100
++++ b/src/dialog/dialog.rs	2026-10-27 12:13:40.451112007 +0100
 @@ -1,13 +1,18 @@
 +// Modified for Water Data Studio (Apache-2.0, section 4b): a dialog moves by
 +// its title, can open centred over a part of the window, and fades in
@@ -267,8 +267,8 @@ diff -ruN a/src/dialog/dialog.rs b/src/dialog/dialog.rs
  pub(crate) mod tests {
      use super::*;
 diff -ruN a/src/highlighter/input_adapter.rs b/src/highlighter/input_adapter.rs
---- a/src/highlighter/input_adapter.rs	2026-10-26 19:03:04.824412446 +0100
-+++ b/src/highlighter/input_adapter.rs	2026-10-26 19:03:04.836737862 +0100
+--- a/src/highlighter/input_adapter.rs	2026-10-27 12:13:40.441674994 +0100
++++ b/src/highlighter/input_adapter.rs	2026-10-27 12:13:40.453121034 +0100
 @@ -1,3 +1,7 @@
 +// Modified for Water Data Studio (Apache-2.0, section 4b): the highlighter
 +// factory is public, and a background parse leaves the fold candidates alone
@@ -304,8 +304,8 @@ diff -ruN a/src/highlighter/input_adapter.rs b/src/highlighter/input_adapter.rs
          });
          parse_task.borrow_mut().replace(task);
 diff -ruN a/src/highlighter/mod.rs b/src/highlighter/mod.rs
---- a/src/highlighter/mod.rs	2026-10-26 19:03:04.825156129 +0100
-+++ b/src/highlighter/mod.rs	2026-10-26 19:03:04.836644143 +0100
+--- a/src/highlighter/mod.rs	2026-10-27 12:13:40.442486697 +0100
++++ b/src/highlighter/mod.rs	2026-10-27 12:13:40.453027667 +0100
 @@ -1,3 +1,7 @@
 +// Modified for Water Data Studio (Apache-2.0, section 4b): the editor's
 +// highlighter factory is public, so an app can wrap it. Changes are marked
@@ -330,8 +330,8 @@ diff -ruN a/src/highlighter/mod.rs b/src/highlighter/mod.rs
  }
  
 diff -ruN a/src/input/popovers/completion_menu.rs b/src/input/popovers/completion_menu.rs
---- a/src/input/popovers/completion_menu.rs	2026-10-26 19:03:04.825881147 +0100
-+++ b/src/input/popovers/completion_menu.rs	2026-10-26 19:03:04.837429646 +0100
+--- a/src/input/popovers/completion_menu.rs	2026-10-27 12:13:40.443367591 +0100
++++ b/src/input/popovers/completion_menu.rs	2026-10-27 12:13:40.453729270 +0100
 @@ -1,3 +1,7 @@
 +// Modified for Water Data Studio (Apache-2.0, section 4b): the completion
 +// menu is as wide as the editor's configured width. Changes are marked
@@ -353,8 +353,8 @@ diff -ruN a/src/input/popovers/completion_menu.rs b/src/input/popovers/completio
                      )
                      .when_some(selected_documentation, |this, documentation| {
 diff -ruN a/src/kbd.rs b/src/kbd.rs
---- a/src/kbd.rs	2026-10-26 19:03:04.826173353 +0100
-+++ b/src/kbd.rs	2026-10-26 19:03:04.841795424 +0100
+--- a/src/kbd.rs	2026-10-27 12:13:40.443653714 +0100
++++ b/src/kbd.rs	2026-10-27 12:13:40.458644120 +0100
 @@ -1,3 +1,6 @@
 +// Modified for Water Data Studio (Apache-2.0, section 4b): a binding of
 +// several keystrokes shows them all. Changes are marked "WDS patch".
@@ -436,8 +436,8 @@ diff -ruN a/src/kbd.rs b/src/kbd.rs
      }
  }
 diff -ruN a/src/list/list.rs b/src/list/list.rs
---- a/src/list/list.rs	2026-10-26 19:03:04.826377100 +0100
-+++ b/src/list/list.rs	2026-10-26 19:03:04.837858822 +0100
+--- a/src/list/list.rs	2026-10-27 12:13:40.443840509 +0100
++++ b/src/list/list.rs	2026-10-27 12:13:40.454159097 +0100
 @@ -1,3 +1,6 @@
 +// Modified for Water Data Studio (Apache-2.0, section 4b): a list can take
 +// a single click as selecting only. Changes are marked "WDS patch".
@@ -489,8 +489,8 @@ diff -ruN a/src/list/list.rs b/src/list/list.rs
                          &Confirm {
                              secondary: e.modifiers().secondary(),
 diff -ruN a/src/menu/app_menu_bar.rs b/src/menu/app_menu_bar.rs
---- a/src/menu/app_menu_bar.rs	2026-10-26 19:03:04.826557633 +0100
-+++ b/src/menu/app_menu_bar.rs	2026-10-26 19:03:04.838018405 +0100
+--- a/src/menu/app_menu_bar.rs	2026-10-27 12:13:40.444020612 +0100
++++ b/src/menu/app_menu_bar.rs	2026-10-27 12:13:40.454321325 +0100
 @@ -1,3 +1,6 @@
 +// Modified for Water Data Studio (Apache-2.0, section 4b): menu-bar menus may
 +// use the window's height. Changes are marked "WDS patch".
@@ -512,8 +512,8 @@ diff -ruN a/src/menu/app_menu_bar.rs b/src/menu/app_menu_bar.rs
                  popup_menu.update(cx, |menu, cx| {
                      menu.set_action_context(action_context.clone(), cx);
 diff -ruN a/src/menu/popup_menu.rs b/src/menu/popup_menu.rs
---- a/src/menu/popup_menu.rs	2026-10-26 19:03:04.826737465 +0100
-+++ b/src/menu/popup_menu.rs	2026-10-26 19:03:04.838179391 +0100
+--- a/src/menu/popup_menu.rs	2026-10-27 12:13:40.444295824 +0100
++++ b/src/menu/popup_menu.rs	2026-10-27 12:13:40.454506287 +0100
 @@ -1,8 +1,11 @@
 +// Modified for Water Data Studio (Apache-2.0, section 4b): a long menu's
 +// scrollbar shows while it scrolls. Changes are marked "WDS patch".
@@ -549,8 +549,8 @@ diff -ruN a/src/menu/popup_menu.rs b/src/menu/popup_menu.rs
      }
  }
 diff -ruN a/src/root.rs b/src/root.rs
---- a/src/root.rs	2026-10-26 19:03:04.827594865 +0100
-+++ b/src/root.rs	2026-10-26 19:03:04.838875785 +0100
+--- a/src/root.rs	2026-10-27 12:13:40.445154356 +0100
++++ b/src/root.rs	2026-10-27 12:13:40.455237005 +0100
 @@ -1,3 +1,6 @@
 +// Modified for Water Data Studio (Apache-2.0, section 4b): notifications paint
 +// above dialogs. Changes are marked "WDS patch".
@@ -584,8 +584,8 @@ diff -ruN a/src/root.rs b/src/root.rs
      }
  }
 diff -ruN a/src/tab/tab_bar.rs b/src/tab/tab_bar.rs
---- a/src/tab/tab_bar.rs	2026-10-26 19:03:04.829506507 +0100
-+++ b/src/tab/tab_bar.rs	2026-10-26 19:03:04.840458102 +0100
+--- a/src/tab/tab_bar.rs	2026-10-27 12:13:40.446911284 +0100
++++ b/src/tab/tab_bar.rs	2026-10-27 12:13:40.457113712 +0100
 @@ -1,3 +1,6 @@
 +// Modified for Water Data Studio (Apache-2.0, section 4b): the segmented
 +// indicator uses the active tab colour. Changes are marked "WDS patch".
@@ -604,8 +604,8 @@ diff -ruN a/src/tab/tab_bar.rs b/src/tab/tab_bar.rs
                          .shadow(raised_shadow()),
                  ),
 diff -ruN a/src/table/data_table.rs b/src/table/data_table.rs
---- a/src/table/data_table.rs	2026-10-26 19:03:04.829655280 +0100
-+++ b/src/table/data_table.rs	2026-10-26 19:03:04.840540689 +0100
+--- a/src/table/data_table.rs	2026-10-27 12:13:40.447000764 +0100
++++ b/src/table/data_table.rs	2026-10-27 12:13:40.457236715 +0100
 @@ -1,5 +1,10 @@
 +// Modified for Water Data Studio (Apache-2.0, section 4b): optional lines
 +// between columns; shift and an arrow extends a range of cells; no focus
@@ -700,16 +700,21 @@ diff -ruN a/src/table/data_table.rs b/src/table/data_table.rs
      }
  }
 diff -ruN a/src/table/delegate.rs b/src/table/delegate.rs
---- a/src/table/delegate.rs	2026-10-26 19:03:04.829690958 +0100
-+++ b/src/table/delegate.rs	2026-10-26 19:03:04.840635760 +0100
-@@ -1,3 +1,6 @@
+--- a/src/table/delegate.rs	2026-10-27 12:13:40.447024960 +0100
++++ b/src/table/delegate.rs	2026-10-27 12:13:40.457364929 +0100
+@@ -1,7 +1,10 @@
 +// Modified for Water Data Studio (Apache-2.0, section 4b): a cell can have a
-+// context menu of its own. Changes are marked "WDS patch".
++// context menu and a background of its own. Changes are marked "WDS patch".
 +
  use std::ops::Range;
  
  use gpui::{
-@@ -108,6 +111,19 @@
+-    App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
++    App, Context, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+     SharedString, Stateful, Styled as _, Window, div,
+ };
+ 
+@@ -108,6 +111,25 @@
          menu
      }
  
@@ -726,19 +731,25 @@ diff -ruN a/src/table/delegate.rs b/src/table/delegate.rs
 +        self.context_menu(row_ix, menu, window, cx)
 +    }
 +
++    /// WDS patch: the background of the cell at the given row and column,
++    /// under the selection's.
++    fn cell_background(&self, row_ix: usize, col_ix: usize, cx: &App) -> Option<Hsla> {
++        None
++    }
++
      /// Render cell at the given row and column.
      fn render_td(
          &mut self,
 diff -ruN a/src/table/state.rs b/src/table/state.rs
---- a/src/table/state.rs	2026-10-26 19:03:04.829837607 +0100
-+++ b/src/table/state.rs	2026-10-26 19:03:04.840692037 +0100
+--- a/src/table/state.rs	2026-10-27 12:13:40.447130751 +0100
++++ b/src/table/state.rs	2026-10-27 12:13:40.457424522 +0100
 @@ -1,3 +1,10 @@
 +// Modified for Water Data Studio (Apache-2.0, section 4b): in cell selection,
 +// the row header shows row numbers, and the selected cell's row number and
 +// column header are highlighted; a range of cells can be selected; cells have
 +// the row's context menu, or their own; lines between columns; a column sorts
-+// ascending first; clearing the selection clears the right-click. Changes are
-+// marked "WDS patch".
++// ascending first; clearing the selection clears the right-click; a cell can
++// have a background of its own. Changes are marked "WDS patch".
 +
  use gpui_base::TestSupportExt as _;
  use std::{ops::Range, rc::Rc, time::Duration};
@@ -1097,7 +1108,16 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
                                      let is_cell_right_clicked =
                                          self.right_clicked_cell == Some((row_ix, col_ix));
  
-@@ -2098,13 +2296,10 @@
+@@ -2095,16 +2293,19 @@
+                                                 self.render_cell(Some(row_ix), col_ix, window, cx)
+                                                     .id(format!("table-cell:{}:{}", row_ix, col_ix))
+                                                     .relative()
++                                                    // WDS patch: the delegate's background.
++                                                    .when_some(
++                                                        self.delegate
++                                                            .cell_background(row_ix, col_ix, cx),
++                                                        |this, bg| this.bg(bg),
++                                                    )
                                                      .child(self.measure_render_td(
                                                          row_ix, col_ix, window, cx,
                                                      ))
@@ -1114,7 +1134,7 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
                                                      })
                                                      .when(
                                                          is_cell_right_clicked && !is_cell_selected,
-@@ -2131,6 +2326,21 @@
+@@ -2131,6 +2332,21 @@
                                                              },
                                                          ))
                                                          .on_mouse_down(
@@ -1136,7 +1156,7 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
                                                              MouseButton::Right,
                                                              cx.listener(
                                                                  move |table, e, window, cx| {
-@@ -2191,7 +2401,7 @@
+@@ -2191,7 +2407,7 @@
                                          visible_range.for_each(|col_ix| {
                                              let col_ix = col_ix + left_columns_count;
                                              let is_cell_selected =
@@ -1145,7 +1165,17 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
                                              let is_cell_right_clicked =
                                                  table.right_clicked_cell == Some((row_ix, col_ix));
  
-@@ -2213,13 +2423,10 @@
+@@ -2210,16 +2426,20 @@
+                                                             row_ix, col_ix
+                                                         ))
+                                                         .relative()
++                                                        // WDS patch: the delegate's background.
++                                                        .when_some(
++                                                            table.delegate.cell_background(
++                                                                row_ix, col_ix, cx,
++                                                            ),
++                                                            |this, bg| this.bg(bg),
++                                                        )
                                                          .child(table.measure_render_td(
                                                              row_ix, col_ix, window, cx,
                                                          ))
@@ -1162,7 +1192,7 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
                                                          })
                                                          .when(
                                                              is_cell_right_clicked
-@@ -2249,6 +2456,23 @@
+@@ -2249,6 +2469,23 @@
                                                                  },
                                                              ))
                                                              .on_mouse_down(
@@ -1186,7 +1216,7 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
                                                                  MouseButton::Right,
                                                                  cx.listener(
                                                                      move |table, e, window, cx| {
-@@ -2326,7 +2550,8 @@
+@@ -2326,7 +2563,8 @@
                      // Render empty row header cell for fake rows
                      this.child(
                          div()
@@ -1196,7 +1226,7 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
                              .h_full()
                              .flex_shrink_0()
                              .table_cell_size(self.options.size),
-@@ -2513,12 +2738,20 @@
+@@ -2513,12 +2751,20 @@
              .context_menu({
                  let view = cx.entity().clone();
                  move |this, window: &mut Window, cx: &mut Context<PopupMenu>| {
@@ -1223,8 +1253,8 @@ diff -ruN a/src/table/state.rs b/src/table/state.rs
                  }
              })
 diff -ruN a/src/tree.rs b/src/tree.rs
---- a/src/tree.rs	2026-10-26 19:03:04.831017199 +0100
-+++ b/src/tree.rs	2026-10-26 19:03:04.841691797 +0100
+--- a/src/tree.rs	2026-10-27 12:13:40.448231924 +0100
++++ b/src/tree.rs	2026-10-27 12:13:40.458531275 +0100
 @@ -1,3 +1,8 @@
 +// Modified for Water Data Studio (Apache-2.0, section 4b): a context menu
 +// builder gets the menu's context, so it can add submenus; the row renderer

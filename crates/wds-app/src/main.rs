@@ -86,6 +86,7 @@ mod session;
 mod shortcuts;
 mod sql_highlighter;
 mod sql_open_dialog;
+mod sql_preview;
 mod storage_dialog;
 mod synonym_form;
 mod table_data;
