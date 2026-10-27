@@ -681,19 +681,26 @@ impl QueryWindow {
         cx: &mut Context<Self>,
     ) {
         if !ask {
-            return self.read_databases(then, window, cx);
+            return self.read_databases(then, None, window, cx);
         }
         let (this, server) = (cx.entity().downgrade(), self.server.clone());
         let _ = self.servers.update(cx, |servers, cx| {
             servers.log_in(&server, window, cx, move |window, cx| {
-                let _ = this.update(cx, |this, cx| this.read_databases(then, window, cx));
+                let _ = this.update(cx, |this, cx| this.read_databases(then, None, window, cx));
             })
         });
     }
 
     /// Fills the Database list; with none chosen yet, the first database
-    /// that is not the server's own is.
-    fn read_databases(&mut self, then: Option<Then>, window: &mut Window, cx: &mut Context<Self>) {
+    /// that is not the server's own is. `moved` is the database a run
+    /// moved the connection to (USE), chosen when listed: it may be new.
+    fn read_databases(
+        &mut self,
+        then: Option<Then>,
+        moved: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let listed = self
             .servers
             .update(cx, |servers, _| servers.databases(&self.server));
@@ -707,6 +714,12 @@ impl QueryWindow {
             let names = listed.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if let Ok(mut names) = names {
+                    let moved = moved.and_then(|moved| {
+                        names.iter().find(|name| name.eq_ignore_ascii_case(&moved))
+                    });
+                    if let Some(moved) = moved.cloned() {
+                        this.in_database(moved, cx);
+                    }
                     if this.database.is_empty() {
                         let first = names
                             .iter()
@@ -734,17 +747,22 @@ impl QueryWindow {
         .detach();
     }
 
-    /// The schema belongs to the old database, and the connection too.
+    /// The connection belongs to the old database.
     fn use_database(&mut self, database: String, cx: &mut Context<Self>) {
         if database != self.database {
-            if let Some(completions) = &self.completions {
-                completions.set_database(database.clone(), cx);
-            }
-            self.database = database;
-            self.schema = None;
+            self.in_database(database, cx);
             self.session = None;
-            cx.notify();
         }
+    }
+
+    /// The schema belongs to the old database.
+    fn in_database(&mut self, database: String, cx: &mut Context<Self>) {
+        if let Some(completions) = &self.completions {
+            completions.set_database(database.clone(), cx);
+        }
+        self.database = database;
+        self.schema = None;
+        cx.notify();
     }
 
     /// Runs the whole script, as Execute does.
@@ -818,21 +836,33 @@ impl QueryWindow {
         };
         let started = chrono::Local::now();
         let output = self.dialect.and_then(Dialect::server_output);
+        // USE is a reserved word: anywhere else, in a comment or a string,
+        // it costs one more read.
+        let moves = batches.iter().any(|sql| {
+            sql.split(|c: char| !c.is_alphanumeric() && c != '_')
+                .any(|word| word.eq_ignore_ascii_case("use"))
+        });
+        let current = self
+            .dialect
+            .and_then(Dialect::current_database)
+            .filter(|_| moves);
         let done = self
             .session
             .get_or_insert_with(Session::new)
-            .run(move |conn| run_script(conn, &reg, batches, max_rows, output));
+            .run(move |conn| run_script(conn, &reg, batches, max_rows, output, current));
         self.running = true;
         self.status = Some("Executing…".into());
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let outcomes = done.await.unwrap_or_else(|_| {
-                vec![Outcome::Error {
-                    message: "The connection thread stopped unexpectedly.".into(),
-                }]
+            let (outcomes, database) = done.await.unwrap_or_else(|_| {
+                let message = "The connection thread stopped unexpectedly.".into();
+                (vec![Outcome::Error { message }], None)
             });
             let _ = this.update_in(cx, |this, window, cx| {
-                this.show(started, outcomes, window, cx)
+                this.show(started, outcomes, window, cx);
+                if let Some(database) = database.filter(|database| *database != this.database) {
+                    this.read_databases(None, Some(database), window, cx);
+                }
             });
         })
         .detach();
@@ -2600,11 +2630,11 @@ fn run_script(
     batches: Vec<String>,
     max_rows: Option<usize>,
     output: Option<ServerOutput>,
-) -> Vec<Outcome> {
+    current: Option<&str>,
+) -> (Vec<Outcome>, Option<String>) {
     if let Err(err) = session::connect(conn, reg) {
-        return vec![Outcome::Error {
-            message: error_text(&err.to_string()),
-        }];
+        let message = error_text(&err.to_string());
+        return (vec![Outcome::Error { message }], None);
     }
     let mut outcomes = Vec::new();
     if let Some(output) = output
@@ -2673,7 +2703,11 @@ fn run_script(
             }
         }
     }
-    outcomes
+    // Where a USE left it.
+    let database = current
+        .and_then(|sql| conn.as_ref()?.query(sql, &[]).ok())
+        .and_then(|table| table.rows.into_iter().next()?.into_iter().next()?);
+    (outcomes, database)
 }
 
 impl EventEmitter<DocumentEvent> for QueryWindow {}
@@ -2919,11 +2953,24 @@ impl Render for QueryWindow {
                     .border_b_1()
                     .border_color(theme.border)
                     .child(
-                        h_flex().gap_2().child("Database:").child(
-                            div()
-                                .w(px(200.))
-                                .child(Select::new(&self.databases).small()),
-                        ),
+                        h_flex()
+                            .gap_2()
+                            .child("Database:")
+                            .child(
+                                div()
+                                    .w(px(200.))
+                                    .child(Select::new(&self.databases).small()),
+                            )
+                            .child(
+                                Button::new("refresh-databases")
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::new(AppIcon::RefreshCw))
+                                    .tooltip("Refresh the database list")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.load_databases(true, None, window, cx)
+                                    })),
+                            ),
                     )
                     .when_some(self.schema.as_ref(), |el, schema| {
                         el.child(format!("Schema: {schema}"))

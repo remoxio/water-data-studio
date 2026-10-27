@@ -256,6 +256,8 @@ and keep their byte order mark and line endings. The panel's menus make new
 files and folders, rename (open tabs follow), delete (Delete, asked first),
 show a file in the file manager and open it in the system's application;
 dragging an SQL or text file into a Query Analyzer inserts its text.
+A Query Analyzer's Database list follows a `USE` it runs (SQL Server, MySQL,
+MariaDB), and its refresh button lists the server's databases again.
 A Query Analyzer's results show as grids, a record at a time (Form: each
 column's name and value, with the record's number to go to), or as text. A
 grid's column header sorts its rows (ascending, descending, then as read;

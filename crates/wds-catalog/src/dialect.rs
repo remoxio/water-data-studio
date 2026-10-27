@@ -308,6 +308,16 @@ impl Dialect {
         }
     }
 
+    /// What reads the database the connection is in, which `USE` moves it
+    /// from; none where there is no `USE`.
+    pub fn current_database(self) -> Option<&'static str> {
+        match self {
+            Dialect::SqlServer => Some("SELECT DB_NAME()"),
+            Dialect::MySql | Dialect::MariaDb => Some("SELECT DATABASE()"),
+            _ => None,
+        }
+    }
+
     /// The statements of a batch, each run on its own: Oracle and Db2 run
     /// one at a time, SQL without its `;`, and SQLite's driver only the
     /// first.
