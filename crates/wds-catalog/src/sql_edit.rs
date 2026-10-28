@@ -72,6 +72,56 @@ pub fn reads_only(text: &str, syntax: Syntax) -> bool {
         && !words.iter().any(|word| any(word, &WRITING))
 }
 
+/// Whether `text` is one query that only reads, so its rows can be read
+/// a page at a time and counted by running it again.
+pub fn single_query(text: &str, syntax: Syntax) -> bool {
+    // SQL Server runs `SELECT 1 SELECT 2` as two, with no semicolon.
+    reads_only(text, syntax)
+        && statements(text, syntax).len() == 1
+        && top_level(text, syntax).selects.len() <= 1
+}
+
+/// The outer level of a query, outside parentheses.
+pub(crate) struct TopLevel {
+    /// Where its SELECTs start, but those of UNION and the like.
+    pub selects: Vec<usize>,
+    /// Where its ORDER BY starts.
+    pub order: Option<usize>,
+    /// It has TOP or OFFSET.
+    pub limited: bool,
+}
+
+pub(crate) fn top_level(text: &str, syntax: Syntax) -> TopLevel {
+    const JOINING: [&str; 6] = ["union", "intersect", "except", "minus", "all", "distinct"];
+    let mut top = TopLevel {
+        selects: Vec::new(),
+        order: None,
+        limited: false,
+    };
+    let (mut depth, mut previous) = (0usize, None::<Range<usize>>);
+    scan(text, syntax, |found| match found {
+        Scanned::Open(_) => depth += 1,
+        Scanned::Close(_) => depth = depth.saturating_sub(1),
+        Scanned::Word(word) if depth == 0 => {
+            let is = |k: &str| text[word.clone()].eq_ignore_ascii_case(k);
+            let after = previous.clone().map(|p| (p.start, &text[p]));
+            let after_any = |of: &[&str]| {
+                after.is_some_and(|(_, a)| of.iter().any(|k| a.eq_ignore_ascii_case(k)))
+            };
+            if is("select") && !after_any(&JOINING) {
+                top.selects.push(word.start);
+            } else if is("by") && after_any(&["order"]) {
+                top.order = after.map(|(at, _)| at);
+            } else if is("top") || is("offset") {
+                top.limited = true;
+            }
+            previous = Some(word);
+        }
+        _ => {}
+    });
+    top
+}
+
 /// The statements of `text`, split at the semicolons outside strings,
 /// quoted names and comments; those of comments only are left out.
 pub fn statements(text: &str, syntax: Syntax) -> Vec<String> {
@@ -648,6 +698,23 @@ pub fn star_at(text: &str, offset: usize) -> Option<(Range<usize>, Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_queries() {
+        let ms = Syntax::of(Some(Dialect::SqlServer));
+        for (text, single) in [
+            ("select 1", true),
+            ("select * from a union all select * from b", true),
+            ("with c as (select 1 as a) select * from c", true),
+            ("select * from t where x in (select y from u);", true),
+            ("select 1; select 2", false),
+            ("select 1 select 2", false),
+            ("insert into t select 1", false),
+            ("exec p", false),
+        ] {
+            assert_eq!(single_query(text, ms), single, "{text}");
+        }
+    }
 
     #[test]
     fn statements_split_outside_quotes() {

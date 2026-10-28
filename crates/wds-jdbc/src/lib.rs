@@ -25,8 +25,8 @@ mod spatial;
 
 pub use error::{Error, Result};
 pub use jdbc::{
-    Column, ConnectOptions, Connection, DriverInfo, DriverProperty, ResultTable, ServerInfo,
-    Source, StatementResult, Value, ValueAt, ValueData, Values, connect, driver_properties,
-    probe_driver,
+    Column, ConnectOptions, Connection, Cursor, DriverInfo, DriverProperty, ResultTable,
+    ServerInfo, Source, StatementResult, Value, ValueAt, ValueData, Values, connect,
+    driver_properties, probe_driver,
 };
 pub use jvm::JvmOptions;

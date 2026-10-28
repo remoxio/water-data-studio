@@ -5,11 +5,11 @@
 //! see each other's classes. `DriverManager` is bypassed on purpose: it only
 //! sees drivers on the JVM's own class path.
 
-use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -166,6 +166,10 @@ type DriverKey = (String, Vec<PathBuf>);
 const WATCH: Duration = Duration::from_millis(50);
 /// The errors of one batch read before the rest of it is given up.
 const MAX_ERRORS: usize = 256;
+/// SQL Server's `TYPE_SS_SERVER_CURSOR_FORWARD_ONLY` and JDBC's
+/// `CONCUR_READ_ONLY`.
+const SERVER_CURSOR: i32 = 2004;
+const READ_ONLY: i32 = 1007;
 /// The drivers, by their classes' packages, whose batches run on after a
 /// statement fails, the server's way: SQL Server's and Sybase's.
 const READS_ON: [&str; 3] = [
@@ -221,6 +225,7 @@ pub fn connect(opts: &ConnectOptions) -> Result<Connection> {
             inner: env.new_global_ref(conn)?,
             loader: env.new_global_ref(loader)?,
             multiple_results: Cell::new(None),
+            cursors: RefCell::default(),
         })
     })
 }
@@ -486,6 +491,22 @@ pub struct Connection {
     loader: Global<JObject<'static>>,
     /// The driver's `supportsMultipleResultSets`, once asked.
     multiple_results: Cell<Option<bool>>,
+    cursors: RefCell<HashMap<u64, Open>>,
+}
+
+/// Unique across connections, so none reads another's.
+static CURSOR_IDS: AtomicU64 = AtomicU64::new(0);
+
+/// A query's rows still to read, by [`Connection::fetch`]: its result set
+/// stays open till read to its end or closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Cursor(u64);
+
+/// An open result set, on the row after those read.
+struct Open {
+    stmt: Global<JObject<'static>>,
+    rs: Global<JObject<'static>>,
+    kinds: Vec<Option<Reading>>,
 }
 
 impl Connection {
@@ -668,7 +689,8 @@ impl Connection {
                     &[],
                 )?
                 .l()?;
-            let results = run_statement(env, &stmt, sql, max_rows, multiple, values)
+            let results = run_statement(env, &stmt, sql, max_rows, multiple, values, None)
+                .map(|(results, _)| results)
                 .map_err(|err| take_exception(env, err));
             // Release the statement even when execution failed.
             if env
@@ -679,6 +701,110 @@ impl Connection {
             }
             results
         })
+    }
+
+    /// [`Self::execute_as`] for one query that only reads, reading `page`
+    /// rows of its first result set: with more, the result set stays open
+    /// for [`Self::fetch`]. SQL Server's is a server cursor, so other
+    /// statements can run meanwhile without its driver reading the rest
+    /// first; a query that cannot be one, as FOR JSON, runs again whole.
+    pub fn execute_paged(
+        &self,
+        sql: &str,
+        page: usize,
+        max_rows: Option<usize>,
+        values: Values,
+    ) -> Result<(Vec<StatementResult>, Option<Cursor>)> {
+        let multiple = self.multiple_results()?;
+        let paged = with_env(|env| {
+            use_loader(env, &self.loader)?;
+            let class = env.get_object_class(&self.inner)?;
+            let driver = call_string(env, &class, jni_str!("getName"))?.unwrap_or_default();
+            let server_cursor = driver.starts_with("com.microsoft.sqlserver.");
+            let stmt = match server_cursor {
+                true => env.call_method(
+                    &self.inner,
+                    jni_str!("createStatement"),
+                    jni_sig!("(II)Ljava/sql/Statement;"),
+                    &[JValue::Int(SERVER_CURSOR), JValue::Int(READ_ONLY)],
+                ),
+                false => env.call_method(
+                    &self.inner,
+                    jni_str!("createStatement"),
+                    jni_sig!("()Ljava/sql/Statement;"),
+                    &[],
+                ),
+            }?
+            .l()?;
+            let ran = run_statement(env, &stmt, sql, max_rows, multiple, values, Some(page))
+                .map_err(|err| take_exception(env, err));
+            let (results, open) = match ran {
+                Ok(ran) => ran,
+                Err(_) if server_cursor => {
+                    close_quietly(env, &stmt);
+                    return Ok(None);
+                }
+                Err(err) => {
+                    close_quietly(env, &stmt);
+                    return Err(err);
+                }
+            };
+            let Some((rs, kinds)) = open else {
+                close_quietly(env, &stmt);
+                return Ok(Some((results, None)));
+            };
+            let id = CURSOR_IDS.fetch_add(1, Ordering::Relaxed);
+            let stmt = env.new_global_ref(&stmt)?;
+            self.cursors
+                .borrow_mut()
+                .insert(id, Open { stmt, rs, kinds });
+            Ok(Some((results, Some(Cursor(id)))))
+        })?;
+        match paged {
+            Some(paged) => Ok(paged),
+            None => Ok((self.execute_as(sql, max_rows, values)?, None)),
+        }
+    }
+
+    /// The next `rows` rows of `cursor`, and whether more follow. At its
+    /// end, or failing, it is closed.
+    pub fn fetch(&self, cursor: Cursor, rows: usize) -> Result<(Vec<Vec<Option<String>>>, bool)> {
+        let Some(open) = self.cursors.borrow_mut().remove(&cursor.0) else {
+            return Err(Error::Gone("The rows are closed.".into()));
+        };
+        with_env(|env| {
+            use_loader(env, &self.loader)?;
+            let read = read_rows(env, &open.rs, &open.kinds, Some(rows), true)
+                .map_err(|err| take_exception(env, err));
+            match read {
+                Ok((rows, true)) => {
+                    self.cursors.borrow_mut().insert(cursor.0, open);
+                    Ok((rows, true))
+                }
+                read => {
+                    close_quietly(env, &open.stmt);
+                    read
+                }
+            }
+        })
+    }
+
+    /// Closes `cursor`, its rows not read.
+    pub fn close_cursor(&self, cursor: Cursor) {
+        if let Some(open) = self.cursors.borrow_mut().remove(&cursor.0) {
+            let _ = with_env(|env| {
+                close_quietly(env, &open.stmt);
+                Ok(())
+            });
+        }
+    }
+
+    /// Closes every cursor left open.
+    pub fn close_cursors(&self) {
+        let ids: Vec<u64> = self.cursors.borrow().keys().copied().collect();
+        for id in ids {
+            self.close_cursor(Cursor(id));
+        }
     }
 
     /// [`Self::execute`], handing each message to `heard` as soon as the
@@ -717,8 +843,10 @@ impl Connection {
             let results = thread::scope(|scope| {
                 let (watched, done) = (&watched, &done);
                 scope.spawn(move || watch(watched, done, stop, heard));
-                let results = run_statement(env, &stmt, sql, max_rows, multiple, Values::Whole)
-                    .map_err(|err| take_exception(env, err));
+                let results =
+                    run_statement(env, &stmt, sql, max_rows, multiple, Values::Whole, None)
+                        .map(|(results, _)| results)
+                        .map_err(|err| take_exception(env, err));
                 done.store(true, Ordering::Release);
                 results
             });
@@ -900,9 +1028,13 @@ impl Drop for Connection {
     }
 }
 
+/// An open result set and how its columns are read.
+type Kept = (Global<JObject<'static>>, Vec<Option<Reading>>);
+
 /// `multiple`: the driver says one statement can return several result
 /// sets. Without that, no update count follows the last result set, and
-/// asking for one makes Hive's driver wait forever.
+/// asking for one makes Hive's driver wait forever. With a `page`, the
+/// first result set is read that far, and kept open when it has more.
 fn run_statement(
     env: &mut Env,
     stmt: &JObject,
@@ -910,7 +1042,8 @@ fn run_statement(
     max_rows: Option<usize>,
     multiple: bool,
     values: Values,
-) -> Result<Vec<StatementResult>> {
+    mut page: Option<usize>,
+) -> Result<(Vec<StatementResult>, Option<Kept>)> {
     if let Some(max) = max_rows {
         // One extra row tells us whether the result was truncated.
         let limit = i32::try_from(max.saturating_add(1)).unwrap_or(i32::MAX);
@@ -940,6 +1073,7 @@ fn run_statement(
     let driver = call_string(env, &class, jni_str!("getName"))?.unwrap_or_default();
     let reads_on = multiple && READS_ON.iter().any(|prefix| driver.starts_with(prefix));
     let mut results = Vec::new();
+    let mut kept = None;
     let (mut first_error, mut errors) = (None, 0);
     loop {
         let is_result_set = match next {
@@ -971,7 +1105,22 @@ fn run_statement(
             )
             .and_then(|rs| rs.l())
             .map_err(Error::from)
-            .and_then(|rs| read_result_set(env, &rs, max_rows, Some(values)))
+            .and_then(|rs| match page.take() {
+                Some(page) => {
+                    let (columns, kinds) = reading(env, &rs, Some(values))?;
+                    let (rows, more) = read_rows(env, &rs, &kinds, Some(page), false)?;
+                    match more {
+                        true => kept = Some((env.new_global_ref(&rs)?, kinds)),
+                        false => close_quietly(env, &rs),
+                    }
+                    Ok(ResultTable {
+                        columns,
+                        rows,
+                        truncated: more,
+                    })
+                }
+                None => read_result_set(env, &rs, max_rows, Some(values)),
+            })
             .map(|table| Some(StatementResult::Rows(table)))
         } else {
             env.call_method(stmt, jni_str!("getUpdateCount"), jni_sig!("()I"), &[])
@@ -980,6 +1129,11 @@ fn run_statement(
                 .map(|count| (count != -1).then(|| StatementResult::UpdateCount(count.into())))
         };
         match read {
+            // More results would close the one kept.
+            Ok(Some(result)) if kept.is_some() => {
+                results.push(result);
+                break;
+            }
             Ok(Some(result)) => results.push(result),
             Ok(None) => break,
             // A statement can fail while its rows are read.
@@ -1003,7 +1157,17 @@ fn run_statement(
             .into_iter()
             .map(StatementResult::Message),
     );
-    Ok(results)
+    Ok((results, kept))
+}
+
+/// Closes a statement or result set, whatever it throws.
+fn close_quietly(env: &mut Env, closed: &JObject) {
+    if env
+        .call_method(closed, jni_str!("close"), jni_sig!("()V"), &[])
+        .is_err()
+    {
+        env.exception_clear();
+    }
 }
 
 fn more_results(env: &mut Env, stmt: &JObject) -> Result<bool> {
@@ -1178,6 +1342,23 @@ fn read_result_set(
     max_rows: Option<usize>,
     values: Option<Values>,
 ) -> Result<ResultTable> {
+    let (columns, kinds) = reading(env, rs, values)?;
+    let (rows, truncated) = read_rows(env, rs, &kinds, max_rows, false)?;
+    env.call_method(rs, jni_str!("close"), jni_sig!("()V"), &[])?;
+    Ok(ResultTable {
+        columns,
+        rows,
+        truncated,
+    })
+}
+
+/// The result set's columns, and how each is read: `values` says how for
+/// large ones.
+fn reading(
+    env: &mut Env,
+    rs: &JObject,
+    values: Option<Values>,
+) -> Result<(Vec<Column>, Vec<Option<Reading>>)> {
     let (mut columns, mut kinds) = read_columns(env, rs)?;
     for (kind, column) in kinds.iter_mut().zip(columns.iter_mut()) {
         if kind.is_some() {
@@ -1193,25 +1374,33 @@ fn read_result_set(
             _ => None,
         };
     }
-    let mut rows = Vec::new();
-    let mut truncated = false;
-    while env
-        .call_method(rs, jni_str!("next"), jni_sig!("()Z"), &[])?
-        .z()?
-    {
-        if max_rows.is_some_and(|max| rows.len() >= max) {
-            truncated = true;
-            break;
-        }
-        rows.push(read_row(env, rs, &kinds)?);
-    }
+    Ok((columns, kinds))
+}
 
-    env.call_method(rs, jni_str!("close"), jni_sig!("()V"), &[])?;
-    Ok(ResultTable {
-        columns,
-        rows,
-        truncated,
-    })
+/// Up to `max` rows from where `rs` is, `ahead` when on a row not read
+/// yet, and whether more follow: `rs` is then on the next.
+fn read_rows(
+    env: &mut Env,
+    rs: &JObject,
+    kinds: &[Option<Reading>],
+    max: Option<usize>,
+    mut ahead: bool,
+) -> Result<(Vec<Vec<Option<String>>>, bool)> {
+    let mut rows = Vec::new();
+    loop {
+        if !ahead
+            && !env
+                .call_method(rs, jni_str!("next"), jni_sig!("()Z"), &[])?
+                .z()?
+        {
+            return Ok((rows, false));
+        }
+        ahead = false;
+        if max.is_some_and(|max| rows.len() >= max) {
+            return Ok((rows, true));
+        }
+        rows.push(read_row(env, rs, kinds)?);
+    }
 }
 
 /// How a column's values are read when not as the driver's string.

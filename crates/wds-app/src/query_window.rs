@@ -3,6 +3,8 @@
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui_kit::base::{HandleEdge, resize_handle};
@@ -34,7 +36,7 @@ use wds_catalog::plan::Explain;
 use wds_catalog::scripts::Reads;
 use wds_catalog::table_data::{ColumnSource, described_sources};
 use wds_catalog::{Dialect, Row, ServerOutput, TablePart, describe, sql_edit};
-use wds_jdbc::{Connection, ResultTable, StatementResult, Values};
+use wds_jdbc::{Connection, Cursor, ResultTable, StatementResult, Values};
 
 use crate::completion::{Location, SqlCompletions};
 use crate::files_panel::FileKind;
@@ -63,7 +65,7 @@ use crate::servers::Registration;
 use crate::servers_panel::{ServersPanel, error_text};
 use crate::session::{self, Session};
 use crate::sql_highlighter;
-use crate::table_data;
+use crate::table_data::{self, PAGE, count_rows};
 use crate::text_file::TextFile;
 use crate::toolbar::{self, separator, toolbar};
 use crate::tree_row::DraggedObjects;
@@ -284,6 +286,7 @@ enum Outcome {
         origin: Origin,
         /// The columns data masking hid.
         masked: Vec<usize>,
+        unread: Option<Unread>,
     },
     Count {
         count: i64,
@@ -400,7 +403,7 @@ fn own_database(dialect: Option<Dialect>) -> &'static str {
 }
 
 struct ResultView {
-    /// What follows the record count: `(more available) [Time: 12ms]`.
+    /// What follows the record count: ` [Time: 12ms]`.
     timing: String,
     grid: Entity<TableState<ResultGrid>>,
     /// Shows the rows with a value that has its text.
@@ -418,7 +421,35 @@ struct ResultView {
     /// and the key's columns among the result's.
     table: Option<(String, String, Vec<usize>)>,
     saving: bool,
+    /// Its rows not read yet; none once all are, or no more can be.
+    paging: Option<Paging>,
+    /// Where each page read after the first starts: its first row in the
+    /// grid, and among the query's rows.
+    pages: Vec<(usize, usize)>,
+    /// The rows the query gives, once counted.
+    count: Option<u64>,
     _subscriptions: [Subscription; 3],
+}
+
+/// A query's rows left to read after its first page.
+struct Unread {
+    cursor: Cursor,
+    /// Its columns as the driver told them, to mask the rows read after.
+    columns: Vec<wds_jdbc::Column>,
+    /// The rows Max Results lets read still.
+    left: Option<usize>,
+}
+
+/// A result's rows still to read, a page at a time as its grid scrolls,
+/// on the connection that ran it.
+struct Paging {
+    session: Session,
+    unread: Unread,
+    /// The query's rows read.
+    read: usize,
+    reading: bool,
+    /// Once every row is read.
+    then: Option<Then>,
 }
 
 /// A result set's chart: what it shows, and its points as last read.
@@ -436,10 +467,29 @@ impl ResultView {
             true => " · only the rows read are sorted",
             false => "",
         };
-        match shown == total {
-            true => format!("{total} record(s){}{partly}", self.timing),
-            false => format!("{shown} of {total} record(s){}{partly}", self.timing),
-        }
+        let count = self.count.filter(|count| *count > total as u64);
+        let records = match (shown == total, count) {
+            (true, Some(count)) => format!("{total} of {count} record(s)"),
+            (true, None) => format!("{total} record(s)"),
+            (false, _) => format!("{shown} of {total} record(s)"),
+        };
+        let more = match &self.paging {
+            Some(paging) if paging.reading => ", reading more…",
+            Some(_) if count.is_none() || shown != total => ", more as you scroll",
+            Some(_) => "",
+            None if grid.table().truncated => " (more available)",
+            None => "",
+        };
+        format!("{records}{more}{}{partly}", self.timing)
+    }
+
+    /// Row `row` of the grid among the query's rows.
+    fn query_row(&self, row: usize) -> usize {
+        self.pages
+            .iter()
+            .rev()
+            .find(|(first, _)| *first <= row)
+            .map_or(row, |(first, query)| query + row - first)
     }
 
     /// The rows the filter lets through.
@@ -507,6 +557,8 @@ pub struct QueryWindow {
     /// Another one, which finds the tables of results and changes their
     /// rows, apart from a transaction a script may leave open.
     edit_session: Option<Session>,
+    /// Stops the counts of the results shown, for a new run.
+    count_stop: Arc<AtomicBool>,
     /// Runs shown, which drop the tables found for older ones.
     runs: usize,
     running: bool,
@@ -654,6 +706,7 @@ impl QueryWindow {
             max_results: cx.new(|cx| InputState::new(window, cx).placeholder("Max Results")),
             session: None,
             edit_session: None,
+            count_stop: Arc::default(),
             runs: 0,
             running: false,
             status: None,
@@ -853,10 +906,17 @@ impl QueryWindow {
             .dialect
             .and_then(Dialect::current_database)
             .filter(|_| moves);
+        // Text shows every row at once.
+        let paged = self
+            .dialect
+            .filter(|_| self.output != Output::Text && max_rows.is_none_or(|max| max > PAGE))
+            .map(|dialect| sql_edit::Syntax::of(Some(dialect)));
+        self.count_stop.store(true, Ordering::Release);
+        self.count_stop = Arc::default();
         let done = self
             .session
             .get_or_insert_with(Session::new)
-            .run(move |conn| run_script(conn, &reg, batches, max_rows, output, current));
+            .run(move |conn| run_script(conn, &reg, batches, max_rows, output, current, paged));
         self.running = true;
         self.status = Some("Executing…".into());
         cx.notify();
@@ -911,6 +971,7 @@ impl QueryWindow {
                     millis,
                     origin,
                     masked,
+                    unread,
                 } => {
                     let ix = self.results.len();
                     lookups.push((ix, origin.clone(), table.columns.clone(), masked));
@@ -943,11 +1004,21 @@ impl QueryWindow {
                             });
                         })
                     });
+                    if unread.is_some() {
+                        let this = cx.entity().downgrade();
+                        table.set_load_more(Rc::new(move |window, cx| {
+                            let this = this.clone();
+                            window.defer(cx, move |window, cx| {
+                                let _ = this
+                                    .update(cx, |this, cx| this.fetch(ix, false, None, window, cx));
+                            });
+                        }));
+                    }
                     let count = table.table().rows.len();
-                    let more = if table.table().truncated {
-                        " (more available)"
-                    } else {
-                        ""
+                    let more = match (&unread, table.table().truncated) {
+                        (Some(_), _) => ", more as you scroll",
+                        (None, true) => " (more available)",
+                        (None, false) => "",
                     };
                     let told = format!("{count} record(s) selected{more} [Time: {millis}ms]");
                     text.extend(
@@ -1014,8 +1085,17 @@ impl QueryWindow {
                             }
                             cx.notify();
                         });
+                    let paging = unread
+                        .zip(self.session.clone())
+                        .map(|(unread, session)| Paging {
+                            session,
+                            unread,
+                            read: count,
+                            reading: false,
+                            then: None,
+                        });
                     self.results.push(ResultView {
-                        timing: format!("{more} [Time: {millis}ms]"),
+                        timing: format!(" [Time: {millis}ms]"),
                         grid,
                         filter,
                         record: 0,
@@ -1025,6 +1105,9 @@ impl QueryWindow {
                         origin,
                         table: None,
                         saving: false,
+                        paging,
+                        pages: Vec::new(),
+                        count: None,
                         _subscriptions: [filtering, numbering, editing],
                     });
                 }
@@ -1072,6 +1155,174 @@ impl QueryWindow {
             0
         };
         self.find_tables(lookups, window, cx);
+        self.count_results(window, cx);
+        cx.notify();
+    }
+
+    /// Counts the rows of the results read in part, by running each query
+    /// again as a count, after their first pages.
+    fn count_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialect) = self.dialect else {
+            return;
+        };
+        let runs = self.runs;
+        for (ix, result) in self.results.iter().enumerate() {
+            let Some(paging) = &result.paging else {
+                continue;
+            };
+            let columns = paging.unread.columns.len();
+            let Some(sql) = dialect.query_count(&result.origin.sql, columns) else {
+                continue;
+            };
+            let stop = self.count_stop.clone();
+            let done = paging.session.run(move |conn| match conn {
+                Some(conn) => count_rows(conn, &sql, &stop),
+                None => Err(String::new()),
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                // Not counted, it reads on without the count.
+                let Ok(Ok(count)) = done.await else {
+                    return;
+                };
+                let _ = this.update(cx, |this, cx| {
+                    if this.runs == runs
+                        && let Some(result) = this.results.get_mut(ix)
+                    {
+                        result.count = Some(count);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// Reads result `ix`'s next page, or every row left with `all`; `then`
+    /// runs once every row is read.
+    fn fetch(
+        &mut self,
+        ix: usize,
+        all: bool,
+        then: Option<Then>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(reg) = self.current_registration(cx) else {
+            return;
+        };
+        let Some(result) = self.results.get_mut(ix) else {
+            return;
+        };
+        let Some(paging) = &mut result.paging else {
+            if let Some(then) = then {
+                then(self, window, cx);
+            }
+            return;
+        };
+        if then.is_some() {
+            paging.then = then;
+        }
+        if paging.reading {
+            return;
+        }
+        paging.reading = true;
+        let left = paging.unread.left;
+        let rows = match all {
+            true => left.unwrap_or(usize::MAX),
+            false => left.map_or(PAGE, |left| left.min(PAGE)),
+        };
+        let (cursor, columns) = (paging.unread.cursor, paging.unread.columns.clone());
+        let sql = result.origin.sql.clone();
+        let done = paging.session.run(move |conn| {
+            let Some(conn) = conn else {
+                return Err("The connection the query ran on is closed.".to_owned());
+            };
+            let (rows, more) = conn
+                .fetch(cursor, rows)
+                .map_err(|err| error_text(&err.to_string()))?;
+            // Max Results reached: no more are read.
+            if more && left == Some(rows.len()) {
+                conn.close_cursor(cursor);
+            }
+            let (_, rows) = crate::export_data::masked(&reg, &sql, &columns, rows);
+            Ok((rows, more))
+        });
+        let runs = self.runs;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let fetched = done
+                .await
+                .unwrap_or_else(|_| Err("The connection thread stopped unexpectedly.".into()));
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.runs == runs {
+                    this.fetched(ix, fetched, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Adds the rows read to result `ix`'s grid.
+    fn fetched(
+        &mut self,
+        ix: usize,
+        fetched: Result<(Vec<Row>, bool), String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(result) = self.results.get_mut(ix) else {
+            return;
+        };
+        let Some(mut paging) = result.paging.take() else {
+            return;
+        };
+        paging.reading = false;
+        let (rows, more) = match fetched {
+            Ok(fetched) => fetched,
+            Err(message) => {
+                result
+                    .grid
+                    .update(cx, |grid, _| grid.delegate_mut().stop_loading());
+                self.tell(format!("Reading more rows failed: {message}"), cx);
+                if let Some(then) = paging.then.take() {
+                    then(self, window, cx);
+                }
+                return;
+            }
+        };
+        let first = result.grid.read(cx).delegate().table().rows.len();
+        result.pages.push((first, paging.read));
+        paging.read += rows.len();
+        paging.unread.left = paging.unread.left.map(|left| left - rows.len());
+        let columns = result.grid.read(cx).delegate().table().columns.clone();
+        let ended = !more || paging.unread.left == Some(0);
+        result.grid.update(cx, |grid, cx| {
+            let delegate = grid.delegate_mut();
+            delegate.append(ResultTable {
+                columns,
+                rows,
+                truncated: more,
+            });
+            if ended {
+                delegate.stop_loading();
+            }
+            cx.notify();
+        });
+        result.read_chart(cx);
+        let then = match ended {
+            true => paging.then.take(),
+            false => {
+                let all = paging.then.is_some();
+                result.paging = Some(paging);
+                if all {
+                    self.fetch(ix, true, None, window, cx);
+                }
+                None
+            }
+        };
+        if let Some(then) = then {
+            then(self, window, cx);
+        }
         cx.notify();
     }
 
@@ -1279,7 +1530,7 @@ impl QueryWindow {
             .collect();
         let request = Request {
             origin: result.origin.clone(),
-            row,
+            row: result.query_row(row),
             column: col,
             summary,
             columns: table.columns.clone(),
@@ -2230,6 +2481,14 @@ impl QueryWindow {
             window.push_notification(Notification::info("There are no results to save."), cx);
             return;
         }
+        // Every row, as when all were read at once.
+        let unread = (0..self.results.len())
+            .filter(|at| ix.is_none_or(|ix| ix == *at))
+            .find(|at| self.results[*at].paging.is_some());
+        if let Some(unread) = unread {
+            let then: Then = Box::new(move |this, window, cx| this.save_results(ix, window, cx));
+            return self.fetch(unread, true, Some(then), window, cx);
+        }
         let records = |result: &ResultView| result.grid.read(cx).delegate().counts().0;
         let several = self.results.len() > 1;
         let saved = match ix.and_then(|ix| self.results.get(ix).map(|result| (ix, result))) {
@@ -3048,6 +3307,8 @@ fn writable(
     })
 }
 
+/// With `paged`, a batch of one query that only reads gives its first page,
+/// the rest left to read as its grid scrolls.
 fn run_script(
     conn: &mut Option<Connection>,
     reg: &Registration,
@@ -3055,11 +3316,14 @@ fn run_script(
     max_rows: Option<usize>,
     output: Option<ServerOutput>,
     current: Option<&str>,
+    paged: Option<sql_edit::Syntax>,
 ) -> (Vec<Outcome>, Option<String>) {
     if let Err(err) = session::connect(conn, reg) {
         let message = error_text(&err.to_string());
         return (vec![Outcome::Error { message }], None);
     }
+    // The results they are of are gone.
+    conn.as_ref().expect("connected above").close_cursors();
     let mut outcomes = Vec::new();
     if let Some(output) = output
         && let Err(err) = conn
@@ -3073,10 +3337,13 @@ fn run_script(
     }
     for sql in batches {
         let start = Instant::now();
-        let result =
-            conn.as_ref()
-                .expect("connected above")
-                .execute_as(&sql, max_rows, Values::Summary);
+        let connection = conn.as_ref().expect("connected above");
+        let result = match paged.is_some_and(|syntax| sql_edit::single_query(&sql, syntax)) {
+            true => connection.execute_paged(&sql, PAGE, max_rows, Values::Summary),
+            false => connection
+                .execute_as(&sql, max_rows, Values::Summary)
+                .map(|results| (results, None)),
+        };
         let millis = start.elapsed().as_millis();
         // What it printed shows after its results, or before its error.
         let printed: Vec<Outcome> = output
@@ -3089,7 +3356,18 @@ fn run_script(
             })
             .collect();
         match result {
-            Ok(mut results) => {
+            Ok((mut results, cursor)) => {
+                // The first result set's, as the driver told its columns.
+                let mut unread = cursor.and_then(|cursor| {
+                    results.iter().find_map(|result| match result {
+                        StatementResult::Rows(table) => Some(Unread {
+                            cursor,
+                            columns: table.columns.clone(),
+                            left: max_rows.map(|max| max - table.rows.len()),
+                        }),
+                        _ => None,
+                    })
+                });
                 let masked = crate::data_masking::apply(reg, &sql, &mut results);
                 let mut sets = 0;
                 outcomes.extend(results.into_iter().map(|result| match result {
@@ -3105,6 +3383,7 @@ fn run_script(
                             millis,
                             origin,
                             masked,
+                            unread: unread.take(),
                         }
                     }
                     StatementResult::UpdateCount(count) => Outcome::Count { count, millis },

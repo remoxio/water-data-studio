@@ -3,6 +3,7 @@
 //! statements that change them.
 
 use crate::data_compare::{ValueKind, literal};
+use crate::sql_edit::{Syntax, statements, top_level};
 use crate::{Dialect, Quote, Row};
 
 /// One page of a table's rows.
@@ -169,6 +170,35 @@ impl Dialect {
         format!("SELECT COUNT(*) FROM ({rows}) counted")
     }
 
+    /// Counts the rows `query` gives, `columns` to a row: in front of
+    /// the count stays its WITH, and SQL Server's subquery loses an ORDER
+    /// BY it does not allow there. Its columns are named again, as a
+    /// subquery's must be unique and named; Oracle and SQLite need not.
+    /// `None` for a query with no SELECT.
+    pub fn query_count(self, query: &str, columns: usize) -> Option<String> {
+        let syntax = Syntax::of(Some(self));
+        let query = statements(query, syntax).into_iter().next()?;
+        let top = top_level(&query, syntax);
+        let main = *top.selects.first()?;
+        let end = match top.order {
+            Some(order) if self == Dialect::SqlServer && !top.limited => order,
+            _ => query.len(),
+        };
+        let names = match self {
+            Dialect::Oracle | Dialect::Sqlite => String::new(),
+            _ => {
+                let names: Vec<String> = (1..=columns).map(|n| format!("c{n}")).collect();
+                format!(" ({})", names.join(", "))
+            }
+        };
+        // A line comment at its end would take the closing parenthesis.
+        Some(format!(
+            "{}SELECT COUNT(*) FROM ({}\n) wds_count{names}",
+            &query[..main],
+            query[main..end].trim_end()
+        ))
+    }
+
     /// A value, as read, to compare a column of `sql_type` with: Oracle's
     /// dates and times as typed literals, which need no session format;
     /// binary values without their `0x`.
@@ -212,6 +242,39 @@ mod tests {
             offset,
             rows: 501,
         }
+    }
+
+    #[test]
+    fn counts_queries() {
+        let count = |dialect: Dialect, query: &str| dialect.query_count(query, 2).unwrap();
+        assert_eq!(
+            count(Dialect::Postgres, "select a, a from t; -- two"),
+            "SELECT COUNT(*) FROM (select a, a from t\n) wds_count (c1, c2)"
+        );
+        assert_eq!(
+            count(Dialect::SqlServer, "select a, b from t order by a"),
+            "SELECT COUNT(*) FROM (select a, b from t\n) wds_count (c1, c2)"
+        );
+        assert_eq!(
+            count(
+                Dialect::SqlServer,
+                "select top 5 a, b from t order by a -- last"
+            ),
+            "SELECT COUNT(*) FROM (select top 5 a, b from t order by a -- last\n) wds_count (c1, c2)"
+        );
+        assert_eq!(
+            count(
+                Dialect::SqlServer,
+                "with c as (select a, row_number() over (order by a) b from t) select * from c order by b"
+            ),
+            "with c as (select a, row_number() over (order by a) b from t) \
+             SELECT COUNT(*) FROM (select * from c\n) wds_count (c1, c2)"
+        );
+        assert_eq!(
+            count(Dialect::Oracle, "select a, a from t order by a"),
+            "SELECT COUNT(*) FROM (select a, a from t order by a\n) wds_count"
+        );
+        assert_eq!(Dialect::Postgres.query_count("values (1)", 1), None);
     }
 
     #[test]

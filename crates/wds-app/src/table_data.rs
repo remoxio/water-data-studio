@@ -5,9 +5,11 @@
 //! deleted, and the changes submitted in one transaction.
 
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Copy, Editor, EditorState, InputEvent, InputState, SelectAll};
 use gpui_kit::component::table::{ColumnSort, DataTable, TableState};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
@@ -38,7 +40,7 @@ use crate::value_viewer::{self, SaveWhole};
 use crate::work_area::{Document, DocumentEvent};
 
 /// Rows read at a time.
-const PAGE: usize = 500;
+pub(crate) const PAGE: usize = 500;
 
 const CLOSED: &str = "The connection thread stopped unexpectedly.";
 
@@ -101,7 +103,9 @@ pub struct TableData {
     reads: usize,
     millis: u128,
     /// The rows the condition lets through, once counted.
-    count: Option<Result<String, String>>,
+    count: Option<Result<u64, String>>,
+    /// Stops the count under way, for rows read again.
+    count_stop: Arc<AtomicBool>,
     error: Option<String>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -236,6 +240,7 @@ impl TableData {
             reads: 0,
             millis: 0,
             count: None,
+            count_stop: Arc::default(),
             error: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -353,6 +358,7 @@ impl TableData {
         self.reading = Some(read);
         if how != How::More {
             self.count = None;
+            self.count_stop.store(true, Ordering::Release);
         }
         cx.notify();
         let typed = (
@@ -437,6 +443,9 @@ impl TableData {
                 self.pages = vec![(sql, 0)];
                 self.writable(&masked, cx);
             }
+        }
+        if how != How::More && self.grid.read(cx).delegate().table().truncated {
+            self.count(window, cx);
         }
         cx.notify();
     }
@@ -608,27 +617,19 @@ impl TableData {
         self.read_typed(window, cx);
     }
 
-    /// Counts the rows the condition lets through.
+    /// Counts the rows the condition lets through, once there are more
+    /// than a page.
     fn count(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (dialect, reg) = (self.dialect, self.reg.clone());
         let quote = cx.global::<Options>().quote(dialect);
         let sql = dialect.table_count(&self.at.schema, &self.at.table, &self.read_with.0, quote);
-        let done = self.session.run(move |conn| -> Result<String, String> {
+        self.count_stop = Arc::default();
+        let stop = self.count_stop.clone();
+        let done = self.session.run(move |conn| -> Result<u64, String> {
             session::connect(conn, &reg).map_err(|err| error_text(&err.to_string()))?;
-            let counted = conn
-                .as_ref()
-                .expect("connected above")
-                .query(&sql, &[])
-                .map_err(|err| error_text(&err.to_string()))?;
-            Ok(counted
-                .rows
-                .first()
-                .and_then(|row| row.first().cloned().flatten())
-                .unwrap_or_default())
+            count_rows(conn.as_ref().expect("connected above"), &sql, &stop)
         });
-        self.count = Some(Ok("…".into()));
         let reads = self.reads;
-        cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let counted = done.await.unwrap_or_else(|_| Err(CLOSED.into()));
             let _ = this.update(cx, |this, cx| {
@@ -708,7 +709,7 @@ impl TableData {
         let (table, read) = (grid.table(), grid.read_rows());
         let time = format!(" [Time: {}ms]", self.millis);
         match &self.count {
-            Some(Ok(total)) if total != "…" => format!("{read} of {total} record(s){time}"),
+            Some(Ok(total)) if table.truncated => format!("{read} of {total} record(s){time}"),
             _ if table.truncated => format!("{read} record(s), more as you scroll{time}"),
             _ => format!("{read} record(s){time}"),
         }
@@ -743,7 +744,6 @@ impl Render for TableData {
         let (border, muted, danger) = (theme.border, theme.muted_foreground, theme.danger);
         let label = |text: &'static str| div().flex_none().text_sm().text_color(muted).child(text);
         let reading = self.reading.is_some();
-        let counting = matches!(&self.count, Some(Ok(text)) if text == "…");
         let grid = self.grid.clone();
         let pending = grid.read(cx).delegate().pending();
         let editable = grid.read(cx).delegate().editable();
@@ -849,16 +849,6 @@ impl Render for TableData {
                     .when_some(
                         self.count.as_ref().and_then(|count| count.as_ref().err()),
                         |bar, err| bar.child(div().text_color(danger).child(err.clone())),
-                    )
-                    .child(
-                        Button::new("count")
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(AppIcon::Hash))
-                            .label("Count")
-                            .tooltip("Count the rows the condition lets through")
-                            .loading(counting)
-                            .on_click(cx.listener(|this, _, window, cx| this.count(window, cx))),
                     ),
             )
             .when_some(self.error.clone(), |page, err| {
@@ -1010,6 +1000,21 @@ pub(crate) fn run_changes(
         }
     }
     conn.commit().map_err(|err| error_text(&err.to_string()))
+}
+
+/// The number `sql` counts, unless `stop` stops it first.
+pub(crate) fn count_rows(conn: &Connection, sql: &str, stop: &AtomicBool) -> Result<u64, String> {
+    let results = conn
+        .execute_stoppable(sql, Some(1), |_| {}, stop)
+        .map_err(|err| error_text(&err.to_string()))?;
+    results
+        .into_iter()
+        .find_map(|result| match result {
+            StatementResult::Rows(table) => table.rows.into_iter().next()?.into_iter().next()?,
+            _ => None,
+        })
+        .and_then(|count| count.trim().parse().ok())
+        .ok_or_else(|| "The count gave no number.".to_owned())
 }
 
 /// Runs `f` on the tab once the grid asking for it is done.

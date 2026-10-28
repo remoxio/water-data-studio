@@ -572,6 +572,11 @@ impl ResultGrid {
         self.more = Some(more);
     }
 
+    /// No more rows are read, though there are more.
+    pub fn stop_loading(&mut self) {
+        self.more = None;
+    }
+
     pub fn set_filterable(&mut self) {
         self.filterable = true;
     }

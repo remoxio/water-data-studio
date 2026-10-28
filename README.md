@@ -261,8 +261,15 @@ MariaDB), and its refresh button lists the server's databases again.
 A Query Analyzer's results show as grids, a record at a time (Form: each
 column's name and value, with the record's number to go to), or as text. A
 grid's column header sorts its rows (ascending, descending, then as read;
-numbers as numbers, NULLs last; when the result was cut off at Max Results,
-only the rows read). The Filter box shows the rows with a value containing
+numbers as numbers, NULLs last; only the rows read, when there are more).
+A query that only reads, run on its own, shows its first 500 rows, and the
+rest are read 500 at a time as the grid scrolls, from its result set kept
+open on the window's connection (SQL Server's as a server cursor, so other
+statements run meanwhile; a query that cannot be one, as FOR JSON, is read
+whole). Right after the first page, the query runs again as a `SELECT
+COUNT(*)` for how many rows it gives in all (`500 of 1234 record(s)`); Max
+Results still stops it short, Export and Save Results read the rest first,
+and Text output reads every row at once. The Filter box shows the rows with a value containing
 its text; a cell's menu keeps only the rows with its value or leaves them
 out (`name = 'x'`, `name <> 'x'`, `is NULL`; more values of a column add
 up), each filter shown above the grid and taken off by a click. A
@@ -271,7 +278,8 @@ tab of their own, read 500 at a time as the grid scrolls, in the order of
 the primary key. Its WHERE and ORDER BY boxes take SQL, completed as in a
 query window, and run on the server (Enter, Run, F5): a column header's
 sort fills in ORDER BY and a cell's filters add to WHERE (Oracle's dates as
-`TIMESTAMP` literals); Count counts the rows the condition lets through.
+`TIMESTAMP` literals). How many rows the condition lets through is counted
+right after the first page.
 With a primary key, its values change in their cells (double click or F2;
 Enter keeps the value, Esc drops it; an empty value is NULL but in text
 columns; Set to NULL in a cell's menu), Add Row adds one after the selected

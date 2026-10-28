@@ -784,7 +784,7 @@ fn export_all(
 }
 
 /// The rows as Data Masking shows them, and the columns' names.
-fn masked(
+pub(crate) fn masked(
     reg: &Registration,
     sql: &str,
     columns: &[Column],
