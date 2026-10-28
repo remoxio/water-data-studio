@@ -1045,13 +1045,20 @@ impl TableDelegate for ResultGrid {
             && Some(*editing) == row
             && *col == col_ix
         {
+            // The grid's font size and the value where the cell shows it.
+            let input = Input::new(editor).small().appearance(false).px_0();
+            let input = if self.numeric(col_ix) {
+                input.text_right()
+            } else {
+                input
+            };
             return div()
                 .w_full()
                 .on_action(cx.listener(|grid, _: &Escape, window, cx| {
                     grid.delegate_mut().finish_edit(false, cx);
                     window.focus(&grid.focus_handle(cx), cx);
                 }))
-                .child(Input::new(editor).xsmall().appearance(false))
+                .child(input)
                 .into_any_element();
         }
         let muted = cx.theme().muted_foreground;
