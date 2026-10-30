@@ -268,8 +268,9 @@ open on the window's connection (SQL Server's as a server cursor, so other
 statements run meanwhile; a query that cannot be one, as FOR JSON, is read
 whole). Right after the first page, the query runs again as a `SELECT
 COUNT(*)` for how many rows it gives in all (`500 of 1234 record(s)`);
-Export and Save Results read the rest first, and Text output reads every
-row at once (switched to after a run, it shows the rows the grid has read). A table's or view's Select Rows (its menu in the Servers panel)
+Export and Save Results read the rest first, the Form view's Next, Last and
+record number read on as far as they go, and Text output reads every row at
+once (switched to after a run, it shows the rows the grid has read). A table's or view's Select Rows (its menu in the Servers panel)
 opens its `SELECT * FROM` in a Query Analyzer, read the same way. The Filter box shows the rows with a value containing
 its text; a cell's menu keeps only the rows with its value or leaves them
 out (`name = 'x'`, `name <> 'x'`, `is NULL`; more values of a column add

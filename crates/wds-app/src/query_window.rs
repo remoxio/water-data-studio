@@ -452,8 +452,8 @@ struct Paging {
     /// The query's rows read.
     read: usize,
     reading: bool,
-    /// Once every row is read.
-    then: Option<Then>,
+    /// What runs once so many of the query's rows are read, or all are.
+    waiting: Vec<(usize, Then)>,
 }
 
 /// A result set's chart: what it shows, and its points as last read.
@@ -1007,7 +1007,7 @@ impl QueryWindow {
                             let this = this.clone();
                             window.defer(cx, move |window, cx| {
                                 let _ = this
-                                    .update(cx, |this, cx| this.fetch(ix, false, None, window, cx));
+                                    .update(cx, |this, cx| this.fetch(ix, PAGE, None, window, cx));
                             });
                         }));
                     }
@@ -1046,12 +1046,11 @@ impl QueryWindow {
                         window,
                         move |this, input, event, window, cx| {
                             if let InputEvent::PressEnter { .. } = event
-                                && let Some(result) = this.results.get_mut(ix)
+                                && let Some(result) = this.results.get(ix)
                             {
                                 let typed = input.read(cx).value().trim().parse::<usize>().ok();
                                 let record = typed.map_or(result.record, |n| n.saturating_sub(1));
-                                result.show_record(record, window, cx);
-                                cx.notify();
+                                this.go_to_record(ix, record, window, cx);
                             }
                         },
                     );
@@ -1081,7 +1080,7 @@ impl QueryWindow {
                             unread,
                             read: count,
                             reading: false,
-                            then: None,
+                            waiting: Vec::new(),
                         });
                     self.results.push(ResultView {
                         timing: format!(" [Time: {millis}ms]"),
@@ -1230,19 +1229,43 @@ impl QueryWindow {
         }
     }
 
-    /// Reads result `ix`'s next page, or every row left with `all`; `then`
-    /// runs once every row is read.
+    /// Shows record `record` of result `ix` in the Form view, once the rows
+    /// up to it are read.
+    fn go_to_record(
+        &mut self,
+        ix: usize,
+        record: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(result) = self.results.get_mut(ix) else {
+            return;
+        };
+        let records = result.records(cx);
+        if record < records || result.paging.is_none() {
+            result.show_record(record, window, cx);
+            return cx.notify();
+        }
+        // Each row read is one record at most.
+        let more = record.saturating_add(1) - records;
+        let then: Then = Box::new(move |this, window, cx| {
+            if let Some(result) = this.results.get_mut(ix) {
+                result.show_record(record, window, cx);
+            }
+        });
+        self.fetch(ix, more, Some(then), window, cx);
+    }
+
+    /// Reads `more` more of result `ix`'s rows, a page at least, all with
+    /// `usize::MAX`; `then` runs once they are read, or none are left.
     fn fetch(
         &mut self,
         ix: usize,
-        all: bool,
+        more: usize,
         then: Option<Then>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(reg) = self.current_registration(cx) else {
-            return;
-        };
         let Some(result) = self.results.get_mut(ix) else {
             return;
         };
@@ -1252,17 +1275,28 @@ impl QueryWindow {
             }
             return;
         };
-        if then.is_some() {
-            paging.then = then;
+        let upto = paging.read.saturating_add(more);
+        if let Some(then) = then {
+            paging.waiting.push((upto, then));
         }
-        if paging.reading {
+        if !paging.reading {
+            self.read_rows(ix, upto, window, cx);
+        }
+    }
+
+    /// Reads result `ix`'s rows till `upto` of them are read, a page at least.
+    fn read_rows(&mut self, ix: usize, upto: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(reg) = self.current_registration(cx) else {
             return;
-        }
-        paging.reading = true;
-        let rows = match all {
-            true => usize::MAX,
-            false => PAGE,
         };
+        let Some(result) = self.results.get_mut(ix) else {
+            return;
+        };
+        let Some(paging) = &mut result.paging else {
+            return;
+        };
+        paging.reading = true;
+        let rows = upto.saturating_sub(paging.read).max(PAGE);
         let (cursor, columns) = (paging.unread.cursor, paging.unread.columns.clone());
         let sql = result.origin.sql.clone();
         let done = paging.session.run(move |conn| {
@@ -1313,10 +1347,10 @@ impl QueryWindow {
                     .update(cx, |grid, _| grid.delegate_mut().stop_loading());
                 self.tell(format!("Reading more rows failed: {message}"), cx);
                 self.refresh_text(window, cx);
-                if let Some(then) = paging.then.take() {
+                for (_, then) in paging.waiting {
                     then(self, window, cx);
                 }
-                return;
+                return cx.notify();
             }
         };
         let first = result.grid.read(cx).delegate().table().rows.len();
@@ -1337,19 +1371,22 @@ impl QueryWindow {
             cx.notify();
         });
         result.read_chart(cx);
-        let then = match ended {
-            true => paging.then.take(),
-            false => {
-                let all = paging.then.is_some();
-                result.paging = Some(paging);
-                if all {
-                    self.fetch(ix, true, None, window, cx);
-                }
-                None
+        // The record shown may have been sorted after rows read now.
+        result.show_record(result.record, window, cx);
+        let read = paging.read;
+        let (done, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut paging.waiting)
+            .into_iter()
+            .partition(|(upto, _)| ended || *upto <= read);
+        if !ended {
+            let upto = waiting.iter().map(|(upto, _)| *upto).max();
+            paging.waiting = waiting;
+            result.paging = Some(paging);
+            if let Some(upto) = upto {
+                self.read_rows(ix, upto, window, cx);
             }
-        };
+        }
         self.refresh_text(window, cx);
-        if let Some(then) = then {
+        for (_, then) in done {
             then(self, window, cx);
         }
         cx.notify();
@@ -1910,7 +1947,7 @@ impl QueryWindow {
             let go = |id: &'static str,
                       icon: AppIcon,
                       tooltip: &'static str,
-                      to: fn(usize, usize) -> usize,
+                      to: fn(usize) -> usize,
                       on: bool| {
                 let this = this.clone();
                 Button::new((id, ix))
@@ -1921,17 +1958,28 @@ impl QueryWindow {
                     .disabled(!on)
                     .on_click(move |_, window, cx| {
                         let _ = this.update(cx, |this, cx| {
-                            if let Some(result) = this.results.get_mut(ix) {
-                                result.show_record(to(result.record, records), window, cx);
-                                cx.notify();
+                            if let Some(result) = this.results.get(ix) {
+                                let record = to(result.record);
+                                this.go_to_record(ix, record, window, cx);
                             }
                         });
                     })
             };
-            let of = match records == total {
-                true => format!("of {total}"),
-                false => format!("of {records} (filtered from {total})"),
+            let unread = result.paging.as_ref();
+            let count = result
+                .count
+                .filter(|count| unread.is_some() && *count > total as u64);
+            let of = match (records == total, count) {
+                (true, Some(count)) => format!("of {count}"),
+                (true, None) => format!("of {total}"),
+                (false, _) => format!("of {records} (filtered from {total})"),
             };
+            let of = match unread {
+                Some(paging) if paging.reading => format!("{of}, reading…"),
+                Some(_) if count.is_none() || records != total => format!("{of}, more to read"),
+                _ => of,
+            };
+            let later = at + 1 < records || unread.is_some();
             let form = DataTable::new(&result.form)
                 .stripe(true)
                 .column_lines(true)
@@ -1978,14 +2026,14 @@ impl QueryWindow {
                             "first",
                             AppIcon::ChevronLeftPipe,
                             "First",
-                            |_, _| 0,
+                            |_| 0,
                             at > 0,
                         ))
                         .child(go(
                             "previous",
                             AppIcon::ChevronLeft,
                             "Previous",
-                            |at, _| at.saturating_sub(1),
+                            |at| at.saturating_sub(1),
                             at > 0,
                         ))
                         .child(
@@ -1997,15 +2045,15 @@ impl QueryWindow {
                             "next",
                             AppIcon::ChevronRight,
                             "Next",
-                            |at, _| at + 1,
-                            at + 1 < records,
+                            |at| at + 1,
+                            later,
                         ))
                         .child(go(
                             "last",
                             AppIcon::ChevronRightPipe,
                             "Last",
-                            |_, records| records.saturating_sub(1),
-                            at + 1 < records,
+                            |_| usize::MAX,
+                            later,
                         ))
                         .child(div().pl_1().child(of)),
                 )
@@ -2521,7 +2569,7 @@ impl QueryWindow {
             .find(|at| self.results[*at].paging.is_some());
         if let Some(unread) = unread {
             let then: Then = Box::new(move |this, window, cx| this.save_results(ix, window, cx));
-            return self.fetch(unread, true, Some(then), window, cx);
+            return self.fetch(unread, usize::MAX, Some(then), window, cx);
         }
         let records = |result: &ResultView| result.grid.read(cx).delegate().counts().0;
         let several = self.results.len() > 1;
