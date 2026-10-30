@@ -291,6 +291,7 @@ pub const VERSION: &str = "select banner_full from v$version";
 
 /// DBMS_OUTPUT's buffer, without a limit.
 pub const SERVER_OUTPUT_ON: &str = "begin dbms_output.enable(null); end;";
+pub const SERVER_OUTPUT_OFF: &str = "begin dbms_output.disable; end;";
 
 /// One row: the lines DBMS_OUTPUT holds, taken from it; NULL for none.
 pub const SERVER_OUTPUT: &str = "\

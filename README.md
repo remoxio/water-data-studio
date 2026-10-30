@@ -311,6 +311,11 @@ for a batch's first result), and Oracle's, whose results stay read only; a
 read-only cell's menu says why. A result's changes run on a connection of
 its own, or, with Auto Commit off, in the window's open transaction (back to
 a savepoint when one fails).
+What a script prints (PostgreSQL's notices, SQL Server's PRINT, Oracle's
+DBMS_OUTPUT, read after each batch) shows in Messages, which comes to the
+front after a run without result sets. Query › Show DBMS_OUTPUT (Alt+F9),
+on by default, is an Oracle window's own: off, its runs neither turn
+DBMS_OUTPUT on nor read it, and the server stops keeping it.
 Query › Stop (Shift+F5) cancels the statement running, or a page of rows
 being read, and runs no more of the script; the server tells it stopped
 (`canceling statement due to user request`, ORA-01013). Query › Auto

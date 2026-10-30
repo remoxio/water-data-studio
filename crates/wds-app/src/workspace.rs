@@ -302,12 +302,12 @@ impl Workspace {
             // The AI Assist tab shows once a provider is chosen, on its side.
             this.follow_ai_side(cx);
         });
-        // Server › DBA Tools follows the server selected, Query › Auto
-        // Commit the Query Analyzer.
+        // Server › DBA Tools follows the server selected, Query's checked
+        // items the Query Analyzer.
         let server_type = cx.observe_global::<crate::menus::MenuServer>(|this, cx| {
             this.menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx))
         });
-        let auto_commit = cx.observe_global::<crate::menus::MenuAutoCommit>(|this, cx| {
+        let auto_commit = cx.observe_global::<crate::menus::MenuQuery>(|this, cx| {
             this.menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx))
         });
         let area = Self::new_area(&registry, cx);

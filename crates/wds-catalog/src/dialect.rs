@@ -8,8 +8,9 @@ use crate::{Expand, Node, Quote, db2, mssql, mysql, oracle, postgres, sqlite};
 /// What statements print to a buffer of the session, read after each.
 #[derive(Debug, Clone, Copy)]
 pub struct ServerOutput {
-    /// Turns the buffer on.
+    /// Turns the buffer on, and off.
     pub enable: &'static str,
+    pub disable: &'static str,
     /// One row: what was printed since, its lines; NULL for nothing.
     pub read: &'static str,
 }
@@ -293,6 +294,7 @@ impl Dialect {
         match self {
             Dialect::Oracle => Some(ServerOutput {
                 enable: oracle::SERVER_OUTPUT_ON,
+                disable: oracle::SERVER_OUTPUT_OFF,
                 read: oracle::SERVER_OUTPUT,
             }),
             _ => None,

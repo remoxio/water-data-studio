@@ -78,6 +78,13 @@ pub trait Document: Render + Focusable + EventEmitter<DocumentEvent> {
     {
     }
 
+    /// Its tab became the area's active one.
+    fn activated(&mut self, _: &mut Context<Self>)
+    where
+        Self: Sized,
+    {
+    }
+
     /// The file it edits.
     fn file(&self) -> Option<&std::path::Path> {
         None
@@ -114,6 +121,7 @@ trait DocumentHandle {
     fn server(&self, cx: &App) -> Option<String>;
     fn discard_text(&self, cx: &App) -> &'static str;
     fn closed(&self, cx: &mut App);
+    fn activated(&self, cx: &mut App);
     fn edits(&self, path: &std::path::Path, cx: &App) -> bool;
     fn file_moved(&self, from: &std::path::Path, to: &std::path::Path, cx: &mut App);
     fn focus(&self, window: &mut Window, cx: &mut App);
@@ -162,6 +170,10 @@ impl<T: Document> DocumentHandle for Entity<T> {
 
     fn closed(&self, cx: &mut App) {
         self.update(cx, |document, cx| document.closed(cx));
+    }
+
+    fn activated(&self, cx: &mut App) {
+        self.update(cx, |document, cx| document.activated(cx));
     }
 
     fn edits(&self, path: &std::path::Path, cx: &App) -> bool {
@@ -433,6 +445,7 @@ impl WorkArea {
         };
         self.active = ix;
         tab.focus(window, cx);
+        tab.activated(cx);
         cx.notify();
     }
 

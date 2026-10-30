@@ -49,7 +49,7 @@ use crate::menus::{
     FindNext, FindPrevious, FindWordAtCaret, Fold, FoldAll, FoldSelection, Pending, QUERY_WINDOW,
     RefreshAutoSchema, ResultsForm, ResultsGrid, ResultsText, ResultsToggle, RollbackTransaction,
     Save, SaveAs, SaveResults, StopQuery, ToLowerCase, ToUpperCase, ToggleAutoCommit,
-    ToggleAutoComplete, Unfold, UnfoldAll, UnfoldSelection, ViewValue,
+    ToggleAutoComplete, ToggleServerOutput, Unfold, UnfoldAll, UnfoldSelection, ViewValue,
 };
 use crate::message::Message;
 use crate::minimap::Minimap;
@@ -602,6 +602,8 @@ pub struct QueryWindow {
     auto_commit: bool,
     /// Something ran since the last Commit or Rollback, auto commit off.
     transaction: bool,
+    /// Runs read what the server prints (Oracle's DBMS_OUTPUT).
+    server_output: bool,
     /// Runs shown, which drop the tables found for older ones.
     runs: usize,
     running: bool,
@@ -747,7 +749,7 @@ impl QueryWindow {
             }
         });
         let focused = cx.on_focus_in(&editor.read(cx).focus_handle(cx), window, |this, _, cx| {
-            crate::menus::set_auto_commit(this.auto_commit, cx)
+            this.show_menu(cx)
         });
         let keeps = !text.is_empty();
         let mut this = Self {
@@ -770,6 +772,7 @@ impl QueryWindow {
             stop: Arc::default(),
             auto_commit: true,
             transaction: false,
+            server_output: true,
             runs: 0,
             running: false,
             status: None,
@@ -1009,6 +1012,47 @@ impl QueryWindow {
         cx.notify();
     }
 
+    /// The Query menu's checked items show the window.
+    fn show_menu(&self, cx: &mut App) {
+        let server_output = self
+            .dialect
+            .and_then(Dialect::server_output)
+            .map(|_| self.server_output);
+        let query = crate::menus::MenuQuery {
+            auto_commit: self.auto_commit,
+            server_output,
+        };
+        crate::menus::set_query(query, cx);
+    }
+
+    /// Query › Show DBMS_OUTPUT: whether runs read what the server prints;
+    /// turned off, the server stops keeping it.
+    fn toggle_server_output(
+        &mut self,
+        _: &ToggleServerOutput,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(output) = self.dialect.and_then(Dialect::server_output) else {
+            return;
+        };
+        self.server_output = !self.server_output;
+        // Queued on the connection; nothing waits for it.
+        if let (false, Some(session)) = (self.server_output, &self.session) {
+            drop(session.run(move |conn| {
+                if let Some(conn) = conn {
+                    let _ = conn.execute(output.disable, None);
+                }
+            }));
+        }
+        self.show_menu(cx);
+        let told = match self.server_output {
+            true => "DBMS_OUTPUT shows in Messages after each batch",
+            false => "DBMS_OUTPUT is not read",
+        };
+        self.tell(told.into(), cx);
+    }
+
     /// Query › Auto Commit. Turned on with a transaction open, it asks
     /// whether to commit that or roll it back first.
     fn toggle_auto_commit(
@@ -1022,7 +1066,7 @@ impl QueryWindow {
         }
         if !self.transaction {
             self.auto_commit = !self.auto_commit;
-            crate::menus::set_auto_commit(self.auto_commit, cx);
+            self.show_menu(cx);
             return cx.notify();
         }
         let this = cx.entity().downgrade();
@@ -1040,7 +1084,7 @@ impl QueryWindow {
             let _ = this.update(cx, |this, cx| {
                 let then: Then = Box::new(|this, _, cx| {
                     this.auto_commit = true;
-                    crate::menus::set_auto_commit(true, cx);
+                    this.show_menu(cx);
                 });
                 this.end_transaction(commit, Some(then), window, cx)
             });
@@ -1180,7 +1224,10 @@ impl QueryWindow {
             return;
         };
         let started = chrono::Local::now();
-        let output = self.dialect.and_then(Dialect::server_output);
+        let output = self
+            .dialect
+            .and_then(Dialect::server_output)
+            .filter(|_| self.server_output);
         // USE is a reserved word: anywhere else, in a comment or a string,
         // it costs one more read.
         let moves = batches.iter().any(|sql| {
@@ -1444,10 +1491,11 @@ impl QueryWindow {
         self.messages_text.set(&messages, window, cx);
         self.text = text;
         self.refresh_text(window, cx);
-        self.result_tab = if errors > 0 && self.results.is_empty() {
-            1
-        } else {
-            0
+        // Without result sets, the messages: what ran, printed or failed.
+        // The Text page has them too.
+        self.result_tab = match self.results.is_empty() {
+            true if errors > 0 || self.output != Output::Text => 1,
+            _ => 0,
         };
         self.find_tables(lookups, window, cx);
         self.count_results(window, cx);
@@ -3929,6 +3977,10 @@ impl Document for QueryWindow {
                 .any(|result| result.grid.read(cx).delegate().pending().any())
     }
 
+    fn activated(&mut self, cx: &mut Context<Self>) {
+        self.show_menu(cx);
+    }
+
     fn closed(&mut self, _: &mut Context<Self>) {
         self.closed = true;
         crate::history::remove(&self.history);
@@ -4078,6 +4130,7 @@ impl Render for QueryWindow {
             .on_action(cx.listener(Self::execute))
             .on_action(cx.listener(Self::stop))
             .on_action(cx.listener(Self::toggle_auto_commit))
+            .on_action(cx.listener(Self::toggle_server_output))
             .on_action(cx.listener(|this, _: &CommitTransaction, window, cx| {
                 this.end_transaction(true, None, window, cx)
             }))

@@ -44,6 +44,7 @@ actions!(
         ToggleAutoCommit,
         CommitTransaction,
         RollbackTransaction,
+        ToggleServerOutput,
         FormatStatement,
         FormatScript,
         Describe,
@@ -138,18 +139,30 @@ pub fn set_server_type(server_type: Option<String>, cx: &mut App) {
     }
 }
 
-/// Whether the Query Analyzer last focused commits each statement, as
-/// Query › Auto Commit shows.
-pub struct MenuAutoCommit(bool);
+/// The Query Analyzer last focused, as the Query menu's checked items
+/// show it.
+#[derive(Clone, Copy, PartialEq)]
+pub struct MenuQuery {
+    /// Each statement commits as it ends.
+    pub auto_commit: bool,
+    /// What the server prints shows, where it has DBMS_OUTPUT.
+    pub server_output: Option<bool>,
+}
 
-impl Global for MenuAutoCommit {}
+impl Default for MenuQuery {
+    fn default() -> Self {
+        Self {
+            auto_commit: true,
+            server_output: None,
+        }
+    }
+}
 
-pub fn set_auto_commit(on: bool, cx: &mut App) {
-    if cx
-        .try_global::<MenuAutoCommit>()
-        .is_none_or(|known| known.0 != on)
-    {
-        cx.set_global(MenuAutoCommit(on));
+impl Global for MenuQuery {}
+
+pub fn set_query(query: MenuQuery, cx: &mut App) {
+    if cx.try_global::<MenuQuery>() != Some(&query) {
+        cx.set_global(query);
         refresh(cx);
     }
 }
@@ -196,8 +209,7 @@ struct Builder {
     menu: SharedString,
     mac: bool,
     auto_complete: bool,
-    /// The Query Analyzer last focused commits each statement.
-    auto_commit: bool,
+    query: MenuQuery,
     /// Aqua Data Studio has registered servers here, to import.
     ads: bool,
     /// The files File › Open Recent lists, newest first.
@@ -735,7 +747,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.query_action("Describe", "secondary-d", Describe),
                 sep(),
                 b.query_action("Auto Commit", "secondary-shift-a", ToggleAutoCommit)
-                    .checked(b.auto_commit),
+                    .checked(b.query.auto_commit),
                 b.query_action("Commit", "secondary-shift-c", CommitTransaction),
                 b.query_action("Rollback", "secondary-shift-r", RollbackTransaction),
                 sep(),
@@ -758,7 +770,9 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 sep(),
                 b.pending("Show Text", "secondary-shift-f7"),
                 b.pending("Show Text History", "secondary-shift-f8"),
-                b.pending("Show DBMS_OUTPUT", "alt-f9"),
+                b.query_action("Show DBMS_OUTPUT", "alt-f9", ToggleServerOutput)
+                    .checked(b.query.server_output == Some(true))
+                    .disabled(b.query.server_output.is_none()),
                 b.pending("Show Grid", "secondary-shift-f10"),
                 b.pending("Show Pivot Grid", ""),
                 b.pending("Show Form", ""),
@@ -928,7 +942,7 @@ fn builder(cx: &App) -> Builder {
     Builder {
         mac: cfg!(target_os = "macos"),
         auto_complete: cx.global::<Options>().check(options::AUTO_COMPLETE),
-        auto_commit: cx.try_global::<MenuAutoCommit>().is_none_or(|on| on.0),
+        query: cx.try_global::<MenuQuery>().copied().unwrap_or_default(),
         ads: crate::ads_import::default_folder().is_some_and(|folder| folder.is_dir()),
         recent: crate::recent::files(cx),
         server_type: cx
