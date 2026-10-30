@@ -365,6 +365,12 @@ enum Output {
     Text,
 }
 
+/// A line of a run's Text page, or a result with its rows as read.
+enum TextPart {
+    Line(String, bool),
+    Result(usize),
+}
+
 /// In the switch's order.
 const OUTPUTS: [Output; 4] = [Output::Hidden, Output::Grid, Output::Form, Output::Text];
 
@@ -591,6 +597,9 @@ pub struct QueryWindow {
     results_gone: bool,
     messages_text: OutputText,
     results_text: OutputText,
+    /// The run's Text page; filled in when it shows.
+    text: Vec<TextPart>,
+    text_stale: bool,
     /// What shows instead of the results till the next run.
     sheet: Option<Sheet>,
     /// Results (0) or Messages (1).
@@ -719,7 +728,9 @@ impl QueryWindow {
             slid_at: None,
             results_gone: false,
             messages_text: OutputText::new(window, cx),
-            results_text: OutputText::new(window, cx),
+            results_text: OutputText::tables(window, cx),
+            text: Vec::new(),
+            text_stale: false,
             sheet: None,
             result_tab: 0,
             dialect,
@@ -949,7 +960,7 @@ impl QueryWindow {
         // The results whose table is looked for.
         let mut lookups = Vec::new();
         // The text page: each result as text, between the messages.
-        let mut text: Vec<(String, bool)> = Vec::new();
+        let mut text = Vec::new();
         for outcome in outcomes {
             match outcome {
                 Outcome::Rows {
@@ -1006,14 +1017,7 @@ impl QueryWindow {
                         None => "",
                     };
                     let told = format!("{count} record(s) selected{more} [Time: {millis}ms]");
-                    text.extend(
-                        output_text::table_lines(table.table())
-                            .into_iter()
-                            .map(|l| (l, false)),
-                    );
-                    text.push((String::new(), false));
-                    text.push((told.clone(), false));
-                    text.push((String::new(), false));
+                    text.push(TextPart::Result(ix));
                     self.messages.push((told, false));
                     let first = (count > 0).then_some(0);
                     let grid =
@@ -1098,19 +1102,19 @@ impl QueryWindow {
                 }
                 Outcome::Count { count, millis } => {
                     let told = format!("{count} record(s) affected [Time: {millis}ms]");
-                    text.push((told.clone(), false));
-                    text.push((String::new(), false));
+                    text.push(TextPart::Line(told.clone(), false));
+                    text.push(TextPart::Line(String::new(), false));
                     self.messages.push((told, false));
                 }
                 Outcome::Error { message } => {
                     for line in message.lines() {
-                        text.push((line.to_owned(), true));
+                        text.push(TextPart::Line(line.to_owned(), true));
                     }
-                    text.push((String::new(), false));
+                    text.push(TextPart::Line(String::new(), false));
                     self.messages.push((message, true));
                 }
                 Outcome::Message { text: told } => {
-                    text.push((told.clone(), false));
+                    text.push(TextPart::Line(told.clone(), false));
                     self.messages.push((told, false));
                     continue;
                 }
@@ -1118,7 +1122,7 @@ impl QueryWindow {
             self.messages.push((String::new(), false));
         }
         let executed = format!("[Executed: {stamp}] [Execution: {total}ms]");
-        text.push((executed.clone(), false));
+        text.push(TextPart::Line(executed.clone(), false));
         self.messages.push((executed, false));
         // An error's lines are red each, as they are shown.
         let messages: Vec<(String, bool)> = self
@@ -1133,7 +1137,8 @@ impl QueryWindow {
             })
             .collect();
         self.messages_text.set(&messages, window, cx);
-        self.results_text.set(&text, window, cx);
+        self.text = text;
+        self.refresh_text(window, cx);
         self.result_tab = if errors > 0 && self.results.is_empty() {
             1
         } else {
@@ -1169,16 +1174,59 @@ impl QueryWindow {
                 let Ok(Ok(count)) = done.await else {
                     return;
                 };
-                let _ = this.update(cx, |this, cx| {
+                let _ = this.update_in(cx, |this, window, cx| {
                     if this.runs == runs
                         && let Some(result) = this.results.get_mut(ix)
                     {
                         result.count = Some(count);
+                        this.refresh_text(window, cx);
                         cx.notify();
                     }
                 });
             })
             .detach();
+        }
+    }
+
+    /// The Text page: each result with its rows as read, between the messages.
+    fn text_lines(&self, cx: &App) -> Vec<(String, bool)> {
+        let mut lines = Vec::new();
+        for part in &self.text {
+            let ix = match part {
+                TextPart::Line(line, error) => {
+                    lines.push((line.clone(), *error));
+                    continue;
+                }
+                TextPart::Result(ix) => *ix,
+            };
+            let Some(result) = self.results.get(ix) else {
+                continue;
+            };
+            let table = result.grid.read(cx).delegate().table();
+            let read = table.rows.len();
+            let records = match result.count.filter(|count| *count > read as u64) {
+                Some(count) => format!("{read} of {count} record(s)"),
+                None => format!("{read} record(s)"),
+            };
+            let more = match result.paging {
+                Some(_) => ", more as the grid scrolls",
+                None => "",
+            };
+            let lines_of = output_text::table_lines(table);
+            lines.extend(lines_of.into_iter().map(|line| (line, false)));
+            lines.push((String::new(), false));
+            lines.push((format!("{records} selected{more}{}", result.timing), false));
+            lines.push((String::new(), false));
+        }
+        lines
+    }
+
+    /// Fills the Text page again when it shows, else once it does.
+    fn refresh_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.text_stale = self.output != Output::Text;
+        if !self.text_stale {
+            let lines = self.text_lines(cx);
+            self.results_text.set(&lines, window, cx);
         }
     }
 
@@ -1264,6 +1312,7 @@ impl QueryWindow {
                     .grid
                     .update(cx, |grid, _| grid.delegate_mut().stop_loading());
                 self.tell(format!("Reading more rows failed: {message}"), cx);
+                self.refresh_text(window, cx);
                 if let Some(then) = paging.then.take() {
                     then(self, window, cx);
                 }
@@ -1299,6 +1348,7 @@ impl QueryWindow {
                 None
             }
         };
+        self.refresh_text(window, cx);
         if let Some(then) = then {
             then(self, window, cx);
         }
@@ -2252,7 +2302,7 @@ impl QueryWindow {
     }
 
     /// Slides the results in or out when they are shown or hidden.
-    fn show_output(&mut self, output: Output, cx: &mut Context<Self>) {
+    fn show_output(&mut self, output: Output, window: &mut Window, cx: &mut Context<Self>) {
         let hide = output == Output::Hidden;
         if hide != (self.output == Output::Hidden) {
             self.slides += 1;
@@ -2276,16 +2326,19 @@ impl QueryWindow {
             self.shown = output;
         }
         self.output = output;
+        if self.text_stale {
+            self.refresh_text(window, cx);
+        }
         cx.notify();
     }
 
     /// Hides the results, or shows them as they were last shown.
-    fn toggle_output(&mut self, cx: &mut Context<Self>) {
+    fn toggle_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let output = match self.output {
             Output::Hidden => self.shown,
             _ => Output::Hidden,
         };
-        self.show_output(output, cx);
+        self.show_output(output, window, cx);
     }
 
     /// The results' height for the pointer at `y` over a split of `bounds`,
@@ -2436,7 +2489,9 @@ impl QueryWindow {
             .child(tab("Grid", AppIcon::Table, self.output == Output::Grid))
             .child(tab("Form", AppIcon::Form, self.output == Output::Form))
             .child(tab("Text", AppIcon::AlignLeft, self.output == Output::Text))
-            .on_click(cx.listener(|this, ix: &usize, _, cx| this.show_output(OUTPUTS[*ix], cx)))
+            .on_click(cx.listener(|this, ix: &usize, window, cx| {
+                this.show_output(OUTPUTS[*ix], window, cx)
+            }))
     }
 
     /// Where the window is and what its editor holds, for the AI assistant.
@@ -2490,7 +2545,12 @@ impl QueryWindow {
                     true => format!("All {} results", self.results.len()),
                     false => format!("{} record(s)", records(&self.results[0])),
                 },
-                page: Some(self.results_text.editor.read(cx).value().to_string()),
+                page: Some(
+                    self.text_lines(cx)
+                        .into_iter()
+                        .map(|(line, _)| line + "\n")
+                        .collect(),
+                ),
                 number: None,
             },
         };
@@ -2567,20 +2627,16 @@ impl QueryWindow {
         cx: &mut Context<Self>,
     ) {
         let lines: Vec<(String, bool)> = text.lines().map(|l| (l.to_owned(), false)).collect();
-        let description = OutputText::new(window, cx);
-        // Its tables scroll sideways.
-        description
-            .editor
-            .update(cx, |editor, cx| editor.set_soft_wrap(false, window, cx));
+        let description = OutputText::tables(window, cx);
         description.set(&lines, window, cx);
-        self.show_sheet(Sheet::Description(description), cx);
+        self.show_sheet(Sheet::Description(description), window, cx);
         self.tell(told, cx);
     }
 
-    fn show_sheet(&mut self, sheet: Sheet, cx: &mut Context<Self>) {
+    fn show_sheet(&mut self, sheet: Sheet, window: &mut Window, cx: &mut Context<Self>) {
         self.sheet = Some(sheet);
         if self.output == Output::Hidden {
-            self.show_output(self.shown, cx);
+            self.show_output(self.shown, window, cx);
         }
         cx.notify();
     }
@@ -2662,14 +2718,14 @@ impl QueryWindow {
                     Err(message) => entries.push(Entry::Failed { sql, message }),
                 }
             }
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.running = false;
                 let failed = entries
                     .iter()
                     .filter(|e| matches!(e, Entry::Failed { .. }))
                     .count();
                 let plan = cx.new(|_| PlanView::new(dialect, entries, run));
-                this.show_sheet(Sheet::Plan(plan), cx);
+                this.show_sheet(Sheet::Plan(plan), window, cx);
                 let done = match run {
                     true => "Plan explained, its statements run and rolled back",
                     false => "Plan explained",
@@ -3545,16 +3601,18 @@ impl Render for QueryWindow {
         let body = self.render_split(editor.into_any_element(), results, cx);
         let theme = cx.theme();
         code_menu::listen(v_flex().size_full().key_context(QUERY_WINDOW), cx)
+            .on_action(cx.listener(|this, _: &ResultsGrid, window, cx| {
+                this.show_output(Output::Grid, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ResultsText, window, cx| {
+                this.show_output(Output::Text, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ResultsForm, window, cx| {
+                this.show_output(Output::Form, window, cx)
+            }))
             .on_action(
-                cx.listener(|this, _: &ResultsGrid, _, cx| this.show_output(Output::Grid, cx)),
+                cx.listener(|this, _: &ResultsToggle, window, cx| this.toggle_output(window, cx)),
             )
-            .on_action(
-                cx.listener(|this, _: &ResultsText, _, cx| this.show_output(Output::Text, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &ResultsForm, _, cx| this.show_output(Output::Form, cx)),
-            )
-            .on_action(cx.listener(|this, _: &ResultsToggle, _, cx| this.toggle_output(cx)))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(false, window, cx)))
             .on_action(cx.listener(|this, _: &SaveAs, window, cx| this.save(true, window, cx)))
             .on_action(

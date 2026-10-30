@@ -27,6 +27,16 @@ struct Errors {
 
 impl OutputText {
     pub fn new(window: &mut Window, cx: &mut App) -> Self {
+        Self::build(true, window, cx)
+    }
+
+    /// Unwrapped: its tables scroll sideways, and its lines are not each
+    /// measured to wrap them, which takes long for many.
+    pub fn tables(window: &mut Window, cx: &mut App) -> Self {
+        Self::build(false, window, cx)
+    }
+
+    fn build(wrap: bool, window: &mut Window, cx: &mut App) -> Self {
         let errors = Rc::new(RefCell::new(Errors {
             ranges: Vec::new(),
             color: cx.theme().red,
@@ -36,7 +46,8 @@ impl OutputText {
             let mut editor = EditorState::new(window, cx)
                 .language("text")
                 .line_number(false)
-                .folding(false);
+                .folding(false)
+                .soft_wrap(wrap);
             editor.set_highlighter_factory(
                 Rc::new(move |_| {
                     Some(Box::new(ErrorLines(shared.clone())) as Box<dyn InputHighlighter>)
