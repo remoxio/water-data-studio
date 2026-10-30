@@ -37,14 +37,6 @@ pub fn literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
-pub fn select_top(schema: Option<&str>, table: &str, rows: usize, quote: Quote) -> String {
-    let table = match schema {
-        Some(schema) => qualified(schema, table, quote),
-        None => name(table, quote),
-    };
-    format!("SELECT * FROM {table} FETCH FIRST {rows} ROWS ONLY")
-}
-
 pub fn create_schema(schema: &str, quote: Quote) -> String {
     format!("CREATE SCHEMA {}", name(schema, quote))
 }

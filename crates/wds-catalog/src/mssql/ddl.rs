@@ -335,11 +335,6 @@ pub fn drop_database(database: &str, quote: Quote) -> String {
     format!("DROP DATABASE {}", name(database, quote))
 }
 
-pub fn select_top(schema: Option<&str>, table: &str, rows: usize, quote: Quote) -> String {
-    let table = qualified(schema.unwrap_or_default(), table, quote);
-    format!("SELECT TOP {rows} * FROM {table}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -388,14 +383,6 @@ mod tests {
         assert_eq!(
             drop_database("water data", Quote::Needed),
             "DROP DATABASE [water data]"
-        );
-        assert_eq!(
-            select_top(Some("hydro"), "alerts", 1000, Quote::Needed),
-            "SELECT TOP 1000 * FROM hydro.alerts"
-        );
-        assert_eq!(
-            select_top(None, "Order", 10, Quote::Needed),
-            "SELECT TOP 10 * FROM [Order]"
         );
     }
 }

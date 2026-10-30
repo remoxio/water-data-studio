@@ -12,8 +12,8 @@ use gpui_kit::component::animation::ease_in_out_cubic;
 
 use gpui_kit::component::button::{Button, ButtonVariants, Toggle, ToggleVariants};
 use gpui_kit::component::input::{
-    Copy, Cut, Editor, EditorState, Escape, Input, InputEvent, InputState, NumberInput, Paste,
-    Position, Redo, Replace, Search, SelectAll, Undo,
+    Copy, Cut, Editor, EditorState, Escape, Input, InputEvent, InputState, Paste, Position, Redo,
+    Replace, Search, SelectAll, Undo,
 };
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
@@ -436,8 +436,6 @@ struct Unread {
     cursor: Cursor,
     /// Its columns as the driver told them, to mask the rows read after.
     columns: Vec<wds_jdbc::Column>,
-    /// The rows Max Results lets read still.
-    left: Option<usize>,
 }
 
 /// A result's rows still to read, a page at a time as its grid scrolls,
@@ -476,9 +474,7 @@ impl ResultView {
         let more = match &self.paging {
             Some(paging) if paging.reading => ", reading more…",
             Some(_) if count.is_none() || shown != total => ", more as you scroll",
-            Some(_) => "",
-            None if grid.table().truncated => " (more available)",
-            None => "",
+            _ => "",
         };
         format!("{records}{more}{}{partly}", self.timing)
     }
@@ -551,7 +547,6 @@ pub struct QueryWindow {
     file: Option<TextFile>,
     edited: bool,
     folds: Rc<RefCell<sql_highlighter::Folds>>,
-    max_results: Entity<InputState>,
     /// The window's own connection, opened on the first run.
     session: Option<Session>,
     /// Another one, which finds the tables of results and changes their
@@ -703,7 +698,6 @@ impl QueryWindow {
             file: None,
             edited: false,
             folds: folds.unwrap_or_default(),
-            max_results: cx.new(|cx| InputState::new(window, cx).placeholder("Max Results")),
             session: None,
             edit_session: None,
             count_stop: Arc::default(),
@@ -882,14 +876,6 @@ impl QueryWindow {
         if batches.is_empty() {
             return;
         }
-        let max_rows = self
-            .max_results
-            .read(cx)
-            .value()
-            .trim()
-            .parse::<usize>()
-            .ok()
-            .filter(|rows| *rows > 0);
         let run: Then = Box::new(|this, window, cx| this.execute(&Execute, window, cx));
         let Some(reg) = self.registration(run, window, cx) else {
             return;
@@ -909,14 +895,14 @@ impl QueryWindow {
         // Text shows every row at once.
         let paged = self
             .dialect
-            .filter(|_| self.output != Output::Text && max_rows.is_none_or(|max| max > PAGE))
+            .filter(|_| self.output != Output::Text)
             .map(|dialect| sql_edit::Syntax::of(Some(dialect)));
         self.count_stop.store(true, Ordering::Release);
         self.count_stop = Arc::default();
         let done = self
             .session
             .get_or_insert_with(Session::new)
-            .run(move |conn| run_script(conn, &reg, batches, max_rows, output, current, paged));
+            .run(move |conn| run_script(conn, &reg, batches, output, current, paged));
         self.running = true;
         self.status = Some("Executing…".into());
         cx.notify();
@@ -1015,10 +1001,9 @@ impl QueryWindow {
                         }));
                     }
                     let count = table.table().rows.len();
-                    let more = match (&unread, table.table().truncated) {
-                        (Some(_), _) => ", more as you scroll",
-                        (None, true) => " (more available)",
-                        (None, false) => "",
+                    let more = match &unread {
+                        Some(_) => ", more as you scroll",
+                        None => "",
                     };
                     let told = format!("{count} record(s) selected{more} [Time: {millis}ms]");
                     text.extend(
@@ -1226,10 +1211,9 @@ impl QueryWindow {
             return;
         }
         paging.reading = true;
-        let left = paging.unread.left;
         let rows = match all {
-            true => left.unwrap_or(usize::MAX),
-            false => left.map_or(PAGE, |left| left.min(PAGE)),
+            true => usize::MAX,
+            false => PAGE,
         };
         let (cursor, columns) = (paging.unread.cursor, paging.unread.columns.clone());
         let sql = result.origin.sql.clone();
@@ -1240,10 +1224,6 @@ impl QueryWindow {
             let (rows, more) = conn
                 .fetch(cursor, rows)
                 .map_err(|err| error_text(&err.to_string()))?;
-            // Max Results reached: no more are read.
-            if more && left == Some(rows.len()) {
-                conn.close_cursor(cursor);
-            }
             let (_, rows) = crate::export_data::masked(&reg, &sql, &columns, rows);
             Ok((rows, more))
         });
@@ -1293,9 +1273,8 @@ impl QueryWindow {
         let first = result.grid.read(cx).delegate().table().rows.len();
         result.pages.push((first, paging.read));
         paging.read += rows.len();
-        paging.unread.left = paging.unread.left.map(|left| left - rows.len());
         let columns = result.grid.read(cx).delegate().table().columns.clone();
-        let ended = !more || paging.unread.left == Some(0);
+        let ended = !more;
         result.grid.update(cx, |grid, cx| {
             let delegate = grid.delegate_mut();
             delegate.append(ResultTable {
@@ -2658,18 +2637,10 @@ impl QueryWindow {
         let Some(reg) = self.registration(then, window, cx) else {
             return;
         };
-        let max_rows = self
-            .max_results
-            .read(cx)
-            .value()
-            .trim()
-            .parse::<usize>()
-            .ok()
-            .filter(|rows| *rows > 0);
         let done = self
             .session
             .get_or_insert_with(Session::new)
-            .run(move |conn| run_explain(conn, &reg, units, explain, max_rows));
+            .run(move |conn| run_explain(conn, &reg, units, explain));
         self.running = true;
         self.status = Some("Explaining…".into());
         cx.notify();
@@ -2996,7 +2967,6 @@ fn run_explain(
     reg: &Registration,
     units: Vec<String>,
     explain: &Explain,
-    max_rows: Option<usize>,
 ) -> Vec<(String, Result<Vec<Vec<Row>>, String>)> {
     if let Err(err) = session::connect(conn, reg) {
         return vec![(String::new(), Err(error_text(&err.to_string())))];
@@ -3019,7 +2989,7 @@ fn run_explain(
                 return (sql, Err(error_text(&err.to_string())));
             }
             for statement in (explain.wrap)(&sql) {
-                match connection.execute(&statement, max_rows) {
+                match connection.execute(&statement, None) {
                     Ok(results) => match plan_rows(results) {
                         Ok(more) => rows.push(more),
                         Err(message) => failed = Some(message),
@@ -3313,7 +3283,6 @@ fn run_script(
     conn: &mut Option<Connection>,
     reg: &Registration,
     batches: Vec<String>,
-    max_rows: Option<usize>,
     output: Option<ServerOutput>,
     current: Option<&str>,
     paged: Option<sql_edit::Syntax>,
@@ -3339,9 +3308,9 @@ fn run_script(
         let start = Instant::now();
         let connection = conn.as_ref().expect("connected above");
         let result = match paged.is_some_and(|syntax| sql_edit::single_query(&sql, syntax)) {
-            true => connection.execute_paged(&sql, PAGE, max_rows, Values::Summary),
+            true => connection.execute_paged(&sql, PAGE, None, Values::Summary),
             false => connection
-                .execute_as(&sql, max_rows, Values::Summary)
+                .execute_as(&sql, None, Values::Summary)
                 .map(|results| (results, None)),
         };
         let millis = start.elapsed().as_millis();
@@ -3363,7 +3332,6 @@ fn run_script(
                         StatementResult::Rows(table) => Some(Unread {
                             cursor,
                             columns: table.columns.clone(),
-                            left: max_rows.map(|max| max - table.rows.len()),
                         }),
                         _ => None,
                     })
@@ -3646,15 +3614,11 @@ impl Render for QueryWindow {
                     .update(cx, |bar, cx| bar.find_word_at_caret(window, cx))
             }))
             .child(self.toolbar("query-edit", first_row(), cx))
-            .child(
-                self.toolbar(
-                    "query-run",
-                    second_row(cx.global::<Options>().check(options::AUTO_COMPLETE)),
-                    cx,
-                )
-                .content(separator(cx))
-                .content(div().w(px(150.)).child(NumberInput::new(&self.max_results))),
-            )
+            .child(self.toolbar(
+                "query-run",
+                second_row(cx.global::<Options>().check(options::AUTO_COMPLETE)),
+                cx,
+            ))
             .child(
                 h_flex()
                     .px_2()

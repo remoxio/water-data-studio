@@ -32,14 +32,6 @@ pub fn qualified(schema: &str, name: &str, quote: Quote) -> String {
     }
 }
 
-pub fn select_top(schema: Option<&str>, table: &str, rows: usize, quote: Quote) -> String {
-    let table = match schema {
-        Some(schema) => qualified(schema, table, quote),
-        None => name(table, quote),
-    };
-    format!("SELECT * FROM {table} FETCH FIRST {rows} ROWS ONLY")
-}
-
 /// A schema is a user; one only to own objects has no password.
 pub fn create_schema(schema: &str, quote: Quote) -> String {
     format!("CREATE USER {} NO AUTHENTICATION", name(schema, quote))
@@ -330,10 +322,6 @@ mod tests {
         assert_eq!(name("LEVEL", Quote::Needed), "\"LEVEL\"");
         assert_eq!(name("ALERT$LOG", Quote::Needed), "ALERT$LOG");
         assert_eq!(name("STATIONS", Quote::Always), "\"STATIONS\"");
-        assert_eq!(
-            select_top(Some("HYDRO"), "ALERTS", 1000, Quote::Needed),
-            "SELECT * FROM HYDRO.ALERTS FETCH FIRST 1000 ROWS ONLY"
-        );
     }
 
     #[test]

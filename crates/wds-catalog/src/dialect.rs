@@ -246,22 +246,13 @@ impl Dialect {
         format!("{}.{}", self.name(schema, quote), self.name(table, quote))
     }
 
-    /// The first `rows` rows of a table; `schema` is left out when `None`.
-    pub fn select_top(
-        self,
-        schema: Option<&str>,
-        table: &str,
-        rows: usize,
-        quote: Quote,
-    ) -> String {
-        match self {
-            Dialect::Postgres => postgres::ddl::select_top(schema, table, rows, quote),
-            Dialect::SqlServer => mssql::ddl::select_top(schema, table, rows, quote),
-            Dialect::MySql | Dialect::MariaDb => mysql::ddl::select_top(schema, table, rows, quote),
-            Dialect::Oracle => oracle::ddl::select_top(schema, table, rows, quote),
-            Dialect::Sqlite => sqlite::ddl::select_top(schema, table, rows, quote),
-            Dialect::Db2 => db2::ddl::select_top(schema, table, rows, quote),
-        }
+    /// A table's rows; `schema` is left out when `None`.
+    pub fn select_all(self, schema: Option<&str>, table: &str, quote: Quote) -> String {
+        let table = match schema {
+            Some(schema) => self.qualified(schema, table, quote),
+            None => self.name(table, quote),
+        };
+        format!("SELECT * FROM {table}")
     }
 
     pub fn create_schema(self, schema: &str, quote: Quote) -> String {
@@ -328,5 +319,26 @@ impl Dialect {
             Dialect::Sqlite => sqlite::ddl::statements(batch),
             _ => vec![batch.to_owned()],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selects_all_rows() {
+        assert_eq!(
+            Dialect::SqlServer.select_all(Some("hydro"), "Order", Quote::Needed),
+            "SELECT * FROM hydro.[Order]"
+        );
+        assert_eq!(
+            Dialect::Postgres.select_all(None, "Alerts", Quote::Needed),
+            "SELECT * FROM \"Alerts\""
+        );
+        assert_eq!(
+            Dialect::MySql.select_all(Some("waterdata"), "alerts", Quote::Always),
+            "SELECT * FROM `waterdata`.`alerts`"
+        );
     }
 }

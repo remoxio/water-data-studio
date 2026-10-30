@@ -156,15 +156,6 @@ pub fn drop_schema(schema: &str, quote: Quote) -> String {
     format!("DROP SCHEMA {} RESTRICT", name(schema, quote))
 }
 
-/// `schema` is left out when `None`.
-pub fn select_top(schema: Option<&str>, table: &str, rows: usize, quote: Quote) -> String {
-    let table = match schema {
-        Some(schema) => format!("{}.{}", name(schema, quote), name(table, quote)),
-        None => name(table, quote),
-    };
-    format!("SELECT * FROM {table} LIMIT {rows}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,18 +206,6 @@ mod tests {
         assert_eq!(
             drop_database("river_data", Quote::Needed),
             "DROP DATABASE river_data"
-        );
-    }
-
-    #[test]
-    fn select_top_rows() {
-        assert_eq!(
-            select_top(Some("hydro"), "alerts", 1000, Quote::Needed),
-            "SELECT * FROM hydro.alerts LIMIT 1000"
-        );
-        assert_eq!(
-            select_top(None, "Alerts", 10, Quote::Needed),
-            "SELECT * FROM \"Alerts\" LIMIT 10"
         );
     }
 }

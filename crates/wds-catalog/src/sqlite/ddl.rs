@@ -35,11 +35,6 @@ pub fn qualified(schema: &str, name: &str, quote: Quote) -> String {
     }
 }
 
-pub fn select_top(schema: Option<&str>, table: &str, rows: usize, quote: Quote) -> String {
-    let table = qualified(schema.unwrap_or_default(), table, quote);
-    format!("SELECT * FROM {table} LIMIT {rows}")
-}
-
 /// A database of a connection is another file it attaches.
 pub fn create_schema(schema: &str, quote: Quote) -> String {
     format!("ATTACH DATABASE '<file>' AS {}", self::name(schema, quote))

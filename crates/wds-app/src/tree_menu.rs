@@ -20,7 +20,7 @@ actions!(
         DropSchema,
         SchemaProperties,
         ScriptingOptions,
-        SelectTopRows,
+        SelectRows,
         EditTableData,
         CreateTable,
         AlterTable,
@@ -918,11 +918,7 @@ fn object_menu(
             | Folder::SystemViews
     ) {
         menu = menu
-            .menu_icon(
-                "Select Top 1000 Rows",
-                AppIcon::Table2,
-                Box::new(SelectTopRows),
-            )
+            .menu_icon("Select Rows", AppIcon::Table2, Box::new(SelectRows))
             .separator();
     }
     // System objects have none, but for their tables.

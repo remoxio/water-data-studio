@@ -88,7 +88,7 @@ use crate::tree_menu::{
     DropOperator, DropRoutine, DropRule, DropSchema, DropSequence, DropSynonym, DropTable,
     DropTablespace, DropTrigger, DropView, EditTableData, IndexProperties, MoveToServerGroup,
     NewServerGroup, OperatorProperties, RenameServerGroup, RoutineProperties, RuleProperties,
-    RunCommand, SchemaProperties, ScriptObject, ScriptTo, ScriptingOptions, SelectTopRows,
+    RunCommand, SchemaProperties, ScriptObject, ScriptTo, ScriptingOptions, SelectRows,
     SequenceProperties, SynonymProperties, TableProperties, TablespaceProperties, Target,
     TriggerProperties, ViewProperties,
 };
@@ -2265,8 +2265,8 @@ impl Workspace {
         .detach();
     }
 
-    /// Opens the selected table or view's first rows' query, without running it.
-    fn select_top_rows(&mut self, _: &SelectTopRows, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the selected table or view's query, without running it.
+    fn select_rows(&mut self, _: &SelectRows, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.servers.read(cx).selected_target(cx) else {
             return;
         };
@@ -2282,7 +2282,7 @@ impl Workspace {
         let server = target.server;
         let options = cx.global::<Options>();
         let qualify = options.qualify(dialect).then_some(schema.as_str());
-        let select = dialect.select_top(qualify, &name, 1000, options.quote(dialect));
+        let select = dialect.select_all(qualify, &name, options.quote(dialect));
         let script = wds_catalog::script(&[select], &options.separator(dialect));
         self.open_query(&server, db, Some(schema), &script, window, cx);
     }
@@ -4057,7 +4057,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::scripting_options))
             .on_action(cx.listener(Self::query_analyzer))
             .on_action(cx.listener(Self::query_analyzer_as))
-            .on_action(cx.listener(Self::select_top_rows))
+            .on_action(cx.listener(Self::select_rows))
             .on_action(cx.listener(Self::edit_table_data))
             .on_action(cx.listener(Self::create_table))
             .on_action(cx.listener(Self::alter_table))
