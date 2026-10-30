@@ -8,14 +8,15 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 use wds_catalog::Quote;
 use wds_catalog::completion::{TableRef, insert_at, table_refs};
+use wds_catalog::format;
 use wds_catalog::sql_edit::{self, Change, Syntax};
 
 use super::QueryWindow;
 use crate::completion::TableColumns;
 use crate::menus::{
-    ConvertToValueList, FillInAliasedColumns, FillInColumns, FillInValues, KeywordsUpperNamesLower,
-    NewDelete, NewInsert, NewSelect, NewUpdate, SqlToLowerCase, SqlToUpperCase, ToggleBlockComment,
-    ToggleLineComment, ToggleStatementComment,
+    ConvertToValueList, FillInAliasedColumns, FillInColumns, FillInValues, FormatScript,
+    FormatStatement, KeywordsUpperNamesLower, NewDelete, NewInsert, NewSelect, NewUpdate,
+    SqlToLowerCase, SqlToUpperCase, ToggleBlockComment, ToggleLineComment, ToggleStatementComment,
 };
 use crate::options::Options;
 use crate::{sql_highlighter, value_list_dialog};
@@ -85,6 +86,8 @@ pub(super) fn listen(view: Div, cx: &Context<QueryWindow>) -> Div {
     .on_action(cx.listener(|this, _: &ConvertToValueList, window, cx| {
         this.convert_to_value_list(window, cx)
     }))
+    .on_action(cx.listener(|this, _: &FormatStatement, window, cx| this.format(false, window, cx)))
+    .on_action(cx.listener(|this, _: &FormatScript, window, cx| this.format(true, window, cx)))
 }
 
 /// Makes `change`, replacing only the part that differs.
@@ -190,6 +193,53 @@ impl QueryWindow {
                 selection,
             })
         });
+    }
+
+    /// Format Statement: the selection, or the statement at the caret;
+    /// Format Script: all of it.
+    fn format(&mut self, script: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (dialect, separator) = (self.dialect, self.separator(cx));
+        let options = cx.global::<Options>().format();
+        let mut told = None;
+        self.edit(window, cx, |text, selection| {
+            let range = match (script, selection.is_empty()) {
+                (true, _) => 0..text.len(),
+                (false, false) => selection.clone(),
+                (false, true) => {
+                    let found = format::statement_at(text, selection.start, dialect, &separator);
+                    let Some(range) = found else {
+                        told = Some("There is no statement at the caret.");
+                        return None;
+                    };
+                    range
+                }
+            };
+            let line = text[..range.start].rfind('\n').map_or(0, |at| at + 1);
+            let column = text[line..range.start].chars().count();
+            let old = &text[range.clone()];
+            let Some(formatted) = format::format(old, column, dialect, &separator, &options) else {
+                told = Some(
+                    "The SQL was left as it is: formatting it would change more than its layout.",
+                );
+                return None;
+            };
+            let selection = match selection.is_empty() || script {
+                true => {
+                    let caret = selection.start.clamp(range.start, range.end) - range.start;
+                    let caret = range.start + format::moved_offset(old, &formatted, caret);
+                    caret..caret
+                }
+                false => range.start..range.start + formatted.len(),
+            };
+            Some(Change {
+                range,
+                text: formatted,
+                selection,
+            })
+        });
+        if let Some(text) = told {
+            tell(text, window, cx);
+        }
     }
 
     /// The statement for the table named at the caret, or one with the

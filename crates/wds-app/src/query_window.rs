@@ -36,7 +36,7 @@ use wds_catalog::plan::Explain;
 use wds_catalog::scripts::Reads;
 use wds_catalog::table_data::{ColumnSource, described_sources};
 use wds_catalog::{Dialect, Row, ServerOutput, TablePart, describe, sql_edit};
-use wds_jdbc::{Connection, Cursor, ResultTable, StatementResult, Values};
+use wds_jdbc::{Canceller, Connection, Cursor, ResultTable, StatementResult, Values};
 
 use crate::completion::{Location, SqlCompletions};
 use crate::files_panel::FileKind;
@@ -44,11 +44,11 @@ use crate::find_bar::FindBar;
 use crate::icons::AppIcon;
 use crate::large_values::{self, Origin, Request};
 use crate::menus::{
-    CopyWithHeaders, Describe, Execute, ExecuteExplain, ExecuteExplainAnalyze, FindNext,
-    FindPrevious, FindWordAtCaret, Fold, FoldAll, FoldSelection, Pending, QUERY_WINDOW,
-    RefreshAutoSchema, ResultsForm, ResultsGrid, ResultsText, ResultsToggle, Save, SaveAs,
-    SaveResults, ToLowerCase, ToUpperCase, ToggleAutoComplete, Unfold, UnfoldAll, UnfoldSelection,
-    ViewValue,
+    CommitTransaction, CopyWithHeaders, Describe, Execute, ExecuteExplain, ExecuteExplainAnalyze,
+    FindNext, FindPrevious, FindWordAtCaret, Fold, FoldAll, FoldSelection, Pending, QUERY_WINDOW,
+    RefreshAutoSchema, ResultsForm, ResultsGrid, ResultsText, ResultsToggle, RollbackTransaction,
+    Save, SaveAs, SaveResults, StopQuery, ToLowerCase, ToUpperCase, ToggleAutoCommit,
+    ToggleAutoComplete, Unfold, UnfoldAll, UnfoldSelection, ViewValue,
 };
 use crate::message::Message;
 use crate::minimap::Minimap;
@@ -82,6 +82,7 @@ enum Tool {
         action: Box<dyn Action>,
         /// Key context of the action's shortcut.
         context: Option<&'static str>,
+        disabled: bool,
     },
     /// A button that stays pressed while `on`.
     Toggle {
@@ -98,6 +99,13 @@ impl Tool {
     fn tint(mut self, to: Tint) -> Self {
         if let Tool::Button { tint, .. } | Tool::Toggle { tint, .. } = &mut self {
             *tint = to;
+        }
+        self
+    }
+
+    fn disabled(mut self, to: bool) -> Self {
+        if let Tool::Button { disabled, .. } = &mut self {
+            *disabled = to;
         }
         self
     }
@@ -146,6 +154,7 @@ fn tool(icon: AppIcon, label: &'static str, action: impl Action) -> Tool {
         label,
         action: Box::new(action),
         context: None,
+        disabled: false,
     }
 }
 
@@ -157,6 +166,7 @@ fn edit(icon: AppIcon, label: &'static str, action: impl Action) -> Tool {
         label,
         action: Box::new(action),
         context: Some("Input"),
+        disabled: false,
     }
 }
 
@@ -212,7 +222,16 @@ fn first_row() -> Vec<Tool> {
     ]
 }
 
-fn second_row(auto_complete: bool) -> Vec<Tool> {
+/// What the run row's buttons show of the window.
+struct RunState {
+    auto_complete: bool,
+    auto_commit: bool,
+    /// Something runs that Stop stops.
+    busy: bool,
+    transaction: bool,
+}
+
+fn second_row(state: RunState) -> Vec<Tool> {
     use AppIcon as I;
     use Tint::*;
     use Tool::Separator as Sep;
@@ -227,11 +246,23 @@ fn second_row(auto_complete: bool) -> Vec<Tool> {
         )
         .tint(Green),
         tool(I::BinaryTree, "Execute Explain", ExecuteExplain).tint(Cyan),
-        pending(I::PlayerStop, "Stop", "Query", "Stop").tint(Red),
+        tool(I::PlayerStop, "Stop", StopQuery)
+            .tint(Red)
+            .disabled(!state.busy),
         Sep,
-        pending(I::Bolt, "Auto Commit", "Query", "Auto Commit").tint(BlueGreen),
-        pending(I::CircleCheck, "Commit", "Query", "Commit").tint(Green),
-        pending(I::Rotate2, "Rollback", "Query", "Rollback").tint(Orange),
+        Tool::Toggle {
+            icon: I::Bolt,
+            tint: BlueGreen,
+            label: "Auto Commit",
+            action: Box::new(ToggleAutoCommit),
+            on: state.auto_commit,
+        },
+        tool(I::CircleCheck, "Commit", CommitTransaction)
+            .tint(Green)
+            .disabled(!state.transaction),
+        tool(I::Rotate2, "Rollback", RollbackTransaction)
+            .tint(Orange)
+            .disabled(!state.transaction),
         Sep,
         pending(I::RefreshCw, "Reconnect", "Query", "Reconnect").tint(Blue),
         pending(I::PlugOff, "Disconnect", "Query", "Disconnect").tint(Red),
@@ -248,7 +279,7 @@ fn second_row(auto_complete: bool) -> Vec<Tool> {
             tint: Cyan,
             label: "Auto Complete",
             action: Box::new(ToggleAutoComplete),
-            on: auto_complete,
+            on: state.auto_complete,
         },
         pending(
             I::LayersLinked,
@@ -560,6 +591,13 @@ pub struct QueryWindow {
     edit_session: Option<Session>,
     /// Stops the counts of the results shown, for a new run.
     count_stop: Arc<AtomicBool>,
+    canceller: Canceller,
+    /// Set by Stop: the run goes no further.
+    stop: Arc<AtomicBool>,
+    /// Statements commit as each ends; off, they wait for Commit.
+    auto_commit: bool,
+    /// Something ran since the last Commit or Rollback, auto commit off.
+    transaction: bool,
     /// Runs shown, which drop the tables found for older ones.
     runs: usize,
     running: bool,
@@ -609,7 +647,7 @@ pub struct QueryWindow {
     completions: Option<Rc<SqlCompletions>>,
     minimap: Entity<Minimap>,
     find_bar: Entity<FindBar>,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 impl QueryWindow {
@@ -689,10 +727,13 @@ impl QueryWindow {
         let current: SharedString = database.clone().into();
         let databases = cx
             .new(|cx| SelectState::new(vec![current.clone()], Some(IndexPath::new(0)), window, cx));
-        let picked = cx.subscribe(&databases, |this, _, event, cx| {
+        let picked = cx.subscribe_in(&databases, window, |this, _, event, window, cx| {
             if let SelectEvent::Confirm(Some(database)) = event {
-                this.use_database(database.to_string(), cx);
+                this.pick_database(database.to_string(), window, cx);
             }
+        });
+        let focused = cx.on_focus_in(&editor.read(cx).focus_handle(cx), window, |this, _, cx| {
+            crate::menus::set_auto_commit(this.auto_commit, cx)
         });
         Self {
             title,
@@ -710,6 +751,10 @@ impl QueryWindow {
             session: None,
             edit_session: None,
             count_stop: Arc::default(),
+            canceller: Canceller::default(),
+            stop: Arc::default(),
+            auto_commit: true,
+            transaction: false,
             runs: 0,
             running: false,
             status: None,
@@ -737,7 +782,7 @@ impl QueryWindow {
             completions,
             minimap,
             find_bar,
-            _subscriptions: [changes, picked, options, found],
+            _subscriptions: [changes, picked, options, found, focused],
         }
     }
 
@@ -816,7 +861,162 @@ impl QueryWindow {
         if database != self.database {
             self.in_database(database, cx);
             self.session = None;
+            self.transaction = false;
         }
+    }
+
+    /// The Database list's pick; an open transaction is rolled back first,
+    /// once the user says so.
+    fn pick_database(&mut self, database: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.transaction || database == self.database {
+            return self.use_database(database, cx);
+        }
+        let this = cx.entity().downgrade();
+        Message::warning(
+            "Change Database",
+            "Another database needs a new connection, which rolls back the open transaction.",
+        )
+        .buttons(&["Roll Back and Change", "Cancel"], 1)
+        .ask(window, cx, move |answer, window, cx| {
+            let _ = this.update(cx, |this, cx| match answer {
+                Some(0) => this.use_database(database, cx),
+                _ => {
+                    let current = SharedString::from(this.database.clone());
+                    this.databases.update(cx, |select, cx| {
+                        select.set_selected_value(&current, window, cx)
+                    });
+                }
+            });
+        });
+    }
+
+    /// The connection's way of running: Stop's canceller, and auto commit.
+    fn link(&self) -> Link {
+        Link {
+            canceller: self.canceller.clone(),
+            auto_commit: self.auto_commit,
+        }
+    }
+
+    /// A run, or a page of rows being read, which Stop stops.
+    fn busy(&self) -> bool {
+        self.running
+            || self
+                .results
+                .iter()
+                .any(|result| result.paging.as_ref().is_some_and(|paging| paging.reading))
+    }
+
+    /// Query › Stop: cancels the statement running, and the run goes no
+    /// further.
+    fn stop(&mut self, _: &StopQuery, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.busy() {
+            return;
+        }
+        self.stop.store(true, Ordering::Release);
+        let canceller = self.canceller.clone();
+        std::thread::spawn(move || canceller.cancel());
+        if self.running {
+            self.status = Some("Stopping…".into());
+        }
+        cx.notify();
+    }
+
+    /// Query › Auto Commit. Turned on with a transaction open, it asks
+    /// whether to commit that or roll it back first.
+    fn toggle_auto_commit(
+        &mut self,
+        _: &ToggleAutoCommit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.running {
+            return;
+        }
+        if !self.transaction {
+            self.auto_commit = !self.auto_commit;
+            crate::menus::set_auto_commit(self.auto_commit, cx);
+            return cx.notify();
+        }
+        let this = cx.entity().downgrade();
+        Message::question(
+            "Auto Commit",
+            "The open transaction has statements not committed yet. Commit them, or roll them back?",
+        )
+        .buttons(&["Commit", "Roll Back", "Cancel"], 2)
+        .ask(window, cx, move |answer, window, cx| {
+            let commit = match answer {
+                Some(0) => true,
+                Some(1) => false,
+                _ => return,
+            };
+            let _ = this.update(cx, |this, cx| {
+                let then: Then = Box::new(|this, _, cx| {
+                    this.auto_commit = true;
+                    crate::menus::set_auto_commit(true, cx);
+                });
+                this.end_transaction(commit, Some(then), window, cx)
+            });
+        });
+    }
+
+    /// Query › Commit or Rollback, of what ran since the last; `then` runs
+    /// once it is ended.
+    fn end_transaction(
+        &mut self,
+        commit: bool,
+        then: Option<Then>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.running || !self.transaction {
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            self.transaction = false;
+            return cx.notify();
+        };
+        let done = session.run(move |conn| match conn {
+            Some(conn) => conn.end(commit).map_err(|err| error_text(&err.to_string())),
+            None => Err("The connection was lost, and its transaction with it.".into()),
+        });
+        self.running = true;
+        self.status = Some(
+            if commit {
+                "Committing…"
+            } else {
+                "Rolling back…"
+            }
+            .into(),
+        );
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let ended = done
+                .await
+                .unwrap_or_else(|_| Err("The connection thread stopped unexpectedly.".into()));
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.running = false;
+                match ended {
+                    Ok(()) => {
+                        this.transaction = false;
+                        this.tell(if commit { "Committed" } else { "Rolled back" }.into(), cx);
+                        if let Some(then) = then {
+                            then(this, window, cx);
+                        }
+                    }
+                    Err(message) => {
+                        this.tell(
+                            format!("{} failed", if commit { "Commit" } else { "Rollback" }),
+                            cx,
+                        );
+                        Message::error(if commit { "Commit" } else { "Rollback" }, message)
+                            .show(window, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The schema belongs to the old database.
@@ -910,23 +1110,37 @@ impl QueryWindow {
             .map(|dialect| sql_edit::Syntax::of(Some(dialect)));
         self.count_stop.store(true, Ordering::Release);
         self.count_stop = Arc::default();
+        self.stop = Arc::default();
+        let (stop, link) = (self.stop.clone(), self.link());
         let done = self
             .session
             .get_or_insert_with(Session::new)
-            .run(move |conn| run_script(conn, &reg, batches, output, current, paged));
+            .run(move |conn| run_script(conn, &reg, &link, &stop, batches, output, current, paged));
         self.running = true;
         self.status = Some("Executing…".into());
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let (outcomes, database) = done.await.unwrap_or_else(|_| {
+            let ran = done.await.unwrap_or_else(|_| {
                 let message = "The connection thread stopped unexpectedly.".into();
-                (vec![Outcome::Error { message }], None)
+                Ran {
+                    outcomes: vec![Outcome::Error { message }],
+                    database: None,
+                    fresh: false,
+                    open: false,
+                }
             });
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Some(database) = database.filter(|database| *database != this.database) {
+                if let Some(database) = ran.database.filter(|database| *database != this.database) {
                     this.in_database(database, cx);
                     this.read_databases(None, window, cx);
                 }
+                let mut outcomes = ran.outcomes;
+                if this.transaction && ran.fresh {
+                    outcomes.insert(0, Outcome::Error {
+                        message: "The connection was lost, and the open transaction's statements with it.".into(),
+                    });
+                }
+                this.transaction = !this.auto_commit && ran.open;
                 this.show(started, outcomes, window, cx);
             });
         })
@@ -951,8 +1165,12 @@ impl QueryWindow {
             0 => "No Errors".to_owned(),
             n => format!("{n} Error(s)"),
         };
+        let ended = match self.stop.load(Ordering::Acquire) {
+            true => "stopped",
+            false => "executed",
+        };
         self.status =
-            Some(format!("[{stamp}] Script executed - {summary} [Time: {total}ms]").into());
+            Some(format!("[{stamp}] Script {ended} - {summary} [Time: {total}ms]").into());
         self.results.clear();
         self.messages.clear();
         self.sheet = None;
@@ -1539,8 +1757,23 @@ impl QueryWindow {
             return cx.notify();
         }
         result.saving = true;
-        let session = self.edit_session.get_or_insert_with(Session::new);
-        let done = session.run(move |conn| table_data::run_changes(conn, &reg, &statements));
+        // With auto commit off they join the open transaction.
+        let done = match self.auto_commit {
+            true => self
+                .edit_session
+                .get_or_insert_with(Session::new)
+                .run(move |conn| table_data::run_changes(conn, &reg, &statements, false)),
+            false => {
+                let link = self.link();
+                self.session
+                    .get_or_insert_with(Session::new)
+                    .run(move |conn| {
+                        open(conn, &reg, &link)?;
+                        table_data::run_changes(conn, &reg, &statements, true)
+                    })
+            }
+        };
+        let joins = !self.auto_commit;
         let runs = self.runs;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -1558,6 +1791,7 @@ impl QueryWindow {
                             grid.clear_selection(cx);
                             grid.delegate_mut().accept();
                         });
+                        this.transaction |= joins;
                         this.refilter(ix, |_| {}, window, cx);
                     }
                     Err(err) => Message::error("Submit Changes", err).show(window, cx),
@@ -2741,10 +2975,12 @@ impl QueryWindow {
         let Some(reg) = self.registration(then, window, cx) else {
             return;
         };
+        self.stop = Arc::default();
+        let (stop, link) = (self.stop.clone(), self.link());
         let done = self
             .session
             .get_or_insert_with(Session::new)
-            .run(move |conn| run_explain(conn, &reg, units, explain));
+            .run(move |conn| run_explain(conn, &reg, &link, &stop, units, explain));
         self.running = true;
         self.status = Some("Explaining…".into());
         cx.notify();
@@ -2994,11 +3230,15 @@ impl QueryWindow {
                     label,
                     action,
                     context,
+                    disabled,
                 } => {
                     let editor = self.editor.clone();
+                    // A disabled button's icon takes the theme's dimmed colour.
+                    let tint = if disabled { Tint::Neutral } else { tint };
                     bar.child(
                         Button::new((id, ix))
                             .icon(tinted(icon, tint, cx))
+                            .disabled(disabled)
                             .tooltip_with_action(label, action.as_ref(), context)
                             .on_click(move |_, window, cx| {
                                 editor.update(cx, |editor, cx| editor.focus(window, cx));
@@ -3063,17 +3303,41 @@ enum Sheet {
     Plan(Entity<PlanView>),
 }
 
+/// How a window's connection runs: what stops its statements, and
+/// whether each commits as it ends.
+#[derive(Clone)]
+struct Link {
+    canceller: Canceller,
+    auto_commit: bool,
+}
+
+/// Connects unless connected, and runs the connection `link`'s way; true
+/// for a new connection.
+fn open(conn: &mut Option<Connection>, reg: &Registration, link: &Link) -> Result<bool, String> {
+    let fresh = conn.is_none();
+    session::connect(conn, reg).map_err(|err| error_text(&err.to_string()))?;
+    let connection = conn.as_ref().expect("connected above");
+    connection.cancelled_by(link.canceller.clone());
+    connection
+        .set_auto_commit(link.auto_commit)
+        .map_err(|err| error_text(&err.to_string()))?;
+    Ok(fresh)
+}
+
 /// Runs on the window's session thread: the plan texts of each statement
-/// or batch, or why there are none.
+/// or batch, or why there are none. With auto commit off, what runs is
+/// rolled back to a savepoint, the transaction kept.
 #[allow(clippy::type_complexity)]
 fn run_explain(
     conn: &mut Option<Connection>,
     reg: &Registration,
+    link: &Link,
+    stop: &AtomicBool,
     units: Vec<String>,
     explain: &Explain,
 ) -> Vec<(String, Result<Vec<Vec<Row>>, String>)> {
-    if let Err(err) = session::connect(conn, reg) {
-        return vec![(String::new(), Err(error_text(&err.to_string())))];
+    if let Err(message) = open(conn, reg, link) {
+        return vec![(String::new(), Err(message))];
     }
     let connection = conn.as_ref().expect("connected above");
     for sql in explain.before {
@@ -3084,13 +3348,19 @@ fn run_explain(
     let mut lost = false;
     let plans = units
         .into_iter()
+        .take_while(|_| !stop.load(Ordering::Acquire))
         .map(|sql| {
             let mut rows = Vec::new();
             let mut failed = None;
-            if explain.transaction
-                && let Err(err) = connection.begin()
-            {
-                return (sql, Err(error_text(&err.to_string())));
+            let mut savepoint = None;
+            if explain.transaction {
+                let begun = match link.auto_commit {
+                    true => connection.begin(),
+                    false => connection.savepoint().map(|point| savepoint = Some(point)),
+                };
+                if let Err(err) = begun {
+                    return (sql, Err(error_text(&err.to_string())));
+                }
             }
             for statement in (explain.wrap)(&sql) {
                 match connection.execute(&statement, None) {
@@ -3108,10 +3378,14 @@ fn run_explain(
                 }
             }
             // Undoes the run, whatever happened.
-            if explain.transaction
-                && let Err(err) = connection.rollback()
-            {
-                failed.get_or_insert(error_text(&err.to_string()));
+            if explain.transaction {
+                let undone = match &savepoint {
+                    Some(point) => connection.rollback_to(point),
+                    None => connection.rollback(),
+                };
+                if let Err(err) = undone {
+                    failed.get_or_insert(error_text(&err.to_string()));
+                }
             }
             (sql, failed.map_or(Ok(rows), Err))
         })
@@ -3381,20 +3655,42 @@ fn writable(
     })
 }
 
+/// What a run gave.
+struct Ran {
+    outcomes: Vec<Outcome>,
+    /// Where a USE left it.
+    database: Option<String>,
+    /// It ran on a new connection.
+    fresh: bool,
+    /// Its connection is still open.
+    open: bool,
+}
+
 /// With `paged`, a batch of one query that only reads gives its first page,
-/// the rest left to read as its grid scrolls.
+/// the rest left to read as its grid scrolls. `stop` ends it before the
+/// next batch.
+#[allow(clippy::too_many_arguments)]
 fn run_script(
     conn: &mut Option<Connection>,
     reg: &Registration,
+    link: &Link,
+    stop: &AtomicBool,
     batches: Vec<String>,
     output: Option<ServerOutput>,
     current: Option<&str>,
     paged: Option<sql_edit::Syntax>,
-) -> (Vec<Outcome>, Option<String>) {
-    if let Err(err) = session::connect(conn, reg) {
-        let message = error_text(&err.to_string());
-        return (vec![Outcome::Error { message }], None);
-    }
+) -> Ran {
+    let fresh = match open(conn, reg, link) {
+        Ok(fresh) => fresh,
+        Err(message) => {
+            return Ran {
+                outcomes: vec![Outcome::Error { message }],
+                database: None,
+                fresh: true,
+                open: conn.is_some(),
+            };
+        }
+    };
     // The results they are of are gone.
     conn.as_ref().expect("connected above").close_cursors();
     let mut outcomes = Vec::new();
@@ -3408,7 +3704,14 @@ fn run_script(
             message: error_text(&err.to_string()),
         });
     }
-    for sql in batches {
+    let count = batches.len();
+    for (ix, sql) in batches.into_iter().enumerate() {
+        if stop.load(Ordering::Acquire) {
+            outcomes.push(Outcome::Message {
+                text: format!("Stopped: {} of {count} batch(es) not run.", count - ix),
+            });
+            break;
+        }
         let start = Instant::now();
         let connection = conn.as_ref().expect("connected above");
         let result = match paged.is_some_and(|syntax| sql_edit::single_query(&sql, syntax)) {
@@ -3480,11 +3783,15 @@ fn run_script(
             }
         }
     }
-    // Where a USE left it.
     let database = current
         .and_then(|sql| conn.as_ref()?.query(sql, &[]).ok())
         .and_then(|table| table.rows.into_iter().next()?.into_iter().next()?);
-    (outcomes, database)
+    Ran {
+        outcomes,
+        database,
+        fresh,
+        open: conn.is_some(),
+    }
 }
 
 impl EventEmitter<DocumentEvent> for QueryWindow {}
@@ -3519,13 +3826,14 @@ impl Document for QueryWindow {
         self.file.as_ref().map(|file| file.path.as_path())
     }
 
-    /// Its script, or a result's rows not submitted.
+    /// Its script, a result's rows not submitted, or a transaction open.
     fn has_changes(&self, cx: &App) -> bool {
         let script = match self.file {
             Some(_) => self.edited,
             None => !self.text_is_empty(cx),
         };
         script
+            || self.transaction
             || self
                 .results
                 .iter()
@@ -3533,7 +3841,12 @@ impl Document for QueryWindow {
     }
 
     fn discard_text(&self) -> &'static str {
-        "Closing the window will discard changes you've made."
+        match self.transaction {
+            true => {
+                "Closing the window will roll back its open transaction and discard changes you've made."
+            }
+            false => "Closing the window will discard changes you've made.",
+        }
     }
 }
 
@@ -3669,6 +3982,14 @@ impl Render for QueryWindow {
                 }),
             )
             .on_action(cx.listener(Self::execute))
+            .on_action(cx.listener(Self::stop))
+            .on_action(cx.listener(Self::toggle_auto_commit))
+            .on_action(cx.listener(|this, _: &CommitTransaction, window, cx| {
+                this.end_transaction(true, None, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RollbackTransaction, window, cx| {
+                this.end_transaction(false, None, window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &ToLowerCase, window, cx| {
                     this.change_case(false, window, cx)
@@ -3722,7 +4043,12 @@ impl Render for QueryWindow {
             .child(self.toolbar("query-edit", first_row(), cx))
             .child(self.toolbar(
                 "query-run",
-                second_row(cx.global::<Options>().check(options::AUTO_COMPLETE)),
+                second_row(RunState {
+                    auto_complete: cx.global::<Options>().check(options::AUTO_COMPLETE),
+                    auto_commit: self.auto_commit,
+                    busy: self.busy(),
+                    transaction: self.transaction,
+                }),
                 cx,
             ))
             .child(

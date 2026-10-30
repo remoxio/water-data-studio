@@ -298,7 +298,28 @@ something changed). The drivers tell where the columns come from, but SQL
 Server's, which describes the query instead (`sp_describe_first_result_set`,
 for a batch's first result), and Oracle's, whose results stay read only; a
 read-only cell's menu says why. A result's changes run on a connection of
-its own, apart from a transaction the script may have left open. A
+its own, or, with Auto Commit off, in the window's open transaction (back to
+a savepoint when one fails).
+Query › Stop (Shift+F5) cancels the statement running, or a page of rows
+being read, and runs no more of the script; the server tells it stopped
+(`canceling statement due to user request`, ORA-01013). Query › Auto
+Commit, on by default, commits each statement as it ends; turned off, a
+window's statements wait in a transaction for Commit (Ctrl+Shift+C) or
+Rollback (Ctrl+Shift+R), and Execute Explain Analyze undoes its run to a
+savepoint inside it. With a transaction open, turning Auto Commit on asks
+to commit or roll back, picking another database or closing the window says
+it rolls back, and a connection closed rolls back, whatever the driver
+would do.
+Code › Format Statement (Ctrl+B: the selection, or the statement at the
+caret) and Format Script (Ctrl+Shift+B) lay queries and DML out a clause a
+line, subqueries lined up in their parentheses, lists and conditions
+chopped down a line each when longer than the line width, a table's columns
+one a line; only whitespace and the case of keywords change (Settings ›
+General › Scripting: keyword case, line width, indentation), checked token
+by token. Routines, PL/SQL blocks, MySQL `DELIMITER` sections and other
+statements keep their layout, and a keyword only changes case where no name
+can be written so (reserved words on SQL Server and MySQL, whose names may
+keep their case). A
 grid's Chart button shows its result set as bars, a line, an area or a pie
 of one column's values by another's, totalled (sum, average, count, minimum,
 maximum) where a label repeats, over the rows its filter shows; saved as PNG

@@ -226,6 +226,8 @@ pub fn connect(opts: &ConnectOptions) -> Result<Connection> {
             loader: env.new_global_ref(loader)?,
             multiple_results: Cell::new(None),
             cursors: RefCell::default(),
+            auto_commit: Cell::new(true),
+            canceller: RefCell::default(),
         })
     })
 }
@@ -492,7 +494,40 @@ pub struct Connection {
     /// The driver's `supportsMultipleResultSets`, once asked.
     multiple_results: Cell<Option<bool>>,
     cursors: RefCell<HashMap<u64, Open>>,
+    /// As last set; a new connection's is on.
+    auto_commit: Cell<bool>,
+    canceller: RefCell<Option<Canceller>>,
 }
+
+/// Cancels the statement a connection runs, from another thread.
+#[derive(Clone, Default)]
+pub struct Canceller(Arc<Mutex<Option<Global<JObject<'static>>>>>);
+
+impl Canceller {
+    /// Asks the server to stop the statement running now, if one is; it
+    /// then fails with the server's message. Waits while the driver asks.
+    pub fn cancel(&self) {
+        let running = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(stmt) = running.as_ref() {
+            let _ = with_env(|env| {
+                if env
+                    .call_method(stmt, jni_str!("cancel"), jni_sig!("()V"), &[])
+                    .is_err()
+                {
+                    env.exception_clear();
+                }
+                Ok(())
+            });
+        }
+    }
+
+    fn set(&self, stmt: Option<Global<JObject<'static>>>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = stmt;
+    }
+}
+
+/// A point in a transaction to roll back to, leaving what ran before it.
+pub struct Savepoint(Global<JObject<'static>>);
 
 /// Unique across connections, so none reads another's.
 static CURSOR_IDS: AtomicU64 = AtomicU64::new(0);
@@ -510,6 +545,28 @@ struct Open {
 }
 
 impl Connection {
+    /// Statements run from now on can be stopped by `canceller`.
+    pub fn cancelled_by(&self, canceller: Canceller) {
+        *self.canceller.borrow_mut() = Some(canceller);
+    }
+
+    /// `f` runs `stmt`, which the canceller can stop meanwhile.
+    fn cancellable<T>(
+        &self,
+        env: &mut Env,
+        stmt: &JObject,
+        f: impl FnOnce(&mut Env) -> Result<T>,
+    ) -> Result<T> {
+        let canceller = self.canceller.borrow().clone();
+        let Some(canceller) = canceller else {
+            return f(env);
+        };
+        canceller.set(Some(env.new_global_ref(stmt)?));
+        let done = f(env);
+        canceller.set(None);
+        done
+    }
+
     pub fn server_info(&self) -> Result<ServerInfo> {
         with_env(|env| {
             let md = env
@@ -689,7 +746,10 @@ impl Connection {
                     &[],
                 )?
                 .l()?;
-            let results = run_statement(env, &stmt, sql, max_rows, multiple, values, None)
+            let results = self
+                .cancellable(env, &stmt, |env| {
+                    run_statement(env, &stmt, sql, max_rows, multiple, values, None)
+                })
                 .map(|(results, _)| results)
                 .map_err(|err| take_exception(env, err));
             // Release the statement even when execution failed.
@@ -736,7 +796,10 @@ impl Connection {
                 ),
             }?
             .l()?;
-            let ran = run_statement(env, &stmt, sql, max_rows, multiple, values, Some(page))
+            let ran = self
+                .cancellable(env, &stmt, |env| {
+                    run_statement(env, &stmt, sql, max_rows, multiple, values, Some(page))
+                })
                 .map_err(|err| take_exception(env, err));
             let (results, open) = match ran {
                 Ok(ran) => ran,
@@ -774,7 +837,10 @@ impl Connection {
         };
         with_env(|env| {
             use_loader(env, &self.loader)?;
-            let read = read_rows(env, &open.rs, &open.kinds, Some(rows), true)
+            let read = self
+                .cancellable(env, &open.stmt, |env| {
+                    read_rows(env, &open.rs, &open.kinds, Some(rows), true)
+                })
                 .map_err(|err| take_exception(env, err));
             match read {
                 Ok((rows, true)) => {
@@ -874,15 +940,18 @@ impl Connection {
                 )?
                 .l()?;
             let sql = env.new_string(sql)?;
-            let count = env
-                .call_method(
-                    &stmt,
-                    jni_str!("executeUpdate"),
-                    jni_sig!("(Ljava/lang/String;)I"),
-                    &[JValue::Object(&sql)],
-                )
-                .and_then(|count| count.i())
-                .map_err(|err| take_exception(env, err.into()));
+            let count = self
+                .cancellable(env, &stmt, |env| {
+                    env.call_method(
+                        &stmt,
+                        jni_str!("executeUpdate"),
+                        jni_sig!("(Ljava/lang/String;)I"),
+                        &[JValue::Object(&sql)],
+                    )
+                    .and_then(|count| count.i())
+                    .map_err(Error::from)
+                })
+                .map_err(|err| take_exception(env, err));
             if env
                 .call_method(&stmt, jni_str!("close"), jni_sig!("()V"), &[])
                 .is_err()
@@ -909,7 +978,15 @@ impl Connection {
 
     /// Ends the transaction; statements commit on their own again.
     fn end_transaction(&self, commit: bool) -> Result<()> {
-        let ended = with_env(|env| {
+        let ended = self.end(commit);
+        let restored = self.set_auto_commit(true);
+        ended.and(restored)
+    }
+
+    /// Commits or rolls back what ran since the last end; auto commit
+    /// stays as it is.
+    pub fn end(&self, commit: bool) -> Result<()> {
+        with_env(|env| {
             let how = if commit {
                 jni_str!("commit")
             } else {
@@ -918,18 +995,57 @@ impl Connection {
             env.call_method(&self.inner, how, jni_sig!("()V"), &[])
                 .map(drop)
                 .map_err(|err| take_exception(env, err.into()))
-        });
-        let restored = self.set_auto_commit(true);
-        ended.and(restored)
+        })
     }
 
-    fn set_auto_commit(&self, on: bool) -> Result<()> {
+    /// Whether each statement commits as it ends; off, they wait for
+    /// [`Self::end`]. Turning it on commits what waits.
+    pub fn set_auto_commit(&self, on: bool) -> Result<()> {
+        if self.auto_commit.get() == on {
+            return Ok(());
+        }
         with_env(|env| {
             env.call_method(
                 &self.inner,
                 jni_str!("setAutoCommit"),
                 jni_sig!("(Z)V"),
                 &[JValue::Bool(on)],
+            )
+            .map(drop)
+            .map_err(|err| take_exception(env, err.into()))
+        })?;
+        self.auto_commit.set(on);
+        Ok(())
+    }
+
+    pub fn auto_commit(&self) -> bool {
+        self.auto_commit.get()
+    }
+
+    /// Marks the open transaction here, for [`Self::rollback_to`].
+    pub fn savepoint(&self) -> Result<Savepoint> {
+        with_env(|env| {
+            let point = env
+                .call_method(
+                    &self.inner,
+                    jni_str!("setSavepoint"),
+                    jni_sig!("()Ljava/sql/Savepoint;"),
+                    &[],
+                )
+                .and_then(|point| point.l())
+                .map_err(|err| take_exception(env, err.into()))?;
+            Ok(Savepoint(env.new_global_ref(point)?))
+        })
+    }
+
+    /// Undoes what ran since `point`; the transaction stays open.
+    pub fn rollback_to(&self, point: &Savepoint) -> Result<()> {
+        with_env(|env| {
+            env.call_method(
+                &self.inner,
+                jni_str!("rollback"),
+                jni_sig!("(Ljava/sql/Savepoint;)V"),
+                &[JValue::Object(&point.0)],
             )
             .map(drop)
             .map_err(|err| take_exception(env, err.into()))
@@ -984,7 +1100,9 @@ impl Connection {
                     &[JValue::Object(&sql)],
                 )?
                 .l()?;
-            let rows = run_prepared(env, &stmt, params).map_err(|err| take_exception(env, err));
+            let rows = self
+                .cancellable(env, &stmt, |env| run_prepared(env, &stmt, params))
+                .map_err(|err| take_exception(env, err));
             // Release the statement even when the query failed.
             if env
                 .call_method(&stmt, jni_str!("close"), jni_sig!("()V"), &[])
@@ -1019,9 +1137,19 @@ fn run_prepared(env: &mut Env, stmt: &JObject, params: &[&str]) -> Result<Result
 }
 
 impl Drop for Connection {
+    /// What waits for a commit is rolled back: some drivers, as Oracle's,
+    /// would commit it on close.
     fn drop(&mut self) {
         let Ok(vm) = JavaVM::singleton() else { return };
+        let auto_commit = self.auto_commit.get();
         let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+            if !auto_commit
+                && env
+                    .call_method(&self.inner, jni_str!("rollback"), jni_sig!("()V"), &[])
+                    .is_err()
+            {
+                env.exception_clear();
+            }
             env.call_method(&self.inner, jni_str!("close"), jni_sig!("()V"), &[])?;
             Ok(())
         });

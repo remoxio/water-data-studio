@@ -7,6 +7,7 @@ use std::{fs, io};
 use gpui_kit::Global;
 use serde_json::Value;
 use wds_catalog::admin::Client;
+use wds_catalog::format::{FormatOptions, KeywordCase};
 use wds_catalog::{Dialect, Quote};
 
 use wds_servers::registry::config_dir;
@@ -35,6 +36,8 @@ pub struct Page {
 }
 
 pub const SEPARATOR: &str = "scripting.statement_separator";
+const FORMAT_CASE: &str = "scripting.format_keyword_case";
+const FORMAT_WIDTH: &str = "scripting.format_line_width";
 pub const DROP_ON_CREATE: &str = "scripting.drop_on_create";
 /// The settings every dialect's Scripts page has.
 pub struct ScriptKeys {
@@ -206,6 +209,16 @@ pub const PAGES: &[Page] = &[
                 key: "scripting.conditional_drop_tables",
                 label: "Use conditional DROP DDL for Tables",
                 kind: Kind::Check(false),
+            },
+            Setting {
+                key: FORMAT_CASE,
+                label: "Keyword Case when Formatting",
+                kind: Kind::Choice(&["Upper", "Lower", "Unchanged"], "Upper"),
+            },
+            Setting {
+                key: FORMAT_WIDTH,
+                label: "Line Width when Formatting",
+                kind: Kind::Number(120),
             },
         ],
     },
@@ -604,6 +617,19 @@ impl Options {
     /// Whether scripts name objects with their schema.
     pub fn qualify(&self, dialect: Dialect) -> bool {
         self.check(script_keys(dialect).qualify)
+    }
+
+    /// How Code › Format lays SQL out.
+    pub fn format(&self) -> FormatOptions {
+        FormatOptions {
+            keyword_case: match self.text(FORMAT_CASE).as_str() {
+                "Lower" => KeywordCase::Lower,
+                "Unchanged" => KeywordCase::Unchanged,
+                _ => KeywordCase::Upper,
+            },
+            line_width: self.text(FORMAT_WIDTH).parse().unwrap_or(120),
+            indent: self.text("scripting.indentation").parse().unwrap_or(4),
+        }
     }
 
     /// The general separator without a dialect.

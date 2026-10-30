@@ -548,7 +548,7 @@ impl TableData {
         let reg = self.reg.clone();
         let done = self
             .session
-            .run(move |conn| run_changes(conn, &reg, &statements));
+            .run(move |conn| run_changes(conn, &reg, &statements, false));
         self.saving = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -975,15 +975,22 @@ pub(crate) fn confirm(
 }
 
 /// Runs the statements in one transaction; none is kept when one fails,
-/// or changes no row or more than one where it must change one.
+/// or changes no row or more than one where it must change one. `joined`:
+/// in the connection's open transaction, back to a savepoint when one
+/// fails, and not committed.
 pub(crate) fn run_changes(
     conn: &mut Option<Connection>,
     reg: &Registration,
     statements: &[(String, bool)],
+    joined: bool,
 ) -> Result<(), String> {
     session::connect(conn, reg).map_err(|err| error_text(&err.to_string()))?;
     let conn = conn.as_ref().expect("connected above");
-    conn.begin().map_err(|err| error_text(&err.to_string()))?;
+    let savepoint = match joined {
+        true => conn.savepoint().map(Some),
+        false => conn.begin().map(|_| None),
+    }
+    .map_err(|err| error_text(&err.to_string()))?;
     for (sql, one) in statements {
         let failed = match conn.execute_update(sql) {
             // Not told, as with SET NOCOUNT ON.
@@ -995,11 +1002,17 @@ pub(crate) fn run_changes(
             Err(err) => Some(error_text(&err.to_string())),
         };
         if let Some(failed) = failed {
-            let _ = conn.rollback();
+            let _ = match &savepoint {
+                Some(point) => conn.rollback_to(point),
+                None => conn.rollback(),
+            };
             return Err(format!("{failed}\n\n{sql}\n\nNothing was saved."));
         }
     }
-    conn.commit().map_err(|err| error_text(&err.to_string()))
+    match savepoint {
+        Some(_) => Ok(()),
+        None => conn.commit().map_err(|err| error_text(&err.to_string())),
+    }
 }
 
 /// The number `sql` counts, unless `stop` stops it first.

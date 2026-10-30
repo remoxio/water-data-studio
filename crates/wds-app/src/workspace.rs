@@ -223,6 +223,7 @@ pub struct Workspace {
     /// Menus with checked items follow the options.
     _options: Subscription,
     _server_type: Subscription,
+    _auto_commit: Subscription,
 }
 
 struct Area {
@@ -289,8 +290,12 @@ impl Workspace {
             // The AI Assist tab shows once a provider is chosen, on its side.
             this.follow_ai_side(cx);
         });
-        // Server › DBA Tools follows the server selected.
+        // Server › DBA Tools follows the server selected, Query › Auto
+        // Commit the Query Analyzer.
         let server_type = cx.observe_global::<crate::menus::MenuServer>(|this, cx| {
+            this.menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx))
+        });
+        let auto_commit = cx.observe_global::<crate::menus::MenuAutoCommit>(|this, cx| {
             this.menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx))
         });
         let area = Self::new_area(&registry, cx);
@@ -343,6 +348,7 @@ impl Workspace {
             _appearance: appearance,
             _options: options,
             _server_type: server_type,
+            _auto_commit: auto_commit,
         }
     }
 

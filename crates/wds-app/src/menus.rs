@@ -40,6 +40,12 @@ actions!(
         Execute,
         ExecuteExplain,
         ExecuteExplainAnalyze,
+        StopQuery,
+        ToggleAutoCommit,
+        CommitTransaction,
+        RollbackTransaction,
+        FormatStatement,
+        FormatScript,
         Describe,
         FindNext,
         FindPrevious,
@@ -132,6 +138,22 @@ pub fn set_server_type(server_type: Option<String>, cx: &mut App) {
     }
 }
 
+/// Whether the Query Analyzer last focused commits each statement, as
+/// Query › Auto Commit shows.
+pub struct MenuAutoCommit(bool);
+
+impl Global for MenuAutoCommit {}
+
+pub fn set_auto_commit(on: bool, cx: &mut App) {
+    if cx
+        .try_global::<MenuAutoCommit>()
+        .is_none_or(|known| known.0 != on)
+    {
+        cx.set_global(MenuAutoCommit(on));
+        refresh(cx);
+    }
+}
+
 /// A menu entry that is laid out but not implemented yet. The menu name
 /// keeps same-named items (Server › Reconnect, Query › Reconnect) apart,
 /// so each gets only its own shortcut.
@@ -174,6 +196,8 @@ struct Builder {
     menu: SharedString,
     mac: bool,
     auto_complete: bool,
+    /// The Query Analyzer last focused commits each statement.
+    auto_commit: bool,
     /// Aqua Data Studio has registered servers here, to import.
     ads: bool,
     /// The files File › Open Recent lists, newest first.
@@ -706,13 +730,14 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.pending("Execute Current", "pc:secondary-enter | mac:ctrl-enter"),
                 b.query_action("Execute Explain", "secondary-shift-enter", ExecuteExplain),
                 b.query_action("Execute Explain Analyze", "", ExecuteExplainAnalyze),
-                b.pending("Stop", "mac:cmd-. | shift-f5"),
+                b.query_action("Stop", "mac:cmd-. | shift-f5", StopQuery),
                 sep(),
                 b.query_action("Describe", "secondary-d", Describe),
                 sep(),
-                b.pending("Auto Commit", "secondary-shift-a"),
-                b.pending("Commit", "secondary-shift-c"),
-                b.pending("Rollback", "secondary-shift-r"),
+                b.query_action("Auto Commit", "secondary-shift-a", ToggleAutoCommit)
+                    .checked(b.auto_commit),
+                b.query_action("Commit", "secondary-shift-c", CommitTransaction),
+                b.query_action("Rollback", "secondary-shift-r", RollbackTransaction),
                 sep(),
                 b.pending("Reconnect", "pc:secondary-shift-insert"),
                 b.pending("Disconnect", ""),
@@ -789,8 +814,8 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                     ConvertToValueList,
                 ),
                 sep(),
-                b.pending("Format Statement", "secondary-b"),
-                b.pending("Format Script", "secondary-shift-b"),
+                b.query_action("Format Statement", "secondary-b", FormatStatement),
+                b.query_action("Format Script", "secondary-shift-b", FormatScript),
             ]
         }),
         menu(b, "Tools", |b| {
@@ -903,6 +928,7 @@ fn builder(cx: &App) -> Builder {
     Builder {
         mac: cfg!(target_os = "macos"),
         auto_complete: cx.global::<Options>().check(options::AUTO_COMPLETE),
+        auto_commit: cx.try_global::<MenuAutoCommit>().is_none_or(|on| on.0),
         ads: crate::ads_import::default_folder().is_some_and(|folder| folder.is_dir()),
         recent: crate::recent::files(cx),
         server_type: cx
