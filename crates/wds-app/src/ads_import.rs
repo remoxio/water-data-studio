@@ -402,8 +402,9 @@ pub fn registration(
         url: String::new(),
         imported_from: connection.path.clone(),
         imported_modified: connection.modified,
-        // Set here, not there: imported again, it stays.
+        // Set here, not there: imported again, they stay.
         masking: previous.map(|p| p.masking.clone()).unwrap_or_default(),
+        filter: previous.map(|p| p.filter.clone()).unwrap_or_default(),
     };
     (previous.map(|p| p.name.clone()), reg)
 }

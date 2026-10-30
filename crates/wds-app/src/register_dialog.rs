@@ -6,7 +6,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
@@ -27,7 +27,9 @@ use crate::servers::{
     self, DriverSetting, ENVIRONMENTS, Location, Registration, SERVER_TYPES, ServerType,
 };
 use crate::session::Session;
+use wds_catalog::tree::Layout;
 use wds_servers::registry::ServerRegistry;
+use wds_servers::{NameFilter, Show, TreeFilter};
 
 const TABS: [&str; 8] = [
     "General",
@@ -40,7 +42,10 @@ const TABS: [&str; 8] = [
     "Connection Monitor",
 ];
 const GENERAL_TAB: usize = 0;
+const FILTER_TAB: usize = 1;
 const DRIVER_TAB: usize = 3;
+/// How a filter's names are taken, as [`Show`] is in order.
+const SHOWS: [&str; 3] = ["All", "Only those listed", "All but those listed"];
 
 const LABEL_WIDTH: f32 = 140.;
 
@@ -115,6 +120,11 @@ pub struct RegisterDialog {
     /// The driver properties' names and values, in order.
     properties: Vec<(Entity<InputState>, Entity<InputState>)>,
     properties_grid: Entity<GridState>,
+    /// The Filter tab: how databases and schemas are listed, and the names.
+    database_show: Choice,
+    database_names: Entity<TextareaState>,
+    schema_show: Choice,
+    schema_names: Entity<TextareaState>,
     /// Where the server is kept.
     group: String,
     testing: bool,
@@ -197,6 +207,10 @@ impl RegisterDialog {
                 .map(|p| property_inputs(&p.name, &p.value, window, cx))
                 .collect(),
             properties_grid: cx.new(GridState::new),
+            database_show: show_choice(&reg.filter.databases, window, cx),
+            database_names: names_input(&reg.filter.databases, window, cx),
+            schema_show: show_choice(&reg.filter.schemas, window, cx),
+            schema_names: names_input(&reg.filter.schemas, window, cx),
             group: reg.group,
             masking: reg.masking,
             id: match editing {
@@ -304,8 +318,47 @@ impl RegisterDialog {
             url: text(&self.url),
             group: self.group.clone(),
             masking: self.masking.clone(),
+            filter: TreeFilter {
+                databases: name_filter(&self.database_show, &self.database_names, cx),
+                schemas: name_filter(&self.schema_show, &self.schema_names, cx),
+            },
             ..Default::default()
         })
+    }
+
+    /// The Filter tab: the sections of what the server's tree lists.
+    fn render_filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let layout = servers::dialect(self.server_type().name).map(|d| d.catalog().layout());
+        let (databases, schemas) = match layout {
+            Some(Layout::Schemas) => (true, true),
+            Some(Layout::Folders | Layout::DatabaseIsSchema) => (true, false),
+            Some(Layout::Service) => (false, true),
+            None => (false, false),
+        };
+        let part = |title, show: &Choice, names: &Entity<TextareaState>, form: Div| {
+            form.child(section(title, cx))
+                .child(field("Show:", Select::new(show)))
+                .child(field("Names:", Textarea::new(names)))
+        };
+        v_flex()
+            .flex_1()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(match databases || schemas {
+                        true => "What the Servers panel and the Query Analyzer's Database list show. \
+                                 One name a line: * stands for any characters, ? for any one, in any case.",
+                        false => "WDS does not list this server's databases and schemas yet.",
+                    }),
+            )
+            .when(databases, |form| {
+                part("Databases", &self.database_show, &self.database_names, form)
+            })
+            .when(schemas, |form| {
+                part("Schemas", &self.schema_show, &self.schema_names, form)
+            })
     }
 
     /// The properties with a name.
@@ -970,6 +1023,49 @@ fn describe(property: &wds_jdbc::DriverProperty) -> String {
     lines.join("\n")
 }
 
+fn show_choice(
+    filter: &NameFilter,
+    window: &mut Window,
+    cx: &mut Context<RegisterDialog>,
+) -> Choice {
+    let ix = match filter.show {
+        Show::All => 0,
+        Show::Only => 1,
+        Show::AllBut => 2,
+    };
+    choice(&SHOWS, SHOWS[ix], window, cx)
+}
+
+fn names_input(
+    filter: &NameFilter,
+    window: &mut Window,
+    cx: &mut Context<RegisterDialog>,
+) -> Entity<TextareaState> {
+    let names = filter.names.join("\n");
+    cx.new(|cx| {
+        TextareaState::new(window, cx)
+            .auto_grow(4, 8)
+            .default_value(names)
+    })
+}
+
+fn name_filter(show: &Choice, names: &Entity<TextareaState>, cx: &App) -> NameFilter {
+    let show = match show.read(cx).selected_value().copied() {
+        Some(choice) if choice == SHOWS[1] => Show::Only,
+        Some(choice) if choice == SHOWS[2] => Show::AllBut,
+        _ => Show::All,
+    };
+    let names = names
+        .read(cx)
+        .value()
+        .lines()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+    NameFilter { show, names }
+}
+
 fn text_input(
     value: impl Into<SharedString>,
     window: &mut Window,
@@ -1065,6 +1161,7 @@ impl Render for RegisterDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = match self.tab {
             GENERAL_TAB => self.render_general(cx).into_any_element(),
+            FILTER_TAB => self.render_filter(cx).into_any_element(),
             DRIVER_TAB => self.render_driver(cx).into_any_element(),
             other => div()
                 .flex_1()

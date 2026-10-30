@@ -137,6 +137,12 @@ another machine takes everything along; earlier versions' keychain entries
 move into the files once. File › Import from Aqua Data Studio... brings over the servers
 registered in ADS (`~/.datastudio/connections`) with their groups; it opens
 once by itself when that folder is there, and can be run again.
+The dialog's Filter tab says which databases and schemas a server's tree
+and its Query Analyzers' Database list show: all, only those listed, or all
+but those listed (one name a line, `*` for any characters and `?` for any
+one, in any case). Databases on servers that have them, schemas on those
+whose tree lists them (PostgreSQL, Oracle, Db2); changed, the server's
+tree is listed again.
 
 In the server tree, right-click selects a node and opens its menu (a schema,
 a folder of objects, an object). F5 (DataGrip's keys: Ctrl+F5) refreshes the

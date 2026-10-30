@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use wds_catalog::Dialect;
+use wds_catalog::{Dialect, Node};
 use wds_jdbc::ConnectOptions;
 
 use crate::masking::Masking;
@@ -498,10 +498,99 @@ pub struct Registration {
     /// What Tools › Data Masking hides in query results.
     #[serde(skip_serializing_if = "Masking::is_empty")]
     pub masking: Masking,
+    /// Which databases and schemas the Servers panel lists.
+    #[serde(skip_serializing_if = "TreeFilter::is_empty")]
+    pub filter: TreeFilter,
 }
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+/// The Register Server dialog's Filter tab.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TreeFilter {
+    pub databases: NameFilter,
+    pub schemas: NameFilter,
+}
+
+impl TreeFilter {
+    pub fn is_empty(&self) -> bool {
+        self.databases.is_empty() && self.schemas.is_empty()
+    }
+
+    /// Whether the Servers panel lists `node`.
+    pub fn shows(&self, node: &Node) -> bool {
+        match node {
+            Node::Database { db } => self.databases.shows(db),
+            Node::Schema { schema, .. } => self.schemas.shows(schema),
+            _ => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NameFilter {
+    pub show: Show,
+    /// `*` stands for any characters, `?` for any one; letters match in
+    /// any case.
+    pub names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Show {
+    #[default]
+    All,
+    Only,
+    AllBut,
+}
+
+impl NameFilter {
+    pub fn is_empty(&self) -> bool {
+        self.show == Show::All && self.names.is_empty()
+    }
+
+    pub fn shows(&self, name: &str) -> bool {
+        let named = || self.names.iter().any(|pattern| matches(pattern, name));
+        match self.show {
+            _ if self.names.is_empty() => true,
+            Show::All => true,
+            Show::Only => named(),
+            Show::AllBut => !named(),
+        }
+    }
+}
+
+/// Whether `name` is one `pattern` stands for.
+fn matches(pattern: &str, name: &str) -> bool {
+    let pattern: Vec<char> = pattern.trim().to_lowercase().chars().collect();
+    let name: Vec<char> = name.to_lowercase().chars().collect();
+    // Where the last `*` was, and the name's position it now takes up to.
+    let (mut p, mut n, mut star) = (0, 0, None);
+    while n < name.len() {
+        match pattern.get(p) {
+            Some('*') => {
+                star = Some((p, n));
+                p += 1;
+            }
+            Some(&c) if c == '?' || c == name[n] => {
+                p += 1;
+                n += 1;
+            }
+            _ => match star {
+                Some((at, taken)) => {
+                    p = at + 1;
+                    n = taken + 1;
+                    star = Some((at, taken + 1));
+                }
+                None => return false,
+            },
+        }
+    }
+    pattern[p..].iter().all(|&c| c == '*')
 }
 
 impl Registration {
@@ -655,6 +744,31 @@ impl Registration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filters_names_by_pattern() {
+        assert!(matches("hydro*", "HYDRO_ARCHIVE"));
+        assert!(matches("wds_?", "wds_1"));
+        assert!(!matches("wds_?", "wds_12"));
+        assert!(matches("*_test", "a_b_test"));
+        assert!(!matches("*_test", "a_test_b"));
+        let only = NameFilter {
+            show: Show::Only,
+            names: vec!["water*".into(), "hydro".into()],
+        };
+        assert!(only.shows("waterdata2") && only.shows("Hydro") && !only.shows("postgres"));
+        let all_but = NameFilter {
+            show: Show::AllBut,
+            names: vec!["sys*".into()],
+        };
+        assert!(!all_but.shows("SYSTEM") && all_but.shows("hydro"));
+        // Nothing listed shows everything, whichever way.
+        let empty = NameFilter {
+            show: Show::Only,
+            names: vec![],
+        };
+        assert!(empty.shows("anything"));
+    }
 
     #[test]
     fn types_are_sorted_and_have_drivers() {

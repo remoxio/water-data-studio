@@ -620,6 +620,10 @@ impl ServersPanel {
         login: Option<&LoginAs>,
     ) -> impl Future<Output = Result<Vec<String>, String>> + use<> {
         let known = self.known.get(server).cloned();
+        let filter = known
+            .as_ref()
+            .map(|reg| reg.filter.clone())
+            .unwrap_or_default();
         let query = known.as_ref().and_then(catalog_for).and_then(|dialect| {
             match dialect.expand(&Node::Databases) {
                 Expand::Query(query) => Some(query),
@@ -654,7 +658,7 @@ impl ServersPanel {
                 .map_err(|_| "The connection thread stopped unexpectedly.".to_owned())??;
             Ok(children
                 .into_iter()
-                .filter(|child| !child.empty)
+                .filter(|child| !child.empty && filter.shows(&child.node))
                 .map(|child| child.node.label())
                 .collect())
         }
@@ -856,12 +860,13 @@ impl ServersPanel {
         self.root.take_servers(&mut previous);
         let mut nodes = HashMap::new();
         for reg in &servers {
-            let unchanged = self
-                .known
-                .get(&reg.name)
-                .is_some_and(|known| same_connection(known, reg));
+            let known = self.known.get(&reg.name);
+            let unchanged = known.is_some_and(|known| same_connection(known, reg));
+            let refiltered = known.is_some_and(|known| known.filter != reg.filter);
             let node = match previous.remove(&reg.name) {
-                Some(node) if unchanged => node,
+                Some(node) if unchanged && !refiltered => node,
+                // Listed again, through the new filter, on the same connections.
+                Some(_) if unchanged => TreeNode::server(&reg.name),
                 _ => {
                     self.close_sessions(&reg.name);
                     self.credentials.remove(&reg.name);
@@ -1038,10 +1043,16 @@ impl ServersPanel {
         }
         match rows {
             Ok(rows) => {
+                let filter = self
+                    .known
+                    .get(&request.server)
+                    .map(|reg| reg.filter.clone())
+                    .unwrap_or_default();
                 let fresh = request
                     .children
                     .list(&request.catalog, &rows)
                     .into_iter()
+                    .filter(|child| filter.shows(&child.node))
                     .map(|child| {
                         let dialect = Some(request.children.dialect());
                         TreeNode::catalog(&request.id, &request.server, dialect, child)
