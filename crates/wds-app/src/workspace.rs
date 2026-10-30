@@ -231,7 +231,13 @@ struct Area {
     _activated: Subscription,
 }
 
-pub fn open(registry: Entity<ServerRegistry>, load_error: Option<String>, cx: &mut App) {
+/// With `restore`, the Query Analyzers kept at the last quit open again in it.
+pub fn open(
+    registry: Entity<ServerRegistry>,
+    load_error: Option<String>,
+    restore: bool,
+    cx: &mut App,
+) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(size(px(1400.), px(900.)), cx)),
         titlebar: Some(TitlebarOptions {
@@ -245,6 +251,12 @@ pub fn open(registry: Entity<ServerRegistry>, load_error: Option<String>, cx: &m
     };
     gpui_kit::open_window(options, cx, |window, cx| {
         let workspace = cx.new(|cx| Workspace::new(registry.clone(), window, cx));
+        if restore {
+            let workspace = workspace.clone();
+            window.defer(cx, move |window, cx| {
+                workspace.update(cx, |workspace, cx| workspace.restore_history(window, cx))
+            });
+        }
         if let Some(err) = load_error {
             window.push_notification(Notification::error(err).autohide(false), cx);
         }
@@ -3893,6 +3905,42 @@ impl Workspace {
     }
 
     /// (title, login)
+    /// Opens the Query Analyzers the history kept, as they were; those of
+    /// servers no longer registered stay kept.
+    fn restore_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for (id, kept) in crate::history::all() {
+            let Some((title, login)) = self.query_title(&kept.server, cx) else {
+                continue;
+            };
+            let read = kept.file.as_deref().map(|path| TextFile::read(path, None));
+            let (file, text) = match (kept.file, read) {
+                (Some(_), Some(Ok((file, text)))) if !kept.edited => (Some(file), text),
+                (Some(_), Some(Ok((file, _)))) => (Some(file), kept.text),
+                (Some(path), _) => (Some(TextFile::new(path)), kept.text),
+                (None, _) => (None, kept.text),
+            };
+            let servers = self.servers.downgrade();
+            let query = cx.new(|cx| {
+                let mut query = QueryWindow::new(
+                    servers,
+                    kept.server,
+                    title,
+                    login,
+                    kept.database,
+                    kept.schema,
+                    &text,
+                    window,
+                    cx,
+                );
+                query.restored(id, file, kept.edited, cx);
+                query.load_databases(false, None, window, cx);
+                query
+            });
+            self.work_area()
+                .update(cx, |area, cx| area.open(query, window, cx));
+        }
+    }
+
     fn query_title(&self, server: &str, cx: &App) -> Option<(String, String)> {
         let reg = self
             .registry

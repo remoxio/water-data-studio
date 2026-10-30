@@ -40,6 +40,7 @@ mod find;
 mod find_bar;
 mod format_options;
 mod grid;
+mod history;
 mod icons;
 mod index_form;
 mod keymap;
@@ -162,10 +163,15 @@ fn main() {
         let registry = cx.new(|_| registry);
         cx.on_action({
             let registry = registry.clone();
-            move |_: &menus::NewWindow, cx| workspace::open(registry.clone(), None, cx)
+            // With none open, as on macOS after the last closed, the
+            // history's windows come back.
+            move |_: &menus::NewWindow, cx| {
+                let restore = cx.windows().is_empty();
+                workspace::open(registry.clone(), None, restore, cx)
+            }
         });
         watch_connections(&registry, cx);
-        workspace::open(registry, load_error, cx);
+        workspace::open(registry, load_error, true, cx);
     });
 }
 

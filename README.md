@@ -258,6 +258,11 @@ show a file in the file manager and open it in the system's application;
 dragging an SQL or text file into a Query Analyzer inserts its text.
 A Query Analyzer's Database list follows a `USE` it runs (SQL Server, MySQL,
 MariaDB), and its refresh button lists the server's databases again.
+Each Query Analyzer's script, server, database and file are kept in
+`~/.waterdatastudio/history` as they change, so quitting loses nothing:
+the windows open again at the next start (a file's script read again from
+it unless it had changes not saved), and closing a window's tab deletes
+what was kept of it. An empty window keeps nothing.
 A Query Analyzer's results show as grids, a record at a time (Form: each
 column's name and value, with the record's number to go to), or as text. A
 grid's column header sorts its rows (ascending, descending, then as read;

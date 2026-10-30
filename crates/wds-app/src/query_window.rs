@@ -41,6 +41,7 @@ use wds_jdbc::{Canceller, Connection, Cursor, ResultTable, StatementResult, Valu
 use crate::completion::{Location, SqlCompletions};
 use crate::files_panel::FileKind;
 use crate::find_bar::FindBar;
+use crate::history::Kept;
 use crate::icons::AppIcon;
 use crate::large_values::{self, Origin, Request};
 use crate::menus::{
@@ -384,6 +385,9 @@ fn filter_buttons(ix: usize, grid: &ResultGrid, window: WeakEntity<QueryWindow>)
 /// What runs once the databases are listed.
 type Then = Box<dyn FnOnce(&mut QueryWindow, &mut Window, &mut Context<QueryWindow>)>;
 
+/// How long after a change the history keeps the window.
+const KEEP_AFTER: Duration = Duration::from_millis(500);
+
 /// A choice of the chart's toolbar.
 type Change = Rc<dyn Fn(&mut result_chart::Chart)>;
 
@@ -647,7 +651,12 @@ pub struct QueryWindow {
     completions: Option<Rc<SqlCompletions>>,
     minimap: Entity<Minimap>,
     find_bar: Entity<FindBar>,
-    _subscriptions: [Subscription; 5],
+    /// Its name in the history, and a save of it there waits.
+    history: String,
+    keeping: bool,
+    /// Its tab was closed: it is out of the history.
+    closed: bool,
+    _subscriptions: [Subscription; 6],
 }
 
 impl QueryWindow {
@@ -694,8 +703,13 @@ impl QueryWindow {
         let changes = cx.subscribe(&editor, |this, _, event, cx| {
             if let InputEvent::Change = event {
                 this.edited = true;
+                this.keep(cx);
                 cx.notify();
             }
+        });
+        let quit = cx.on_app_quit(|this, cx| {
+            this.keep_now(cx);
+            async {}
         });
         let completions = dialect.map(|dialect| {
             let completions = Rc::new(SqlCompletions::new(
@@ -735,7 +749,8 @@ impl QueryWindow {
         let focused = cx.on_focus_in(&editor.read(cx).focus_handle(cx), window, |this, _, cx| {
             crate::menus::set_auto_commit(this.auto_commit, cx)
         });
-        Self {
+        let keeps = !text.is_empty();
+        let mut this = Self {
             title,
             servers,
             server,
@@ -782,8 +797,80 @@ impl QueryWindow {
             completions,
             minimap,
             find_bar,
-            _subscriptions: [changes, picked, options, found, focused],
+            history: crate::history::new_id(),
+            keeping: false,
+            closed: false,
+            _subscriptions: [changes, picked, options, found, focused, quit],
+        };
+        if keeps {
+            this.keep(cx);
         }
+        this
+    }
+
+    /// What the history keeps of the window; none for an empty one.
+    fn kept(&self, cx: &App) -> Option<Kept> {
+        let text = self.editor.read(cx).value().to_string();
+        if text.is_empty() && self.file.is_none() {
+            return None;
+        }
+        Some(Kept {
+            server: self.server.clone(),
+            database: self.database.clone(),
+            schema: self.schema.clone(),
+            file: self.file.as_ref().map(|file| file.path.clone()),
+            edited: self.edited,
+            text,
+        })
+    }
+
+    /// Keeps the window in the history shortly, once more has changed.
+    fn keep(&mut self, cx: &mut Context<Self>) {
+        if self.keeping || self.closed {
+            return;
+        }
+        self.keeping = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(KEEP_AFTER).await;
+            let _ = this.update(cx, |this, cx| {
+                this.keeping = false;
+                this.keep_now(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn keep_now(&mut self, cx: &mut Context<Self>) {
+        if self.closed {
+            return;
+        }
+        match self.kept(cx) {
+            Some(kept) => {
+                if let Err(err) = crate::history::save(&self.history, &kept) {
+                    self.tell(
+                        format!("The script could not be kept for the next start: {err}"),
+                        cx,
+                    );
+                }
+            }
+            None => crate::history::remove(&self.history),
+        }
+    }
+
+    /// The window was the history's `id`, opened again at the start, with
+    /// its file and whether its text changed since saved there.
+    pub fn restored(
+        &mut self,
+        id: String,
+        file: Option<TextFile>,
+        edited: bool,
+        cx: &mut Context<Self>,
+    ) {
+        crate::history::remove(&self.history);
+        self.history = id;
+        self.file = file;
+        self.edited = edited;
+        cx.notify();
     }
 
     /// Runs as `self.login` with `password` instead of the Servers panel's
@@ -1027,6 +1114,7 @@ impl QueryWindow {
         self.database = database;
         self.schema = None;
         self.edit_session = None;
+        self.keep(cx);
         cx.notify();
     }
 
@@ -3258,6 +3346,7 @@ impl QueryWindow {
         crate::recent::add(&file.path, cx);
         self.file = Some(file);
         self.edited = false;
+        self.keep(cx);
         cx.notify();
     }
 
@@ -3838,6 +3927,11 @@ impl Document for QueryWindow {
                 .results
                 .iter()
                 .any(|result| result.grid.read(cx).delegate().pending().any())
+    }
+
+    fn closed(&mut self, _: &mut Context<Self>) {
+        self.closed = true;
+        crate::history::remove(&self.history);
     }
 
     fn discard_text(&self) -> &'static str {

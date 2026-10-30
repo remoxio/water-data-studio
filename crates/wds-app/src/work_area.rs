@@ -71,6 +71,13 @@ pub trait Document: Render + Focusable + EventEmitter<DocumentEvent> {
         "Closing the dialog will discard changes you've made."
     }
 
+    /// Its tab is closed, not moved to another area.
+    fn closed(&mut self, _: &mut Context<Self>)
+    where
+        Self: Sized,
+    {
+    }
+
     /// The file it edits.
     fn file(&self) -> Option<&std::path::Path> {
         None
@@ -106,6 +113,7 @@ trait DocumentHandle {
     fn has_changes(&self, cx: &App) -> bool;
     fn server(&self, cx: &App) -> Option<String>;
     fn discard_text(&self, cx: &App) -> &'static str;
+    fn closed(&self, cx: &mut App);
     fn edits(&self, path: &std::path::Path, cx: &App) -> bool;
     fn file_moved(&self, from: &std::path::Path, to: &std::path::Path, cx: &mut App);
     fn focus(&self, window: &mut Window, cx: &mut App);
@@ -150,6 +158,10 @@ impl<T: Document> DocumentHandle for Entity<T> {
 
     fn discard_text(&self, cx: &App) -> &'static str {
         self.read(cx).discard_text()
+    }
+
+    fn closed(&self, cx: &mut App) {
+        self.update(cx, |document, cx| document.closed(cx));
     }
 
     fn edits(&self, path: &std::path::Path, cx: &App) -> bool {
@@ -480,6 +492,9 @@ impl WorkArea {
     }
 
     fn close(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.iter().find(|tab| tab.id() == id) {
+            tab.closed(cx);
+        }
         self.take(id, window, cx);
     }
 
