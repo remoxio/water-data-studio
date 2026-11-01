@@ -124,6 +124,7 @@ impl LoginDialog {
         let login = cx.new(|cx| InputState::new(window, cx).default_value(reg.login.clone()));
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let target = match reg.port {
+            _ if reg.host.trim().is_empty() && !reg.url.trim().is_empty() => reg.url.clone(),
             Some(port) => format!("{}:{port}/{}", reg.host, reg.database),
             None => format!("{}/{}", reg.host, reg.database),
         };

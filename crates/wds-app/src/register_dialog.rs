@@ -131,6 +131,9 @@ pub struct RegisterDialog {
     database_names: Entity<TextareaState>,
     schema_show: Choice,
     schema_names: Entity<TextareaState>,
+    /// A Generic JDBC server's driver: its class, and its jars a line each.
+    driver_class: Entity<InputState>,
+    driver_jars: Entity<TextareaState>,
     /// The SSH tab: the tunnel the connection goes through.
     ssh_enabled: bool,
     ssh_host: Entity<InputState>,
@@ -232,6 +235,13 @@ impl RegisterDialog {
             database_names: names_input(&reg.filter.databases, window, cx),
             schema_show: show_choice(&reg.filter.schemas, window, cx),
             schema_names: names_input(&reg.filter.schemas, window, cx),
+            driver_class: text_input(reg.driver_class.clone(), window, cx),
+            driver_jars: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(1, 3)
+                    .placeholder("A jar a line: its path, or its name in the drivers folder")
+                    .default_value(reg.driver_jars.join("\n"))
+            }),
             ssh_enabled: reg.ssh.enabled,
             ssh_host: text_input(reg.ssh.host.clone(), window, cx),
             ssh_port: text_input(
@@ -378,6 +388,22 @@ impl RegisterDialog {
                 databases: name_filter(&self.database_show, &self.database_names, cx),
                 schemas: name_filter(&self.schema_show, &self.schema_names, cx),
             },
+            driver_class: match self.server_type().location {
+                Location::Url => text(&self.driver_class),
+                _ => String::new(),
+            },
+            driver_jars: match self.server_type().location {
+                Location::Url => self
+                    .driver_jars
+                    .read(cx)
+                    .value()
+                    .lines()
+                    .map(str::trim)
+                    .filter(|jar| !jar.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+                _ => Vec::new(),
+            },
             ssh: self.ssh_tunnel(cx)?,
             ssl: Ssl {
                 mode: match choice(&self.ssl_mode).as_str() {
@@ -391,6 +417,74 @@ impl RegisterDialog {
             },
             ..Default::default()
         })
+    }
+
+    /// A Generic JDBC server: its URL, and the driver's class and jars.
+    fn generic_location(&self, form: Div, cx: &mut Context<Self>) -> Div {
+        form.child(field("URL:", Input::new(&self.url)))
+            .child(field("Driver Class:", Input::new(&self.driver_class)))
+            .child(
+                field(
+                    "Driver Jars:",
+                    h_flex()
+                        .gap_2()
+                        .items_start()
+                        .child(div().flex_1().child(Textarea::new(&self.driver_jars)))
+                        .child(
+                            Button::new("add-jar")
+                                .outline()
+                                .label("Add Jar")
+                                .tooltip("Adds jars, and the driver class the first declares")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.add_jar(window, cx)),
+                                ),
+                        ),
+                )
+                .items_start(),
+            )
+    }
+
+    /// Adds a jar picked to the list, and its driver class when none is set.
+    fn add_jar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Add".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                for path in paths {
+                    this.add_jar_path(&path, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn add_jar_path(
+        &mut self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut jars = self.driver_jars.read(cx).value().trim_end().to_owned();
+        if !jars.is_empty() {
+            jars.push('\n');
+        }
+        jars.push_str(&path.display().to_string());
+        self.driver_jars
+            .update(cx, |input, cx| input.set_value(jars, window, cx));
+        if self.driver_class.read(cx).value().trim().is_empty()
+            && let Some(class) = declared_driver(path)
+        {
+            self.driver_class
+                .update(cx, |input, cx| input.set_value(class, window, cx));
+        }
+        cx.notify();
     }
 
     /// The SSL tab: the connection's TLS, as the driver's properties.
@@ -766,7 +860,7 @@ impl RegisterDialog {
 
     /// Saves the registration; false (with a notification) when it is invalid.
     fn try_save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let reg = match self.registration(cx) {
+        let reg = match self.registration(cx).and_then(checked_driver) {
             Ok(reg) => reg,
             Err(err) => {
                 window.push_notification(Notification::error(err), cx);
@@ -791,7 +885,7 @@ impl RegisterDialog {
     }
 
     fn test_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let reg = match self.registration(cx) {
+        let reg = match self.registration(cx).and_then(checked_driver) {
             Ok(reg) => reg,
             Err(err) => return window.push_notification(Notification::error(err), cx),
         };
@@ -1016,6 +1110,7 @@ impl RegisterDialog {
                                     .child(field("Host:", Input::new(&self.host)))
                                     .child(field(format!("Port: <{default_port}>"), Input::new(&self.port)))
                                     .child(field("Database:", Input::new(&self.database))),
+                                (Location::Url, _) => self.generic_location(form, cx),
                                 (Location::File, _) => form.child(field(
                                     "Database File:",
                                     h_flex()
@@ -1182,6 +1277,7 @@ impl RegisterDialog {
     }
 
     fn render_driver(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let generic = self.server_type().location == Location::Url;
         let reg = self.registration(cx).ok();
         let made = reg.as_ref().and_then(Registration::made_url);
         let url = reg.as_ref().and_then(Registration::jdbc_url);
@@ -1272,22 +1368,33 @@ impl RegisterDialog {
             .min_h_0()
             .gap_2()
             .text_sm()
-            .child(field("Driver Class:", spec.map(|s| s.class).unwrap_or("—")))
-            .child(field(
-                "Driver Jars:",
-                spec.map(|s| s.jars.join(", ")).unwrap_or_default(),
-            ))
+            .map(|form| match generic {
+                true => form.child(field(
+                    "",
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("The driver, its class and jars are on the General tab."),
+                )),
+                false => form
+                    .child(field("Driver Class:", spec.map(|s| s.class).unwrap_or("—")))
+                    .child(field(
+                        "Driver Jars:",
+                        spec.map(|s| s.jars.join(", ")).unwrap_or_default(),
+                    )),
+            })
             .child(field(
                 "Drivers Folder:",
                 drivers::default_drivers_dir().display().to_string(),
             ))
-            .child(field("Connection URL:", Input::new(&self.url)))
-            .child(field(
-                "",
-                div()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("When empty: {}", made.unwrap_or_default())),
-            ))
+            .when(!generic, |form| {
+                form.child(field("Connection URL:", Input::new(&self.url)))
+                    .child(field(
+                        "",
+                        div()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("When empty: {}", made.unwrap_or_default())),
+                    ))
+            })
             .child(section("Driver Properties", cx))
             .child(grid.flex_1().min_h_0())
     }
@@ -1434,8 +1541,39 @@ fn role_choices(ty: &ServerType) -> Vec<&'static str> {
 fn default_port(ty: &ServerType) -> Option<u16> {
     match ty.location {
         Location::Network { default_port } => Some(default_port),
-        Location::File => None,
+        Location::File | Location::Url => None,
     }
+}
+
+/// A Generic JDBC registration has its URL, and a driver for it.
+fn checked_driver(reg: Registration) -> Result<Registration, String> {
+    if servers::by_name(&reg.server_type).is_none_or(|ty| ty.location != Location::Url) {
+        return Ok(reg);
+    }
+    if reg.url.trim().is_empty() {
+        return Err("Enter the driver's JDBC URL.".into());
+    }
+    let known = drivers::for_url(reg.url.trim()).is_some();
+    if !known && (reg.driver_class.is_empty() || reg.driver_jars.is_empty()) {
+        return Err(
+            "Add the driver's jar and its class: no built-in driver takes this URL.".into(),
+        );
+    }
+    Ok(reg)
+}
+
+/// The JDBC driver a jar declares in `META-INF/services/java.sql.Driver`.
+fn declared_driver(jar: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(jar).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut entry = archive.by_name("META-INF/services/java.sql.Driver").ok()?;
+    let mut text = String::new();
+    entry.read_to_string(&mut text).ok()?;
+    text.lines()
+        .map(|line| line.split('#').next().unwrap_or_default().trim())
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
 }
 
 /// A form row: label column on the left, the control filling the rest.
@@ -1531,5 +1669,30 @@ impl Render for RegisterDialog {
                             ),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::declared_driver;
+    use std::io::Write;
+
+    #[test]
+    fn reads_the_driver_a_jar_declares() {
+        let path = std::env::temp_dir().join("wds_declared_driver.jar");
+        let mut jar = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        jar.start_file::<_, ()>(
+            "META-INF/services/java.sql.Driver",
+            zip::write::FileOptions::default(),
+        )
+        .unwrap();
+        jar.write_all(b"# the driver\norg.example.Driver # main\n")
+            .unwrap();
+        jar.finish().unwrap();
+        assert_eq!(
+            declared_driver(&path).as_deref(),
+            Some("org.example.Driver")
+        );
+        std::fs::remove_file(&path).unwrap();
     }
 }

@@ -63,6 +63,8 @@ local files: PostgreSQL, Apache Cloudberry (through the PostgreSQL driver),
 MySQL, MariaDB, SQL Server, Oracle, Db2 LUW, Informix, SAP ASE (Sybase),
 Apache Derby (network and embedded), Apache Hive, Apache Cassandra, MongoDB
 (Enterprise and Atlas; MongoDB's driver refuses Community servers) and SQLite.
+Any other database runs queries through its own JDBC driver: the Generic JDBC
+server type takes a URL, the driver's class and its jars (tested with H2).
 
 Postponed, to be decided later, because no local test server is available:
 
@@ -110,6 +112,8 @@ wds conn edit 3f2a --port 5433    # without options: asks for each detail
 wds conn test 3f2a
 wds conn del 3f2a                 # --yes to skip the question
 wds conn types
+wds conn add --name H2 --type "Generic JDBC" --url jdbc:h2:/data/h2/wds \
+  --driver-class org.h2.Driver --jar /drivers/h2-2.3.232.jar --user sa
 ```
 
 Passwords are never options: `--remember-password` asks for one (or takes
@@ -156,6 +160,12 @@ and kept once trusted; a key that changed is refused. The password or
 passphrase is sealed in the server's file like the login's. The backup and
 restore tools and `wds conn test` go through the tunnel too; a URL on the
 Driver tab or an Oracle TNS name cannot.
+A Generic JDBC server is any database with a JDBC driver: the General tab
+takes its URL, the driver's class and its jars (paths, or names in the
+drivers folder); Add Jar fills in the class the jar declares in
+`META-INF/services/java.sql.Driver`. Its Query Analyzers run statements one
+at a time, split at semicolons outside BEGIN … END, as most drivers run one
+statement at a time; its tree is not browsed.
 The SSL tab sets the connection's TLS as the driver's own properties, which
 win over the Driver tab's: Off, Require (encrypted, any certificate), Verify
 CA or Verify Full (the certificate's host name too), with the CA's

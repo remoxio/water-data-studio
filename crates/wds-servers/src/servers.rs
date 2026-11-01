@@ -18,6 +18,8 @@ pub enum Location {
     Network { default_port: u16 },
     /// A database file on this machine.
     File,
+    /// A JDBC URL alone, with the driver's class and jars.
+    Url,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -98,6 +100,9 @@ pub struct Naming {
     pub roles: &'static [&'static str],
     pub role_property: &'static str,
 }
+
+/// The type of any JDBC driver, by its class and jars.
+pub const GENERIC: &str = "Generic JDBC";
 
 /// How a registration's Oracle database is named.
 pub const SERVICE: &str = "Service Name";
@@ -190,6 +195,16 @@ pub const SERVER_TYPES: &[ServerType] = &[
         50000,
         auth!("DB2 Authentication"),
     ),
+    ServerType {
+        name: GENERIC,
+        title: "Any JDBC Driver",
+        url: "",
+        location: Location::Url,
+        auths: auth!("Driver Authentication"),
+        properties: &[],
+        naming: None,
+        formerly: &[],
+    },
     network(
         "Informix",
         "Informix",
@@ -407,6 +422,7 @@ pub fn suggested_tab_color(server_type: &str) -> &'static str {
         "PostgreSQL" | "Informix" | "Sybase ASE 11/12/15/16" => "Blue",
         "Apache Derby" | "Apache Derby - Embedded" => "Purple",
         "MariaDB 10.x" => "Brown",
+        GENERIC => "Gray",
         _ if server_type.starts_with("DB2") => "Blue",
         _ => "None",
     }
@@ -503,6 +519,12 @@ pub struct Registration {
     /// Which databases and schemas the Servers panel lists.
     #[serde(skip_serializing_if = "TreeFilter::is_empty")]
     pub filter: TreeFilter,
+    /// A Generic JDBC server's driver class, and its jars: paths, or names
+    /// in the drivers folder.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub driver_class: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub driver_jars: Vec<String>,
     /// The SSH server the connection goes through.
     #[serde(skip_serializing_if = "SshTunnel::is_off")]
     pub ssh: SshTunnel,
@@ -630,7 +652,7 @@ impl Registration {
             Some(Location::Network { default_port }) => Some(default_port),
             _ => None,
         };
-        if self.port == old_port || ty.location == Location::File {
+        if self.port == old_port || !matches!(ty.location, Location::Network { .. }) {
             self.port = None;
         }
         if ty.naming.is_none() {
@@ -652,7 +674,7 @@ impl Registration {
     /// file: its databases are names within the one connection.
     pub fn in_database(self, database: &str) -> Self {
         match by_name(&self.server_type).map(|ty| ty.location) {
-            Some(Location::File) => self,
+            Some(Location::File | Location::Url) => self,
             _ => Self {
                 database: database.to_owned(),
                 ..self
@@ -691,6 +713,7 @@ impl Registration {
             _ => ty.url,
         };
         let port = match (self.port, ty.location) {
+            (_, Location::Url) => return None,
             (Some(port), _) => port.to_string(),
             (None, Location::Network { default_port }) => default_port.to_string(),
             (None, Location::File) => String::new(),
@@ -795,8 +818,15 @@ impl Registration {
             user: non_empty(self.login.trim()),
             password: non_empty(&self.password),
             properties: self.login_properties(),
+            driver_class: non_empty(self.driver_class.trim()),
+            jars: self
+                .driver_jars
+                .iter()
+                .map(|jar| jar.trim())
+                .filter(|jar| !jar.is_empty())
+                .map(PathBuf::from)
+                .collect(),
             drivers_dir,
-            ..Default::default()
         })
     }
 }
@@ -837,7 +867,8 @@ mod tests {
         let mut sorted = names.clone();
         sorted.sort();
         assert_eq!(names, sorted);
-        for ty in SERVER_TYPES {
+        // The generic type brings its own driver.
+        for ty in SERVER_TYPES.iter().filter(|ty| ty.location != Location::Url) {
             let url = ty
                 .url
                 .replace("{host}", "h")

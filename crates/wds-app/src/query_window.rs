@@ -1359,6 +1359,8 @@ impl QueryWindow {
         let batches = wds_catalog::batches(&script, &separator);
         Some(match (statements, self.dialect) {
             (true, Some(dialect)) => batches.iter().flat_map(|b| dialect.statements(b)).collect(),
+            // Most drivers run one statement at a time, or give one result.
+            (true, None) => batches.iter().flat_map(|b| one_by_one(b)).collect(),
             _ => batches,
         })
     }
@@ -3772,6 +3774,26 @@ fn complete(
     completions
 }
 
+/// A batch's statements for a server WDS knows no SQL of: without their
+/// `;`, but a block's `END;`.
+fn one_by_one(batch: &str) -> Vec<String> {
+    let syntax = sql_edit::Syntax::of(None);
+    format::statement_ranges(batch, None)
+        .into_iter()
+        .map(|range| batch[range].trim())
+        .filter(|statement| !sql_edit::words(statement, syntax).is_empty())
+        .map(|statement| {
+            let block = statement
+                .get(statement.len().saturating_sub(4)..)
+                .is_some_and(|end| end.eq_ignore_ascii_case("END;"));
+            match block {
+                true => statement.to_owned(),
+                false => statement.trim_end_matches(';').trim_end().to_owned(),
+            }
+        })
+        .collect()
+}
+
 /// What Execute runs without a selection.
 #[derive(Clone, Copy)]
 enum Scope {
@@ -4590,5 +4612,29 @@ impl Render for QueryWindow {
                     .child(format!("Username: {}", self.login)),
             )
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::one_by_one;
+
+    #[test]
+    fn splits_scripts_of_unknown_servers() {
+        assert_eq!(
+            one_by_one(
+                "create table t (a int);\n-- note\ninsert into t values (1); select * from t"
+            ),
+            [
+                "create table t (a int)",
+                "-- note\ninsert into t values (1)",
+                "select * from t"
+            ]
+        );
+        assert_eq!(
+            one_by_one("begin insert into t values (1); end;"),
+            ["begin insert into t values (1); end;"]
+        );
+        assert!(one_by_one("-- only a comment\n").is_empty());
     }
 }

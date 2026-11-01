@@ -407,6 +407,8 @@ pub fn registration(
         filter: previous.map(|p| p.filter.clone()).unwrap_or_default(),
         ssh: previous.map(|p| p.ssh.clone()).unwrap_or_default(),
         ssl: previous.map(|p| p.ssl.clone()).unwrap_or_default(),
+        driver_class: String::new(),
+        driver_jars: Vec::new(),
     };
     (previous.map(|p| p.name.clone()), reg)
 }

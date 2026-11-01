@@ -111,6 +111,12 @@ struct Details {
     /// JDBC URL to connect with instead of the one made from host, port and database; empty for that one
     #[arg(long)]
     url: Option<String>,
+    /// Generic JDBC: the driver's class
+    #[arg(long)]
+    driver_class: Option<String>,
+    /// Generic JDBC: a driver jar, repeatable; a path, or a name in the drivers folder
+    #[arg(long = "jar", value_name = "JAR")]
+    jars: Vec<String>,
     /// Driver property, repeatable: -P ssl=true; an empty value removes it
     #[arg(short = 'P', long = "property", value_name = "KEY=VALUE", value_parser = parse_property)]
     properties: Vec<(String, String)>,
@@ -137,9 +143,11 @@ impl Details {
             &self.group,
             &self.environment,
             &self.url,
+            &self.driver_class,
         ];
         texts.iter().all(|text| text.is_none())
             && self.properties.is_empty()
+            && self.jars.is_empty()
             && !self.remember_password
             && !self.password_stdin
             && !self.forget_password
@@ -167,6 +175,10 @@ impl Details {
         set(&mut reg.database, &self.database);
         set(&mut reg.login, &self.user);
         set(&mut reg.url, &self.url);
+        set(&mut reg.driver_class, &self.driver_class);
+        if !self.jars.is_empty() {
+            reg.driver_jars = self.jars.iter().map(|jar| jar.trim().to_owned()).collect();
+        }
         if let Some(port) = &self.port {
             reg.port = port_of(port)?;
         }
@@ -255,6 +267,7 @@ fn list(registry: &ServerRegistry, group: Option<&str>, json: bool) -> Result<()
                 reg.port_or_default(),
             ) {
                 (Some(Location::File), _) => String::new(),
+                (Some(Location::Url), _) => reg.url.clone(),
                 (_, Some(port)) => format!("{}:{port}", reg.host),
                 (_, None) => reg.host.clone(),
             };
@@ -332,6 +345,11 @@ fn show(reg: &Registration) {
     ];
     match location {
         Some(Location::File) => rows.push(("Database file", reg.database.clone())),
+        Some(Location::Url) => rows.extend([
+            ("URL", reg.url.clone()),
+            ("Driver class", reg.driver_class.clone()),
+            ("Driver jars", reg.driver_jars.join(", ")),
+        ]),
         _ => rows.extend([
             ("Host", reg.host.clone()),
             (
@@ -406,6 +424,7 @@ fn add(registry: &mut ServerRegistry, details: Details) -> Result<(), String> {
         let (missing, label, flag) = match ty.location {
             Location::Network { .. } => (reg.host.is_empty(), "Host", "--host"),
             Location::File => (reg.database.is_empty(), "Database file", "--database"),
+            Location::Url => (true, "JDBC URL", "--url"),
         };
         let answer = match missing {
             false => None,
@@ -415,6 +434,7 @@ fn add(registry: &mut ServerRegistry, details: Details) -> Result<(), String> {
         match (answer, ty.location) {
             (Some(host), Location::Network { .. }) => reg.host = host,
             (Some(file), Location::File) => reg.database = file,
+            (Some(url), Location::Url) => reg.url = url,
             _ => {}
         }
     }
@@ -550,6 +570,7 @@ fn types() {
             let port = match ty.location {
                 Location::Network { default_port } => default_port.to_string(),
                 Location::File => "file".into(),
+                Location::Url => "URL".into(),
             };
             [ty.name.to_owned(), port]
         })
@@ -562,6 +583,10 @@ fn ask_details(reg: &mut Registration, registry: &ServerRegistry) -> Result<(), 
     match by_name(&reg.server_type).map(|t| t.location) {
         Some(Location::File) => {
             reg.database = prompt::checked("Database file", &reg.database, required)?;
+        }
+        Some(Location::Url) => {
+            reg.url = prompt::checked("JDBC URL", &reg.url, required)?;
+            reg.driver_class = prompt::text("Driver class", &reg.driver_class)?;
         }
         _ => {
             let host = if reg.host.is_empty() {
