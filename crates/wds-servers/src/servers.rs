@@ -8,6 +8,7 @@ use wds_catalog::{Dialect, Node};
 use wds_jdbc::ConnectOptions;
 
 use crate::masking::Masking;
+use crate::ssh::SshTunnel;
 
 /// Where a server type's database lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -501,6 +502,9 @@ pub struct Registration {
     /// Which databases and schemas the Servers panel lists.
     #[serde(skip_serializing_if = "TreeFilter::is_empty")]
     pub filter: TreeFilter,
+    /// The SSH server the connection goes through.
+    #[serde(skip_serializing_if = "SshTunnel::is_off")]
+    pub ssh: SshTunnel,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -726,6 +730,49 @@ impl Registration {
                 .map(|p| (p.name.trim().to_owned(), p.value.clone())),
         );
         properties
+    }
+
+    /// How to connect, through the SSH tunnel when there is one, a port of
+    /// this computer standing in for the server's; an error says why not.
+    pub fn open_options(&self, drivers_dir: PathBuf) -> Result<ConnectOptions, String> {
+        let tunneled;
+        let reg = match self.ssh.enabled {
+            true => {
+                tunneled = self.through_tunnel()?;
+                &tunneled
+            }
+            false => self,
+        };
+        reg.connect_options(drivers_dir)
+            .ok_or_else(|| format!("{} has no driver to connect with.", self.server_type))
+    }
+
+    /// The registration as reached through its SSH tunnel: the tunnel's
+    /// port on this computer stands in for the server's host and port.
+    pub fn through_tunnel(&self) -> Result<Registration, String> {
+        let ty = by_name(&self.server_type)
+            .ok_or_else(|| format!("{} has no SSH tunnel.", self.server_type))?;
+        let Location::Network { default_port } = ty.location else {
+            return Err("A database file is not reached through SSH.".into());
+        };
+        if !self.url.trim().is_empty() || self.naming == TNS {
+            return Err(
+                "The SSH tunnel leads to the host and port of the General tab: \
+                        it takes no URL or TNS name."
+                    .into(),
+            );
+        }
+        let host = match self.host.trim() {
+            "" => "localhost",
+            host => host,
+        };
+        let port = self.port.unwrap_or(default_port);
+        let local = crate::ssh::forward(&self.ssh, host, port)?;
+        Ok(Registration {
+            host: "127.0.0.1".into(),
+            port: Some(local),
+            ..self.clone()
+        })
     }
 
     pub fn connect_options(&self, drivers_dir: PathBuf) -> Option<ConnectOptions> {

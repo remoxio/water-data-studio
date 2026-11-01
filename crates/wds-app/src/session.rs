@@ -16,8 +16,8 @@ pub fn connect(conn: &mut Option<Connection>, reg: &Registration) -> wds_jdbc::R
     if conn.is_none() {
         jvm::start(&JvmOptions::default())?;
         let options = reg
-            .connect_options(drivers::default_drivers_dir())
-            .ok_or_else(|| wds_jdbc::Error::UnknownDriver(reg.server_type.clone()))?;
+            .open_options(drivers::default_drivers_dir())
+            .map_err(|err| wds_jdbc::Error::Io(std::io::Error::other(err)))?;
         *conn = Some(wds_jdbc::connect(&options)?);
     }
     Ok(())

@@ -22,7 +22,10 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
+    /// Through the SSH tunnel when the registration has one.
     pub fn of(reg: &Registration) -> Self {
+        let tunneled = reg.ssh.enabled.then(|| reg.through_tunnel().ok()).flatten();
+        let reg = tunneled.as_ref().unwrap_or(reg);
         let url = reg.jdbc_url().unwrap_or_default();
         let (hosts, query) = split_url(&url);
         let mut params: Vec<(String, String)> = query

@@ -5,5 +5,6 @@ pub mod masking;
 pub mod registry;
 pub mod secret;
 mod servers;
+pub mod ssh;
 
 pub use servers::*;

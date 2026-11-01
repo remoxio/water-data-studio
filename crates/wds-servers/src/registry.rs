@@ -124,6 +124,10 @@ impl ServerRegistry {
                     .and_then(|sealed| sealed.as_str())
                     .and_then(|sealed| secret::open(&settings, sealed))
                     .unwrap_or_default();
+                let ssh_secret = json
+                    .pointer("/ssh/secret")
+                    .and_then(|sealed| sealed.as_str())
+                    .map(str::to_owned);
                 // Files from before the Driver tab: the type's properties
                 // were in its URL.
                 let has_properties = json.get("properties").is_some();
@@ -139,6 +143,9 @@ impl ServerRegistry {
                     if let Some(value) = secret::open(&settings, &property.value) {
                         property.value = value;
                     }
+                }
+                if let Some(sealed) = ssh_secret {
+                    reg.ssh.secret = secret::open(&settings, &sealed).unwrap_or_default();
                 }
                 self.servers.push(Registration {
                     group: group.to_owned(),
@@ -444,6 +451,10 @@ fn write_server(dir: &Path, reg: &Registration) -> io::Result<()> {
             json["properties"][ix]["value"] = serde_json::Value::String(sealed);
         }
     }
+    if reg.ssh.enabled && !reg.ssh.secret.is_empty() {
+        let sealed = secret::seal(&settings_of(dir), &reg.ssh.secret)?;
+        json["ssh"]["secret"] = serde_json::Value::String(sealed);
+    }
     // An empty list is kept: it is not a file from before the Driver tab.
     if reg.properties.is_empty() {
         json["properties"] = serde_json::Value::Array(Vec::new());
@@ -739,6 +750,31 @@ mod tests {
         assert_eq!(group_path(&registry, "/vm//New/").unwrap(), "VM/New");
         assert_eq!(group_path(&registry, "").unwrap(), "");
         assert!(group_path(&registry, "a/b:c").is_err());
+        fs::remove_dir_all(&config).unwrap();
+    }
+
+    #[test]
+    fn ssh_secrets_stay_sealed() {
+        let config = scratch("ssh");
+        let mut registry = ServerRegistry::load_from(&config).unwrap();
+        let mut reg = server("Behind SSH", "");
+        reg.ssh = crate::ssh::SshTunnel {
+            enabled: true,
+            host: "bastion".into(),
+            user: "wds".into(),
+            auth: crate::ssh::PASSWORD.into(),
+            secret: "tunnel-s3cret".into(),
+            ..Default::default()
+        };
+        registry.servers.push(reg.clone());
+        registry.write(&reg).unwrap();
+        let text = fs::read_to_string(config.join("connections/Behind SSH.conn")).unwrap();
+        assert!(
+            text.contains("\"bastion\"") && !text.contains("tunnel-s3cret"),
+            "{text}"
+        );
+        let loaded = ServerRegistry::load_from(&config).unwrap();
+        assert_eq!(loaded.find("Behind SSH").unwrap().ssh, reg.ssh);
         fs::remove_dir_all(&config).unwrap();
     }
 

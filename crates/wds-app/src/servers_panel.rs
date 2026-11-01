@@ -23,6 +23,7 @@ use crate::tree_menu::{self, Target};
 use crate::tree_row::{Click, DraggedObjects, OnDrop, tree_row};
 use crate::tree_search::{QuickSearch, Typed};
 use wds_servers::registry::ServerRegistry;
+use wds_servers::ssh::{self, HostKey};
 
 const ROOT_ID: &str = "root";
 /// Joins tree ids; cannot appear in a server or object name typed by a person.
@@ -261,6 +262,8 @@ struct LoadError {
     message: String,
     /// The server refused the login, so asking again may help.
     login_rejected: bool,
+    /// The SSH server's key is not known: trusting it may help.
+    unknown_key: Option<Box<HostKey>>,
 }
 
 impl From<String> for LoadError {
@@ -268,6 +271,7 @@ impl From<String> for LoadError {
         Self {
             message,
             login_rejected: false,
+            unknown_key: None,
         }
     }
 }
@@ -1092,6 +1096,15 @@ impl ServersPanel {
                     self.load(child, window, cx);
                 }
             }
+            Err(LoadError {
+                unknown_key: Some(key),
+                ..
+            }) => {
+                node.load = Load::NotLoaded;
+                node.expanded = false;
+                self.rebuild(cx);
+                return self.ask_trust(&request.server, request.id, *key, window, cx);
+            }
             Err(err) if err.login_rejected => {
                 // Ask again, showing why.
                 node.load = Load::NotLoaded;
@@ -1128,6 +1141,35 @@ impl ServersPanel {
     }
 
     /// Queues `id` behind an open prompt.
+    /// Asks whether to trust the SSH server's key; trusted, `id` opens.
+    fn ask_trust(
+        &mut self,
+        server: &str,
+        id: SharedString,
+        key: HostKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = cx.entity().downgrade();
+        let text = format!(
+            "{server} is reached through the SSH server {}, whose key is not known yet:\n\n{}\n\n\
+             Trust it only if it is the key the server's owner gave you.",
+            key.host,
+            key.fingerprint()
+        );
+        Message::warning("SSH Server Key", text)
+            .buttons(&["Trust and Connect", "Cancel"], 1)
+            .ask(window, cx, move |answer, window, cx| {
+                if answer != Some(0) {
+                    return;
+                }
+                if let Err(err) = ssh::trust(&key) {
+                    return Message::error("SSH Server Key", err).show(window, cx);
+                }
+                let _ = panel.update(cx, |this, cx| this.set_expanded(&id, true, window, cx));
+            });
+    }
+
     fn ask_login(
         &mut self,
         server: &str,
@@ -1450,8 +1492,21 @@ fn catalog_for(reg: &Registration) -> Option<Dialect> {
 }
 
 fn same_connection(a: &Registration, b: &Registration) -> bool {
-    (&a.server_type, &a.host, a.port, &a.database, &a.login)
-        == (&b.server_type, &b.host, b.port, &b.database, &b.login)
+    (
+        &a.server_type,
+        &a.host,
+        a.port,
+        &a.database,
+        &a.login,
+        &a.ssh,
+    ) == (
+        &b.server_type,
+        &b.host,
+        b.port,
+        &b.database,
+        &b.login,
+        &b.ssh,
+    )
 }
 
 /// SQLState class 28 is "invalid authorization"; PostgreSQL reports a
@@ -1539,6 +1594,11 @@ fn transaction(
 fn connect(conn: &mut Option<Connection>, reg: Registration) -> Result<(), LoadError> {
     session::connect(conn, &reg).map_err(|err| LoadError {
         login_rejected: is_login_rejected(&err),
+        unknown_key: reg
+            .ssh
+            .enabled
+            .then(|| ssh::unknown_key(&reg.ssh).map(Box::new))
+            .flatten(),
         message: err.to_string(),
     })
 }

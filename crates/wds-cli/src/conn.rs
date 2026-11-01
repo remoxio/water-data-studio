@@ -523,9 +523,7 @@ fn test(
         _ if !password_stdin && (!has_login(&reg) || reg.login.is_empty()) => String::new(),
         _ => password(password_stdin, &format!("Password for {}", reg.login))?.unwrap_or_default(),
     };
-    let options = reg
-        .connect_options(drivers_dir.unwrap_or_else(drivers::default_drivers_dir))
-        .ok_or_else(|| format!("\"{}\" is not a server type WDS knows.", reg.server_type))?;
+    let options = reg.open_options(drivers_dir.unwrap_or_else(drivers::default_drivers_dir))?;
     let java_home = jvm::find_java_home(java_home.as_deref()).map_err(jdbc_error)?;
     jvm::start(&JvmOptions {
         java_home: Some(java_home),

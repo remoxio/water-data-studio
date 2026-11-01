@@ -29,13 +29,15 @@ use crate::servers::{
 use crate::session::Session;
 use wds_catalog::tree::Layout;
 use wds_servers::registry::ServerRegistry;
+use wds_servers::ssh::{self, SshTunnel};
 use wds_servers::{NameFilter, Show, TreeFilter};
 
-const TABS: [&str; 8] = [
+const TABS: [&str; 9] = [
     "General",
     "Filter",
     "Advanced",
     "Driver",
+    "SSH",
     "Permissions",
     "Script",
     "Shell",
@@ -44,6 +46,7 @@ const TABS: [&str; 8] = [
 const GENERAL_TAB: usize = 0;
 const FILTER_TAB: usize = 1;
 const DRIVER_TAB: usize = 3;
+const SSH_TAB: usize = 4;
 /// How a filter's names are taken, as [`Show`] is in order.
 const SHOWS: [&str; 3] = ["All", "Only those listed", "All but those listed"];
 
@@ -125,6 +128,15 @@ pub struct RegisterDialog {
     database_names: Entity<TextareaState>,
     schema_show: Choice,
     schema_names: Entity<TextareaState>,
+    /// The SSH tab: the tunnel the connection goes through.
+    ssh_enabled: bool,
+    ssh_host: Entity<InputState>,
+    ssh_port: Entity<InputState>,
+    ssh_user: Entity<InputState>,
+    ssh_auth: Choice,
+    /// The password, or the key file's passphrase.
+    ssh_secret: Entity<InputState>,
+    ssh_key_file: Entity<InputState>,
     /// Where the server is kept.
     group: String,
     testing: bool,
@@ -211,6 +223,25 @@ impl RegisterDialog {
             database_names: names_input(&reg.filter.databases, window, cx),
             schema_show: show_choice(&reg.filter.schemas, window, cx),
             schema_names: names_input(&reg.filter.schemas, window, cx),
+            ssh_enabled: reg.ssh.enabled,
+            ssh_host: text_input(reg.ssh.host.clone(), window, cx),
+            ssh_port: text_input(
+                reg.ssh.port.map_or("22".to_owned(), |p| p.to_string()),
+                window,
+                cx,
+            ),
+            ssh_user: text_input(reg.ssh.user.clone(), window, cx),
+            ssh_auth: watched(&ssh::AUTHS, &reg.ssh.auth, window, cx),
+            ssh_secret: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(true)
+                    .default_value(reg.ssh.secret.clone())
+            }),
+            ssh_key_file: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("~/.ssh/id_ed25519, id_ecdsa or id_rsa")
+                    .default_value(reg.ssh.key_file.clone())
+            }),
             group: reg.group,
             masking: reg.masking,
             id: match editing {
@@ -322,8 +353,126 @@ impl RegisterDialog {
                 databases: name_filter(&self.database_show, &self.database_names, cx),
                 schemas: name_filter(&self.schema_show, &self.schema_names, cx),
             },
+            ssh: self.ssh_tunnel(cx)?,
             ..Default::default()
         })
+    }
+
+    fn ssh_tunnel(&self, cx: &App) -> Result<SshTunnel, String> {
+        let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
+        if !self.ssh_enabled && text(&self.ssh_host).is_empty() {
+            return Ok(SshTunnel::default());
+        }
+        let port = text(&self.ssh_port);
+        let port = match port.as_str() {
+            "" | "22" => None,
+            p => Some(
+                p.parse::<u16>()
+                    .map_err(|_| format!("\"{p}\" is not a valid SSH port number."))?,
+            ),
+        };
+        let auth = self
+            .ssh_auth
+            .read(cx)
+            .selected_value()
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        Ok(SshTunnel {
+            enabled: self.ssh_enabled,
+            host: text(&self.ssh_host),
+            port,
+            user: text(&self.ssh_user),
+            secret: match auth.as_str() {
+                ssh::AGENT => String::new(),
+                _ => self.ssh_secret.read(cx).value().to_string(),
+            },
+            key_file: text(&self.ssh_key_file),
+            auth,
+        })
+    }
+
+    /// The SSH tab: the SSH server the connection goes through.
+    fn render_ssh(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let network = matches!(self.server_type().location, Location::Network { .. });
+        let auth = self
+            .ssh_auth
+            .read(cx)
+            .selected_value()
+            .copied()
+            .unwrap_or_default();
+        let note = |text: &'static str| {
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(text)
+        };
+        v_flex()
+            .flex_1()
+            .gap_2()
+            .child(note(
+                "The connection goes through an SSH server, from a port of this computer. \
+                 The General tab's host and port are then the database server's as the SSH \
+                 server reaches it: often localhost.",
+            ))
+            .child(field(
+                "",
+                Checkbox::new("ssh-enabled")
+                    .label("Connect through an SSH server")
+                    .checked(self.ssh_enabled && network)
+                    .disabled(!network)
+                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                        this.ssh_enabled = *checked;
+                        cx.notify();
+                    })),
+            ))
+            .child(section("SSH Server", cx))
+            .child(field("Host:", Input::new(&self.ssh_host)))
+            .child(field(
+                "Port:",
+                div().w(px(120.)).child(Input::new(&self.ssh_port)),
+            ))
+            .child(field("User:", Input::new(&self.ssh_user)))
+            .child(field("Authentication:", Select::new(&self.ssh_auth)))
+            .when(auth == ssh::PASSWORD || auth.is_empty(), |form| {
+                form.child(field(
+                    "Password:",
+                    Input::new(&self.ssh_secret).mask_toggle(),
+                ))
+            })
+            .when(auth == ssh::KEY_FILE, |form| {
+                form.child(field(
+                    "Key File:",
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().child(Input::new(&self.ssh_key_file)))
+                        .child(
+                            Button::new("ssh-key-browse")
+                                .outline()
+                                .label("Browse")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.browse_file(this.ssh_key_file.clone(), window, cx)
+                                })),
+                        ),
+                ))
+                .child(field(
+                    "Passphrase:",
+                    Input::new(&self.ssh_secret).mask_toggle(),
+                ))
+            })
+            .when(auth == ssh::AGENT, |form| {
+                form.child(field(
+                    "",
+                    note(
+                        "The keys the SSH agent holds (SSH_AUTH_SOCK; on Windows, the OpenSSH \
+                         Authentication Agent service).",
+                    ),
+                ))
+            })
+            .child(note(
+                "The SSH server's key must be known: in ~/.ssh/known_hosts, or trusted when \
+                 WDS first meets it. The password or passphrase is kept sealed in the \
+                 server's file.",
+            ))
     }
 
     /// The Filter tab: the sections of what the server's tree lists.
@@ -523,16 +672,14 @@ impl RegisterDialog {
             return window
                 .push_notification(Notification::error("Enter the server's host name."), cx);
         }
-        let Some(options) = reg.connect_options(drivers::default_drivers_dir()) else {
-            return;
-        };
-
+        let tunnel = reg.ssh.clone();
         self.testing = true;
         cx.notify();
         // A session of its own: the connection closes when the session is dropped.
         let session = Session::new();
         let result = session.run(move |_| -> Result<String, String> {
             jvm::start(&JvmOptions::default()).map_err(|e| e.to_string())?;
+            let options = reg.open_options(drivers::default_drivers_dir())?;
             let conn = wds_jdbc::connect(&options).map_err(|e| e.to_string())?;
             let info = conn.server_info().map_err(|e| e.to_string())?;
             Ok(format!("{} {}", info.product_name, info.product_version))
@@ -544,6 +691,10 @@ impl RegisterDialog {
             drop(session);
             let _ = this.update_in(cx, |this, window, cx| {
                 this.testing = false;
+                let unknown = tunnel.enabled.then(|| ssh::unknown_key(&tunnel)).flatten();
+                if let (Err(_), Some(key)) = (&result, unknown) {
+                    return this.ask_trust(key, window, cx);
+                }
                 let note = match result {
                     Ok(server) => Notification::success(format!("Connected to {server}."))
                         .title("Test Connection"),
@@ -556,6 +707,29 @@ impl RegisterDialog {
             });
         })
         .detach();
+    }
+
+    /// Asks whether to trust the SSH server's key, and tests again if so.
+    fn ask_trust(&mut self, key: ssh::HostKey, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let text = format!(
+            "The key of the SSH server {} is not known yet:\n\n{}\n\n\
+             Trust it only if it is the key the server's owner gave you.",
+            key.host,
+            key.fingerprint()
+        );
+        Message::warning("SSH Server Key", text)
+            .buttons(&["Trust and Connect", "Cancel"], 1)
+            .ask(window, cx, move |answer, window, cx| {
+                if answer != Some(0) {
+                    return;
+                }
+                if let Err(err) = ssh::trust(&key) {
+                    return Message::error("SSH Server Key", err).show(window, cx);
+                }
+                let _ = this.update(cx, |this, cx| this.test_connection(window, cx));
+            });
+        cx.notify();
     }
 
     /// Fills `input` with a folder picked.
@@ -1163,6 +1337,7 @@ impl Render for RegisterDialog {
             GENERAL_TAB => self.render_general(cx).into_any_element(),
             FILTER_TAB => self.render_filter(cx).into_any_element(),
             DRIVER_TAB => self.render_driver(cx).into_any_element(),
+            SSH_TAB => self.render_ssh(cx).into_any_element(),
             other => div()
                 .flex_1()
                 .text_sm()

@@ -11,6 +11,9 @@ keychain = ["dep:keyring"]
 
 [dependencies]
 aes-gcm = "0.10"
+# SSH tunnels; ring is built already, aws-lc-rs would need CMake.
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time"] }
 dirs = "6"
 keyring = { version = "4.2.0", optional = true }
 serde = { version = "1", features = ["derive"] }

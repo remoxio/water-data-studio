@@ -143,6 +143,19 @@ but those listed (one name a line, `*` for any characters and `?` for any
 one, in any case). Databases on servers that have them, schemas on those
 whose tree lists them (PostgreSQL, Oracle, Db2); changed, the server's
 tree is listed again.
+The SSH tab connects through an SSH server (russh, pure Rust): a port of
+this computer is forwarded to the General tab's host and port as the SSH
+server reaches them (often `localhost`), and every connection to the same
+place shares the tunnel, which opens on the first connection and is opened
+again once it drops. It logs in with a password, a key file (the usual
+`~/.ssh` keys when none is given, with its passphrase) or the SSH agent
+(`SSH_AUTH_SOCK`; Windows' OpenSSH agent). The SSH server's key is checked
+against `~/.ssh/known_hosts` and WDS's own `known_hosts`: an unknown key is
+shown with its fingerprint when the tree or Test Connection first meets it,
+and kept once trusted; a key that changed is refused. The password or
+passphrase is sealed in the server's file like the login's. The backup and
+restore tools and `wds conn test` go through the tunnel too; a URL on the
+Driver tab or an Oracle TNS name cannot.
 
 In the server tree, right-click selects a node and opens its menu (a schema,
 a folder of objects, an object). F5 (DataGrip's keys: Ctrl+F5) refreshes the

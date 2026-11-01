@@ -405,6 +405,7 @@ pub fn registration(
         // Set here, not there: imported again, they stay.
         masking: previous.map(|p| p.masking.clone()).unwrap_or_default(),
         filter: previous.map(|p| p.filter.clone()).unwrap_or_default(),
+        ssh: previous.map(|p| p.ssh.clone()).unwrap_or_default(),
     };
     (previous.map(|p| p.name.clone()), reg)
 }
