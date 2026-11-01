@@ -742,7 +742,7 @@ impl ServersPanel {
             let results = conn
                 .as_ref()
                 .expect("connected above")
-                .execute(&sql, max_rows)
+                .execute_checked(&sql, max_rows)
                 .map_err(|err| error_text(&err.to_string()))?;
             results
                 .into_iter()
@@ -1538,21 +1538,51 @@ fn run_query(
     Ok(table.rows)
 }
 
+/// Runs `sql`, every statement of it to succeed. SQL Server runs a batch
+/// on past a failed statement: the error tells so.
 fn run_statement(
     conn: &mut Option<Connection>,
     reg: Registration,
     sql: &str,
 ) -> Result<(), String> {
     connect(conn, reg).map_err(|err| error_text(&err.message))?;
-    let done = conn.as_ref().expect("connected above").execute(sql, None);
-    done.map(drop).map_err(|err| {
-        // SQLState class 08: the connection is gone; reconnect next time.
-        if matches!(&err, wds_jdbc::Error::Java { sql_state: Some(state), .. } if state.starts_with("08"))
-        {
+    let done = run_checked(conn.as_ref().expect("connected above"), sql);
+    done.map_err(|failed| {
+        if failed.lost {
             *conn = None;
         }
-        error_text(&err.to_string())
+        match failed.ran_on {
+            true => format!("{}\n\nThe batch's other statements ran.", failed.message),
+            false => failed.message,
+        }
     })
+}
+
+struct Failed {
+    message: String,
+    /// The statements after the failed one ran.
+    ran_on: bool,
+    /// The connection is gone.
+    lost: bool,
+}
+
+fn run_checked(conn: &Connection, sql: &str) -> Result<(), Failed> {
+    match conn.execute(sql, None) {
+        Ok(results) => match results.iter().find_map(StatementResult::error) {
+            None => Ok(()),
+            Some(err) => Err(Failed {
+                message: error_text(&err.message),
+                ran_on: true,
+                lost: false,
+            }),
+        },
+        Err(err) => Err(Failed {
+            message: error_text(&err.to_string()),
+            ran_on: false,
+            // SQLState class 08: the connection is gone; reconnect next time.
+            lost: matches!(&err, wds_jdbc::Error::Java { sql_state: Some(state), .. } if state.starts_with("08")),
+        }),
+    }
 }
 
 /// Runs `statements` in one transaction, between the two of `around`;
@@ -1564,33 +1594,41 @@ fn transaction(
     around: Option<(&str, &str)>,
     keep: bool,
 ) -> Result<(), String> {
-    connect(conn, reg.clone()).map_err(|err| error_text(&err.message))?;
-    let jdbc = |done: wds_jdbc::Result<()>| done.map_err(|err| error_text(&err.to_string()));
-    jdbc(conn.as_ref().expect("connected above").begin())?;
-    let mut done = match around {
-        Some((before, _)) => run_statement(conn, reg.clone(), before),
-        None => Ok(()),
+    connect(conn, reg).map_err(|err| error_text(&err.message))?;
+    let open = conn.as_ref().expect("connected above");
+    let tx = open
+        .transaction()
+        .map_err(|err| error_text(&err.to_string()))?;
+    let mut lost = false;
+    let mut run = |sql: &str| {
+        run_checked(open, sql).map_err(|failed| {
+            lost |= failed.lost;
+            failed.message
+        })
     };
+    let mut done = around.map_or(Ok(()), |(before, _)| run(before));
     for sql in statements {
         if done.is_err() {
             break;
         }
-        done = run_statement(conn, reg.clone(), sql);
+        done = run(sql);
     }
     if let Some((_, after)) = around {
-        let after = run_statement(conn, reg, after);
+        let after = run(after);
         done = done.and(after);
     }
-    // A lost connection has already been dropped.
-    let Some(open) = conn.as_ref() else {
-        return done;
+    let ended = match (done, keep) {
+        (Ok(()), true) => tx.commit().map_err(|err| session::commit_failed(&err)),
+        (done, _) => match (done, tx.rollback()) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Ok(()), Err(err)) => Err(session::rollback_failed(&err)),
+            (Err(failed), rollback) => Err(session::not_kept(&failed, rollback, "")),
+        },
     };
-    if done.is_ok() && keep {
-        jdbc(open.commit())
-    } else {
-        let _ = open.rollback();
-        done
+    if lost {
+        *conn = None;
     }
+    ended
 }
 
 fn connect(conn: &mut Option<Connection>, reg: Registration) -> Result<(), LoadError> {
@@ -1951,5 +1989,58 @@ mod tests {
             readable("Browsing MySQL servers is not available yet."),
             "Browsing MySQL servers is not available yet."
         );
+    }
+}
+
+#[cfg(test)]
+mod live {
+    use super::{Registration, run_statement, transaction};
+
+    fn sql_server() -> Registration {
+        Registration {
+            server_type: "MS SQL Server".into(),
+            host: std::env::var("WDS_TESTENV_HOST").unwrap_or_else(|_| "192.168.122.60".into()),
+            port: Some(1433),
+            login: "sa".into(),
+            password: std::env::var("WDS_TESTENV_PASSWORD")
+                .unwrap_or_else(|_| "Wds_Test_2026".into()),
+            ssl: wds_servers::ssl::Ssl {
+                mode: wds_servers::ssl::REQUIRE.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .in_database("wds_scratch")
+    }
+
+    /// SQL Server runs a batch on past a failed statement: the batch still
+    /// fails, and its transaction keeps nothing.
+    #[test]
+    #[ignore = "needs the test VM, see testenv/README.md"]
+    fn a_partly_failed_batch_fails_and_is_rolled_back() {
+        let reg = sql_server();
+        let mut conn = None;
+        let run = |conn: &mut _, sql: &str| run_statement(conn, reg.clone(), sql);
+        let _ = run(&mut conn, "drop table if exists dbo.wds_batch_test");
+        run(&mut conn, "create table dbo.wds_batch_test (id int)").unwrap();
+
+        let batch = "insert into dbo.wds_batch_test values (1); select 1/0; insert into dbo.wds_batch_test values (2)";
+        let failed = transaction(&mut conn, reg.clone(), &[batch.into()], None, true).unwrap_err();
+        assert!(failed.contains("zero"), "{failed}");
+        let count = |conn: &mut Option<wds_jdbc::Connection>| {
+            let open = conn.as_ref().unwrap();
+            open.query("select count(*) from dbo.wds_batch_test", &[])
+                .unwrap()
+                .rows[0][0]
+                .clone()
+        };
+        assert_eq!(count(&mut conn).as_deref(), Some("0"));
+        assert!(conn.as_ref().unwrap().auto_commit());
+
+        // Without one, the rest ran, and the error says so.
+        let failed = run(&mut conn, batch).unwrap_err();
+        assert!(failed.contains("other statements ran"), "{failed}");
+        assert_eq!(count(&mut conn).as_deref(), Some("2"));
+        run(&mut conn, "drop table dbo.wds_batch_test").unwrap();
     }
 }

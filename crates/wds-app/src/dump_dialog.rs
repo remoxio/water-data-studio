@@ -266,7 +266,7 @@ fn run_job<F: FnOnce() + Send + 'static>(
                     .map_err(|err| error_text(&err.to_string()))?
                 {
                     if let wds_jdbc::StatementResult::Error(message) = result {
-                        return Err(error_text(&message));
+                        return Err(error_text(&message.message));
                     }
                 }
             }

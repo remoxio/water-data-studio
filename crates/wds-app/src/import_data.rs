@@ -938,20 +938,35 @@ fn import(
     session::connect(conn, &job.reg).map_err(failed)?;
     let conn = conn.as_ref().expect("connected above");
     for sql in &job.create {
-        conn.execute(sql, None).map_err(failed)?;
+        conn.execute_checked(sql, None).map_err(failed)?;
     }
+    let tx = conn.transaction().map_err(failed)?;
     let inserted = insert_all(conn, job, rows, progress, stop);
-    if inserted.is_err() {
-        let _ = conn.end(false);
-        if !job.create.is_empty() {
-            let _ = conn.set_auto_commit(true);
-            let _ = conn.execute(&format!("DROP TABLE {}", job.table), None);
+    let failure = match inserted {
+        Ok(done) => {
+            return tx
+                .commit()
+                .map(|()| done)
+                .map_err(|err| session::commit_failed(&err));
         }
+        Err(failure) => failure,
+    };
+    let rollback = tx.rollback();
+    if rollback.is_err() || job.create.is_empty() {
+        return Err(session::not_kept(&failure, rollback, ""));
     }
-    let _ = conn.set_auto_commit(true);
-    inserted
+    let dropped = conn.execute_checked(&format!("DROP TABLE {}", job.table), None);
+    Err(match dropped {
+        Ok(_) => failure,
+        Err(err) => format!(
+            "{failure}\n\nThe table {} made for the import could not be dropped: {}",
+            job.table,
+            failed(err)
+        ),
+    })
 }
 
+/// In the transaction `import` opened, a savepoint each chunk.
 fn insert_all(
     conn: &Connection,
     job: &Job,
@@ -960,37 +975,37 @@ fn insert_all(
     stop: &AtomicBool,
 ) -> Result<usize, String> {
     let failed = |err: wds_jdbc::Error| error_text(&err.to_string());
-    conn.set_auto_commit(false).map_err(failed)?;
     if let Some(delete) = &job.delete {
-        conn.execute(delete, None).map_err(failed)?;
+        conn.execute_checked(delete, None).map_err(failed)?;
     }
     let insert = |rows: &[Vec<String>]| {
         let sql = data_import::insert(job.dialect, &job.table, &job.names, rows);
-        conn.execute(&sql, None).map(|_| ())
+        conn.execute_checked(&sql, None).map(drop)
     };
     let mut done = 0;
     for chunk in rows.chunks(ROWS_AT_ONCE) {
         if stop.load(Ordering::Acquire) {
             return Err("Stopped.".into());
         }
-        let point = conn.savepoint().map_err(failed)?;
+        let part = conn.transaction().map_err(failed)?;
         if let Err(err) = insert(chunk) {
             // The row turned down, as the server tells of it.
-            conn.rollback_to(&point).map_err(failed)?;
+            part.rollback().map_err(failed)?;
             for (n, row) in chunk.iter().enumerate() {
-                let point = conn.savepoint().map_err(failed)?;
+                let one = conn.transaction().map_err(failed)?;
                 if let Err(err) = insert(std::slice::from_ref(row)) {
-                    let _ = conn.rollback_to(&point);
+                    one.rollback().map_err(failed)?;
                     let at = done + n + job.first_row;
                     return Err(format!("Row {at} was turned down: {}", failed(err)));
                 }
+                one.commit().map_err(failed)?;
             }
             return Err(failed(err));
         }
+        part.commit().map_err(failed)?;
         done += chunk.len();
         let _ = progress.unbounded_send(done);
     }
-    conn.end(true).map_err(failed)?;
     Ok(done)
 }
 

@@ -334,6 +334,7 @@ impl TableData {
             let start = Instant::now();
             let mut results = conn
                 .execute_as(&sql, Some(rows), Values::Summary)
+                .and_then(wds_jdbc::checked)
                 .map_err(|err| error_text(&err.to_string()))?;
             let millis = start.elapsed().as_millis();
             let masked = crate::data_masking::apply(&reg, &sql, &mut results);
@@ -548,7 +549,7 @@ impl TableData {
         let reg = self.reg.clone();
         let done = self
             .session
-            .run(move |conn| run_changes(conn, &reg, &statements, false));
+            .run(move |conn| run_changes(conn, &reg, &statements));
         self.saving = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -975,22 +976,19 @@ pub(crate) fn confirm(
 }
 
 /// Runs the statements in one transaction; none is kept when one fails,
-/// or changes no row or more than one where it must change one. `joined`:
-/// in the connection's open transaction, back to a savepoint when one
-/// fails, and not committed.
+/// or changes no row or more than one where it must change one. In the
+/// connection's open transaction, if it has one, back to a savepoint when
+/// one fails, and not committed.
 pub(crate) fn run_changes(
     conn: &mut Option<Connection>,
     reg: &Registration,
     statements: &[(String, bool)],
-    joined: bool,
 ) -> Result<(), String> {
     session::connect(conn, reg).map_err(|err| error_text(&err.to_string()))?;
     let conn = conn.as_ref().expect("connected above");
-    let savepoint = match joined {
-        true => conn.savepoint().map(Some),
-        false => conn.begin().map(|_| None),
-    }
-    .map_err(|err| error_text(&err.to_string()))?;
+    let tx = conn
+        .transaction()
+        .map_err(|err| error_text(&err.to_string()))?;
     for (sql, one) in statements {
         let failed = match conn.execute_update(sql) {
             // Not told, as with SET NOCOUNT ON.
@@ -1002,17 +1000,15 @@ pub(crate) fn run_changes(
             Err(err) => Some(error_text(&err.to_string())),
         };
         if let Some(failed) = failed {
-            let _ = match &savepoint {
-                Some(point) => conn.rollback_to(point),
-                None => conn.rollback(),
-            };
-            return Err(format!("{failed}\n\n{sql}\n\nNothing was saved."));
+            let failed = format!("{failed}\n\n{sql}");
+            return Err(session::not_kept(
+                &failed,
+                tx.rollback(),
+                "Nothing was saved.",
+            ));
         }
     }
-    match savepoint {
-        Some(_) => Ok(()),
-        None => conn.commit().map_err(|err| error_text(&err.to_string())),
-    }
+    tx.commit().map_err(|err| session::commit_failed(&err))
 }
 
 /// The number `sql` counts, unless `stop` stops it first.

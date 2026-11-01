@@ -878,10 +878,11 @@ fn export_object(
     .map_err(failed)?;
     // PostgreSQL's driver fetches a chunk at a time only in a transaction;
     // SQL Server reads memory-optimized tables only outside one.
-    let transaction = dialect == Dialect::Postgres;
-    if transaction {
-        let _ = conn.begin();
-    }
+    // It reads only: rolled back when dropped.
+    let transaction = match dialect {
+        Dialect::Postgres => conn.transaction().ok(),
+        _ => None,
+    };
     let file_of_its_own = one.is_none();
     let mut own: Option<TableWriter> = None;
     let (mut begun, mut stopped) = (false, false);
@@ -933,9 +934,7 @@ fn export_object(
             }
         }
     });
-    if transaction {
-        let _ = conn.rollback();
-    }
+    drop(transaction);
     let linked = match (one.is_some(), part) {
         (false, Some(part)) => part.linked.as_slice(),
         _ => &[],

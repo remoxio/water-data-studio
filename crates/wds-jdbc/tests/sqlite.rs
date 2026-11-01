@@ -107,3 +107,90 @@ fn query_binds_parameters_as_values() {
     names.sort();
     assert_eq!(names, vec![Some("b".into()), Some("it's".into())]);
 }
+
+fn count(conn: &Connection) -> String {
+    rows(conn.execute("select count(*) from t", None).unwrap())[0][0]
+        .clone()
+        .unwrap_or_default()
+}
+
+/// A batch whose statement failed while others ran, as SQL Server's run:
+/// work that must succeed whole sees its error.
+#[test]
+fn checked_results_fail_on_a_failed_statement() {
+    let failed = wds_jdbc::StatementError {
+        message: "Divide by zero error encountered.".into(),
+        sql_state: Some("22012".into()),
+    };
+    let batch = vec![
+        StatementResult::UpdateCount(1),
+        StatementResult::Error(failed.clone()),
+        StatementResult::UpdateCount(1),
+    ];
+    match wds_jdbc::checked(batch) {
+        Err(Error::Java { message, sql_state }) => {
+            assert_eq!(message, failed.message);
+            assert_eq!(sql_state.as_deref(), Some("22012"));
+        }
+        other => panic!("expected the statement's error, got {other:?}"),
+    }
+    let fine = vec![
+        StatementResult::UpdateCount(1),
+        StatementResult::Message("note".into()),
+    ];
+    assert_eq!(wds_jdbc::checked(fine).unwrap().len(), 2);
+}
+
+#[test]
+fn transactions_commit_roll_back_and_nest() {
+    let conn = connect_memory();
+    conn.execute("create table t (id integer)", None).unwrap();
+
+    let tx = conn.transaction().unwrap();
+    conn.execute("insert into t values (1)", None).unwrap();
+    tx.rollback().unwrap();
+    assert_eq!(count(&conn), "0");
+    assert!(conn.auto_commit());
+
+    let tx = conn.transaction().unwrap();
+    conn.execute("insert into t values (2)", None).unwrap();
+    {
+        // In the open one: back to a savepoint, the outer kept open.
+        let inner = conn.transaction().unwrap();
+        conn.execute("insert into t values (3)", None).unwrap();
+        drop(inner);
+    }
+    assert!(!conn.auto_commit());
+    tx.commit().unwrap();
+    assert_eq!(count(&conn), "1");
+    assert!(conn.auto_commit());
+    assert!(!conn.is_uncertain());
+
+    // Dropped without an end: rolled back.
+    let tx = conn.transaction().unwrap();
+    conn.execute("insert into t values (4)", None).unwrap();
+    drop(tx);
+    assert_eq!(count(&conn), "1");
+}
+
+/// A rollback that fails leaves auto commit off, as turning it on would
+/// commit what waits, and the connection uncertain.
+#[test]
+fn failed_rollback_keeps_auto_commit_off() {
+    let conn = connect_memory();
+    conn.execute("create table t (id integer)", None).unwrap();
+    let tx = conn.transaction().unwrap();
+    // Ended behind the driver's back: its rollback finds none to end.
+    conn.execute("rollback", None).unwrap();
+    assert!(tx.rollback().is_err());
+    assert!(!conn.auto_commit());
+    assert!(conn.is_uncertain());
+
+    let fine = connect_memory();
+    let tx = fine.transaction().unwrap();
+    let point = fine.transaction().unwrap();
+    tx.commit().unwrap();
+    // The savepoint ended with the transaction it was in.
+    assert!(point.rollback().is_err());
+    assert!(fine.is_uncertain());
+}

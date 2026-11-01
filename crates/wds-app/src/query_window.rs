@@ -37,7 +37,7 @@ use wds_catalog::plan::Explain;
 use wds_catalog::scripts::Reads;
 use wds_catalog::table_data::{ColumnSource, described_sources};
 use wds_catalog::{Dialect, Row, ServerOutput, TablePart, describe, format, sql_edit};
-use wds_jdbc::{Canceller, Connection, Cursor, ResultTable, StatementResult, Values};
+use wds_jdbc::{Canceller, Connection, Cursor, ResultTable, StatementResult, Transaction, Values};
 
 use crate::completion::{Location, SqlCompletions};
 use crate::files_panel::FileKind;
@@ -1091,8 +1091,12 @@ impl QueryWindow {
             self.transaction = false;
             return cx.notify();
         };
+        // Failing, it is closed: the transaction is over either way.
         let done = session.run(move |conn| match conn {
-            Some(conn) => conn.end(commit).map_err(|err| error_text(&err.to_string())),
+            Some(conn) => conn.end(commit).map_err(|err| match commit {
+                true => session::commit_failed(&err),
+                false => session::rollback_failed(&err),
+            }),
             None => Err("The connection was lost, and its transaction with it.".into()),
         });
         self.running = true;
@@ -1120,6 +1124,7 @@ impl QueryWindow {
                         }
                     }
                     Err(message) => {
+                        this.transaction = false;
                         this.tell(
                             format!("{} failed", if commit { "Commit" } else { "Rollback" }),
                             cx,
@@ -2207,14 +2212,14 @@ impl QueryWindow {
             true => self
                 .edit_session
                 .get_or_insert_with(Session::new)
-                .run(move |conn| table_data::run_changes(conn, &reg, &statements, false)),
+                .run(move |conn| table_data::run_changes(conn, &reg, &statements)),
             false => {
                 let link = self.link();
                 self.session
                     .get_or_insert_with(Session::new)
                     .run(move |conn| {
                         open(conn, &reg, &link)?;
-                        table_data::run_changes(conn, &reg, &statements, true)
+                        table_data::run_changes(conn, &reg, &statements)
                     })
             }
         };
@@ -3840,27 +3845,25 @@ fn run_explain(
     }
     let connection = conn.as_ref().expect("connected above");
     for sql in explain.before {
-        if let Err(err) = connection.execute(sql, None) {
+        if let Err(err) = connection.execute_checked(sql, None) {
             return vec![(sql.to_string(), Err(error_text(&err.to_string())))];
         }
     }
     let mut lost = false;
     let plans = units
         .into_iter()
-        .take_while(|_| !stop.load(Ordering::Acquire))
+        .take_while(|_| !stop.load(Ordering::Acquire) && !connection.is_uncertain())
         .map(|sql| {
             let mut rows = Vec::new();
             let mut failed = None;
-            let mut savepoint = None;
-            if explain.transaction {
-                let begun = match link.auto_commit {
-                    true => connection.begin(),
-                    false => connection.savepoint().map(|point| savepoint = Some(point)),
-                };
-                if let Err(err) = begun {
-                    return (sql, Err(error_text(&err.to_string())));
-                }
-            }
+            // With auto commit off, back to a savepoint in the open one.
+            let tx = match explain.transaction {
+                true => match connection.transaction() {
+                    Ok(tx) => Some(tx),
+                    Err(err) => return (sql, Err(error_text(&err.to_string()))),
+                },
+                false => None,
+            };
             for statement in (explain.wrap)(&sql) {
                 match connection.execute(&statement, None) {
                     Ok(results) => match plan_rows(results) {
@@ -3877,14 +3880,12 @@ fn run_explain(
                 }
             }
             // Undoes the run, whatever happened.
-            if explain.transaction {
-                let undone = match &savepoint {
-                    Some(point) => connection.rollback_to(point),
-                    None => connection.rollback(),
-                };
-                if let Err(err) = undone {
-                    failed.get_or_insert(error_text(&err.to_string()));
-                }
+            if let Some(Err(err)) = tx.map(Transaction::rollback) {
+                let undone = session::rollback_failed(&err);
+                failed = Some(match failed {
+                    Some(failed) => format!("{failed}\n\n{undone}"),
+                    None => undone,
+                });
             }
             (sql, failed.map_or(Ok(rows), Err))
         })
@@ -3904,7 +3905,7 @@ fn plan_rows(results: Vec<StatementResult>) -> Result<Vec<Row>, String> {
     for result in results {
         match result {
             StatementResult::Rows(table) => rows.extend(table.rows),
-            StatementResult::Error(message) => return Err(error_text(&message)),
+            StatementResult::Error(message) => return Err(error_text(&message.message)),
             _ => {}
         }
     }
@@ -4197,7 +4198,7 @@ fn run_script(
         && let Err(err) = conn
             .as_ref()
             .expect("connected above")
-            .execute(output.enable, None)
+            .execute_checked(output.enable, None)
     {
         outcomes.push(Outcome::Error {
             message: error_text(&err.to_string()),
@@ -4263,7 +4264,7 @@ fn run_script(
                     StatementResult::UpdateCount(count) => Outcome::Count { count, millis },
                     StatementResult::Message(text) => Outcome::Message { text },
                     StatementResult::Error(message) => Outcome::Error {
-                        message: error_text(&message),
+                        message: error_text(&message.message),
                     },
                 }));
                 outcomes.extend(printed);

@@ -191,7 +191,7 @@ fn execute(
             for result in results {
                 match result {
                     wds_jdbc::StatementResult::Error(message) => {
-                        return Err(error_text(&message));
+                        return Err(error_text(&message.message));
                     }
                     wds_jdbc::StatementResult::Rows(table) => {
                         failed.extend(admin.failed(&table.rows));

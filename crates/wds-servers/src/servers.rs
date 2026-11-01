@@ -868,7 +868,10 @@ mod tests {
         sorted.sort();
         assert_eq!(names, sorted);
         // The generic type brings its own driver.
-        for ty in SERVER_TYPES.iter().filter(|ty| ty.location != Location::Url) {
+        for ty in SERVER_TYPES
+            .iter()
+            .filter(|ty| ty.location != Location::Url)
+        {
             let url = ty
                 .url
                 .replace("{host}", "h")

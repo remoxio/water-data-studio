@@ -423,7 +423,7 @@ impl DebuggerWindow {
             }
             let conn = conn.as_ref().expect("connected above");
             for sql in &setup {
-                if let Err(err) = conn.execute(sql, None) {
+                if let Err(err) = conn.execute_checked(sql, None) {
                     for sql in &cleanup {
                         let _ = conn.execute(sql, None);
                     }
@@ -1006,7 +1006,7 @@ fn output(results: &[StatementResult], messages: bool) -> Vec<(String, bool)> {
             StatementResult::Message(text) if messages => lines.push((text.clone(), false)),
             StatementResult::Message(_) => {}
             StatementResult::Error(text) => {
-                lines.push((crate::servers_panel::error_text(text), true))
+                lines.push((crate::servers_panel::error_text(&text.message), true))
             }
         }
     }

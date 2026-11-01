@@ -158,6 +158,9 @@ fn run(args: Args) -> wds_jdbc::Result<()> {
     println!("Driver:  {} {}", info.driver_name, info.driver_version);
 
     let max_rows = (args.max_rows > 0).then_some(args.max_rows);
+    // Every result is shown; a statement that failed among them fails the
+    // run, as the server ran on past it.
+    let mut failed = None;
     for sql in &args.sql {
         println!("\n> {sql}");
         for result in conn.execute(sql, max_rows)? {
@@ -165,11 +168,17 @@ fn run(args: Args) -> wds_jdbc::Result<()> {
                 StatementResult::Rows(table) => print_table(&table),
                 StatementResult::UpdateCount(n) => println!("{n} row(s) affected"),
                 StatementResult::Message(text) => println!("{text}"),
-                StatementResult::Error(text) => eprintln!("{text}"),
+                StatementResult::Error(err) => {
+                    eprintln!("{err}");
+                    failed.get_or_insert(err);
+                }
             }
         }
     }
-    Ok(())
+    match failed {
+        Some(err) => Err(err.into()),
+        None => Ok(()),
+    }
 }
 
 fn print_table(table: &ResultTable) {

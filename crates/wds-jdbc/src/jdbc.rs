@@ -136,7 +136,60 @@ pub enum StatementResult {
     Message(String),
     /// A statement of the batch that failed while the others ran on, as
     /// SQL Server runs them; a batch that fails on its own is an `Err`.
-    Error(String),
+    Error(StatementError),
+}
+
+impl StatementResult {
+    pub fn error(&self) -> Option<&StatementError> {
+        match self {
+            Self::Error(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+/// Why one statement of a batch failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatementError {
+    pub message: String,
+    pub sql_state: Option<String>,
+}
+
+impl std::fmt::Display for StatementError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<&Error> for StatementError {
+    fn from(err: &Error) -> Self {
+        let sql_state = match err {
+            Error::Java { sql_state, .. } => sql_state.clone(),
+            _ => None,
+        };
+        Self {
+            message: err.to_string(),
+            sql_state,
+        }
+    }
+}
+
+impl From<StatementError> for Error {
+    fn from(err: StatementError) -> Self {
+        Error::Java {
+            message: err.message,
+            sql_state: err.sql_state,
+        }
+    }
+}
+
+/// `results`, unless one of their statements failed: then the first
+/// failure. For work that must succeed whole.
+pub fn checked(results: Vec<StatementResult>) -> Result<Vec<StatementResult>> {
+    match results.iter().find_map(StatementResult::error) {
+        Some(err) => Err(err.clone().into()),
+        None => Ok(results),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -227,6 +280,7 @@ pub fn connect(opts: &ConnectOptions) -> Result<Connection> {
             multiple_results: Cell::new(None),
             cursors: RefCell::default(),
             auto_commit: Cell::new(true),
+            uncertain: Cell::new(false),
             canceller: RefCell::default(),
         })
     })
@@ -496,6 +550,8 @@ pub struct Connection {
     cursors: RefCell<HashMap<u64, Open>>,
     /// As last set; a new connection's is on.
     auto_commit: Cell<bool>,
+    /// A commit or rollback failed: what its transaction did is not known.
+    uncertain: Cell<bool>,
     canceller: RefCell<Option<Canceller>>,
 }
 
@@ -635,6 +691,16 @@ impl Connection {
     /// keeps at most `max_rows` rows (`None` for all of them).
     pub fn execute(&self, sql: &str, max_rows: Option<usize>) -> Result<Vec<StatementResult>> {
         self.execute_as(sql, max_rows, Values::Whole)
+    }
+
+    /// [`Self::execute`], failing when any statement of the batch failed,
+    /// though the others ran.
+    pub fn execute_checked(
+        &self,
+        sql: &str,
+        max_rows: Option<usize>,
+    ) -> Result<Vec<StatementResult>> {
+        checked(self.execute(sql, max_rows)?)
     }
 
     /// Up to `limit` bytes or characters of the value at `at`, read again
@@ -976,15 +1042,18 @@ impl Connection {
         self.end_transaction(false)
     }
 
-    /// Ends the transaction; statements commit on their own again.
+    /// Ends the transaction; statements commit on their own again. Auto
+    /// commit stays off when the end fails, as turning it on would commit
+    /// what waits.
     fn end_transaction(&self, commit: bool) -> Result<()> {
-        let ended = self.end(commit);
-        let restored = self.set_auto_commit(true);
-        ended.and(restored)
+        self.end(commit)?;
+        self.set_auto_commit(true)
+            .inspect_err(|_| self.uncertain.set(true))
     }
 
     /// Commits or rolls back what ran since the last end; auto commit
-    /// stays as it is.
+    /// stays as it is. When that fails, the connection is
+    /// [uncertain](Self::is_uncertain).
     pub fn end(&self, commit: bool) -> Result<()> {
         with_env(|env| {
             let how = if commit {
@@ -995,6 +1064,31 @@ impl Connection {
             env.call_method(&self.inner, how, jni_sig!("()V"), &[])
                 .map(drop)
                 .map_err(|err| take_exception(env, err.into()))
+        })
+        .inspect_err(|_| self.uncertain.set(true))
+    }
+
+    /// A commit or rollback failed, so what the transaction kept is not
+    /// known: the connection is for closing, not for more work.
+    pub fn is_uncertain(&self) -> bool {
+        self.uncertain.get()
+    }
+
+    /// Work kept whole or not at all, in a transaction of its own when
+    /// statements commit as they end, else back to a savepoint in the
+    /// one open, which stays open.
+    pub fn transaction(&self) -> Result<Transaction<'_>> {
+        let point = match self.auto_commit.get() {
+            true => {
+                self.begin()?;
+                None
+            }
+            false => Some(self.savepoint()?),
+        };
+        Ok(Transaction {
+            conn: self,
+            point,
+            open: true,
         })
     }
 
@@ -1038,7 +1132,8 @@ impl Connection {
         })
     }
 
-    /// Undoes what ran since `point`; the transaction stays open.
+    /// Undoes what ran since `point`; the transaction stays open. When
+    /// that fails, the connection is [uncertain](Self::is_uncertain).
     pub fn rollback_to(&self, point: &Savepoint) -> Result<()> {
         with_env(|env| {
             env.call_method(
@@ -1050,6 +1145,7 @@ impl Connection {
             .map(drop)
             .map_err(|err| take_exception(env, err.into()))
         })
+        .inspect_err(|_| self.uncertain.set(true))
     }
 
     /// Runs a query and hands its rows to `rows` as they are fetched,
@@ -1136,24 +1232,90 @@ fn run_prepared(env: &mut Env, stmt: &JObject, params: &[&str]) -> Result<Result
     read_result_set(env, &rs, None, None)
 }
 
+/// See [`Connection::transaction`]. Dropped neither committed nor rolled
+/// back, it is rolled back.
+pub struct Transaction<'c> {
+    conn: &'c Connection,
+    /// In a transaction that was open already.
+    point: Option<Savepoint>,
+    open: bool,
+}
+
+impl Transaction<'_> {
+    /// Keeps what ran: committed, or in the open transaction.
+    pub fn commit(mut self) -> Result<()> {
+        self.open = false;
+        match self.point {
+            Some(_) => Ok(()),
+            None => self.conn.end_transaction(true),
+        }
+    }
+
+    /// Undoes what ran. When that fails, the connection is
+    /// [uncertain](Connection::is_uncertain), and what ran may be kept.
+    pub fn rollback(mut self) -> Result<()> {
+        self.open = false;
+        self.undo()
+    }
+
+    fn undo(&self) -> Result<()> {
+        match &self.point {
+            Some(point) => self.conn.rollback_to(point),
+            None => self.conn.end_transaction(false),
+        }
+    }
+}
+
+impl Drop for Transaction<'_> {
+    fn drop(&mut self) {
+        if self.open {
+            let _ = self.undo();
+        }
+    }
+}
+
 impl Drop for Connection {
     /// What waits for a commit is rolled back: some drivers, as Oracle's,
-    /// would commit it on close.
+    /// would commit it on close. When that cannot be, the connection is
+    /// aborted, which commits nothing.
     fn drop(&mut self) {
         let Ok(vm) = JavaVM::singleton() else { return };
-        let auto_commit = self.auto_commit.get();
+        let (auto_commit, uncertain) = (self.auto_commit.get(), self.uncertain.get());
         let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
-            if !auto_commit
-                && env
+            let rolled_back = auto_commit
+                || env
                     .call_method(&self.inner, jni_str!("rollback"), jni_sig!("()V"), &[])
-                    .is_err()
-            {
+                    .is_ok();
+            if !rolled_back {
                 env.exception_clear();
             }
+            if (uncertain || !rolled_back) && abort(env, &self.inner).is_ok() {
+                return Ok(());
+            }
+            env.exception_clear();
             env.call_method(&self.inner, jni_str!("close"), jni_sig!("()V"), &[])?;
             Ok(())
         });
     }
+}
+
+/// `Connection.abort`, on the common pool; not every driver has it.
+fn abort(env: &mut Env, conn: &JObject) -> jni::errors::Result<()> {
+    let pool = env
+        .call_static_method(
+            jni_str!("java/util/concurrent/ForkJoinPool"),
+            jni_str!("commonPool"),
+            jni_sig!("()Ljava/util/concurrent/ForkJoinPool;"),
+            &[],
+        )?
+        .l()?;
+    env.call_method(
+        conn,
+        jni_str!("abort"),
+        jni_sig!("(Ljava/util/concurrent/Executor;)V"),
+        &[JValue::Object(&pool)],
+    )?;
+    Ok(())
 }
 
 /// An open result set and how its columns are read.
@@ -1211,14 +1373,15 @@ fn run_statement(
                 if !reads_on {
                     return Err(err);
                 }
-                let message = err.to_string();
+                let failed = StatementError::from(&err);
                 // A driver that cannot read on throws the same again.
-                let again = matches!(results.last(), Some(StatementResult::Error(last)) if *last == message);
+                let again =
+                    matches!(results.last(), Some(StatementResult::Error(last)) if *last == failed);
                 if again || errors >= MAX_ERRORS {
                     break;
                 }
                 errors += 1;
-                results.push(StatementResult::Error(message));
+                results.push(StatementResult::Error(failed));
                 first_error.get_or_insert(err);
                 next = more_results(env, stmt);
                 continue;

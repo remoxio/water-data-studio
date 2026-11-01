@@ -169,7 +169,7 @@ fn run_job(
             say("Starting the job on the server…");
             for result in conn.execute(&job.start, None).map_err(failed)? {
                 if let wds_jdbc::StatementResult::Error(message) = result {
-                    return Err(error_text(&message));
+                    return Err(error_text(&message.message));
                 }
             }
             say("Running on the server; Data Pump tells how it went once it ends.");

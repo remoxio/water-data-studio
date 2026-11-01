@@ -8,11 +8,13 @@ use futures::channel::oneshot;
 use wds_jdbc::{Connection, JvmOptions, drivers, jvm};
 
 use crate::servers::Registration;
+use crate::servers_panel::error_text;
 
 type Job = Box<dyn FnOnce(&mut Option<Connection>) + Send>;
 
 /// Opens the connection unless it is open, with the login in `reg`.
 pub fn connect(conn: &mut Option<Connection>, reg: &Registration) -> wds_jdbc::Result<()> {
+    close_uncertain(conn);
     if conn.is_none() {
         jvm::start(&JvmOptions::default())?;
         let options = reg
@@ -21,6 +23,38 @@ pub fn connect(conn: &mut Option<Connection>, reg: &Registration) -> wds_jdbc::R
         *conn = Some(wds_jdbc::connect(&options)?);
     }
     Ok(())
+}
+
+/// A connection whose commit or rollback failed is closed, not used on:
+/// what its transaction kept is not known.
+fn close_uncertain(conn: &mut Option<Connection>) {
+    if conn.as_ref().is_some_and(Connection::is_uncertain) {
+        *conn = None;
+    }
+}
+
+/// `failed`, and what became of the work that ran before it: `undone`
+/// once rolled back, else that it may be kept.
+pub fn not_kept(failed: &str, rollback: wds_jdbc::Result<()>, undone: &str) -> String {
+    match rollback {
+        Ok(()) if undone.is_empty() => failed.to_owned(),
+        Ok(()) => format!("{failed}\n\n{undone}"),
+        Err(err) => format!("{failed}\n\n{}", rollback_failed(&err)),
+    }
+}
+
+pub fn rollback_failed(err: &wds_jdbc::Error) -> String {
+    format!(
+        "Rolling back failed, so what ran may be kept: {}\nThe connection was closed.",
+        error_text(&err.to_string())
+    )
+}
+
+pub fn commit_failed(err: &wds_jdbc::Error) -> String {
+    format!(
+        "Committing failed: {}\nWhether it was saved is not known; the connection was closed.",
+        error_text(&err.to_string())
+    )
 }
 
 /// Clones queue jobs on the same connection.
@@ -38,6 +72,7 @@ impl Session {
                 let mut conn = None;
                 for job in queue {
                     job(&mut conn);
+                    close_uncertain(&mut conn);
                 }
             })
             .expect("spawn session thread");
