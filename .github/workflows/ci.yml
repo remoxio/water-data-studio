@@ -1,0 +1,76 @@
+name: CI
+
+# Formatting, lints and the tests that need no database server, on every
+# push to main and every pull request. The SQLite tests run on the sample
+# testenv/sqlite builds. The other servers' tests need the test VM
+# (testenv/): run by hand, on a runner that reaches it.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      servers:
+        description: "Also run the database server tests (needs a self-hosted runner labelled wds-testenv)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
+            libwayland-dev libfontconfig1-dev libfreetype-dev libvulkan-dev libzstd-dev
+      - uses: actions/cache@v4
+        with:
+          path: drivers/*.jar
+          key: drivers-${{ hashFiles('drivers/fetch.sh') }}
+      - name: Drivers
+        run: drivers/fetch.sh
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --workspace
+      - name: SQLite sample
+        run: testenv/sqlite/load-sample.sh
+      - name: SQLite tests
+        run: |
+          cargo test -p wds-catalog --test sqlite -- --ignored
+          cargo test -p wds-catalog --test admin -- --ignored sqlite
+          cargo test -p wds-jdbc --test samples -- --ignored sqlite
+
+  servers:
+    if: github.event_name == 'workflow_dispatch' && inputs.servers
+    runs-on: [self-hosted, wds-testenv]
+    env:
+      WDS_TESTENV_HOST: ${{ vars.WDS_TESTENV_HOST }}
+      WDS_TESTENV_PASSWORD: ${{ secrets.WDS_TESTENV_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Drivers
+        run: drivers/fetch.sh
+      - name: SQLite sample
+        run: testenv/sqlite/load-sample.sh
+      - name: Server tests
+        run: cargo test --workspace -- --ignored

@@ -504,29 +504,6 @@ const MARIADB_REFERENCED_BY: &str = referenced_by!(
     "  select 'view', if(v.table_schema = t.s, v.table_name, concat(v.table_schema, '.', v.table_name)),\n    v.table_schema, v.table_name\n  from information_schema.views v join t\n  on v.view_definition like concat('%`', replace(t.s, '_', '\\\\_'), '`.`', replace(t.n, '_', '\\\\_'), '`%')\n"
 );
 
-#[cfg(test)]
-mod tests {
-    use crate::{Dialect, Expand, Node};
-
-    #[test]
-    fn server_nodes() {
-        let labels = |dialect: Dialect| {
-            let Expand::Fixed(children) = dialect.expand(&Node::Server) else {
-                panic!("server children are fixed");
-            };
-            children.iter().map(|c| c.node.label()).collect::<Vec<_>>()
-        };
-        assert_eq!(
-            labels(Dialect::MySql),
-            ["Databases", "Storage", "Management", "Security"]
-        );
-        assert_eq!(
-            labels(Dialect::MariaDb),
-            ["Databases", "Management", "Security"]
-        );
-    }
-}
-
 /// The accounts every server has.
 macro_rules! not_system {
     ($u:literal) => {
@@ -607,3 +584,26 @@ pub(crate) const MARIADB_SERVER_KINDS: &[ServerKind] = &[
         drop: None,
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use crate::{Dialect, Expand, Node};
+
+    #[test]
+    fn server_nodes() {
+        let labels = |dialect: Dialect| {
+            let Expand::Fixed(children) = dialect.expand(&Node::Server) else {
+                panic!("server children are fixed");
+            };
+            children.iter().map(|c| c.node.label()).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(Dialect::MySql),
+            ["Databases", "Storage", "Management", "Security"]
+        );
+        assert_eq!(
+            labels(Dialect::MariaDb),
+            ["Databases", "Management", "Security"]
+        );
+    }
+}

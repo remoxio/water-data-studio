@@ -1163,54 +1163,6 @@ impl Routine {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_lose_needless_quotes() {
-        let ddl = "CREATE TABLE \"HYDRO\".\"Gauges\" (\"LEVEL\" NUMBER, \"CODE\" VARCHAR2(5) \
-                   DEFAULT 'say \"HI\"' -- \"NOTE\"\n)";
-        assert_eq!(
-            requoted(ddl, Quote::Needed),
-            "CREATE TABLE HYDRO.\"Gauges\" (\"LEVEL\" NUMBER, CODE VARCHAR2(5) \
-             DEFAULT 'say \"HI\"' -- \"NOTE\"\n)"
-        );
-        assert_eq!(
-            requoted("q'[it's \"A\"]' \"B\"", Quote::Needed),
-            "q'[it's \"A\"]' B"
-        );
-        assert_eq!(requoted("'a''\"B\"' \"C\"", Quote::Needed), "'a''\"B\"' C");
-        assert_eq!(requoted(ddl, Quote::Always), ddl);
-    }
-
-    #[test]
-    fn created_as_asked() {
-        let package = "\n  CREATE OR REPLACE EDITIONABLE PACKAGE \"HYDRO\".\"P\" as\nend;";
-        assert_eq!(
-            created_statements(package, false, Quote::Needed),
-            ["CREATE PACKAGE HYDRO.P as\nend;"]
-        );
-        assert_eq!(
-            created_statements(package, true, Quote::Always),
-            ["CREATE OR REPLACE PACKAGE \"HYDRO\".\"P\" as\nend;"]
-        );
-        let trigger = "CREATE OR REPLACE EDITIONABLE TRIGGER \"T\"\nbegin null; end;\n\
-                       ALTER TRIGGER \"T\" DISABLE";
-        assert_eq!(
-            created_statements(trigger, true, Quote::Needed),
-            [
-                "CREATE OR REPLACE TRIGGER T\nbegin null; end;",
-                "ALTER TRIGGER T DISABLE"
-            ]
-        );
-        assert_eq!(
-            password_left_out("CREATE USER \"A\" IDENTIFIED BY VALUES 'S:00;T:11' DEFAULT"),
-            "CREATE USER \"A\" IDENTIFIED BY <password> DEFAULT"
-        );
-    }
-}
-
 /// The profiles, tablespaces and directories users name come first; what
 /// Oracle maintains, and the tablespaces every database has, are left out.
 const SERVER_KINDS: &[ServerKind] = &[
@@ -1264,3 +1216,51 @@ order by 2",
         drop: None,
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_lose_needless_quotes() {
+        let ddl = "CREATE TABLE \"HYDRO\".\"Gauges\" (\"LEVEL\" NUMBER, \"CODE\" VARCHAR2(5) \
+                   DEFAULT 'say \"HI\"' -- \"NOTE\"\n)";
+        assert_eq!(
+            requoted(ddl, Quote::Needed),
+            "CREATE TABLE HYDRO.\"Gauges\" (\"LEVEL\" NUMBER, CODE VARCHAR2(5) \
+             DEFAULT 'say \"HI\"' -- \"NOTE\"\n)"
+        );
+        assert_eq!(
+            requoted("q'[it's \"A\"]' \"B\"", Quote::Needed),
+            "q'[it's \"A\"]' B"
+        );
+        assert_eq!(requoted("'a''\"B\"' \"C\"", Quote::Needed), "'a''\"B\"' C");
+        assert_eq!(requoted(ddl, Quote::Always), ddl);
+    }
+
+    #[test]
+    fn created_as_asked() {
+        let package = "\n  CREATE OR REPLACE EDITIONABLE PACKAGE \"HYDRO\".\"P\" as\nend;";
+        assert_eq!(
+            created_statements(package, false, Quote::Needed),
+            ["CREATE PACKAGE HYDRO.P as\nend;"]
+        );
+        assert_eq!(
+            created_statements(package, true, Quote::Always),
+            ["CREATE OR REPLACE PACKAGE \"HYDRO\".\"P\" as\nend;"]
+        );
+        let trigger = "CREATE OR REPLACE EDITIONABLE TRIGGER \"T\"\nbegin null; end;\n\
+                       ALTER TRIGGER \"T\" DISABLE";
+        assert_eq!(
+            created_statements(trigger, true, Quote::Needed),
+            [
+                "CREATE OR REPLACE TRIGGER T\nbegin null; end;",
+                "ALTER TRIGGER T DISABLE"
+            ]
+        );
+        assert_eq!(
+            password_left_out("CREATE USER \"A\" IDENTIFIED BY VALUES 'S:00;T:11' DEFAULT"),
+            "CREATE USER \"A\" IDENTIFIED BY <password> DEFAULT"
+        );
+    }
+}
