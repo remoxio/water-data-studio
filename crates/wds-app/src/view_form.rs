@@ -21,7 +21,8 @@ use crate::servers::ServerId;
 use crate::servers_panel::item_icon;
 use crate::sql_highlighter;
 use crate::table_form::{Choice, choice, input};
-use crate::work_area::{Document, DocumentEvent, button_bar};
+use crate::tree_menu::Target;
+use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -655,4 +656,213 @@ impl Render for ViewForm {
                     ),
             )
     }
+}
+
+/// A view the tree has selected.
+pub struct SelectedView {
+    pub server: ServerId,
+    pub db: String,
+    pub schema: String,
+    pub name: String,
+    pub materialized: bool,
+    pub dialect: Dialect,
+}
+
+impl SelectedView {
+    /// The view the tree's row is.
+    pub fn of(target: Target) -> Option<Self> {
+        let dialect = target.dialect()?;
+        match target.node {
+            Node::Object {
+                db,
+                schema,
+                folder: folder @ (Folder::Views | Folder::MaterializedViews | Folder::SystemViews),
+                name,
+                ..
+            } => Some(Self {
+                server: target.server,
+                db,
+                schema,
+                name,
+                materialized: folder == Folder::MaterializedViews,
+                dialect,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// In the selected node's schema; reads the schemas first.
+pub fn create(
+    target: Target,
+    servers: &Entity<Connections>,
+    work_area: &Entity<WorkArea>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (Some(db), Some(schema)) = (target.node.database(), target.node.schema()) else {
+        return;
+    };
+    let materialized = matches!(
+        target.node,
+        Node::Folder {
+            folder: Folder::MaterializedViews,
+            ..
+        }
+    );
+    let Some(dialect) = target.dialect() else {
+        return;
+    };
+    let (server, db, schema) = (target.server, db.to_owned(), schema.to_owned());
+    let queries = dialect.forms().table_lists(&schema)[..1].to_vec();
+    let done = servers.update(cx, |servers, _| servers.query_all(&server, &db, queries));
+    let servers = servers.downgrade();
+    let work_area = work_area.downgrade();
+    window
+        .spawn(cx, async move |cx| {
+            let result = done.await;
+            let _ = cx.update(|window, cx| {
+                let rows = match result {
+                    Ok(rows) => rows,
+                    Err(err) => return Message::error("Create View", err).show(window, cx),
+                };
+                let schemas = rows[0]
+                    .iter()
+                    .map(|row| row.first().cloned().flatten().unwrap_or_default().into())
+                    .collect();
+                let form = cx.new(|cx| {
+                    ViewForm::create(
+                        servers,
+                        dialect,
+                        server,
+                        db,
+                        &schema,
+                        schemas,
+                        materialized,
+                        window,
+                        cx,
+                    )
+                });
+                let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
+            });
+        })
+        .detach();
+}
+
+/// Reads the view, its grants and the roles, then opens the form;
+/// `read_only` also reads what depends on it and what it depends on.
+#[allow(clippy::too_many_arguments)]
+pub fn open(
+    server: ServerId,
+    db: String,
+    schema: String,
+    name: String,
+    read_only: bool,
+    servers: &Entity<Connections>,
+    work_area: &Entity<WorkArea>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(dialect) =
+        crate::servers::dialect(servers.read(cx).server_type(&server).unwrap_or_default())
+    else {
+        return;
+    };
+    let forms = dialect.forms();
+    let mut queries = forms.view_reads(&schema, &name);
+    let reads = queries.len();
+    queries.push(forms.table_lists(&schema).swap_remove(2));
+    if read_only {
+        let catalog = dialect.catalog();
+        let params = vec![schema.clone(), name.clone()];
+        queries.push((catalog.referenced_by(), params.clone()));
+        queries.push((catalog.depends_on(), params));
+    }
+    let title = if read_only {
+        "View Properties"
+    } else {
+        "Alter View"
+    };
+    let done = servers.update(cx, |servers, _| servers.query_all(&server, &db, queries));
+    let quote = cx.global::<Options>().quote(dialect);
+    let servers = servers.downgrade();
+    let work_area = work_area.downgrade();
+    window
+        .spawn(cx, async move |cx| {
+            let result = done.await;
+            let _ = cx.update(|window, cx| {
+                let rows = match result {
+                    Ok(rows) => rows,
+                    Err(err) => return Message::error(title, err).show(window, cx),
+                };
+                let def = forms.view_def(&schema, &name, &rows[..reads], quote);
+                let Some(def) = def else {
+                    let text = format!("The view {schema}.{name} no longer exists.");
+                    return Message::error(title, text).show(window, cx);
+                };
+                let text = |row: &wds_catalog::Row, ix: usize| {
+                    row.get(ix).cloned().flatten().unwrap_or_default()
+                };
+                let roles = rows[reads]
+                    .iter()
+                    .map(|row| (text(row, 0).into(), text(row, 1) == "1"))
+                    .collect();
+                let form = cx.new(|cx| {
+                    let form = ViewForm::alter(
+                        servers, dialect, server, db, def, roles, read_only, window, cx,
+                    );
+                    match rows.get(reads + 1..reads + 3) {
+                        Some([referenced_by, depends_on]) if read_only => {
+                            form.with_dependencies(referenced_by, depends_on)
+                        }
+                        _ => form,
+                    }
+                });
+                let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
+            });
+        })
+        .detach();
+}
+
+pub fn drop(view: SelectedView, servers: &Entity<Connections>, window: &mut Window, cx: &mut App) {
+    let SelectedView {
+        server,
+        db,
+        schema,
+        name,
+        materialized,
+        dialect,
+    } = view;
+    let servers = servers.downgrade();
+    let (title, kind) = if materialized {
+        ("Drop Materialized View", "materialized view")
+    } else {
+        ("Drop View", "view")
+    };
+    let question = format!("Are you sure you want to DROP the {kind} {schema}.{name}?");
+    Message::question(title, question).ask(window, cx, move |answer, window, cx| {
+        if answer != Some(0) {
+            return;
+        }
+        let quote = cx.global::<Options>().quote(dialect);
+        let sql = dialect
+            .forms()
+            .drop_view(&schema, &name, materialized, quote);
+        let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql)) else {
+            return;
+        };
+        window
+            .spawn(cx, async move |cx| {
+                let result = done.await;
+                let _ = cx.update(|window, cx| match result {
+                    Ok(()) => {
+                        let _ = servers.update(cx, |servers, cx| {
+                            servers.reload_matching(&server, move |node| lists_views(node, &db), cx)
+                        });
+                    }
+                    Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
+                });
+            })
+            .detach();
+    });
 }

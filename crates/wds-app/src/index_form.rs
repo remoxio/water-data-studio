@@ -8,7 +8,7 @@ use gpui_kit::component::{Icon, IndexPath, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::index::{IndexColumn, IndexDef};
-use wds_catalog::{Dialect, Folder, Node, Row, TablePart};
+use wds_catalog::{Dialect, Folder, Kind, Node, Row, TablePart};
 
 use crate::connections::Connections;
 use crate::grid::{self, Cell, EditGrid, GridState, section};
@@ -21,7 +21,8 @@ use crate::register_dialog::field;
 use crate::servers::ServerId;
 use crate::sql_highlighter;
 use crate::table_form::{Choice, choice, input};
-use crate::work_area::{Document, DocumentEvent, button_bar};
+use crate::tree_menu::Target;
+use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
 
 const DEFAULT_TABLESPACE: &str = "<DEFAULT>";
 const ASCENDING: &str = "ASCENDING";
@@ -839,4 +840,191 @@ impl Render for IndexForm {
                     ),
             )
     }
+}
+
+/// An index, or where to create one.
+pub struct IndexTarget {
+    pub server: ServerId,
+    pub db: String,
+    pub schema: String,
+    /// Known when the index is listed under its table.
+    pub table: Option<String>,
+    pub index: Option<String>,
+}
+
+impl IndexTarget {
+    /// The index the tree's row is, or where it would create one.
+    pub fn of(target: Target) -> Option<Self> {
+        let Target { server, node, .. } = target;
+        let (db, schema, table, index) = match node {
+            Node::Item {
+                db,
+                schema,
+                table,
+                kind: Kind::Index,
+                name,
+                ..
+            } => (db, schema, Some(table), Some(name)),
+            Node::Object {
+                db,
+                schema,
+                folder: Folder::Indexes,
+                name,
+                table,
+            } => (
+                db,
+                schema,
+                Some(table).filter(|t| !t.is_empty()),
+                Some(name),
+            ),
+            Node::Folder {
+                db,
+                schema,
+                folder: Folder::Indexes,
+            } => (db, schema, None, None),
+            Node::TablePart {
+                db,
+                schema,
+                table,
+                part: TablePart::Indexes,
+            } => (db, schema, Some(table), None),
+            _ => return None,
+        };
+        Some(Self {
+            server,
+            db,
+            schema,
+            table,
+            index,
+        })
+    }
+}
+
+/// Reads the dropdowns' choices and the index, then opens the form. A new
+/// index is on the selected one's table, else on the schema's first.
+pub fn open(
+    target: IndexTarget,
+    mode: Mode,
+    servers: &Entity<Connections>,
+    work_area: &Entity<WorkArea>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let IndexTarget {
+        server,
+        db,
+        schema,
+        table: table_name,
+        index,
+    } = target;
+    let Some(dialect) =
+        crate::servers::dialect(servers.read(cx).server_type(&server).unwrap_or_default())
+    else {
+        return;
+    };
+    let forms = dialect.forms();
+    let mut queries = forms.index_lists(&schema);
+    if let Some(name) = &index {
+        let table = table_name.clone().unwrap_or_default();
+        queries.extend(forms.index_reads(&schema, &table, name));
+    }
+    let done = servers.update(cx, |servers, _| servers.query_all(&server, &db, queries));
+    let servers = servers.downgrade();
+    let work_area = work_area.downgrade();
+    window
+        .spawn(cx, async move |cx| {
+            let result = done.await;
+            let _ = cx.update(|window, cx| {
+                let rows = match result {
+                    Ok(rows) => rows,
+                    Err(err) => return Message::error("Index", err).show(window, cx),
+                };
+                let text = |row: &wds_catalog::Row, ix: usize| {
+                    row.get(ix).cloned().flatten().unwrap_or_default()
+                };
+                let names = |rows: &[wds_catalog::Row]| -> Vec<SharedString> {
+                    rows.iter().map(|row| text(row, 0).into()).collect()
+                };
+                let original = match &index {
+                    Some(name) => {
+                        let table = table_name.clone().unwrap_or_default();
+                        forms.index_def(&schema, &table, name, &rows[5..])
+                    }
+                    None => None,
+                };
+                if original.is_none() && mode != Mode::Create {
+                    let name = index.unwrap_or_default();
+                    let text = format!("The index {schema}.{name} no longer exists.");
+                    return Message::error("Index", text).show(window, cx);
+                }
+                let lists = Lists {
+                    schemas: names(&rows[0]),
+                    tables: names(&rows[1]),
+                    tablespaces: names(&rows[2]),
+                    methods: names(&rows[3]),
+                    default_tablespace: rows[4].first().map(|row| text(row, 0)).unwrap_or_default(),
+                };
+                let table = table_name
+                    .or_else(|| original.as_ref().map(|def| def.table.clone()))
+                    .or_else(|| lists.tables.first().map(ToString::to_string))
+                    .unwrap_or_default();
+                let original = original.filter(|_| mode != Mode::Create);
+                let form = cx.new(|cx| {
+                    IndexForm::new(
+                        servers, dialect, server, db, schema, table, mode, original, lists, window,
+                        cx,
+                    )
+                });
+                let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
+            });
+        })
+        .detach();
+}
+
+pub fn drop(target: IndexTarget, servers: &Entity<Connections>, window: &mut Window, cx: &mut App) {
+    let IndexTarget {
+        server,
+        db,
+        schema,
+        table,
+        index: Some(name),
+    } = target
+    else {
+        return;
+    };
+    let Some(dialect) =
+        crate::servers::dialect(servers.read(cx).server_type(&server).unwrap_or_default())
+    else {
+        return;
+    };
+    let servers = servers.downgrade();
+    let question = format!("Are you sure you want to DROP the index {schema}.{name}?");
+    Message::question("Drop Index", question).ask(window, cx, move |answer, window, cx| {
+        if answer != Some(0) {
+            return;
+        }
+        let quote = cx.global::<Options>().quote(dialect);
+        let table = table.clone().unwrap_or_default();
+        let sql = dialect.forms().drop_index(&schema, &table, &name, quote);
+        let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql)) else {
+            return;
+        };
+        window
+            .spawn(cx, async move |cx| {
+                let result = done.await;
+                let _ = cx.update(|window, cx| match result {
+                    Ok(()) => {
+                        let _ = servers.update(cx, |servers, cx| {
+                            servers.reload_matching(
+                                &server,
+                                move |node| lists_indexes(node, &db, &schema),
+                                cx,
+                            )
+                        });
+                    }
+                    Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
+                });
+            })
+            .detach();
+    });
 }

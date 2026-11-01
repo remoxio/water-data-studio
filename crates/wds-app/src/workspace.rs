@@ -16,19 +16,19 @@ use gpui_kit::*;
 
 use wds_catalog::scripts::{ScriptOptions, Scripted, Verb};
 use wds_catalog::tree::Layout;
-use wds_catalog::{Dialect, Folder, Kind, Node, TablePart};
+use wds_catalog::{Dialect, Folder, Kind, Node};
 
-use crate::account_form::{self, AccountForm, Place as AccountPlace};
+use crate::account_form::{self, Place as AccountPlace, account_of};
 use crate::ads_import;
 use crate::ads_import_dialog;
 use crate::aggregate_form::{self, AggregateTarget};
 use crate::ai_panel::{self, AiPanel};
-use crate::alter_database_form::AlterDatabaseForm;
+use crate::alter_database_form;
 use crate::appearance;
 use crate::bound_form::{self, BoundTarget};
 use crate::connections::{Connections, error_text};
 use crate::data_compare;
-use crate::database_form::DatabaseForm;
+use crate::database_form;
 use crate::database_properties;
 use crate::datatype_form::{self, DatatypeTarget};
 use crate::db_admin;
@@ -40,7 +40,7 @@ use crate::event_form::{self, EventTarget};
 use crate::fields_form::{self, FieldsTarget};
 use crate::files_panel::{self, FileKind, FilesEvent, FilesPanel};
 use crate::icons::AppIcon;
-use crate::index_form::{self, IndexForm};
+use crate::index_form::{self, IndexTarget};
 use crate::keymap::Keymap;
 use crate::login_dialog::{self, Login};
 use crate::menus::{
@@ -74,7 +74,7 @@ use crate::shortcuts::keys_text;
 use crate::sql_open_dialog::{self, Choice};
 use crate::synonym_form::{self, SynonymTarget};
 use crate::table_data::{TableAt, TableData};
-use crate::table_form::{Lists, TableForm};
+use crate::table_form;
 use crate::tablespace_form::{self, TablespaceTarget};
 use crate::text_editor::{self, TextEditor};
 use crate::text_file::TextFile;
@@ -102,7 +102,7 @@ use crate::tree_menu::{
 };
 use crate::trigger_form::{self, TriggerTarget};
 use crate::value_viewer;
-use crate::view_form::{self, ViewForm};
+use crate::view_form::{self, SelectedView};
 use crate::work_area::{self, Document, WorkArea};
 use wds_servers::registry::ServerRegistry;
 
@@ -1122,80 +1122,17 @@ impl Workspace {
 
     /// Reads the dropdowns' choices, then opens the form.
     fn create_database(&mut self, _: &CreateDatabase, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
-            return;
-        };
-        let Some(reg) = self.registry.read(cx).get(&target.server).cloned() else {
-            return;
-        };
-        let Some(dialect) = target.dialect() else {
-            return;
-        };
-        let queries = dialect.forms().database_lists();
-        let done = self.servers.update(cx, |servers, _| {
-            servers.query_all(&reg.id, &reg.database, queries)
-        });
-        let servers = self.servers.downgrade();
-        let work_area = self.work_area().downgrade();
-        window
-            .spawn(cx, async move |cx| {
-                let result = done.await;
-                let _ = cx.update(|window, cx| {
-                    let rows = match result {
-                        Ok(rows) => rows,
-                        Err(err) => {
-                            return Message::error("Create: Database", err).show(window, cx);
-                        }
-                    };
-                    let form = cx.new(|cx| {
-                        DatabaseForm::new(servers, dialect, reg.id, reg.database, rows, window, cx)
-                    });
-                    let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
-                });
-            })
-            .detach();
+        if let Some(target) = self.server_tree.read(cx).selected_target(cx) {
+            database_form::create(target, &self.servers, &self.work_area(), window, cx);
+        }
     }
 
     /// Reads the settings from the registered database, then opens the
     /// form; its statements run in another than the one altered.
     fn alter_database(&mut self, _: &AlterDatabase, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
-            return;
-        };
-        let Some(dialect) = target.dialect() else {
-            return;
-        };
-        let (server, Node::Database { db }) = (target.server, target.node) else {
-            return;
-        };
-        let Some(reg) = self.registry.read(cx).get(&server).cloned() else {
-            return;
-        };
-        let forms = dialect.forms();
-        let reads = forms.database_setting_reads(&db);
-        let run_in = forms.other_database(&reg.database, &db);
-        let done = self.servers.update(cx, |servers, _| {
-            servers.query_all(&server, &reg.database, reads)
-        });
-        let servers = self.servers.downgrade();
-        let work_area = self.work_area().downgrade();
-        window
-            .spawn(cx, async move |cx| {
-                let result = done.await;
-                let _ = cx.update(|window, cx| {
-                    let rows = match result {
-                        Ok(rows) => rows,
-                        Err(err) => return Message::error("Alter Database", err).show(window, cx),
-                    };
-                    let form = cx.new(|cx| {
-                        AlterDatabaseForm::new(
-                            servers, dialect, server, db, run_in, rows, window, cx,
-                        )
-                    });
-                    let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
-                });
-            })
-            .detach();
+        if let Some(target) = self.server_tree.read(cx).selected_target(cx) {
+            alter_database_form::alter(target, &self.servers, &self.work_area(), window, cx);
+        }
     }
 
     fn database_properties(
@@ -1204,56 +1141,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
-            return;
-        };
-        let Some(dialect) = target.dialect() else {
-            return;
-        };
-        let (server, Node::Database { db }) = (target.server, target.node) else {
-            return;
-        };
-        let Some(reg) = self.registry.read(cx).get(&server).cloned() else {
-            return;
-        };
-        let properties = dialect.forms().database_pages(&reg.database, &db);
-        let (pages, local) = (properties.pages, properties.local);
-        let (mut shared, mut own) = (Vec::new(), Vec::new());
-        for (ix, read) in properties.reads.into_iter().enumerate() {
-            if local.contains(&ix) {
-                own.push(read);
-            } else {
-                shared.push(read);
-            }
+        if let Some(target) = self.server_tree.read(cx).selected_target(cx) {
+            database_properties::open(target, &self.servers, &self.work_area(), window, cx);
         }
-        let (shared, own) = self.servers.update(cx, |servers, _| {
-            let shared = servers.query_all(&server, &properties.run_in, shared);
-            let own = (!own.is_empty()).then(|| servers.query_all(&server, &db, own));
-            (shared, own)
-        });
-        let work_area = self.work_area().downgrade();
-        window
-            .spawn(cx, async move |cx| {
-                let shared = shared.await;
-                let own = match own {
-                    Some(own) => own.await,
-                    None => Ok(Vec::new()),
-                };
-                let _ = cx.update(|window, cx| {
-                    let shared = match shared {
-                        Ok(rows) => rows,
-                        Err(err) => {
-                            return Message::error("Database Properties", err).show(window, cx);
-                        }
-                    };
-                    let rows = database_properties::in_page_order(pages.len(), &local, shared, own);
-                    let view = cx.new(|cx| {
-                        database_properties::DatabaseProperties::new(server, db, pages, rows, cx)
-                    });
-                    let _ = work_area.update(cx, |area, cx| area.open(view, window, cx));
-                });
-            })
-            .detach();
     }
 
     /// A database's task, on the database selected in the tree, or the
@@ -1267,203 +1157,33 @@ impl Workspace {
         on_folder: bool,
     ) {
         let target = self.server_tree.read(cx).selected_target(cx);
-        let schemas = target
-            .as_ref()
-            .and_then(|t| t.dialect())
-            .and_then(|d| d.admin())
-            .is_some_and(|admin| admin.exports());
-        let place = match target.as_ref().map(|t| &t.node) {
-            Some(Node::Database { db }) if !schemas => Some((db.clone(), db.clone())),
-            Some(Node::Databases) if on_folder && !schemas => Some((String::new(), String::new())),
-            Some(Node::Schema { db, schema }) if schemas => Some((schema.clone(), db.clone())),
-            Some(Node::Folder {
-                db,
-                folder: wds_catalog::Folder::Schemas,
-                ..
-            }) if on_folder && schemas => Some((String::new(), db.clone())),
-            _ => None,
-        };
-        let (Some(target), Some((database, db))) = (target, place) else {
-            let text = match schemas {
-                true => "Select a schema in the Servers panel first.",
-                false => "Select a database in the Servers panel first.",
-            };
-            return window.push_notification(Notification::info(text), cx);
-        };
-        let Some(dialect) = target.dialect().filter(|d| d.admin().is_some()) else {
-            return;
-        };
-        let Some(registered) = self.registry.read(cx).get(&target.server).cloned() else {
-            return;
-        };
-        let other = dialect
-            .forms()
-            .other_database(&registered.database, &database);
-        // A schema's tasks run in its database.
-        let own = if database.is_empty() || schemas {
-            &other
-        } else {
-            &database
-        };
-        let regs = self.servers.update(cx, |servers, _| {
-            (
-                servers.registration_for(&target.server, &other),
-                servers.registration_for(&target.server, own),
-            )
-        });
-        let (Some(reg), Some(own)) = regs else {
-            let text = format!(
-                "Not connected to {}; expand it in the Servers panel first.",
-                name_of(&self.registry, &target.server, cx)
-            );
-            return window.push_notification(Notification::info(text), cx);
-        };
-        let place = db_admin::Place {
-            server: target.server,
-            database,
-            db,
-            dialect,
-            reg,
-            own,
-            workspace: cx.weak_entity(),
-            servers: self.servers.downgrade(),
-        };
-        task(place, window, cx);
+        let workspace = cx.weak_entity();
+        db_admin::run_task(
+            target,
+            task,
+            on_folder,
+            &self.servers,
+            workspace,
+            window,
+            cx,
+        );
     }
 
     fn drop_database(&mut self, _: &DropDatabase, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
-            return;
-        };
-        let Some(dialect) = target.dialect() else {
-            return;
-        };
-        let (server, Node::Database { db }) = (target.server, target.node) else {
-            return;
-        };
-        let Some(reg) = self.registry.read(cx).get(&server).cloned() else {
-            return;
-        };
-        let connect_to = dialect.forms().other_database(&reg.database, &db);
-        let servers = self.servers.downgrade();
-        let mut question = format!("Are you sure you want to DROP the database {db}?");
-        if dialect == Dialect::SqlServer && target.state.as_deref() == Some("Offline") {
-            question.push_str(
-                "\n\nIt is offline: SQL Server keeps the files of an offline database it drops. Bring it online first to delete them too.",
-            );
+        if let Some(target) = self.server_tree.read(cx).selected_target(cx) {
+            database_form::drop(target, &self.servers, window, cx);
         }
-        Message::question("Drop Database", question).ask(window, cx, move |answer, window, cx| {
-            if answer != Some(0) {
-                return;
-            }
-            let quote = cx.global::<Options>().quote(dialect);
-            let Ok(closed) = servers.update(cx, |servers, _| servers.close_database(&server, &db))
-            else {
-                return;
-            };
-            window
-                .spawn(cx, async move |cx| {
-                    closed.await;
-                    let sql = dialect.forms().drop_database(&db, quote);
-                    let Ok(done) = cx.update(|_, cx| {
-                        servers.update(cx, |servers, _| servers.execute(&server, &connect_to, sql))
-                    }) else {
-                        return;
-                    };
-                    let Ok(done) = done else {
-                        return;
-                    };
-                    let result = done.await;
-                    let _ = cx.update(|window, cx| match result {
-                        Ok(()) => {
-                            let _ = servers.update(cx, |servers, cx| {
-                                servers.reload(&server, &Node::Databases, cx)
-                            });
-                        }
-                        Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
-                    });
-                })
-                .detach();
-        });
     }
 
     /// In the selected node's schema; reads the schemas first.
     fn create_view(&mut self, _: &CreateView, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
-            return;
-        };
-        let (Some(db), Some(schema)) = (target.node.database(), target.node.schema()) else {
-            return;
-        };
-        let materialized = matches!(
-            target.node,
-            Node::Folder {
-                folder: Folder::MaterializedViews,
-                ..
-            }
-        );
-        let Some(dialect) = target.dialect() else {
-            return;
-        };
-        let (server, db, schema) = (target.server, db.to_owned(), schema.to_owned());
-        let queries = dialect.forms().table_lists(&schema)[..1].to_vec();
-        let done = self
-            .servers
-            .update(cx, |servers, _| servers.query_all(&server, &db, queries));
-        let servers = self.servers.downgrade();
-        let work_area = self.work_area().downgrade();
-        window
-            .spawn(cx, async move |cx| {
-                let result = done.await;
-                let _ = cx.update(|window, cx| {
-                    let rows = match result {
-                        Ok(rows) => rows,
-                        Err(err) => return Message::error("Create View", err).show(window, cx),
-                    };
-                    let schemas = rows[0]
-                        .iter()
-                        .map(|row| row.first().cloned().flatten().unwrap_or_default().into())
-                        .collect();
-                    let form = cx.new(|cx| {
-                        ViewForm::create(
-                            servers,
-                            dialect,
-                            server,
-                            db,
-                            &schema,
-                            schemas,
-                            materialized,
-                            window,
-                            cx,
-                        )
-                    });
-                    let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
-                });
-            })
-            .detach();
+        if let Some(target) = self.server_tree.read(cx).selected_target(cx) {
+            view_form::create(target, &self.servers, &self.work_area(), window, cx);
+        }
     }
 
-    /// The selected view.
     fn selected_view(&self, cx: &App) -> Option<SelectedView> {
-        let target = self.server_tree.read(cx).selected_target(cx)?;
-        let dialect = target.dialect()?;
-        match target.node {
-            Node::Object {
-                db,
-                schema,
-                folder: folder @ (Folder::Views | Folder::MaterializedViews | Folder::SystemViews),
-                name,
-                ..
-            } => Some(SelectedView {
-                server: target.server,
-                db,
-                schema,
-                name,
-                materialized: folder == Folder::MaterializedViews,
-                dialect,
-            }),
-            _ => None,
-        }
+        SelectedView::of(self.server_tree.read(cx).selected_target(cx)?)
     }
 
     fn alter_view(&mut self, _: &AlterView, window: &mut Window, cx: &mut Context<Self>) {
@@ -1500,121 +1220,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(dialect) = crate::servers::dialect(
-            self.servers
-                .read(cx)
-                .server_type(&server)
-                .unwrap_or_default(),
-        ) else {
-            return;
-        };
-        let forms = dialect.forms();
-        let mut queries = forms.view_reads(&schema, &name);
-        let reads = queries.len();
-        queries.push(forms.table_lists(&schema).swap_remove(2));
-        if read_only {
-            let catalog = dialect.catalog();
-            let params = vec![schema.clone(), name.clone()];
-            queries.push((catalog.referenced_by(), params.clone()));
-            queries.push((catalog.depends_on(), params));
-        }
-        let title = if read_only {
-            "View Properties"
-        } else {
-            "Alter View"
-        };
-        let done = self
-            .servers
-            .update(cx, |servers, _| servers.query_all(&server, &db, queries));
-        let quote = cx.global::<Options>().quote(dialect);
-        let servers = self.servers.downgrade();
-        let work_area = self.work_area().downgrade();
-        window
-            .spawn(cx, async move |cx| {
-                let result = done.await;
-                let _ = cx.update(|window, cx| {
-                    let rows = match result {
-                        Ok(rows) => rows,
-                        Err(err) => return Message::error(title, err).show(window, cx),
-                    };
-                    let def = forms.view_def(&schema, &name, &rows[..reads], quote);
-                    let Some(def) = def else {
-                        let text = format!("The view {schema}.{name} no longer exists.");
-                        return Message::error(title, text).show(window, cx);
-                    };
-                    let text = |row: &wds_catalog::Row, ix: usize| {
-                        row.get(ix).cloned().flatten().unwrap_or_default()
-                    };
-                    let roles = rows[reads]
-                        .iter()
-                        .map(|row| (text(row, 0).into(), text(row, 1) == "1"))
-                        .collect();
-                    let form = cx.new(|cx| {
-                        let form = ViewForm::alter(
-                            servers, dialect, server, db, def, roles, read_only, window, cx,
-                        );
-                        match rows.get(reads + 1..reads + 3) {
-                            Some([referenced_by, depends_on]) if read_only => {
-                                form.with_dependencies(referenced_by, depends_on)
-                            }
-                            _ => form,
-                        }
-                    });
-                    let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
-                });
-            })
-            .detach();
+        let (servers, work_area) = (&self.servers, &self.work_area());
+        view_form::open(
+            server, db, schema, name, read_only, servers, work_area, window, cx,
+        );
     }
 
     fn drop_view(&mut self, _: &DropView, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(SelectedView {
-            server,
-            db,
-            schema,
-            name,
-            materialized,
-            dialect,
-        }) = self.selected_view(cx)
-        else {
-            return;
-        };
-        let servers = self.servers.downgrade();
-        let (title, kind) = if materialized {
-            ("Drop Materialized View", "materialized view")
-        } else {
-            ("Drop View", "view")
-        };
-        let question = format!("Are you sure you want to DROP the {kind} {schema}.{name}?");
-        Message::question(title, question).ask(window, cx, move |answer, window, cx| {
-            if answer != Some(0) {
-                return;
-            }
-            let quote = cx.global::<Options>().quote(dialect);
-            let sql = dialect
-                .forms()
-                .drop_view(&schema, &name, materialized, quote);
-            let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql))
-            else {
-                return;
-            };
-            window
-                .spawn(cx, async move |cx| {
-                    let result = done.await;
-                    let _ = cx.update(|window, cx| match result {
-                        Ok(()) => {
-                            let _ = servers.update(cx, |servers, cx| {
-                                servers.reload_matching(
-                                    &server,
-                                    move |node| view_form::lists_views(node, &db),
-                                    cx,
-                                )
-                            });
-                        }
-                        Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
-                    });
-                })
-                .detach();
-        });
+        if let Some(view) = self.selected_view(cx) {
+            view_form::drop(view, &self.servers, window, cx);
+        }
     }
 
     fn selected_datatype(&self, cx: &App) -> Option<DatatypeTarget> {
@@ -2131,43 +1746,9 @@ impl Workspace {
     }
 
     fn drop_schema(&mut self, _: &DropSchema, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((server, db, schema)) = self.selected_schema(cx) else {
-            return;
-        };
-        let Some(dialect) = crate::servers::dialect(
-            self.servers
-                .read(cx)
-                .server_type(&server)
-                .unwrap_or_default(),
-        ) else {
-            return;
-        };
-        let servers = self.servers.downgrade();
-        let question = format!("Are you sure you want to DROP the schema {schema}?");
-        Message::question("Drop Schema", question).ask(window, cx, move |answer, window, cx| {
-            if answer != Some(0) {
-                return;
-            }
-            let quote = cx.global::<Options>().quote(dialect);
-            let sql = dialect.forms().drop_schema(&schema, quote);
-            let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql))
-            else {
-                return;
-            };
-            window
-                .spawn(cx, async move |cx| {
-                    let result = done.await;
-                    let _ = cx.update(|window, cx| match result {
-                        Ok(()) => {
-                            let schemas = dialect.schemas_node(&db);
-                            let _ = servers
-                                .update(cx, |servers, cx| servers.reload(&server, &schemas, cx));
-                        }
-                        Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
-                    });
-                })
-                .detach();
-        });
+        if let Some(schema) = self.selected_schema(cx) {
+            schema_forms::drop_schema(schema, &self.servers, window, cx);
+        }
     }
 
     /// On the selected node's server, database and schema.
@@ -2364,57 +1945,9 @@ impl Workspace {
     }
 
     fn drop_table(&mut self, _: &DropTable, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
-            return;
-        };
-        let Some(dialect) = target.dialect() else {
-            return;
-        };
-        let Target {
-            server,
-            node:
-                Node::Object {
-                    db,
-                    schema,
-                    folder: Folder::Tables,
-                    name,
-                    ..
-                },
-            ..
-        } = target
-        else {
-            return;
-        };
-        let servers = self.servers.downgrade();
-        let question = format!("Are you sure you want to DROP the table {schema}.{name}?");
-        Message::question("Drop Table", question).ask(window, cx, move |answer, window, cx| {
-            if answer != Some(0) {
-                return;
-            }
-            let quote = cx.global::<Options>().quote(dialect);
-            let sql = dialect.forms().drop_table(&schema, &name, quote);
-            let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql))
-            else {
-                return;
-            };
-            window
-                .spawn(cx, async move |cx| {
-                    let result = done.await;
-                    let _ = cx.update(|window, cx| match result {
-                        Ok(()) => {
-                            let _ = servers.update(cx, |servers, cx| {
-                                servers.reload_matching(
-                                    &server,
-                                    move |node| lists_table_objects(node, &db),
-                                    cx,
-                                )
-                            });
-                        }
-                        Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
-                    });
-                })
-                .detach();
-        });
+        if let Some(target) = self.server_tree.read(cx).selected_target(cx) {
+            table_form::drop(target, &self.servers, window, cx);
+        }
     }
 
     fn table_properties(
@@ -2449,94 +1982,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(dialect) = crate::servers::dialect(
-            self.servers
-                .read(cx)
-                .server_type(&server)
-                .unwrap_or_default(),
-        ) else {
-            return;
-        };
-        let forms = dialect.forms();
-        let mut queries = forms.table_lists(&schema);
-        let lists_len = queries.len();
-        let mut reads_len = 0;
-        if let Some(name) = &table {
-            let reads = forms.table_reads(&schema, name);
-            reads_len = reads.len();
-            queries.extend(reads);
-            if read_only {
-                let dependents = dialect.catalog().referenced_by();
-                queries.push((dependents, vec![schema.clone(), name.clone()]));
-            }
-        }
-        let done = self
-            .servers
-            .update(cx, |servers, _| servers.query_all(&server, &db, queries));
-        let servers = self.servers.downgrade();
-        let work_area = self.work_area().downgrade();
-        window
-            .spawn(cx, async move |cx| {
-                let result = done.await;
-                let _ = cx.update(|window, cx| {
-                    let rows = match result {
-                        Ok(rows) => rows,
-                        Err(err) => return Message::error("Table", err).show(window, cx),
-                    };
-                    let text = |row: &wds_catalog::Row, ix: usize| {
-                        row.get(ix).cloned().flatten().unwrap_or_default()
-                    };
-                    let names = |rows: &[wds_catalog::Row]| -> Vec<SharedString> {
-                        rows.iter().map(|row| text(row, 0).into()).collect()
-                    };
-                    // `schema.name` of (schema, name) rows, quoted where needed.
-                    let qualified = |rows: Option<&Vec<wds_catalog::Row>>| -> Vec<SharedString> {
-                        let quote = wds_catalog::Quote::Needed;
-                        let name = |row, ix| dialect.name(&text(row, ix), quote);
-                        rows.map(|rows| {
-                            rows.iter()
-                                .map(|row| format!("{}.{}", name(row, 0), name(row, 1)).into())
-                                .collect()
-                        })
-                        .unwrap_or_default()
-                    };
-                    let lists = Lists {
-                        schemas: names(&rows[0]),
-                        tablespaces: names(&rows[1]),
-                        roles: rows[2]
-                            .iter()
-                            .map(|row| (text(row, 0).into(), text(row, 1) == "1"))
-                            .collect(),
-                        data_types: names(&rows[3]),
-                        named_not_null: rows[4].first().is_some_and(|row| text(row, 0) == "1"),
-                        rules: qualified(rows[..lists_len].get(5)),
-                        bound_defaults: qualified(rows[..lists_len].get(6)),
-                    };
-                    let reads = &rows[lists_len..lists_len + reads_len];
-                    let original = table.map(|name| forms.table_def(&schema, &name, reads));
-                    let dependents = rows
-                        .get(lists_len + reads_len)
-                        .map_or(&[][..], Vec::as_slice);
-                    let form = cx.new(|cx| {
-                        TableForm::new(
-                            servers,
-                            work_area.clone(),
-                            dialect,
-                            server,
-                            db,
-                            schema,
-                            original,
-                            lists,
-                            read_only,
-                            window,
-                            cx,
-                        )
-                        .with_dependencies(dependents)
-                    });
-                    let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
-                });
-            })
-            .detach();
+        let (servers, work_area) = (&self.servers, &self.work_area());
+        table_form::open(
+            server, db, schema, table, read_only, servers, work_area, window, cx,
+        );
     }
 
     /// The selected trigger or rule (`kind`), or what lists them.
@@ -2571,51 +2020,8 @@ impl Workspace {
         }
     }
 
-    /// The selected index, or the schema of the selected Indexes folder.
-    /// A table's Indexes node picks the table.
     fn selected_index(&self, cx: &App) -> Option<IndexTarget> {
-        let Target { server, node, .. } = self.server_tree.read(cx).selected_target(cx)?;
-        let (db, schema, table, index) = match node {
-            Node::Item {
-                db,
-                schema,
-                table,
-                kind: Kind::Index,
-                name,
-                ..
-            } => (db, schema, Some(table), Some(name)),
-            Node::Object {
-                db,
-                schema,
-                folder: Folder::Indexes,
-                name,
-                table,
-            } => (
-                db,
-                schema,
-                Some(table).filter(|t| !t.is_empty()),
-                Some(name),
-            ),
-            Node::Folder {
-                db,
-                schema,
-                folder: Folder::Indexes,
-            } => (db, schema, None, None),
-            Node::TablePart {
-                db,
-                schema,
-                table,
-                part: TablePart::Indexes,
-            } => (db, schema, Some(table), None),
-            _ => return None,
-        };
-        Some(IndexTarget {
-            server,
-            db,
-            schema,
-            table,
-            index,
-        })
+        IndexTarget::of(self.server_tree.read(cx).selected_target(cx)?)
     }
 
     fn create_index(&mut self, _: &CreateIndex, window: &mut Window, cx: &mut Context<Self>) {
@@ -2641,8 +2047,6 @@ impl Workspace {
         }
     }
 
-    /// Reads the dropdowns' choices and the index, then opens the form. A new
-    /// index is on the selected one's table, else on the schema's first.
     fn open_index_form(
         &mut self,
         target: IndexTarget,
@@ -2650,209 +2054,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let IndexTarget {
-            server,
-            db,
-            schema,
-            table: table_name,
-            index,
-        } = target;
-        let Some(dialect) = crate::servers::dialect(
-            self.servers
-                .read(cx)
-                .server_type(&server)
-                .unwrap_or_default(),
-        ) else {
-            return;
-        };
-        let forms = dialect.forms();
-        let mut queries = forms.index_lists(&schema);
-        if let Some(name) = &index {
-            let table = table_name.clone().unwrap_or_default();
-            queries.extend(forms.index_reads(&schema, &table, name));
-        }
-        let done = self
-            .servers
-            .update(cx, |servers, _| servers.query_all(&server, &db, queries));
-        let servers = self.servers.downgrade();
-        let work_area = self.work_area().downgrade();
-        window
-            .spawn(cx, async move |cx| {
-                let result = done.await;
-                let _ = cx.update(|window, cx| {
-                    let rows = match result {
-                        Ok(rows) => rows,
-                        Err(err) => return Message::error("Index", err).show(window, cx),
-                    };
-                    let text = |row: &wds_catalog::Row, ix: usize| {
-                        row.get(ix).cloned().flatten().unwrap_or_default()
-                    };
-                    let names = |rows: &[wds_catalog::Row]| -> Vec<SharedString> {
-                        rows.iter().map(|row| text(row, 0).into()).collect()
-                    };
-                    let original = match &index {
-                        Some(name) => {
-                            let table = table_name.clone().unwrap_or_default();
-                            forms.index_def(&schema, &table, name, &rows[5..])
-                        }
-                        None => None,
-                    };
-                    if original.is_none() && mode != index_form::Mode::Create {
-                        let name = index.unwrap_or_default();
-                        let text = format!("The index {schema}.{name} no longer exists.");
-                        return Message::error("Index", text).show(window, cx);
-                    }
-                    let lists = index_form::Lists {
-                        schemas: names(&rows[0]),
-                        tables: names(&rows[1]),
-                        tablespaces: names(&rows[2]),
-                        methods: names(&rows[3]),
-                        default_tablespace: rows[4]
-                            .first()
-                            .map(|row| text(row, 0))
-                            .unwrap_or_default(),
-                    };
-                    let table = table_name
-                        .or_else(|| original.as_ref().map(|def| def.table.clone()))
-                        .or_else(|| lists.tables.first().map(ToString::to_string))
-                        .unwrap_or_default();
-                    let original = original.filter(|_| mode != index_form::Mode::Create);
-                    let form = cx.new(|cx| {
-                        IndexForm::new(
-                            servers, dialect, server, db, schema, table, mode, original, lists,
-                            window, cx,
-                        )
-                    });
-                    let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
-                });
-            })
-            .detach();
-    }
-
-    /// The selected constraint: (server, database, schema, table, name).
-    fn selected_constraint(&self, cx: &App) -> Option<(ServerId, String, String, String, String)> {
-        let Target { server, node, .. } = self.server_tree.read(cx).selected_target(cx)?;
-        match node {
-            Node::Item {
-                db,
-                schema,
-                table,
-                kind: Kind::Constraint,
-                name,
-                ..
-            }
-            | Node::Object {
-                db,
-                schema,
-                folder: Folder::Constraints,
-                name,
-                table,
-            } if !table.is_empty() => Some((server, db, schema, table, name)),
-            _ => None,
-        }
+        index_form::open(target, mode, &self.servers, &self.work_area(), window, cx);
     }
 
     fn drop_constraint(&mut self, _: &DropConstraint, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((server, db, schema, table, name)) = self.selected_constraint(cx) else {
-            return;
-        };
-        let Some(dialect) = crate::servers::dialect(
-            self.servers
-                .read(cx)
-                .server_type(&server)
-                .unwrap_or_default(),
-        ) else {
-            return;
-        };
-        let servers = self.servers.downgrade();
-        let question =
-            format!("Are you sure you want to DROP the constraint {name} of {schema}.{table}?");
-        Message::question("Drop Constraint", question).ask(
-            window,
-            cx,
-            move |answer, window, cx| {
-                if answer != Some(0) {
-                    return;
-                }
-                let quote = cx.global::<Options>().quote(dialect);
-                let sql = dialect
-                    .forms()
-                    .drop_constraint(&schema, &table, &name, quote);
-                let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql))
-                else {
-                    return;
-                };
-                window
-                    .spawn(cx, async move |cx| {
-                        let result = done.await;
-                        let _ = cx.update(|window, cx| match result {
-                            Ok(()) => {
-                                let _ = servers.update(cx, |servers, cx| {
-                                    servers.reload_matching(
-                                        &server,
-                                        move |node| lists_constraints(node, &db, &schema, &table),
-                                        cx,
-                                    )
-                                });
-                            }
-                            Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
-                        });
-                    })
-                    .detach();
-            },
-        );
+        if let Some(target) = self.server_tree.read(cx).selected_target(cx) {
+            table_form::drop_constraint(target, &self.servers, window, cx);
+        }
     }
 
     fn drop_index(&mut self, _: &DropIndex, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(IndexTarget {
-            server,
-            db,
-            schema,
-            table,
-            index: Some(name),
-        }) = self.selected_index(cx)
-        else {
-            return;
-        };
-        let Some(dialect) = crate::servers::dialect(
-            self.servers
-                .read(cx)
-                .server_type(&server)
-                .unwrap_or_default(),
-        ) else {
-            return;
-        };
-        let servers = self.servers.downgrade();
-        let question = format!("Are you sure you want to DROP the index {schema}.{name}?");
-        Message::question("Drop Index", question).ask(window, cx, move |answer, window, cx| {
-            if answer != Some(0) {
-                return;
-            }
-            let quote = cx.global::<Options>().quote(dialect);
-            let table = table.clone().unwrap_or_default();
-            let sql = dialect.forms().drop_index(&schema, &table, &name, quote);
-            let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql))
-            else {
-                return;
-            };
-            window
-                .spawn(cx, async move |cx| {
-                    let result = done.await;
-                    let _ = cx.update(|window, cx| match result {
-                        Ok(()) => {
-                            let _ = servers.update(cx, |servers, cx| {
-                                servers.reload_matching(
-                                    &server,
-                                    move |node| index_form::lists_indexes(node, &db, &schema),
-                                    cx,
-                                )
-                            });
-                        }
-                        Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
-                    });
-                })
-                .detach();
-        });
+        if let Some(target) = self.selected_index(cx) {
+            index_form::drop(target, &self.servers, window, cx);
+        }
     }
 
     pub(crate) fn open_document<T: Document>(
@@ -3510,33 +2724,8 @@ impl Workspace {
             .update(cx, |area, cx| area.open(form, window, cx));
     }
 
-    /// Reads what the dialect needs, then puts the script into the current
-    /// query window, else into a new one.
-    /// Where the Security forms of the selected server work.
     fn account_place(&self, target: &Target, cx: &App) -> Option<AccountPlace> {
-        let dialect = target.dialect()?;
-        let reg = self.registry.read(cx).get(&target.server)?;
-        let in_database =
-            database_account(&target.node).filter(|_| dialect.database_accounts().is_some());
-        let (accounts, database, listed_in) = match in_database {
-            Some(db) => (dialect.database_accounts()?, db.clone(), Some(db)),
-            None => {
-                let accounts = dialect.accounts()?;
-                let database = accounts
-                    .home_database()
-                    .map_or_else(|| reg.database.clone(), str::to_owned);
-                (accounts, database, None)
-            }
-        };
-        Some(AccountPlace {
-            servers: self.servers.downgrade(),
-            work_area: self.work_area().downgrade(),
-            dialect,
-            accounts,
-            server: target.server.clone(),
-            database,
-            listed_in,
-        })
+        AccountPlace::of(target, &self.servers, &self.work_area(), cx)
     }
 
     fn create_role(&mut self, _: &CreateRole, window: &mut Window, cx: &mut Context<Self>) {
@@ -3564,80 +2753,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
-            return;
-        };
-        let Some(place) = self.account_place(&target, cx) else {
-            return;
-        };
-        let accounts = place.accounts();
-        let mut reads = accounts.lists();
-        if let Some(account) = &account {
-            reads.extend(accounts.reads(account));
+        if let Some(target) = self.server_tree.read(cx).selected_target(cx) {
+            let (servers, work_area) = (&self.servers, &self.work_area());
+            account_form::open(target, role, account, servers, work_area, window, cx);
         }
-        let done = self.servers.update(cx, |servers, _| {
-            servers.query_all(&place.server, &place.database, reads)
-        });
-        window
-            .spawn(cx, async move |cx| {
-                let result = done.await;
-                let _ = cx.update(|window, cx| {
-                    let rows = match result {
-                        Ok(rows) => rows,
-                        Err(err) => return Message::error("Security", err).show(window, cx),
-                    };
-                    let count = accounts.lists().len();
-                    let lists = account_form::lists(&rows[..count]);
-                    let original = account.map(|a| accounts.account_def(&a, role, &rows[count..]));
-                    let form = cx.new(|cx| {
-                        AccountForm::new(place.clone(), role, original, lists, window, cx)
-                    });
-                    let _ = place
-                        .work_area
-                        .update(cx, |area, cx| area.open(form, window, cx));
-                });
-            })
-            .detach();
     }
 
     fn drop_account(&mut self, _: &DropAccount, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
-            return;
-        };
-        let Some((name, role)) = account_of(&target.node) else {
-            return;
-        };
-        let Some(place) = self.account_place(&target, cx) else {
-            return;
-        };
-        let login = !role;
-        let noun = place.accounts().noun(role);
-        let question = format!(
-            "Are you sure you want to DROP the {} {name}?",
-            noun.to_lowercase()
-        );
-        let title = format!("Drop {noun}");
-        Message::question(title, question).ask(window, cx, move |answer, window, cx| {
-            if answer != Some(0) {
-                return;
-            }
-            let sql = place.accounts().drop(&name, !login);
-            let Ok(done) = place.servers.update(cx, |servers, _| {
-                servers.execute(&place.server, &place.database, sql)
-            }) else {
-                return;
-            };
-            let place = place.clone();
-            window
-                .spawn(cx, async move |cx| {
-                    let result = done.await;
-                    let _ = cx.update(|window, cx| match result {
-                        Ok(()) => account_form::reload_security(&place, cx),
-                        Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
-                    });
-                })
-                .detach();
-        });
+        if let Some(target) = self.server_tree.read(cx).selected_target(cx) {
+            account_form::drop(target, &self.servers, &self.work_area(), window, cx);
+        }
     }
 
     fn script_object(
@@ -3981,60 +3106,6 @@ impl Workspace {
     }
 }
 
-/// Whether `node` lists tables of `db`, or what goes with a dropped one:
-/// its constraints, indexes, triggers and rules, and what it referenced.
-/// SQL Server's folders list every schema.
-fn lists_table_objects(node: &Node, db: &str) -> bool {
-    match node {
-        Node::Folder {
-            db: d,
-            folder:
-                Folder::Tables
-                | Folder::Constraints
-                | Folder::Indexes
-                | Folder::Triggers
-                | Folder::Rules,
-            ..
-        }
-        | Node::ReferencedBy { db: d, .. } => d == db,
-        _ => false,
-    }
-}
-
-/// Whether `node` lists the constraints of `table`, or what dropping one
-/// changes: its index, its column's NOT NULL.
-fn lists_constraints(node: &Node, db: &str, schema: &str, table: &str) -> bool {
-    match node {
-        Node::Folder {
-            db: d,
-            folder: Folder::Constraints | Folder::Indexes,
-            ..
-        } => d == db,
-        Node::TablePart {
-            db: d,
-            schema: s,
-            table: t,
-            ..
-        }
-        | Node::ReferencedBy {
-            db: d,
-            schema: s,
-            table: t,
-        } => d == db && s == schema && t == table,
-        _ => false,
-    }
-}
-
-/// An index, or where to create one.
-struct IndexTarget {
-    server: ServerId,
-    db: String,
-    schema: String,
-    /// Known when the index is listed under its table.
-    table: Option<String>,
-    index: Option<String>,
-}
-
 /// Where a new query window connects.
 #[derive(Clone)]
 struct Place {
@@ -4369,23 +3440,6 @@ struct ScriptPlace<'a> {
     name: &'a str,
 }
 
-/// `name` as a file name every system takes, with `.sql` after it.
-/// The database that lists a Users or Roles folder, or a user or role.
-fn database_account(node: &Node) -> Option<String> {
-    match node {
-        Node::Roles { db, .. } | Node::Role { db, .. } => db.clone(),
-        _ => None,
-    }
-}
-
-/// The user or role a node is, and whether it is a role.
-fn account_of(node: &Node) -> Option<(String, bool)> {
-    match node {
-        Node::Role { name, login, .. } => Some((name.clone(), !login)),
-        _ => None,
-    }
-}
-
 fn script_file_name(name: &str) -> String {
     let name: String = name
         .trim()
@@ -4478,15 +3532,6 @@ fn scripted(node: &Node) -> Option<(String, Scripted)> {
         ),
         _ => None,
     }
-}
-
-struct SelectedView {
-    server: ServerId,
-    db: String,
-    schema: String,
-    name: String,
-    materialized: bool,
-    dialect: Dialect,
 }
 
 #[cfg(test)]

@@ -7,15 +7,18 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use wds_catalog::Row;
 use wds_catalog::forms::{DatabaseOption, DatabasePage, PageContent, Shown};
+use wds_catalog::{Node, Row};
 
+use crate::connections::Connections;
 use crate::grid::{Cell, EditGrid, GridState, check, label};
 use crate::icons::AppIcon;
+use crate::message::Message;
 use crate::property_grid::{Property, PropertyGrid, PropertyGridState};
 use crate::register_dialog::section;
 use crate::servers::ServerId;
-use crate::work_area::{Document, DocumentEvent, button_bar};
+use crate::tree_menu::Target as TreeTarget;
+use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
 
 const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
 const CHART_SIZE: f32 = 220.;
@@ -459,4 +462,58 @@ impl Render for DatabaseProperties {
                 ),
             )
     }
+}
+
+pub fn open(
+    target: TreeTarget,
+    servers: &Entity<Connections>,
+    work_area: &Entity<WorkArea>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(dialect) = target.dialect() else {
+        return;
+    };
+    let (server, Node::Database { db }) = (target.server, target.node) else {
+        return;
+    };
+    let Some(reg) = servers.read(cx).registration(&server).cloned() else {
+        return;
+    };
+    let properties = dialect.forms().database_pages(&reg.database, &db);
+    let (pages, local) = (properties.pages, properties.local);
+    let (mut shared, mut own) = (Vec::new(), Vec::new());
+    for (ix, read) in properties.reads.into_iter().enumerate() {
+        if local.contains(&ix) {
+            own.push(read);
+        } else {
+            shared.push(read);
+        }
+    }
+    let (shared, own) = servers.update(cx, |servers, _| {
+        let shared = servers.query_all(&server, &properties.run_in, shared);
+        let own = (!own.is_empty()).then(|| servers.query_all(&server, &db, own));
+        (shared, own)
+    });
+    let work_area = work_area.downgrade();
+    window
+        .spawn(cx, async move |cx| {
+            let shared = shared.await;
+            let own = match own {
+                Some(own) => own.await,
+                None => Ok(Vec::new()),
+            };
+            let _ = cx.update(|window, cx| {
+                let shared = match shared {
+                    Ok(rows) => rows,
+                    Err(err) => {
+                        return Message::error("Database Properties", err).show(window, cx);
+                    }
+                };
+                let rows = in_page_order(pages.len(), &local, shared, own);
+                let view = cx.new(|cx| DatabaseProperties::new(server, db, pages, rows, cx));
+                let _ = work_area.update(cx, |area, cx| area.open(view, window, cx));
+            });
+        })
+        .detach();
 }

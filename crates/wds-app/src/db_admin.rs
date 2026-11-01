@@ -30,7 +30,7 @@ use wds_catalog::admin::{
     self, Admin, Backup, BackupFile, BackupKind, BackupSet, DatabaseFile, FileShrink, Files,
     Restore,
 };
-use wds_catalog::{Dialect, Row};
+use wds_catalog::{Dialect, Node, Row};
 
 use crate::client_tools::Heard;
 use crate::connections::{Connections, error_text};
@@ -40,6 +40,7 @@ use crate::options::Options;
 use crate::register_dialog::{field, section};
 use crate::servers::{Registration, ServerId};
 use crate::session::{self, Session};
+use crate::tree_menu::Target as TreeTarget;
 use crate::value_viewer::size_text;
 use crate::workspace::Workspace;
 use crate::{dump_dialog, pump_dialog};
@@ -1981,4 +1982,80 @@ impl Render for ServerFiles {
                     ),
             )
     }
+}
+
+/// A database's task, on the database selected in the tree, or the
+/// schema where the dialect's tasks are a schema's; Restore and Attach
+/// also on the folder listing them.
+pub fn run_task(
+    target: Option<TreeTarget>,
+    task: fn(Place, &mut Window, &mut App),
+    on_folder: bool,
+    servers: &Entity<Connections>,
+    workspace: WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let schemas = target
+        .as_ref()
+        .and_then(|t| t.dialect())
+        .and_then(|d| d.admin())
+        .is_some_and(|admin| admin.exports());
+    let place = match target.as_ref().map(|t| &t.node) {
+        Some(Node::Database { db }) if !schemas => Some((db.clone(), db.clone())),
+        Some(Node::Databases) if on_folder && !schemas => Some((String::new(), String::new())),
+        Some(Node::Schema { db, schema }) if schemas => Some((schema.clone(), db.clone())),
+        Some(Node::Folder {
+            db,
+            folder: wds_catalog::Folder::Schemas,
+            ..
+        }) if on_folder && schemas => Some((String::new(), db.clone())),
+        _ => None,
+    };
+    let (Some(target), Some((database, db))) = (target, place) else {
+        let text = match schemas {
+            true => "Select a schema in the Servers panel first.",
+            false => "Select a database in the Servers panel first.",
+        };
+        return window.push_notification(Notification::info(text), cx);
+    };
+    let Some(dialect) = target.dialect().filter(|d| d.admin().is_some()) else {
+        return;
+    };
+    let Some(registered) = servers.read(cx).registration(&target.server).cloned() else {
+        return;
+    };
+    let other = dialect
+        .forms()
+        .other_database(&registered.database, &database);
+    // A schema's tasks run in its database.
+    let own = if database.is_empty() || schemas {
+        &other
+    } else {
+        &database
+    };
+    let regs = servers.update(cx, |servers, _| {
+        (
+            servers.registration_for(&target.server, &other),
+            servers.registration_for(&target.server, own),
+        )
+    });
+    let (Some(reg), Some(own)) = regs else {
+        let text = format!(
+            "Not connected to {}; expand it in the Servers panel first.",
+            servers.read(cx).name(&target.server).unwrap_or_default()
+        );
+        return window.push_notification(Notification::info(text), cx);
+    };
+    let place = Place {
+        server: target.server,
+        database,
+        db,
+        dialect,
+        reg,
+        own,
+        workspace,
+        servers: servers.downgrade(),
+    };
+    task(place, window, cx);
 }

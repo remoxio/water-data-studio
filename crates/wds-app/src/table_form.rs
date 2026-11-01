@@ -24,6 +24,7 @@ use crate::register_dialog::field;
 use crate::servers::ServerId;
 use crate::servers_panel::item_icon;
 use crate::sql_highlighter;
+use crate::tree_menu::Target as TreeTarget;
 use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
 use crate::{collation_dialog, properties_dialog, storage_dialog};
 
@@ -1726,4 +1727,269 @@ fn key_row(column: &str, referenced: &str, window: &mut Window, cx: &mut App) ->
 
 fn focus(input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
     input.update(cx, |input, cx| input.focus(window, cx));
+}
+
+/// Reads the dropdowns' choices and, to alter or show, the table; then
+/// opens the form.
+#[allow(clippy::too_many_arguments)]
+pub fn open(
+    server: ServerId,
+    db: String,
+    schema: String,
+    table: Option<String>,
+    read_only: bool,
+    servers: &Entity<Connections>,
+    work_area: &Entity<WorkArea>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(dialect) =
+        crate::servers::dialect(servers.read(cx).server_type(&server).unwrap_or_default())
+    else {
+        return;
+    };
+    let forms = dialect.forms();
+    let mut queries = forms.table_lists(&schema);
+    let lists_len = queries.len();
+    let mut reads_len = 0;
+    if let Some(name) = &table {
+        let reads = forms.table_reads(&schema, name);
+        reads_len = reads.len();
+        queries.extend(reads);
+        if read_only {
+            let dependents = dialect.catalog().referenced_by();
+            queries.push((dependents, vec![schema.clone(), name.clone()]));
+        }
+    }
+    let done = servers.update(cx, |servers, _| servers.query_all(&server, &db, queries));
+    let servers = servers.downgrade();
+    let work_area = work_area.downgrade();
+    window
+        .spawn(cx, async move |cx| {
+            let result = done.await;
+            let _ = cx.update(|window, cx| {
+                let rows = match result {
+                    Ok(rows) => rows,
+                    Err(err) => return Message::error("Table", err).show(window, cx),
+                };
+                let text = |row: &wds_catalog::Row, ix: usize| {
+                    row.get(ix).cloned().flatten().unwrap_or_default()
+                };
+                let names = |rows: &[wds_catalog::Row]| -> Vec<SharedString> {
+                    rows.iter().map(|row| text(row, 0).into()).collect()
+                };
+                // `schema.name` of (schema, name) rows, quoted where needed.
+                let qualified = |rows: Option<&Vec<wds_catalog::Row>>| -> Vec<SharedString> {
+                    let quote = wds_catalog::Quote::Needed;
+                    let name = |row, ix| dialect.name(&text(row, ix), quote);
+                    rows.map(|rows| {
+                        rows.iter()
+                            .map(|row| format!("{}.{}", name(row, 0), name(row, 1)).into())
+                            .collect()
+                    })
+                    .unwrap_or_default()
+                };
+                let lists = Lists {
+                    schemas: names(&rows[0]),
+                    tablespaces: names(&rows[1]),
+                    roles: rows[2]
+                        .iter()
+                        .map(|row| (text(row, 0).into(), text(row, 1) == "1"))
+                        .collect(),
+                    data_types: names(&rows[3]),
+                    named_not_null: rows[4].first().is_some_and(|row| text(row, 0) == "1"),
+                    rules: qualified(rows[..lists_len].get(5)),
+                    bound_defaults: qualified(rows[..lists_len].get(6)),
+                };
+                let reads = &rows[lists_len..lists_len + reads_len];
+                let original = table.map(|name| forms.table_def(&schema, &name, reads));
+                let dependents = rows
+                    .get(lists_len + reads_len)
+                    .map_or(&[][..], Vec::as_slice);
+                let form = cx.new(|cx| {
+                    TableForm::new(
+                        servers,
+                        work_area.clone(),
+                        dialect,
+                        server,
+                        db,
+                        schema,
+                        original,
+                        lists,
+                        read_only,
+                        window,
+                        cx,
+                    )
+                    .with_dependencies(dependents)
+                });
+                let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
+            });
+        })
+        .detach();
+}
+
+pub fn drop(target: TreeTarget, servers: &Entity<Connections>, window: &mut Window, cx: &mut App) {
+    let Some(dialect) = target.dialect() else {
+        return;
+    };
+    let TreeTarget {
+        server,
+        node:
+            Node::Object {
+                db,
+                schema,
+                folder: Folder::Tables,
+                name,
+                ..
+            },
+        ..
+    } = target
+    else {
+        return;
+    };
+    let servers = servers.downgrade();
+    let question = format!("Are you sure you want to DROP the table {schema}.{name}?");
+    Message::question("Drop Table", question).ask(window, cx, move |answer, window, cx| {
+        if answer != Some(0) {
+            return;
+        }
+        let quote = cx.global::<Options>().quote(dialect);
+        let sql = dialect.forms().drop_table(&schema, &name, quote);
+        let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql)) else {
+            return;
+        };
+        window
+            .spawn(cx, async move |cx| {
+                let result = done.await;
+                let _ = cx.update(|window, cx| match result {
+                    Ok(()) => {
+                        let _ = servers.update(cx, |servers, cx| {
+                            servers.reload_matching(
+                                &server,
+                                move |node| lists_table_objects(node, &db),
+                                cx,
+                            )
+                        });
+                    }
+                    Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
+                });
+            })
+            .detach();
+    });
+}
+
+/// The constraint the tree's row is: (server, database, schema, table,
+/// name).
+pub fn constraint_of(target: TreeTarget) -> Option<(ServerId, String, String, String, String)> {
+    let TreeTarget { server, node, .. } = target;
+    match node {
+        Node::Item {
+            db,
+            schema,
+            table,
+            kind: Kind::Constraint,
+            name,
+            ..
+        }
+        | Node::Object {
+            db,
+            schema,
+            folder: Folder::Constraints,
+            name,
+            table,
+        } if !table.is_empty() => Some((server, db, schema, table, name)),
+        _ => None,
+    }
+}
+
+pub fn drop_constraint(
+    target: TreeTarget,
+    servers: &Entity<Connections>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some((server, db, schema, table, name)) = constraint_of(target) else {
+        return;
+    };
+    let Some(dialect) =
+        crate::servers::dialect(servers.read(cx).server_type(&server).unwrap_or_default())
+    else {
+        return;
+    };
+    let servers = servers.downgrade();
+    let question =
+        format!("Are you sure you want to DROP the constraint {name} of {schema}.{table}?");
+    Message::question("Drop Constraint", question).ask(window, cx, move |answer, window, cx| {
+        if answer != Some(0) {
+            return;
+        }
+        let quote = cx.global::<Options>().quote(dialect);
+        let sql = dialect
+            .forms()
+            .drop_constraint(&schema, &table, &name, quote);
+        let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql)) else {
+            return;
+        };
+        window
+            .spawn(cx, async move |cx| {
+                let result = done.await;
+                let _ = cx.update(|window, cx| match result {
+                    Ok(()) => {
+                        let _ = servers.update(cx, |servers, cx| {
+                            servers.reload_matching(
+                                &server,
+                                move |node| lists_constraints(node, &db, &schema, &table),
+                                cx,
+                            )
+                        });
+                    }
+                    Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
+                });
+            })
+            .detach();
+    });
+}
+
+/// Whether `node` lists tables of `db`, or what goes with a dropped one:
+/// its constraints, indexes, triggers and rules, and what it referenced.
+/// SQL Server's folders list every schema.
+fn lists_table_objects(node: &Node, db: &str) -> bool {
+    match node {
+        Node::Folder {
+            db: d,
+            folder:
+                Folder::Tables
+                | Folder::Constraints
+                | Folder::Indexes
+                | Folder::Triggers
+                | Folder::Rules,
+            ..
+        }
+        | Node::ReferencedBy { db: d, .. } => d == db,
+        _ => false,
+    }
+}
+
+/// Whether `node` lists the constraints of `table`, or what dropping one
+/// changes: its index, its column's NOT NULL.
+fn lists_constraints(node: &Node, db: &str, schema: &str, table: &str) -> bool {
+    match node {
+        Node::Folder {
+            db: d,
+            folder: Folder::Constraints | Folder::Indexes,
+            ..
+        } => d == db,
+        Node::TablePart {
+            db: d,
+            schema: s,
+            table: t,
+            ..
+        }
+        | Node::ReferencedBy {
+            db: d,
+            schema: s,
+            table: t,
+        } => d == db && s == schema && t == table,
+        _ => false,
+    }
 }

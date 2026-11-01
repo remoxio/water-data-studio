@@ -11,6 +11,7 @@ use wds_catalog::{Dialect, Quote};
 use crate::connections::Connections;
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
+use crate::options::Options;
 use crate::register_dialog::field;
 use crate::servers::ServerId;
 use crate::sql_highlighter;
@@ -297,4 +298,42 @@ impl Render for PropertiesForm {
 fn read_only(value: &str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
     let value = value.to_owned();
     cx.new(|cx| InputState::new(window, cx).default_value(value))
+}
+
+pub fn drop_schema(
+    (server, db, schema): (ServerId, String, String),
+    servers: &Entity<Connections>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(dialect) =
+        crate::servers::dialect(servers.read(cx).server_type(&server).unwrap_or_default())
+    else {
+        return;
+    };
+    let servers = servers.downgrade();
+    let question = format!("Are you sure you want to DROP the schema {schema}?");
+    Message::question("Drop Schema", question).ask(window, cx, move |answer, window, cx| {
+        if answer != Some(0) {
+            return;
+        }
+        let quote = cx.global::<Options>().quote(dialect);
+        let sql = dialect.forms().drop_schema(&schema, quote);
+        let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql)) else {
+            return;
+        };
+        window
+            .spawn(cx, async move |cx| {
+                let result = done.await;
+                let _ = cx.update(|window, cx| match result {
+                    Ok(()) => {
+                        let schemas = dialect.schemas_node(&db);
+                        let _ =
+                            servers.update(cx, |servers, cx| servers.reload(&server, &schemas, cx));
+                    }
+                    Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
+                });
+            })
+            .detach();
+    });
 }

@@ -18,7 +18,8 @@ use crate::register_dialog::field;
 use crate::servers::ServerId;
 use crate::sql_highlighter;
 use crate::table_form::{Choice, choice};
-use crate::work_area::{Document, DocumentEvent, button_bar};
+use crate::tree_menu::Target as TreeTarget;
+use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
 
 const DEFAULT: &str = "<DEFAULT>";
 const GENERAL: usize = 0;
@@ -334,4 +335,96 @@ impl Render for DatabaseForm {
                     ),
             )
     }
+}
+
+/// Reads the dropdowns' choices, then opens the form.
+pub fn create(
+    target: TreeTarget,
+    servers: &Entity<Connections>,
+    work_area: &Entity<WorkArea>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(reg) = servers.read(cx).registration(&target.server).cloned() else {
+        return;
+    };
+    let Some(dialect) = target.dialect() else {
+        return;
+    };
+    let queries = dialect.forms().database_lists();
+    let done = servers.update(cx, |servers, _| {
+        servers.query_all(&reg.id, &reg.database, queries)
+    });
+    let servers = servers.downgrade();
+    let work_area = work_area.downgrade();
+    window
+        .spawn(cx, async move |cx| {
+            let result = done.await;
+            let _ = cx.update(|window, cx| {
+                let rows = match result {
+                    Ok(rows) => rows,
+                    Err(err) => {
+                        return Message::error("Create: Database", err).show(window, cx);
+                    }
+                };
+                let form = cx.new(|cx| {
+                    DatabaseForm::new(servers, dialect, reg.id, reg.database, rows, window, cx)
+                });
+                let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
+            });
+        })
+        .detach();
+}
+
+pub fn drop(target: TreeTarget, servers: &Entity<Connections>, window: &mut Window, cx: &mut App) {
+    let Some(dialect) = target.dialect() else {
+        return;
+    };
+    let (server, Node::Database { db }) = (target.server, target.node) else {
+        return;
+    };
+    let Some(reg) = servers.read(cx).registration(&server).cloned() else {
+        return;
+    };
+    let connect_to = dialect.forms().other_database(&reg.database, &db);
+    let servers = servers.downgrade();
+    let mut question = format!("Are you sure you want to DROP the database {db}?");
+    if dialect == Dialect::SqlServer && target.state.as_deref() == Some("Offline") {
+        question.push_str(
+            "\n\nIt is offline: SQL Server keeps the files of an offline database it drops. Bring it online first to delete them too.",
+        );
+    }
+    Message::question("Drop Database", question).ask(window, cx, move |answer, window, cx| {
+        if answer != Some(0) {
+            return;
+        }
+        let quote = cx.global::<Options>().quote(dialect);
+        let Ok(closed) = servers.update(cx, |servers, _| servers.close_database(&server, &db))
+        else {
+            return;
+        };
+        window
+            .spawn(cx, async move |cx| {
+                closed.await;
+                let sql = dialect.forms().drop_database(&db, quote);
+                let Ok(done) = cx.update(|_, cx| {
+                    servers.update(cx, |servers, _| servers.execute(&server, &connect_to, sql))
+                }) else {
+                    return;
+                };
+                let Ok(done) = done else {
+                    return;
+                };
+                let result = done.await;
+                let _ = cx.update(|window, cx| match result {
+                    Ok(()) => {
+                        let _ = servers.update(cx, |servers, cx| {
+                            servers.reload(&server, &Node::Databases, cx)
+                        });
+                    }
+                    Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
+                });
+            })
+            .detach();
+    });
 }

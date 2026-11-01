@@ -20,8 +20,9 @@ use crate::options::Options;
 use crate::register_dialog::field;
 use crate::servers::ServerId;
 use crate::table_form::{Choice, choice, picked};
+use crate::tree_menu::Target as TreeTarget;
 use crate::view_form::sql_editor;
-use crate::work_area::{Document, DocumentEvent, button_bar};
+use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
 
 /// A list's setting left as the server has it.
 const UNCHANGED: &str = "<Default>";
@@ -307,4 +308,47 @@ impl Render for AlterDatabaseForm {
                     ),
             )
     }
+}
+
+/// Reads the settings from the registered database, then opens the
+/// form; its statements run in another than the one altered.
+pub fn alter(
+    target: TreeTarget,
+    servers: &Entity<Connections>,
+    work_area: &Entity<WorkArea>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(dialect) = target.dialect() else {
+        return;
+    };
+    let (server, Node::Database { db }) = (target.server, target.node) else {
+        return;
+    };
+    let Some(reg) = servers.read(cx).registration(&server).cloned() else {
+        return;
+    };
+    let forms = dialect.forms();
+    let reads = forms.database_setting_reads(&db);
+    let run_in = forms.other_database(&reg.database, &db);
+    let done = servers.update(cx, |servers, _| {
+        servers.query_all(&server, &reg.database, reads)
+    });
+    let servers = servers.downgrade();
+    let work_area = work_area.downgrade();
+    window
+        .spawn(cx, async move |cx| {
+            let result = done.await;
+            let _ = cx.update(|window, cx| {
+                let rows = match result {
+                    Ok(rows) => rows,
+                    Err(err) => return Message::error("Alter Database", err).show(window, cx),
+                };
+                let form = cx.new(|cx| {
+                    AlterDatabaseForm::new(servers, dialect, server, db, run_in, rows, window, cx)
+                });
+                let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
+            });
+        })
+        .detach();
 }

@@ -24,6 +24,7 @@ use crate::register_dialog::field;
 use crate::servers::ServerId;
 use crate::sql_highlighter;
 use crate::table_form::{Choice, choice, picked};
+use crate::tree_menu::Target as TreeTarget;
 use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
 
 /// The server level of Database Access.
@@ -1437,5 +1438,141 @@ impl Render for ObjectPermissionsForm {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(DocumentEvent::Close))),
                     ),
             )
+    }
+}
+
+impl Place {
+    /// Where the Security forms of the tree's row work.
+    pub fn of(
+        target: &TreeTarget,
+        servers: &Entity<Connections>,
+        work_area: &Entity<WorkArea>,
+        cx: &App,
+    ) -> Option<Self> {
+        let dialect = target.dialect()?;
+        let reg = servers.read(cx).registration(&target.server)?;
+        let in_database =
+            database_account(&target.node).filter(|_| dialect.database_accounts().is_some());
+        let (accounts, database, listed_in) = match in_database {
+            Some(db) => (dialect.database_accounts()?, db.clone(), Some(db)),
+            None => {
+                let accounts = dialect.accounts()?;
+                let database = accounts
+                    .home_database()
+                    .map_or_else(|| reg.database.clone(), str::to_owned);
+                (accounts, database, None)
+            }
+        };
+        Some(Self {
+            servers: servers.downgrade(),
+            work_area: work_area.downgrade(),
+            dialect,
+            accounts,
+            server: target.server.clone(),
+            database,
+            listed_in,
+        })
+    }
+}
+
+/// Reads the roles, databases and the account, then opens its form.
+pub fn open(
+    target: TreeTarget,
+    role: bool,
+    account: Option<String>,
+    servers: &Entity<Connections>,
+    work_area: &Entity<WorkArea>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(place) = Place::of(&target, servers, work_area, cx) else {
+        return;
+    };
+    let accounts = place.accounts();
+    let mut reads = accounts.lists();
+    if let Some(account) = &account {
+        reads.extend(accounts.reads(account));
+    }
+    let done = servers.update(cx, |servers, _| {
+        servers.query_all(&place.server, &place.database, reads)
+    });
+    window
+        .spawn(cx, async move |cx| {
+            let result = done.await;
+            let _ = cx.update(|window, cx| {
+                let rows = match result {
+                    Ok(rows) => rows,
+                    Err(err) => return Message::error("Security", err).show(window, cx),
+                };
+                let count = accounts.lists().len();
+                let lists = lists(&rows[..count]);
+                let original = account.map(|a| accounts.account_def(&a, role, &rows[count..]));
+                let form =
+                    cx.new(|cx| AccountForm::new(place.clone(), role, original, lists, window, cx));
+                let _ = place
+                    .work_area
+                    .update(cx, |area, cx| area.open(form, window, cx));
+            });
+        })
+        .detach();
+}
+
+pub fn drop(
+    target: TreeTarget,
+    servers: &Entity<Connections>,
+    work_area: &Entity<WorkArea>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some((name, role)) = account_of(&target.node) else {
+        return;
+    };
+    let Some(place) = Place::of(&target, servers, work_area, cx) else {
+        return;
+    };
+    let login = !role;
+    let noun = place.accounts().noun(role);
+    let question = format!(
+        "Are you sure you want to DROP the {} {name}?",
+        noun.to_lowercase()
+    );
+    let title = format!("Drop {noun}");
+    Message::question(title, question).ask(window, cx, move |answer, window, cx| {
+        if answer != Some(0) {
+            return;
+        }
+        let sql = place.accounts().drop(&name, !login);
+        let Ok(done) = place.servers.update(cx, |servers, _| {
+            servers.execute(&place.server, &place.database, sql)
+        }) else {
+            return;
+        };
+        let place = place.clone();
+        window
+            .spawn(cx, async move |cx| {
+                let result = done.await;
+                let _ = cx.update(|window, cx| match result {
+                    Ok(()) => reload_security(&place, cx),
+                    Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
+                });
+            })
+            .detach();
+    });
+}
+
+/// `name` as a file name every system takes, with `.sql` after it.
+/// The database that lists a Users or Roles folder, or a user or role.
+fn database_account(node: &Node) -> Option<String> {
+    match node {
+        Node::Roles { db, .. } | Node::Role { db, .. } => db.clone(),
+        _ => None,
+    }
+}
+
+/// The user or role a node is, and whether it is a role.
+pub fn account_of(node: &Node) -> Option<(String, bool)> {
+    match node {
+        Node::Role { name, login, .. } => Some((name.clone(), !login)),
+        _ => None,
     }
 }
