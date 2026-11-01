@@ -20,6 +20,7 @@ use crate::data_compare::Services;
 use crate::grid::{Cell, EditGrid, GridState, tool_button};
 use crate::icons::AppIcon;
 use crate::schema_compare::{self, Progress, Settings, Snapshot, Tool};
+use crate::servers::ServerId;
 use crate::work_area::{Document, DocumentEvent};
 
 /// Shows the comparison of `settings` in `into`, or in a new tab.
@@ -101,7 +102,7 @@ impl CompareView {
         let Some(dialect) = self.dialect else {
             self.error = Some(format!(
                 "{} cannot be compared yet.",
-                settings.source.server
+                self.services.name(&settings.source.server, cx)
             ));
             return cx.notify();
         };
@@ -421,11 +422,9 @@ impl CompareView {
                 .unwrap_or_default()
         };
         let header = format!(
-            "− {} › {}    + {} › {}",
-            self.settings.target.server,
-            self.settings.target.database,
-            self.settings.source.server,
-            self.settings.source.database
+            "− {}    + {}",
+            self.settings.target.label(&self.services, cx),
+            self.settings.source.label(&self.services, cx),
         );
         let lines: Vec<AnyElement> = match selected {
             None => vec![
@@ -494,11 +493,12 @@ impl Focusable for CompareView {
 }
 
 impl Document for CompareView {
-    fn title(&self, _: &App) -> SharedString {
-        format!("{}: {}", self.settings.tool.title(), self.settings.label()).into()
+    fn title(&self, cx: &App) -> SharedString {
+        let label = self.settings.label(&self.services, cx);
+        format!("{}: {}", self.settings.tool.title(), label).into()
     }
 
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.settings.target.server)
     }
 }

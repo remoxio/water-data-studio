@@ -123,7 +123,7 @@ impl DetachDialog {
                     told,
                     window,
                     cx,
-                    |place, window, cx| place.reload(window, cx),
+                    |place, _, cx| place.reload(cx),
                 )
             });
         })
@@ -476,7 +476,7 @@ impl AttachDialog {
             told,
             window,
             cx,
-            |place, window, cx| place.reload(window, cx),
+            |place, _, cx| place.reload(cx),
         );
     }
 }

@@ -26,6 +26,7 @@ use crate::ai_panel::{self, AiPanel};
 use crate::alter_database_form::AlterDatabaseForm;
 use crate::appearance;
 use crate::bound_form::{self, BoundTarget};
+use crate::connections::{Connections, error_text};
 use crate::data_compare;
 use crate::database_form::DatabaseForm;
 use crate::database_properties;
@@ -65,9 +66,9 @@ use crate::schema_forms;
 use crate::script_generator;
 use crate::sequence_form::{self, SequenceTarget};
 use crate::server_info;
-use crate::servers::Registration;
+use crate::servers::ServerId;
+use crate::servers::{Registration, name_of};
 use crate::servers_panel::ServersPanel;
-use crate::servers_panel::error_text;
 use crate::session::{self, Session};
 use crate::shortcuts::keys_text;
 use crate::sql_open_dialog::{self, Choice};
@@ -191,7 +192,9 @@ pub struct Workspace {
     focus: FocusHandle,
     menu_bar: Entity<AppMenuBar>,
     registry: Entity<ServerRegistry>,
-    servers: Entity<ServersPanel>,
+    /// The servers' connections, which the tools run on.
+    servers: Entity<Connections>,
+    server_tree: Entity<ServersPanel>,
     files: Entity<FilesPanel>,
     _files: Subscription,
     ai: Entity<AiPanel>,
@@ -258,8 +261,11 @@ pub fn open(
                 workspace.update(cx, |workspace, cx| workspace.restore_history(window, cx))
             });
         }
+        // Once the window's root is there to show it.
         if let Some(err) = load_error {
-            window.push_notification(Notification::error(err).autohide(false), cx);
+            window.defer(cx, move |window, cx| {
+                window.push_notification(Notification::error(err).autohide(false), cx)
+            });
         }
         window.defer(cx, move |window, cx| offer_ads_import(registry, window, cx));
         workspace
@@ -317,7 +323,8 @@ impl Workspace {
             this.keep_side_width(cx)
         });
         cx.on_next_frame(window, |this, _, cx| this.keep_side_width(cx));
-        let servers = cx.new(|cx| ServersPanel::new(registry.clone(), window, cx));
+        let servers = cx.new(|cx| Connections::new(registry.clone(), cx));
+        let server_tree = cx.new(|cx| ServersPanel::new(servers.clone(), window, cx));
         let files = cx.new(|cx| FilesPanel::new(window, cx));
         let files_opened =
             cx.subscribe_in(&files, window, |this, _, event, window, cx| match event {
@@ -338,6 +345,7 @@ impl Workspace {
             focus,
             menu_bar,
             servers,
+            server_tree,
             files,
             _files: files_opened,
             ai: cx.new(|cx| AiPanel::new(services, window, cx)),
@@ -516,7 +524,7 @@ impl Workspace {
     /// What the user has open, for the AI assistant.
     pub(crate) fn ai_context(&self, cx: &App) -> Vec<String> {
         let mut lines = Vec::new();
-        if let Some(target) = self.servers.read(cx).selected_target(cx) {
+        if let Some(target) = self.server_tree.read(cx).selected_target(cx) {
             let path = match &target.node {
                 Node::Server => String::new(),
                 Node::Databases => "Databases".into(),
@@ -539,7 +547,7 @@ impl Workspace {
             };
             lines.push(format!(
                 "Selected in the Servers panel: server \"{}\" ({}){}",
-                target.server,
+                name_of(&self.registry, &target.server, cx),
                 target.server_type,
                 match path.is_empty() {
                     true => String::new(),
@@ -699,7 +707,7 @@ impl Workspace {
     }
 
     fn register_server(&mut self, _: &RegisterServer, window: &mut Window, cx: &mut Context<Self>) {
-        let group = self.servers.read(cx).group_for_new_server(cx);
+        let group = self.server_tree.read(cx).group_for_new_server(cx);
         register_dialog::open(self.registry.clone(), Opening::Register(group), window, cx);
     }
 
@@ -709,7 +717,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.servers.read(cx).selected_server(cx) {
+        match self.server_tree.read(cx).selected_server(cx) {
             Some(name) => {
                 register_dialog::open(self.registry.clone(), Opening::Edit(name), window, cx)
             }
@@ -721,9 +729,9 @@ impl Workspace {
     }
 
     fn disconnect(&mut self, _: &Disconnect, window: &mut Window, cx: &mut Context<Self>) {
-        let servers = self.servers.clone();
-        match servers.read(cx).selected_server(cx) {
-            Some(name) => servers.update(cx, |panel, cx| panel.disconnect(&name, cx)),
+        let tree = self.server_tree.clone();
+        match tree.read(cx).selected_server(cx) {
+            Some(server) => tree.update(cx, |tree, cx| tree.disconnect(&server, cx)),
             None => window.push_notification(
                 Notification::info("Select a server in the Servers panel first."),
                 cx,
@@ -732,8 +740,8 @@ impl Workspace {
     }
 
     /// The selected node's server, else a note to select one.
-    fn server_or_note(&self, window: &mut Window, cx: &mut App) -> Option<String> {
-        let name = self.servers.read(cx).selected_server(cx);
+    fn server_or_note(&self, window: &mut Window, cx: &mut App) -> Option<ServerId> {
+        let name = self.server_tree.read(cx).selected_server(cx);
         if name.is_none() {
             window.push_notification(
                 Notification::info("Select a server in the Servers panel first."),
@@ -745,14 +753,14 @@ impl Workspace {
 
     fn connect(&mut self, _: &Connect, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(name) = self.server_or_note(window, cx) {
-            self.servers
+            self.server_tree
                 .update(cx, |panel, cx| panel.connect(&name, window, cx));
         }
     }
 
     fn reconnect(&mut self, _: &Reconnect, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(name) = self.server_or_note(window, cx) {
-            self.servers
+            self.server_tree
                 .update(cx, |panel, cx| panel.reconnect(&name, window, cx));
         }
     }
@@ -793,7 +801,7 @@ impl Workspace {
             server,
             node: Node::Server,
             ..
-        }) = self.servers.read(cx).selected_target(cx)
+        }) = self.server_tree.read(cx).selected_target(cx)
         else {
             return window.push_notification(
                 Notification::info(
@@ -803,6 +811,7 @@ impl Workspace {
             );
         };
         let registry = self.registry.clone();
+        let server = name_of(&registry, &server, cx);
         let question = format!("Are you sure you want to unregister the server {server}?");
         Message::question("Unregister Server", question).ask(
             window,
@@ -830,7 +839,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let parent = self.servers.read(cx).group_for_new_server(cx);
+        let parent = self.server_tree.read(cx).group_for_new_server(cx);
         let registry = self.registry.clone();
         name_dialog::open(
             "New Server Group",
@@ -855,7 +864,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(group) = self
-            .servers
+            .server_tree
             .read(cx)
             .selected_group(cx)
             .filter(|g| !g.is_empty())
@@ -888,7 +897,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(group) = self
-            .servers
+            .server_tree
             .read(cx)
             .selected_group(cx)
             .filter(|g| !g.is_empty())
@@ -922,12 +931,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(server) = self.servers.read(cx).selected_server(cx) else {
+        let Some(server) = self.server_tree.read(cx).selected_server(cx) else {
             return;
         };
         let registry = self.registry.read(cx);
         let current = registry
-            .find(&server)
+            .get(&server)
             .map(|reg| reg.group.clone())
             .unwrap_or_default();
         let groups: Vec<SharedString> = registry.groups().iter().map(|g| g.into()).collect();
@@ -944,7 +953,8 @@ impl Workspace {
             cx,
             move |group, window, cx| {
                 let moved = registry.update(cx, |registry, cx| {
-                    let moved = registry.move_server(&server, &group);
+                    let name = registry.get(&server).map(|reg| reg.name.clone());
+                    let moved = registry.move_server(&name.unwrap_or_default(), &group);
                     cx.notify();
                     moved
                 });
@@ -964,7 +974,7 @@ impl Workspace {
         let Some(name) = self.server_or_note(window, cx) else {
             return;
         };
-        let Some(reg) = self.registry.read(cx).find(&name).cloned() else {
+        let Some(reg) = self.registry.read(cx).get(&name).cloned() else {
             return;
         };
         let sql = crate::servers::dialect(&reg.server_type).map(Dialect::version);
@@ -1063,7 +1073,7 @@ impl Workspace {
             .find(|(side, ..)| *side == panel)
             .expect("every panel has a tab");
         let content = match panel {
-            SidePanel::Servers => self.servers.clone().into_any_element(),
+            SidePanel::Servers => self.server_tree.clone().into_any_element(),
             SidePanel::Files => self.files.clone().into_any_element(),
             SidePanel::Projects => placeholder_panel("Projects are not available yet.", cx),
             SidePanel::Ai => self.ai.clone().into_any_element(),
@@ -1099,8 +1109,8 @@ impl Workspace {
     }
 
     /// (server, database, schema)
-    fn selected_schema(&self, cx: &App) -> Option<(String, String, String)> {
-        match self.servers.read(cx).selected_target(cx)? {
+    fn selected_schema(&self, cx: &App) -> Option<(ServerId, String, String)> {
+        match self.server_tree.read(cx).selected_target(cx)? {
             Target {
                 server,
                 node: Node::Schema { db, schema },
@@ -1112,10 +1122,10 @@ impl Workspace {
 
     /// Reads the dropdowns' choices, then opens the form.
     fn create_database(&mut self, _: &CreateDatabase, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
             return;
         };
-        let Some(reg) = self.registry.read(cx).find(&target.server).cloned() else {
+        let Some(reg) = self.registry.read(cx).get(&target.server).cloned() else {
             return;
         };
         let Some(dialect) = target.dialect() else {
@@ -1123,7 +1133,7 @@ impl Workspace {
         };
         let queries = dialect.forms().database_lists();
         let done = self.servers.update(cx, |servers, _| {
-            servers.query_all(&reg.name, &reg.database, queries)
+            servers.query_all(&reg.id, &reg.database, queries)
         });
         let servers = self.servers.downgrade();
         let work_area = self.work_area().downgrade();
@@ -1138,15 +1148,7 @@ impl Workspace {
                         }
                     };
                     let form = cx.new(|cx| {
-                        DatabaseForm::new(
-                            servers,
-                            dialect,
-                            reg.name,
-                            reg.database,
-                            rows,
-                            window,
-                            cx,
-                        )
+                        DatabaseForm::new(servers, dialect, reg.id, reg.database, rows, window, cx)
                     });
                     let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
                 });
@@ -1157,7 +1159,7 @@ impl Workspace {
     /// Reads the settings from the registered database, then opens the
     /// form; its statements run in another than the one altered.
     fn alter_database(&mut self, _: &AlterDatabase, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
             return;
         };
         let Some(dialect) = target.dialect() else {
@@ -1166,7 +1168,7 @@ impl Workspace {
         let (server, Node::Database { db }) = (target.server, target.node) else {
             return;
         };
-        let Some(reg) = self.registry.read(cx).find(&server).cloned() else {
+        let Some(reg) = self.registry.read(cx).get(&server).cloned() else {
             return;
         };
         let forms = dialect.forms();
@@ -1202,7 +1204,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
             return;
         };
         let Some(dialect) = target.dialect() else {
@@ -1211,7 +1213,7 @@ impl Workspace {
         let (server, Node::Database { db }) = (target.server, target.node) else {
             return;
         };
-        let Some(reg) = self.registry.read(cx).find(&server).cloned() else {
+        let Some(reg) = self.registry.read(cx).get(&server).cloned() else {
             return;
         };
         let properties = dialect.forms().database_pages(&reg.database, &db);
@@ -1264,7 +1266,7 @@ impl Workspace {
         task: fn(db_admin::Place, &mut Window, &mut App),
         on_folder: bool,
     ) {
-        let target = self.servers.read(cx).selected_target(cx);
+        let target = self.server_tree.read(cx).selected_target(cx);
         let schemas = target
             .as_ref()
             .and_then(|t| t.dialect())
@@ -1291,7 +1293,7 @@ impl Workspace {
         let Some(dialect) = target.dialect().filter(|d| d.admin().is_some()) else {
             return;
         };
-        let Some(registered) = self.registry.read(cx).find(&target.server).cloned() else {
+        let Some(registered) = self.registry.read(cx).get(&target.server).cloned() else {
             return;
         };
         let other = dialect
@@ -1312,7 +1314,7 @@ impl Workspace {
         let (Some(reg), Some(own)) = regs else {
             let text = format!(
                 "Not connected to {}; expand it in the Servers panel first.",
-                target.server
+                name_of(&self.registry, &target.server, cx)
             );
             return window.push_notification(Notification::info(text), cx);
         };
@@ -1330,7 +1332,7 @@ impl Workspace {
     }
 
     fn drop_database(&mut self, _: &DropDatabase, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
             return;
         };
         let Some(dialect) = target.dialect() else {
@@ -1339,7 +1341,7 @@ impl Workspace {
         let (server, Node::Database { db }) = (target.server, target.node) else {
             return;
         };
-        let Some(reg) = self.registry.read(cx).find(&server).cloned() else {
+        let Some(reg) = self.registry.read(cx).get(&server).cloned() else {
             return;
         };
         let connect_to = dialect.forms().other_database(&reg.database, &db);
@@ -1375,7 +1377,7 @@ impl Workspace {
                     let _ = cx.update(|window, cx| match result {
                         Ok(()) => {
                             let _ = servers.update(cx, |servers, cx| {
-                                servers.reload(&server, &Node::Databases, window, cx)
+                                servers.reload(&server, &Node::Databases, cx)
                             });
                         }
                         Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
@@ -1387,7 +1389,7 @@ impl Workspace {
 
     /// In the selected node's schema; reads the schemas first.
     fn create_view(&mut self, _: &CreateView, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
             return;
         };
         let (Some(db), Some(schema)) = (target.node.database(), target.node.schema()) else {
@@ -1443,7 +1445,7 @@ impl Workspace {
 
     /// The selected view.
     fn selected_view(&self, cx: &App) -> Option<SelectedView> {
-        let target = self.servers.read(cx).selected_target(cx)?;
+        let target = self.server_tree.read(cx).selected_target(cx)?;
         let dialect = target.dialect()?;
         match target.node {
             Node::Object {
@@ -1490,7 +1492,7 @@ impl Workspace {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_view_form(
         &mut self,
-        server: String,
+        server: ServerId,
         db: String,
         schema: String,
         name: String,
@@ -1603,8 +1605,7 @@ impl Workspace {
                             let _ = servers.update(cx, |servers, cx| {
                                 servers.reload_matching(
                                     &server,
-                                    |node| view_form::lists_views(node, &db),
-                                    window,
+                                    move |node| view_form::lists_views(node, &db),
                                     cx,
                                 )
                             });
@@ -1617,7 +1618,7 @@ impl Workspace {
     }
 
     fn selected_datatype(&self, cx: &App) -> Option<DatatypeTarget> {
-        DatatypeTarget::of(self.servers.read(cx).selected_target(cx)?)
+        DatatypeTarget::of(self.server_tree.read(cx).selected_target(cx)?)
     }
 
     fn create_datatype(&mut self, _: &CreateDatatype, window: &mut Window, cx: &mut Context<Self>) {
@@ -1653,7 +1654,7 @@ impl Workspace {
     }
 
     fn selected_domain(&self, cx: &App) -> Option<DomainTarget> {
-        DomainTarget::of(self.servers.read(cx).selected_target(cx)?)
+        DomainTarget::of(self.server_tree.read(cx).selected_target(cx)?)
     }
 
     fn create_domain(&mut self, _: &CreateDomain, window: &mut Window, cx: &mut Context<Self>) {
@@ -1689,7 +1690,7 @@ impl Workspace {
     }
 
     fn selected_sequence(&self, cx: &App) -> Option<SequenceTarget> {
-        SequenceTarget::of(self.servers.read(cx).selected_target(cx)?)
+        SequenceTarget::of(self.server_tree.read(cx).selected_target(cx)?)
     }
 
     fn create_sequence(&mut self, _: &CreateSequence, window: &mut Window, cx: &mut Context<Self>) {
@@ -1727,7 +1728,7 @@ impl Workspace {
     /// The selected tablespace or Tablespaces folder, worked on in the
     /// registered database.
     fn selected_tablespace(&self, cx: &App) -> Option<TablespaceTarget> {
-        let target = self.servers.read(cx).selected_target(cx)?;
+        let target = self.server_tree.read(cx).selected_target(cx)?;
         let dialect = target
             .dialect()
             .filter(|d| d.forms().has_tablespace_form())?;
@@ -1736,12 +1737,7 @@ impl Workspace {
             Node::Tablespaces => None,
             _ => return None,
         };
-        let db = self
-            .registry
-            .read(cx)
-            .find(&target.server)?
-            .database
-            .clone();
+        let db = self.registry.read(cx).get(&target.server)?.database.clone();
         Some(TablespaceTarget {
             server: target.server,
             dialect,
@@ -1796,7 +1792,7 @@ impl Workspace {
     }
 
     fn selected_bound(&self, cx: &App) -> Option<BoundTarget> {
-        BoundTarget::of(self.servers.read(cx).selected_target(cx)?)
+        BoundTarget::of(self.server_tree.read(cx).selected_target(cx)?)
     }
 
     fn create_bound(&mut self, _: &CreateBound, window: &mut Window, cx: &mut Context<Self>) {
@@ -1834,7 +1830,7 @@ impl Workspace {
     /// The selected object, or folder, that a form of fields makes; a
     /// server's folders work in the registered database.
     fn selected_fields(&self, cx: &App) -> Option<FieldsTarget> {
-        let target = self.servers.read(cx).selected_target(cx)?;
+        let target = self.server_tree.read(cx).selected_target(cx)?;
         let dialect = target.dialect()?;
         let (db, schema, folder, name) = match target.node {
             Node::Object {
@@ -1858,11 +1854,7 @@ impl Workspace {
             return None;
         }
         let db = if db.is_empty() {
-            self.registry
-                .read(cx)
-                .find(&target.server)?
-                .database
-                .clone()
+            self.registry.read(cx).get(&target.server)?.database.clone()
         } else {
             db
         };
@@ -1928,7 +1920,7 @@ impl Workspace {
     }
 
     fn selected_event(&self, cx: &App) -> Option<EventTarget> {
-        EventTarget::of(self.servers.read(cx).selected_target(cx)?)
+        EventTarget::of(self.server_tree.read(cx).selected_target(cx)?)
     }
 
     fn create_event(&mut self, _: &CreateEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1964,7 +1956,7 @@ impl Workspace {
     }
 
     fn selected_synonym(&self, cx: &App) -> Option<SynonymTarget> {
-        SynonymTarget::of(self.servers.read(cx).selected_target(cx)?)
+        SynonymTarget::of(self.server_tree.read(cx).selected_target(cx)?)
     }
 
     fn create_synonym(&mut self, _: &CreateSynonym, window: &mut Window, cx: &mut Context<Self>) {
@@ -2000,7 +1992,7 @@ impl Workspace {
     }
 
     fn selected_operator(&self, cx: &App) -> Option<OperatorTarget> {
-        OperatorTarget::of(self.servers.read(cx).selected_target(cx)?)
+        OperatorTarget::of(self.server_tree.read(cx).selected_target(cx)?)
     }
 
     fn create_operator(&mut self, _: &CreateOperator, window: &mut Window, cx: &mut Context<Self>) {
@@ -2036,7 +2028,7 @@ impl Workspace {
     }
 
     fn selected_aggregate(&self, cx: &App) -> Option<AggregateTarget> {
-        AggregateTarget::of(self.servers.read(cx).selected_target(cx)?)
+        AggregateTarget::of(self.server_tree.read(cx).selected_target(cx)?)
     }
 
     fn create_aggregate(
@@ -2077,7 +2069,7 @@ impl Workspace {
     }
 
     fn selected_routine(&self, cx: &App) -> Option<RoutineTarget> {
-        RoutineTarget::of(self.servers.read(cx).selected_target(cx)?)
+        RoutineTarget::of(self.server_tree.read(cx).selected_target(cx)?)
     }
 
     fn create_routine(&mut self, _: &CreateRoutine, window: &mut Window, cx: &mut Context<Self>) {
@@ -2107,7 +2099,7 @@ impl Workspace {
     }
 
     fn debug_procedure(&mut self, _: &DebugProcedure, window: &mut Window, cx: &mut Context<Self>) {
-        let selected = self.servers.read(cx).selected_target(cx);
+        let selected = self.server_tree.read(cx).selected_target(cx);
         if let Some(target) = selected.and_then(crate::debugger_window::DebugTarget::of) {
             let servers = self.servers.clone();
             crate::debugger_window::open(target, servers, &self.work_area(), window, cx);
@@ -2121,7 +2113,7 @@ impl Workspace {
     }
 
     fn create_schema(&mut self, _: &CreateSchema, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
             return;
         };
         let Some(db) = target.node.database().map(str::to_owned) else {
@@ -2168,9 +2160,8 @@ impl Workspace {
                     let _ = cx.update(|window, cx| match result {
                         Ok(()) => {
                             let schemas = dialect.schemas_node(&db);
-                            let _ = servers.update(cx, |servers, cx| {
-                                servers.reload(&server, &schemas, window, cx)
-                            });
+                            let _ = servers
+                                .update(cx, |servers, cx| servers.reload(&server, &schemas, cx));
                         }
                         Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
                     });
@@ -2182,14 +2173,14 @@ impl Workspace {
     /// On the selected node's server, database and schema.
     /// Where a query window opened on the selected node connects.
     fn query_place(&self, window: &mut Window, cx: &mut App) -> Option<Place> {
-        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
             window.push_notification(
                 Notification::info("Select a server in the Servers panel first."),
                 cx,
             );
             return None;
         };
-        let reg = self.registry.read(cx).find(&target.server)?.clone();
+        let reg = self.registry.read(cx).get(&target.server)?.clone();
         Some(Place {
             database: target.node.database().unwrap_or(&reg.database).to_owned(),
             schema: target.node.schema().map(str::to_owned),
@@ -2200,14 +2191,7 @@ impl Workspace {
     /// On the selected node's server, database and schema.
     fn query_analyzer(&mut self, _: &QueryAnalyzer, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(place) = self.query_place(window, cx) {
-            self.open_query(
-                &place.reg.name,
-                place.database,
-                place.schema,
-                "",
-                window,
-                cx,
-            );
+            self.open_query(&place.reg.id, place.database, place.schema, "", window, cx);
         }
     }
 
@@ -2275,7 +2259,7 @@ impl Workspace {
                     let query = cx.new(|cx| {
                         let mut query = QueryWindow::new(
                             servers,
-                            place.reg.name,
+                            place.reg.id,
                             title,
                             login.login,
                             place.database,
@@ -2299,7 +2283,7 @@ impl Workspace {
 
     /// Opens the selected table or view's query, without running it.
     fn select_rows(&mut self, _: &SelectRows, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
             return;
         };
         let Some(dialect) = target.dialect() else {
@@ -2321,7 +2305,7 @@ impl Workspace {
 
     /// Opens the selected table's rows in a tab of their own.
     fn edit_table_data(&mut self, _: &EditTableData, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
             return;
         };
         let Some(dialect) = target.dialect() else {
@@ -2339,7 +2323,7 @@ impl Workspace {
         let Some(reg) = reg else {
             let text = format!(
                 "Not connected to {}; expand it in the Servers panel first.",
-                target.server
+                name_of(&self.registry, &target.server, cx)
             );
             return window.push_notification(Notification::info(text), cx);
         };
@@ -2355,7 +2339,7 @@ impl Workspace {
     }
 
     fn create_table(&mut self, _: &CreateTable, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
             return;
         };
         let (Some(db), Some(schema)) = (target.node.database(), target.node.schema()) else {
@@ -2372,7 +2356,7 @@ impl Workspace {
                 db, schema, name, ..
             },
             ..
-        }) = self.servers.read(cx).selected_target(cx)
+        }) = self.server_tree.read(cx).selected_target(cx)
         else {
             return;
         };
@@ -2380,7 +2364,7 @@ impl Workspace {
     }
 
     fn drop_table(&mut self, _: &DropTable, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
             return;
         };
         let Some(dialect) = target.dialect() else {
@@ -2421,8 +2405,7 @@ impl Workspace {
                             let _ = servers.update(cx, |servers, cx| {
                                 servers.reload_matching(
                                     &server,
-                                    |node| lists_table_objects(node, &db),
-                                    window,
+                                    move |node| lists_table_objects(node, &db),
                                     cx,
                                 )
                             });
@@ -2446,7 +2429,7 @@ impl Workspace {
                 db, schema, name, ..
             },
             ..
-        }) = self.servers.read(cx).selected_target(cx)
+        }) = self.server_tree.read(cx).selected_target(cx)
         else {
             return;
         };
@@ -2458,7 +2441,7 @@ impl Workspace {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_table_form(
         &mut self,
-        server: String,
+        server: ServerId,
         db: String,
         schema: String,
         table: Option<String>,
@@ -2558,7 +2541,7 @@ impl Workspace {
 
     /// The selected trigger or rule (`kind`), or what lists them.
     fn trigger_target(&self, kind: Kind, cx: &App) -> Option<TriggerTarget> {
-        TriggerTarget::of(self.servers.read(cx).selected_target(cx)?, kind)
+        TriggerTarget::of(self.server_tree.read(cx).selected_target(cx)?, kind)
     }
 
     fn create_trigger(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
@@ -2591,7 +2574,7 @@ impl Workspace {
     /// The selected index, or the schema of the selected Indexes folder.
     /// A table's Indexes node picks the table.
     fn selected_index(&self, cx: &App) -> Option<IndexTarget> {
-        let Target { server, node, .. } = self.servers.read(cx).selected_target(cx)?;
+        let Target { server, node, .. } = self.server_tree.read(cx).selected_target(cx)?;
         let (db, schema, table, index) = match node {
             Node::Item {
                 db,
@@ -2747,8 +2730,8 @@ impl Workspace {
     }
 
     /// The selected constraint: (server, database, schema, table, name).
-    fn selected_constraint(&self, cx: &App) -> Option<(String, String, String, String, String)> {
-        let Target { server, node, .. } = self.servers.read(cx).selected_target(cx)?;
+    fn selected_constraint(&self, cx: &App) -> Option<(ServerId, String, String, String, String)> {
+        let Target { server, node, .. } = self.server_tree.read(cx).selected_target(cx)?;
         match node {
             Node::Item {
                 db,
@@ -2807,8 +2790,7 @@ impl Workspace {
                                 let _ = servers.update(cx, |servers, cx| {
                                     servers.reload_matching(
                                         &server,
-                                        |node| lists_constraints(node, &db, &schema, &table),
-                                        window,
+                                        move |node| lists_constraints(node, &db, &schema, &table),
                                         cx,
                                     )
                                 });
@@ -2861,8 +2843,7 @@ impl Workspace {
                             let _ = servers.update(cx, |servers, cx| {
                                 servers.reload_matching(
                                     &server,
-                                    |node| index_form::lists_indexes(node, &db, &schema),
-                                    window,
+                                    move |node| index_form::lists_indexes(node, &db, &schema),
                                     cx,
                                 )
                             });
@@ -2888,7 +2869,7 @@ impl Workspace {
     /// the server tree as the source.
     fn data_compare(&mut self, _: &DataCompare, window: &mut Window, cx: &mut Context<Self>) {
         let mut settings = self.last_compare.clone().unwrap_or_default();
-        let target = self.servers.read(cx).selected_target(cx);
+        let target = self.server_tree.read(cx).selected_target(cx);
         if let Some(Target {
             server,
             node:
@@ -2932,7 +2913,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = self.servers.read(cx).selected_target(cx);
+        let target = self.server_tree.read(cx).selected_target(cx);
         let place = target.map(|t| match t.node {
             Node::Database { db } => (t.server, db, None),
             Node::Schema { db, schema }
@@ -2941,10 +2922,10 @@ impl Workspace {
             _ => (t.server, String::new(), None),
         });
         let chosen = place.is_some();
-        let dialect = |server: &str, cx: &App| {
+        let dialect = |server: &ServerId, cx: &App| {
             self.registry
                 .read(cx)
-                .find(server)
+                .get(server)
                 .and_then(|reg| crate::servers::dialect(&reg.server_type))
         };
         let settings = match (place, self.last_script.clone()) {
@@ -2968,7 +2949,7 @@ impl Workspace {
                 ..last
             },
             (None, None) => {
-                script_generator::Settings::new(String::new(), String::new(), None, None, cx)
+                script_generator::Settings::new(ServerId::default(), String::new(), None, None, cx)
             }
         };
         let services = data_compare::Services {
@@ -2989,11 +2970,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         use script_generator::Settings;
-        let target = self.servers.read(cx).selected_target(cx);
-        let dialect = |server: &str, cx: &App| {
+        let target = self.server_tree.read(cx).selected_target(cx);
+        let dialect = |server: &ServerId, cx: &App| {
             self.registry
                 .read(cx)
-                .find(server)
+                .get(server)
                 .and_then(|reg| crate::servers::dialect(&reg.server_type))
                 .filter(|d| !wds_catalog::server_script::kinds(*d).is_empty())
         };
@@ -3022,7 +3003,7 @@ impl Workspace {
                 excluded: Default::default(),
                 ..last
             },
-            (_, None) => Settings::of_server(String::new(), None, cx),
+            (_, None) => Settings::of_server(ServerId::default(), None, cx),
         };
         let services = data_compare::Services {
             servers: self.servers.downgrade(),
@@ -3112,14 +3093,22 @@ impl Workspace {
             Ok(read) => read,
             Err(text) => return Message::error("Open", text).show(window, cx),
         };
+        // Kept by ID, or by name before IDs.
+        let kept = match cx.global::<Options>().kept(SQL_SERVER) {
+            Some(serde_json::Value::String(kept)) => kept.clone(),
+            _ => String::new(),
+        };
         let selected = self
-            .servers
+            .server_tree
             .read(cx)
             .selected_server(cx)
-            .unwrap_or_else(|| match cx.global::<Options>().kept(SQL_SERVER) {
-                Some(serde_json::Value::String(server)) => server.clone(),
-                _ => String::new(),
-            });
+            .or_else(|| {
+                let registry = self.registry.read(cx);
+                let mut servers = registry.servers().iter();
+                let reg = servers.find(|reg| reg.id.as_str() == kept || reg.name == kept)?;
+                Some(reg.id.clone())
+            })
+            .unwrap_or_default();
         let this = cx.entity().downgrade();
         let name = file.name();
         sql_open_dialog::open(
@@ -3132,9 +3121,9 @@ impl Workspace {
                 let _ = this.update(cx, |this, cx| match choice {
                     Choice::Query(server) => {
                         let options = cx.global_mut::<Options>();
-                        options.keep(SQL_SERVER, server.clone().into());
+                        options.keep(SQL_SERVER, server.as_str().into());
                         let _ = options.save();
-                        let Some(reg) = this.registry.read(cx).find(&server).cloned() else {
+                        let Some(reg) = this.registry.read(cx).get(&server).cloned() else {
                             return;
                         };
                         let opened =
@@ -3189,7 +3178,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         use script_generator::Settings;
-        let target = self.servers.read(cx).selected_target(cx);
+        let target = self.server_tree.read(cx).selected_target(cx);
         let place = target.map(|t| match t.node {
             Node::Database { db } => (t.server, db, None, None),
             Node::Folder { db, schema, folder } => (t.server, db, Some(schema), Some(folder)),
@@ -3204,7 +3193,7 @@ impl Workspace {
                 let found = self
                     .registry
                     .read(cx)
-                    .find(&server)
+                    .get(&server)
                     .and_then(|reg| crate::servers::dialect(&reg.server_type));
                 let mut settings = Settings::of_diagram(server, db, schema, found, cx);
                 if let Some(last) = last {
@@ -3224,7 +3213,9 @@ impl Workspace {
                 excluded: Default::default(),
                 ..last
             },
-            (None, None) => Settings::of_diagram(String::new(), String::new(), None, None, cx),
+            (None, None) => {
+                Settings::of_diagram(ServerId::default(), String::new(), None, None, cx)
+            }
         };
         let services = data_compare::Services {
             servers: self.servers.downgrade(),
@@ -3255,7 +3246,12 @@ impl Workspace {
     /// database and schema.
     fn import_data(&mut self, _: &ImportData, window: &mut Window, cx: &mut Context<Self>) {
         let (server, near) = self.chosen_place(cx);
-        let table = match self.servers.read(cx).selected_target(cx).map(|t| t.node) {
+        let table = match self
+            .server_tree
+            .read(cx)
+            .selected_target(cx)
+            .map(|t| t.node)
+        {
             Some(Node::Object {
                 folder: Folder::Tables,
                 name,
@@ -3273,7 +3269,7 @@ impl Workspace {
 
     /// Query Builder on the database, schema or table chosen in the tree.
     fn query_builder(&mut self, _: &QueryBuilder, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
             return Message::information(
                 "Query Builder",
                 "Choose a server, a database or a table in the Servers panel first.",
@@ -3295,7 +3291,7 @@ impl Workspace {
             true => self
                 .registry
                 .read(cx)
-                .find(&target.server)
+                .get(&target.server)
                 .map(|reg| reg.database.clone())
                 .unwrap_or_default(),
             false => database,
@@ -3316,8 +3312,8 @@ impl Workspace {
     }
 
     /// The server chosen in the tree, and its database and schema.
-    fn chosen_place(&self, cx: &App) -> (Option<String>, Option<crate::data_masking::Near>) {
-        let target = self.servers.read(cx).selected_target(cx);
+    fn chosen_place(&self, cx: &App) -> (Option<ServerId>, Option<crate::data_masking::Near>) {
+        let target = self.server_tree.read(cx).selected_target(cx);
         let near = target.as_ref().and_then(|t| match &t.node {
             Node::Database { db } => Some((db.clone(), None)),
             Node::Schema { db, schema }
@@ -3333,7 +3329,7 @@ impl Workspace {
     /// database's; else as it was last.
     fn export_data(&mut self, _: &ExportData, window: &mut Window, cx: &mut Context<Self>) {
         use script_generator::Settings;
-        let target = self.servers.read(cx).selected_target(cx);
+        let target = self.server_tree.read(cx).selected_target(cx);
         let place = target.map(|t| match t.node {
             Node::Database { db } => (t.server, db, None, None),
             Node::Schema { db, schema } => (t.server, db, Some(schema), None),
@@ -3355,7 +3351,7 @@ impl Workspace {
                 let found = self
                     .registry
                     .read(cx)
-                    .find(&server)
+                    .get(&server)
                     .and_then(|reg| crate::servers::dialect(&reg.server_type));
                 // SQL Server's folders hold every schema's objects.
                 let every = found.is_some_and(|d| d.layout() == Layout::Folders);
@@ -3374,7 +3370,7 @@ impl Workspace {
                 excluded: Default::default(),
                 ..last
             },
-            (None, None) => Settings::of_export(String::new(), String::new(), None, None, cx),
+            (None, None) => Settings::of_export(ServerId::default(), String::new(), None, None, cx),
         };
         let services = data_compare::Services {
             servers: self.servers.downgrade(),
@@ -3414,7 +3410,7 @@ impl Workspace {
             Some(last) => Settings { tool, ..last },
             None => Settings::new(tool),
         };
-        if let Some(target) = self.servers.read(cx).selected_target(cx) {
+        if let Some(target) = self.server_tree.read(cx).selected_target(cx) {
             let place = match target.node {
                 Node::Database { db } => Some((db, None)),
                 Node::Schema { db, schema } => Some((db, Some(schema))),
@@ -3464,7 +3460,7 @@ impl Workspace {
 
     pub(crate) fn open_query(
         &mut self,
-        server: &str,
+        server: &ServerId,
         database: String,
         schema: Option<String>,
         text: &str,
@@ -3492,7 +3488,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = self.servers.read(cx).selected_target(cx);
+        let target = self.server_tree.read(cx).selected_target(cx);
         let page = match target.and_then(|target| target.dialect()) {
             Some(dialect) => options::script_keys(dialect).page,
             None => options::GENERAL_SCRIPTING,
@@ -3519,7 +3515,7 @@ impl Workspace {
     /// Where the Security forms of the selected server work.
     fn account_place(&self, target: &Target, cx: &App) -> Option<AccountPlace> {
         let dialect = target.dialect()?;
-        let reg = self.registry.read(cx).find(&target.server)?;
+        let reg = self.registry.read(cx).get(&target.server)?;
         let in_database =
             database_account(&target.node).filter(|_| dialect.database_accounts().is_some());
         let (accounts, database, listed_in) = match in_database {
@@ -3552,7 +3548,7 @@ impl Workspace {
     }
 
     fn alter_account(&mut self, _: &AlterAccount, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
             return;
         };
         if let Some((name, role)) = account_of(&target.node) {
@@ -3568,7 +3564,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
             return;
         };
         let Some(place) = self.account_place(&target, cx) else {
@@ -3605,7 +3601,7 @@ impl Workspace {
     }
 
     fn drop_account(&mut self, _: &DropAccount, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
             return;
         };
         let Some((name, role)) = account_of(&target.node) else {
@@ -3636,7 +3632,7 @@ impl Workspace {
                 .spawn(cx, async move |cx| {
                     let result = done.await;
                     let _ = cx.update(|window, cx| match result {
-                        Ok(()) => account_form::reload_security(&place, window, cx),
+                        Ok(()) => account_form::reload_security(&place, cx),
                         Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
                     });
                 })
@@ -3650,7 +3646,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
             return;
         };
         let Some(dialect) = target.dialect() else {
@@ -3665,7 +3661,7 @@ impl Workspace {
             return;
         };
         if db.is_empty() {
-            let Some(reg) = self.registry.read(cx).find(&target.server) else {
+            let Some(reg) = self.registry.read(cx).get(&target.server) else {
                 return;
             };
             db = reg.database.clone();
@@ -3709,7 +3705,7 @@ impl Workspace {
     /// first when it is a DROP, and reads its folder again; or shows its
     /// rows in a query window.
     fn run_command(&mut self, action: &RunCommand, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.servers.read(cx).selected_target(cx) else {
+        let Some(target) = self.server_tree.read(cx).selected_target(cx) else {
             return;
         };
         let Some(dialect) = target.dialect() else {
@@ -3740,7 +3736,7 @@ impl Workspace {
             folder,
         };
         if db.is_empty() {
-            let Some(reg) = self.registry.read(cx).find(&target.server) else {
+            let Some(reg) = self.registry.read(cx).get(&target.server) else {
                 return;
             };
             db = reg.database.clone();
@@ -3763,9 +3759,9 @@ impl Workspace {
                 .spawn(cx, async move |cx| {
                     let result = done.await;
                     let _ = cx.update(|window, cx| match result {
-                        Ok(()) => servers.update(cx, |servers, cx| {
-                            servers.reload(&server, &listed, window, cx)
-                        }),
+                        Ok(()) => {
+                            servers.update(cx, |servers, cx| servers.reload(&server, &listed, cx))
+                        }
                         Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
                     });
                 })
@@ -3887,7 +3883,7 @@ impl Workspace {
     /// written.
     pub(crate) fn save_script(
         &mut self,
-        server: &str,
+        server: &ServerId,
         name: &str,
         script: String,
         window: &mut Window,
@@ -3897,7 +3893,7 @@ impl Workspace {
         let scripts = self
             .registry
             .read(cx)
-            .find(server)
+            .get(server)
             .map(|reg| PathBuf::from(reg.scripts_folder.trim()))
             .filter(|folder| !folder.as_os_str().is_empty() && folder.is_dir());
         let folder = scripts
@@ -3938,12 +3934,16 @@ impl Workspace {
         .detach();
     }
 
-    /// (title, login)
     /// Opens the Query Analyzers the history kept, as they were; those of
-    /// servers no longer registered stay kept.
+    /// servers no longer registered stay kept. A server is found by its ID,
+    /// or, kept before IDs, by its name.
     fn restore_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for (id, kept) in crate::history::all() {
-            let Some((title, login)) = self.query_title(&kept.server, cx) else {
+            let registry = self.registry.read(cx);
+            let Some(server) = kept.server_in(registry.servers()).map(|reg| reg.id.clone()) else {
+                continue;
+            };
+            let Some((title, login)) = self.query_title(&server, cx) else {
                 continue;
             };
             let read = kept.file.as_deref().map(|path| TextFile::read(path, None));
@@ -3957,7 +3957,7 @@ impl Workspace {
             let query = cx.new(|cx| {
                 let mut query = QueryWindow::new(
                     servers,
-                    kept.server,
+                    server,
                     title,
                     login,
                     kept.database,
@@ -3975,15 +3975,9 @@ impl Workspace {
         }
     }
 
-    fn query_title(&self, server: &str, cx: &App) -> Option<(String, String)> {
-        let reg = self
-            .registry
-            .read(cx)
-            .servers()
-            .iter()
-            .find(|reg| reg.name == server)?;
-        let login = self.servers.read(cx).login_name(server)?;
-        Some((reg.tab_title(&login), login))
+    /// (title, login)
+    fn query_title(&self, server: &ServerId, cx: &App) -> Option<(String, String)> {
+        self.servers.read(cx).query_title(server)
     }
 }
 
@@ -4033,7 +4027,7 @@ fn lists_constraints(node: &Node, db: &str, schema: &str, table: &str) -> bool {
 
 /// An index, or where to create one.
 struct IndexTarget {
-    server: String,
+    server: ServerId,
     db: String,
     schema: String,
     /// Known when the index is listed under its table.
@@ -4367,7 +4361,7 @@ const SCRIPT_TO_FILE: &str = "Script Object to File";
 
 /// Where a script goes, and what it is of.
 struct ScriptPlace<'a> {
-    server: &'a str,
+    server: &'a ServerId,
     dialect: Dialect,
     db: String,
     schema: String,
@@ -4487,7 +4481,7 @@ fn scripted(node: &Node) -> Option<(String, Scripted)> {
 }
 
 struct SelectedView {
-    server: String,
+    server: ServerId,
     db: String,
     schema: String,
     name: String,

@@ -10,13 +10,15 @@ use gpui_kit::*;
 use wds_catalog::forms::ViewDef;
 use wds_catalog::{Dialect, Folder, Kind, Node, Row};
 
+use crate::connections::Connections;
 use crate::grid::{Cell, EditGrid, GridState};
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
 use crate::options::Options;
 use crate::permissions::GrantsEditor;
 use crate::register_dialog::field;
-use crate::servers_panel::{ServersPanel, item_icon};
+use crate::servers::ServerId;
+use crate::servers_panel::item_icon;
 use crate::sql_highlighter;
 use crate::table_form::{Choice, choice, input};
 use crate::work_area::{Document, DocumentEvent, button_bar};
@@ -59,9 +61,9 @@ impl Page {
 type Dependency = (Kind, String, String);
 
 pub struct ViewForm {
-    servers: WeakEntity<ServersPanel>,
+    servers: WeakEntity<Connections>,
     dialect: Dialect,
-    server: String,
+    server: ServerId,
     database: String,
     materialized: bool,
     /// The loaded view, for Alter.
@@ -91,9 +93,9 @@ impl ViewForm {
     /// A new view in `schema`, one of `schemas`.
     #[allow(clippy::too_many_arguments)]
     pub fn create(
-        servers: WeakEntity<ServersPanel>,
+        servers: WeakEntity<Connections>,
         dialect: Dialect,
-        server: String,
+        server: ServerId,
         database: String,
         schema: &str,
         schemas: Vec<SharedString>,
@@ -135,9 +137,9 @@ impl ViewForm {
     /// whether they log in.
     #[allow(clippy::too_many_arguments)]
     pub fn alter(
-        servers: WeakEntity<ServersPanel>,
+        servers: WeakEntity<Connections>,
         dialect: Dialect,
-        server: String,
+        server: ServerId,
         database: String,
         original: ViewDef,
         roles: Vec<(SharedString, bool)>,
@@ -348,8 +350,7 @@ impl ViewForm {
                         let _ = this.servers.update(cx, |servers, cx| {
                             servers.reload_matching(
                                 &server,
-                                |node| lists_views(node, &database),
-                                window,
+                                move |node| lists_views(node, &database),
                                 cx,
                             )
                         });
@@ -547,7 +548,7 @@ impl Focusable for ViewForm {
 }
 
 impl Document for ViewForm {
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.server)
     }
 

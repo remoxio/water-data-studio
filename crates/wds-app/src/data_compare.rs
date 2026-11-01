@@ -19,13 +19,14 @@ use wds_catalog::data_compare::{
     primary_key, table_columns,
 };
 
+use crate::connections::Connections;
 use crate::data_compare_view::DataCompareView;
 use crate::icons::AppIcon;
 use crate::message::Message;
 use crate::options::Options;
 use crate::pick_dialog::{self, Pick};
 use crate::register_dialog::{field, section};
-use crate::servers_panel::ServersPanel;
+use crate::servers::{ServerId, id_of, name_of};
 use crate::sql_highlighter;
 use crate::table_form::{Choice, choice, picked};
 use crate::workspace::Workspace;
@@ -37,7 +38,7 @@ const BODY_HEIGHT: f32 = 600.;
 /// What a compare reads on one side.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SideSettings {
-    pub server: String,
+    pub server: ServerId,
     pub database: String,
     /// (schema, table); MySQL's schema is the database.
     pub table: Option<(String, String)>,
@@ -106,15 +107,20 @@ fn split(list: &str) -> Vec<String> {
 /// What the dialog and the results reach the app through.
 #[derive(Clone)]
 pub struct Services {
-    pub servers: WeakEntity<ServersPanel>,
+    pub servers: WeakEntity<Connections>,
     pub workspace: WeakEntity<Workspace>,
     pub registry: Entity<ServerRegistry>,
 }
 
 impl Services {
-    pub fn dialect(&self, server: &str, cx: &App) -> Option<Dialect> {
-        let reg = self.registry.read(cx).find(server)?;
+    pub fn dialect(&self, server: &ServerId, cx: &App) -> Option<Dialect> {
+        let reg = self.registry.read(cx).get(server)?;
         crate::servers::dialect(&reg.server_type)
+    }
+
+    /// The server's name, as shown.
+    pub fn name(&self, server: &ServerId, cx: &App) -> String {
+        name_of(&self.registry, server, cx)
     }
 }
 
@@ -172,6 +178,7 @@ struct SidePanel {
 impl SidePanel {
     fn new(
         side: &SideSettings,
+        name: String,
         servers: &[SharedString],
         window: &mut Window,
         cx: &mut Context<DataCompareDialog>,
@@ -198,7 +205,7 @@ impl SidePanel {
             .into_iter()
             .collect();
         Self {
-            server: choice(servers, &side.server, window, cx),
+            server: choice(servers, &name, window, cx),
             database: choice(&databases, &side.database, window, cx),
             table: side.table.clone(),
             query_mode: side.query.is_some(),
@@ -219,10 +226,10 @@ impl SidePanel {
         }
     }
 
-    fn settings(&self, cx: &App) -> SideSettings {
+    fn settings(&self, registry: &Entity<ServerRegistry>, cx: &App) -> SideSettings {
         let text = |state: &Entity<InputState>| state.read(cx).value().trim().to_owned();
         SideSettings {
-            server: picked(&self.server, cx),
+            server: id_of(registry, &picked(&self.server, cx), cx),
             database: picked(&self.database, cx),
             table: self.table.clone(),
             query: self
@@ -271,8 +278,10 @@ impl DataCompareDialog {
             .filter(|reg| crate::servers::dialect(&reg.server_type).is_some())
             .map(|reg| reg.name.clone().into())
             .collect();
-        let source = SidePanel::new(&settings.source, &servers, window, cx);
-        let target = SidePanel::new(&settings.target, &servers, window, cx);
+        let name = |side: &SideSettings| name_of(&context.registry, &side.server, cx);
+        let (source, target) = (name(&settings.source), name(&settings.target));
+        let source = SidePanel::new(&settings.source, source, &servers, window, cx);
+        let target = SidePanel::new(&settings.target, target, &servers, window, cx);
         let mut subscriptions = Vec::new();
         for select in [&source.server, &target.server] {
             subscriptions.push(cx.subscribe_in(
@@ -361,8 +370,17 @@ impl DataCompareDialog {
     }
 
     /// Logs in to the side's server when needed, then lists its databases.
+    /// The server the side's list picks.
+    fn server(&self, which: Which, cx: &App) -> ServerId {
+        id_of(
+            &self.context.registry,
+            &picked(&self.side(which).server, cx),
+            cx,
+        )
+    }
+
     fn load_databases(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) {
-        let server = picked(&self.side(which).server, cx);
+        let server = self.server(which, cx);
         let this = cx.entity().downgrade();
         let _ = self.context.servers.update(cx, |servers, cx| {
             servers.log_in(&server, window, cx, move |window, cx| {
@@ -372,13 +390,13 @@ impl DataCompareDialog {
     }
 
     fn read_databases(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) {
-        let server = picked(&self.side(which).server, cx);
+        let server = self.server(which, cx);
         let current = picked(&self.side(which).database, cx);
         let default = self
             .context
             .registry
             .read(cx)
-            .find(&server)
+            .get(&server)
             .map(|reg| reg.database.clone())
             .unwrap_or_default();
         let Ok(done) = self
@@ -413,8 +431,9 @@ impl DataCompareDialog {
     }
 
     fn pick_table(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) {
+        let server = self.server(which, cx);
         let side = self.side(which);
-        let (server, database) = (picked(&side.server, cx), picked(&side.database, cx));
+        let database = picked(&side.database, cx);
         let Some(dialect) = self.context.dialect(&server, cx) else {
             return;
         };
@@ -482,8 +501,9 @@ impl DataCompareDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let server = self.server(which, cx);
         let side = self.side(which);
-        let (server, database) = (picked(&side.server, cx), picked(&side.database, cx));
+        let database = picked(&side.database, cx);
         let (Some(dialect), Some((schema, table))) =
             (self.context.dialect(&server, cx), side.table.clone())
         else {
@@ -527,7 +547,7 @@ impl DataCompareDialog {
         if side.table_columns.is_empty() {
             return Message::warning("Data Compare", "Choose a table first.").show(window, cx);
         }
-        let settings = side.settings(cx);
+        let settings = side.settings(&self.context.registry, cx);
         let this = cx.entity().downgrade();
         crate::data_compare_columns::open(
             side.table_columns.clone(),
@@ -550,8 +570,8 @@ impl DataCompareDialog {
 
     fn settings(&self, cx: &App) -> Settings {
         Settings {
-            source: self.source.settings(cx),
-            target: self.target.settings(cx),
+            source: self.source.settings(&self.context.registry, cx),
+            target: self.target.settings(&self.context.registry, cx),
             only_different: self.only_different,
             ignore_case: self.ignore_case,
             max_rows: self
@@ -627,7 +647,7 @@ impl DataCompareDialog {
             .map(|(schema, table)| {
                 if self
                     .context
-                    .dialect(&picked(&side.server, cx), cx)
+                    .dialect(&self.server(which, cx), cx)
                     .is_some_and(|d| !d.has_schemas())
                 {
                     table.clone()
@@ -723,7 +743,10 @@ fn check(settings: &Settings, context: &Services, cx: &App) -> Result<(), String
             return Err(format!("Choose the {name}'s server and database."));
         }
         if context.dialect(&side.server, cx).is_none() {
-            return Err(format!("{} cannot be compared yet.", side.server));
+            return Err(format!(
+                "{} cannot be compared yet.",
+                context.name(&side.server, cx)
+            ));
         }
         match &side.query {
             Some(query) if query.trim().is_empty() => {
@@ -772,7 +795,7 @@ pub fn start(
     settings: Settings,
     cx: &mut App,
 ) -> impl Future<Output = Result<Outcome, String>> + use<> {
-    let quote = |server: &str, cx: &App| {
+    let quote = |server: &ServerId, cx: &App| {
         context
             .dialect(server, cx)
             .map(|dialect| cx.global::<Options>().quote(dialect))
@@ -820,6 +843,7 @@ fn read(
 ) -> impl Future<Output = Result<Read, String>> + use<> {
     let servers = context.servers.clone();
     let dialect = context.dialect(&side.server, cx);
+    let name = context.name(&side.server, cx);
     let side = side.clone();
     let columns = match (&side.query, &side.table, dialect) {
         (None, Some((schema, table)), Some(dialect)) => servers
@@ -837,7 +861,7 @@ fn read(
     let mut cx_async = cx.to_async();
     async move {
         let (Some(dialect), Some(quote)) = (dialect, quote) else {
-            return Err(format!("{} cannot be compared yet.", side.server));
+            return Err(format!("{name} cannot be compared yet."));
         };
         let (sql, described) = match (&side.query, columns) {
             (Some(query), _) => (query.clone(), Vec::new()),

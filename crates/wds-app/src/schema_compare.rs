@@ -29,6 +29,7 @@ use crate::options::Options;
 use crate::register_dialog::{field, section};
 use crate::schema_compare_view::{self, CompareView};
 use crate::script_generator::{self, READS_AT_ONCE};
+use crate::servers::{ServerId, id_of, name_of};
 use crate::table_form::{Choice, choice, picked};
 
 const WIDTH: f32 = 1000.;
@@ -53,7 +54,7 @@ impl Tool {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Side {
-    pub server: String,
+    pub server: ServerId,
     pub database: String,
     /// The schemas compared; for the target, the one a single source
     /// schema is compared with, else none: the source's names.
@@ -91,9 +92,16 @@ impl Settings {
         }
     }
 
-    pub fn label(&self) -> String {
-        let side = |side: &Side| format!("{} › {}", side.server, side.database);
+    pub fn label(&self, services: &Services, cx: &App) -> String {
+        let side = |side: &Side| side.label(services, cx);
         format!("{} → {}", side(&self.source), side(&self.target))
+    }
+}
+
+impl Side {
+    /// `server › database`, as headings show it.
+    pub fn label(&self, services: &Services, cx: &App) -> String {
+        format!("{} › {}", services.name(&self.server, cx), self.database)
     }
 }
 
@@ -365,6 +373,7 @@ impl SetupDialog {
             .filter(|reg| crate::servers::dialect(&reg.server_type).is_some())
             .map(|reg| reg.name.clone().into())
             .collect();
+        let registry = services.registry.clone();
         let panel = |side: &Side, window: &mut Window, cx: &mut Context<Self>| {
             let one = |name: &str| -> Vec<SharedString> {
                 (!name.is_empty())
@@ -374,7 +383,7 @@ impl SetupDialog {
             };
             let schema = side.schemas.first().cloned().unwrap_or_default();
             SidePanel {
-                server: choice(&servers, &side.server, window, cx),
+                server: choice(&servers, &name_of(&registry, &side.server, cx), window, cx),
                 database: choice(&one(&side.database), &side.database, window, cx),
                 schemas: side.schemas.iter().map(|s| (s.clone(), true)).collect(),
                 schemas_of: side.database.clone(),
@@ -412,7 +421,7 @@ impl SetupDialog {
         };
         this.follow_dialect(cx);
         for which in [Which::Source, Which::Target] {
-            if !picked(&this.side(which).server, cx).is_empty() {
+            if !this.server(which, cx).is_empty() {
                 // Once shown, so a login prompt opens above the dialog.
                 cx.defer_in(window, move |this, window, cx| {
                     this.load_databases(which, window, cx)
@@ -429,6 +438,12 @@ impl SetupDialog {
         }
     }
 
+    /// The server the side's list picks.
+    fn server(&self, which: Which, cx: &App) -> ServerId {
+        let name = picked(&self.side(which).server, cx);
+        id_of(&self.services.registry, &name, cx)
+    }
+
     fn side_mut(&mut self, which: Which) -> &mut SidePanel {
         match which {
             Which::Source => &mut self.source,
@@ -437,8 +452,7 @@ impl SetupDialog {
     }
 
     fn dialect(&self, which: Which, cx: &App) -> Option<Dialect> {
-        self.services
-            .dialect(&picked(&self.side(which).server, cx), cx)
+        self.services.dialect(&self.server(which, cx), cx)
     }
 
     /// The source's kinds, checked as before.
@@ -465,7 +479,7 @@ impl SetupDialog {
 
     /// Logs in to the side's server when needed, then lists its databases.
     fn load_databases(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) {
-        let server = picked(&self.side(which).server, cx);
+        let server = self.server(which, cx);
         let this = cx.entity().downgrade();
         let _ = self.services.servers.update(cx, |servers, cx| {
             servers.log_in(&server, window, cx, move |window, cx| {
@@ -475,13 +489,13 @@ impl SetupDialog {
     }
 
     fn read_databases(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) {
-        let server = picked(&self.side(which).server, cx);
+        let server = self.server(which, cx);
         let current = picked(&self.side(which).database, cx);
         let default = self
             .services
             .registry
             .read(cx)
-            .find(&server)
+            .get(&server)
             .map(|reg| reg.database.clone())
             .unwrap_or_default();
         let Ok(done) = self
@@ -522,7 +536,7 @@ impl SetupDialog {
     /// The database's schemas, those compared before checked.
     fn load_schemas(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) {
         let side = self.side(which);
-        let (server, database) = (picked(&side.server, cx), picked(&side.database, cx));
+        let (server, database) = (self.server(which, cx), picked(&side.database, cx));
         let Some(dialect) = self.dialect(which, cx) else {
             return;
         };
@@ -623,12 +637,12 @@ impl SetupDialog {
         };
         Settings {
             source: Side {
-                server: picked(&self.source.server, cx),
+                server: self.server(Which::Source, cx),
                 database: picked(&self.source.database, cx),
                 schemas: checked(&self.source),
             },
             target: Side {
-                server: picked(&self.target.server, cx),
+                server: self.server(Which::Target, cx),
                 database: picked(&self.target.database, cx),
                 schemas: target_schemas,
             },

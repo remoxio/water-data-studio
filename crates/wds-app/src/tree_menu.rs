@@ -12,6 +12,7 @@ use crate::menus::{
     Reconnect, Refresh, RegisterServer, RegisterServerClone, ServerProperties,
     ServerSupportInformation, UnregisterServer,
 };
+use crate::servers::ServerId;
 
 actions!(
     wds,
@@ -135,7 +136,7 @@ pub struct ScriptObject {
 }
 
 pub struct Target {
-    pub server: String,
+    pub server: ServerId,
     pub node: Node,
     pub server_type: String,
     /// A database's state when not the usual one: Offline.

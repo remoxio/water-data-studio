@@ -14,6 +14,7 @@ mod bound_form;
 mod client_tools;
 mod collation_dialog;
 mod completion;
+mod connections;
 mod data_compare;
 mod data_compare_columns;
 mod data_compare_view;

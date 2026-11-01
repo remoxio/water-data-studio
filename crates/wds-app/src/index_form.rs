@@ -10,6 +10,7 @@ use gpui_kit::*;
 use wds_catalog::index::{IndexColumn, IndexDef};
 use wds_catalog::{Dialect, Folder, Node, Row, TablePart};
 
+use crate::connections::Connections;
 use crate::grid::{self, Cell, EditGrid, GridState, section};
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
@@ -17,7 +18,7 @@ use crate::object_options::{self, ObjectOptions};
 use crate::options::Options;
 use crate::property_grid::{Property, PropertyGrid, PropertyGridState};
 use crate::register_dialog::field;
-use crate::servers_panel::ServersPanel;
+use crate::servers::ServerId;
 use crate::sql_highlighter;
 use crate::table_form::{Choice, choice, input};
 use crate::work_area::{Document, DocumentEvent, button_bar};
@@ -117,9 +118,9 @@ struct KeyRow {
 }
 
 pub struct IndexForm {
-    servers: WeakEntity<ServersPanel>,
+    servers: WeakEntity<Connections>,
     dialect: Dialect,
-    server: String,
+    server: ServerId,
     database: String,
     mode: Mode,
     /// The loaded index, unless creating one.
@@ -159,9 +160,9 @@ impl IndexForm {
     /// `table` of `schema`.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        servers: WeakEntity<ServersPanel>,
+        servers: WeakEntity<Connections>,
         dialect: Dialect,
-        server: String,
+        server: ServerId,
         database: String,
         schema: String,
         table: String,
@@ -535,8 +536,7 @@ impl IndexForm {
                         let _ = this.servers.update(cx, |servers, cx| {
                             servers.reload_matching(
                                 &server,
-                                |node| lists_indexes(node, &database, &schema),
-                                window,
+                                move |node| lists_indexes(node, &database, &schema),
                                 cx,
                             )
                         });
@@ -749,7 +749,7 @@ impl Focusable for IndexForm {
 }
 
 impl Document for IndexForm {
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.server)
     }
 

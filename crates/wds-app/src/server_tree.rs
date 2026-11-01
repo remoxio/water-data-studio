@@ -8,17 +8,17 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex};
 use gpui_kit::*;
 
 use crate::icons::AppIcon;
-use crate::servers::Registration;
+use crate::servers::{Registration, ServerId};
 use crate::tree_row::{Click, tree_row};
 use wds_servers::registry::ServerRegistry;
 
 const ROOT: &str = "Local Database Servers";
 
 /// A server was picked.
-pub struct Picked(pub String);
+pub struct Picked(pub ServerId);
 
 /// A server was double-clicked.
-pub struct Chosen(pub String);
+pub struct Chosen(pub ServerId);
 
 pub struct ServerTree {
     tree: Entity<TreeState>,
@@ -26,7 +26,7 @@ pub struct ServerTree {
     /// Which servers are offered.
     offered: fn(&Registration) -> bool,
     collapsed: HashSet<String>,
-    selected: String,
+    selected: ServerId,
 }
 
 impl EventEmitter<Picked> for ServerTree {}
@@ -36,7 +36,7 @@ impl ServerTree {
     pub fn new(
         registry: Entity<ServerRegistry>,
         offered: fn(&Registration) -> bool,
-        selected: &str,
+        selected: &ServerId,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self {
@@ -44,7 +44,7 @@ impl ServerTree {
             registry,
             offered,
             collapsed: HashSet::new(),
-            selected: selected.to_owned(),
+            selected: selected.clone(),
         };
         this.rebuild(cx);
         this
@@ -71,7 +71,7 @@ impl ServerTree {
         groups.sort();
         groups.dedup();
         let root = build("", &servers, &groups, &self.collapsed);
-        let selected: SharedString = format!("server:{}", self.selected).into();
+        let selected: SharedString = format!("server:{}", self.selected.as_str()).into();
         self.tree.update(cx, |tree, cx| {
             tree.set_items(vec![root], cx);
             let ix = tree.index_of(&selected);
@@ -79,20 +79,31 @@ impl ServerTree {
         });
     }
 
+    /// The server of a row's id.
+    fn server_of(&self, id: &str, cx: &App) -> Option<ServerId> {
+        let id = id.strip_prefix("server:")?;
+        let registry = self.registry.read(cx);
+        let reg = registry
+            .servers()
+            .iter()
+            .find(|reg| reg.id.as_str() == id)?;
+        Some(reg.id.clone())
+    }
+
     fn clicked(&mut self, ix: usize, id: &str, click: Click, cx: &mut Context<Self>) {
         match click {
             Click::Select(_) => {
                 self.tree
                     .update(cx, |tree, cx| tree.set_selected_index(Some(ix), cx));
-                if let Some(server) = id.strip_prefix("server:") {
-                    self.selected = server.to_owned();
-                    cx.emit(Picked(server.to_owned()));
+                if let Some(server) = self.server_of(id, cx) {
+                    self.selected = server.clone();
+                    cx.emit(Picked(server));
                 }
             }
             Click::Release => {}
             Click::Open => {
-                if let Some(server) = id.strip_prefix("server:") {
-                    cx.emit(Chosen(server.to_owned()));
+                if let Some(server) = self.server_of(id, cx) {
+                    cx.emit(Chosen(server));
                 }
             }
             Click::Toggle(expand) => {
@@ -149,7 +160,7 @@ fn build(
     own.sort_by_key(|s| s.name.to_lowercase());
     for server in own {
         item = item.child(TreeItem::new(
-            format!("server:{}", server.name),
+            format!("server:{}", server.id.as_str()),
             server.name.clone(),
         ));
     }

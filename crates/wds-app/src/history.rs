@@ -8,9 +8,14 @@ use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
 use wds_servers::registry::config_dir;
+use wds_servers::{Registration, ServerId};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Kept {
+    /// What it runs on; files from before IDs have only the name.
+    #[serde(default)]
+    pub server_id: Option<ServerId>,
+    /// The server's name when kept: finds the server of such files.
     pub server: String,
     pub database: String,
     pub schema: Option<String>,
@@ -18,6 +23,16 @@ pub struct Kept {
     pub file: Option<PathBuf>,
     pub edited: bool,
     pub text: String,
+}
+
+impl Kept {
+    /// Its server: by ID, or, kept before IDs, by the name it had.
+    pub fn server_in<'a>(&self, servers: &'a [Registration]) -> Option<&'a Registration> {
+        match &self.server_id {
+            Some(id) => servers.iter().find(|reg| reg.id == *id),
+            None => servers.iter().find(|reg| reg.name == self.server),
+        }
+    }
 }
 
 fn folder() -> PathBuf {
@@ -72,6 +87,38 @@ pub fn all() -> Vec<(String, Kept)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A window kept on a server finds it renamed; one kept before IDs
+    /// finds it by the name it had.
+    #[test]
+    fn finds_its_server_renamed_or_by_its_old_name() {
+        let server = |name: &str| Registration {
+            id: ServerId::new(),
+            name: name.into(),
+            ..Default::default()
+        };
+        let mut servers = vec![server("Production"), server("Test")];
+        let kept = Kept {
+            server_id: Some(servers[0].id.clone()),
+            server: "Production".into(),
+            database: "sales".into(),
+            schema: None,
+            file: None,
+            edited: false,
+            text: "select 1".into(),
+        };
+        servers[0].name = "Production (old)".into();
+        assert_eq!(kept.server_in(&servers).unwrap().name, "Production (old)");
+
+        let old: Kept = serde_json::from_str(
+            r#"{"server": "Test", "database": "", "schema": null, "file": null, "edited": false, "text": ""}"#,
+        )
+        .unwrap();
+        assert_eq!(old.server_id, None);
+        assert_eq!(old.server_in(&servers).unwrap().id, servers[1].id);
+        servers[1].name = "Renamed".into();
+        assert!(old.server_in(&servers).is_none());
+    }
 
     #[test]
     fn ids_sort_in_order_of_opening() {

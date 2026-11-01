@@ -458,13 +458,32 @@ impl DriverSetting {
     }
 }
 
+/// A registered server as it stays when renamed or moved: what the app
+/// and the command line know it by. Not shown; its name is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ServerId(String);
+
+impl ServerId {
+    pub fn new() -> Self {
+        Self(uuid::Uuid::new_v4().to_string())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 /// One registered server, as edited on the Register Server dialog's General tab.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Registration {
-    /// Made when it is first saved and kept for good, unlike the name: what
-    /// the command line finds it by.
-    pub id: String,
+    /// Made when it is first saved and kept for good, unlike the name.
+    pub id: ServerId,
     pub name: String,
     pub server_type: String,
     /// "Production", "Development", ...

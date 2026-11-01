@@ -21,6 +21,7 @@ use wds_catalog::admin::Client;
 use wds_catalog::forms::NewDatabase;
 
 use crate::client_tools::{self, Found, Heard};
+use crate::connections::error_text;
 use crate::db_admin::{self, Place, Run, Task, footer, launch, muted, progress_row, query, read};
 use crate::dumps::{self, Content, Dump, Endpoint, Format, Load};
 use crate::message::Message;
@@ -28,7 +29,6 @@ use crate::options::{self, Options};
 use crate::options_dialog;
 use crate::register_dialog::{field, section};
 use crate::servers::Registration;
-use crate::servers_panel::error_text;
 use crate::session::{self, Session};
 
 /// Where the last backup went.
@@ -767,7 +767,7 @@ impl LoadDialog {
                     told,
                     window,
                     cx,
-                    |place, window, cx| place.reload(window, cx),
+                    |place, _, cx| place.reload(cx),
                     job,
                 )
             });

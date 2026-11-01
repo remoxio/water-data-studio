@@ -10,13 +10,14 @@ use gpui_kit::*;
 use wds_servers::registry::ServerRegistry;
 
 use crate::server_tree::{Chosen, Picked, ServerTree};
+use crate::servers::ServerId;
 
 const WIDTH: f32 = 480.;
 const TREE_HEIGHT: f32 = 300.;
 
 pub enum Choice {
     /// A Query Analyzer on this server.
-    Query(String),
+    Query(ServerId),
     Text,
 }
 
@@ -26,12 +27,12 @@ type Done = Rc<RefCell<Option<Box<dyn FnOnce(Choice, &mut Window, &mut App)>>>>;
 pub fn open(
     file: String,
     registry: Entity<ServerRegistry>,
-    selected: &str,
+    selected: &ServerId,
     window: &mut Window,
     cx: &mut App,
     done: impl FnOnce(Choice, &mut Window, &mut App) + 'static,
 ) {
-    let known = registry.read(cx).find(selected).is_some();
+    let known = registry.read(cx).get(selected).is_some();
     let servers = cx.new(|cx| ServerTree::new(registry, |_| true, selected, cx));
     let done: Done = Rc::new(RefCell::new(Some(Box::new(done))));
     let view = cx.new(|cx| {
@@ -55,7 +56,7 @@ pub fn open(
         SqlOpenDialog {
             file: file.clone(),
             servers,
-            server: known.then(|| selected.to_owned()),
+            server: known.then(|| selected.clone()),
             done,
             _subscriptions: subscriptions,
         }
@@ -79,7 +80,7 @@ pub fn open(
 struct SqlOpenDialog {
     file: String,
     servers: Entity<ServerTree>,
-    server: Option<String>,
+    server: Option<ServerId>,
     done: Done,
     _subscriptions: [Subscription; 2],
 }

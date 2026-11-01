@@ -22,14 +22,14 @@ use wds_catalog::tree::Layout;
 use wds_catalog::{Dialect, Folder, Quote, Row};
 use wds_jdbc::{Column, Connection, ResultTable, StatementResult};
 
+use crate::connections::error_text;
 use crate::data_compare::Services;
 use crate::export::{self, Format, SqlTable, TableWriter};
 use crate::grid::{Cell, EditGrid, GridState, tool_button};
 use crate::icons::AppIcon;
 use crate::options::Options;
 use crate::script_generator::{self as setup, READS_AT_ONCE, Settings, Tab};
-use crate::servers::Registration;
-use crate::servers_panel::error_text;
+use crate::servers::{Registration, ServerId};
 use crate::work_area::{Document, DocumentEvent};
 
 const TITLE: &str = "Export Data";
@@ -306,8 +306,9 @@ impl ExportView {
         self.started = Some(Instant::now());
         let settings = self.settings.clone();
         let (server, database) = (settings.server.clone(), settings.database.clone());
+        let name = self.services.name(&server, cx);
         let Some(dialect) = self.services.dialect(&server, cx) else {
-            return self.finish(Err(format!("{server} cannot be exported from yet.")), cx);
+            return self.finish(Err(format!("{name} cannot be exported from yet.")), cx);
         };
         let reg = self
             .services
@@ -318,7 +319,7 @@ impl ExportView {
             .ok()
             .flatten();
         let Some(reg) = reg else {
-            let text = format!("Not connected to {server}; expand it in the Servers panel first.");
+            let text = format!("Not connected to {name}; expand it in the Servers panel first.");
             return self.finish(Err(text), cx);
         };
         let cancel = Arc::new(AtomicBool::new(false));
@@ -974,11 +975,11 @@ impl Focusable for ExportView {
 }
 
 impl Document for ExportView {
-    fn title(&self, _: &App) -> SharedString {
-        format!("{TITLE}: {}", self.settings.label()).into()
+    fn title(&self, cx: &App) -> SharedString {
+        format!("{TITLE}: {}", self.settings.label(&self.services, cx)).into()
     }
 
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.settings.server)
     }
 

@@ -13,11 +13,12 @@ use gpui_kit::*;
 use wds_catalog::accounts::{Setting, SettingKind};
 use wds_catalog::{Dialect, Node, Row};
 
+use crate::connections::Connections;
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
 use crate::options::Options;
 use crate::register_dialog::field;
-use crate::servers_panel::ServersPanel;
+use crate::servers::ServerId;
 use crate::table_form::{Choice, choice, picked};
 use crate::view_form::sql_editor;
 use crate::work_area::{Document, DocumentEvent, button_bar};
@@ -32,9 +33,9 @@ enum State {
 }
 
 pub struct AlterDatabaseForm {
-    servers: WeakEntity<ServersPanel>,
+    servers: WeakEntity<Connections>,
     dialect: Dialect,
-    server: String,
+    server: ServerId,
     database: String,
     /// Where the statements run: not the database itself.
     run_in: String,
@@ -53,9 +54,9 @@ impl AlterDatabaseForm {
     /// `rows` are the dialect's database setting reads.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        servers: WeakEntity<ServersPanel>,
+        servers: WeakEntity<Connections>,
         dialect: Dialect,
-        server: String,
+        server: ServerId,
         database: String,
         run_in: String,
         rows: Vec<Vec<Row>>,
@@ -183,7 +184,7 @@ impl AlterDatabaseForm {
                     Ok(()) => {
                         let server = this.server.clone();
                         let _ = this.servers.update(cx, |servers, cx| {
-                            servers.reload(&server, &Node::Databases, window, cx)
+                            servers.reload(&server, &Node::Databases, cx)
                         });
                         cx.emit(DocumentEvent::Done);
                     }
@@ -236,7 +237,7 @@ impl Focusable for AlterDatabaseForm {
 }
 
 impl Document for AlterDatabaseForm {
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.server)
     }
 

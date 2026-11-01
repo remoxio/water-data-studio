@@ -366,7 +366,7 @@ async fn log_in(
         .ok_or_else(|| format!("WDS cannot browse {} servers yet.", reg.server_type))?;
     let (sent, logged_in) = oneshot::channel();
     let servers = services.servers.clone();
-    let server = server.to_owned();
+    let server = reg.id.clone();
     cx.update(|window, cx| {
         servers.update(cx, |servers, cx| {
             servers.log_in(&server, window, cx, move |_, _| {
@@ -460,10 +460,10 @@ pub async fn run(
         }
         "list_databases" => {
             let server = text(&input, "server");
-            log_in(&services, server, cx).await?;
+            let (reg, _) = log_in(&services, server, cx).await?;
             let done = services
                 .servers
-                .update(cx, |servers, _| servers.databases(server))
+                .update(cx, |servers, _| servers.databases(&reg.id))
                 .map_err(closed)?;
             Ok(done.await?.join("\n"))
         }
@@ -478,7 +478,7 @@ pub async fn run(
             let listed = cx
                 .update(|_, cx| {
                     let settings =
-                        Settings::new(server.to_owned(), database, schema, Some(dialect), cx);
+                        Settings::new(reg.id.clone(), database, schema, Some(dialect), cx);
                     script_generator::list(
                         &services,
                         &settings,
@@ -523,7 +523,9 @@ pub async fn run(
                 let reads = dialect.scripts().reads(&scripted, Verb::Create, &options);
                 let done = services
                     .servers
-                    .update(cx, |servers, _| servers.query_all(server, &database, reads))
+                    .update(cx, |servers, _| {
+                        servers.query_all(&reg.id, &database, reads)
+                    })
                     .map_err(closed)?;
                 let rows = done.await?;
                 let statements =
@@ -550,7 +552,7 @@ pub async fn run(
             let generated = cx
                 .update(|_, cx| {
                     let mut settings = Settings::new(
-                        server.to_owned(),
+                        reg.id.clone(),
                         database.clone(),
                         schema.clone(),
                         Some(dialect),
@@ -575,7 +577,7 @@ pub async fn run(
                 ));
             }
             if input["open"].as_bool().unwrap_or(false) {
-                open_query(&services, server, database, &script, cx)?;
+                open_query(&services, &reg, database, &script, cx)?;
                 said.push("Opened it in a Query Analyzer.".into());
             }
             Ok(match (said.is_empty(), script.len() <= SHOWN_TOO) {
@@ -596,7 +598,7 @@ pub async fn run(
             let done = services
                 .servers
                 .update(cx, |servers, _| {
-                    servers.query_table(server, &database, sql.clone(), Some(rows as usize))
+                    servers.query_table(&reg.id, &database, sql.clone(), Some(rows as usize))
                 })
                 .map_err(closed)?;
             let table = done.await?;
@@ -616,7 +618,7 @@ pub async fn run(
             let done = services
                 .servers
                 .update(cx, |servers, _| {
-                    servers.execute_all(server, &database, statements)
+                    servers.execute_all(&reg.id, &database, statements)
                 })
                 .map_err(closed)?;
             done.await?;
@@ -626,7 +628,7 @@ pub async fn run(
             let server = text(&input, "server");
             let (reg, _) = log_in(&services, server, cx).await?;
             let database = database(&input, &reg);
-            open_query(&services, server, database, text(&input, "sql"), cx)?;
+            open_query(&services, &reg, database, text(&input, "sql"), cx)?;
             Ok("Opened.".into())
         }
         "save_file" => {
@@ -678,7 +680,7 @@ pub async fn run(
 
 fn open_query(
     services: &Services,
-    server: &str,
+    reg: &Registration,
     database: String,
     sql: &str,
     cx: &mut AsyncWindowContext,
@@ -687,14 +689,15 @@ fn open_query(
     let opened = cx
         .update(|window, cx| {
             workspace.update(cx, |workspace, cx| {
-                workspace.open_query(server, database, None, sql, window, cx)
+                workspace.open_query(&reg.id, database, None, sql, window, cx)
             })
         })
         .map_err(closed)?
         .map_err(closed)?;
-    opened
-        .map(|_| ())
-        .ok_or_else(|| format!("{server} has no login name; open it from the Servers panel first."))
+    opened.map(|_| ()).ok_or_else(|| {
+        let server = &reg.name;
+        format!("{server} has no login name; open it from the Servers panel first.")
+    })
 }
 
 /// The column names, then a line a row; NULL as NULL.

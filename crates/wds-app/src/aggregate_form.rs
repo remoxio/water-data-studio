@@ -14,12 +14,13 @@ use gpui_kit::*;
 use wds_catalog::forms::AggregateDef;
 use wds_catalog::{Dialect, Folder, Node};
 
+use crate::connections::Connections;
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
 use crate::options::Options;
 use crate::permissions::GrantsEditor;
 use crate::register_dialog::field;
-use crate::servers_panel::ServersPanel;
+use crate::servers::ServerId;
 use crate::table_form::{Choice, choice, input, picked};
 use crate::tree_menu::Target;
 use crate::view_form::sql_editor;
@@ -29,7 +30,7 @@ const PARALLEL: [&str; 3] = ["UNSAFE", "RESTRICTED", "SAFE"];
 
 /// An aggregate, as the tree lists it, or the folder that lists them.
 pub struct AggregateTarget {
-    pub server: String,
+    pub server: ServerId,
     pub dialect: Dialect,
     pub db: String,
     pub schema: String,
@@ -64,18 +65,12 @@ impl AggregateTarget {
     }
 }
 
-fn reload(
-    target: &AggregateTarget,
-    servers: &WeakEntity<ServersPanel>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn reload(target: &AggregateTarget, servers: &WeakEntity<Connections>, cx: &mut App) {
     let db = target.db.clone();
     let _ = servers.update(cx, |servers, cx| {
         servers.reload_matching(
             &target.server,
-            |node| matches!(node, Node::Folder { db: d, folder: Folder::Aggregates, .. } if *d == db),
-            window,
+            move |node| matches!(node, Node::Folder { db: d, folder: Folder::Aggregates, .. } if *d == db),
             cx,
         )
     });
@@ -85,7 +80,7 @@ fn reload(
 /// tells when it is gone. Roles are names with whether they log in.
 fn read(
     target: AggregateTarget,
-    servers: &Entity<ServersPanel>,
+    servers: &Entity<Connections>,
     title: &'static str,
     roles: bool,
     window: &mut Window,
@@ -134,7 +129,7 @@ fn read(
 /// Reads the schemas, then opens the form.
 pub fn create(
     target: AggregateTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     window: &mut Window,
     cx: &mut App,
@@ -168,7 +163,7 @@ pub fn create(
 
 pub fn alter(
     target: AggregateTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     window: &mut Window,
     cx: &mut App,
@@ -179,7 +174,7 @@ pub fn alter(
 /// The aggregate as Alter shows it, read only.
 pub fn properties(
     target: AggregateTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     window: &mut Window,
     cx: &mut App,
@@ -189,7 +184,7 @@ pub fn properties(
 
 fn open(
     target: AggregateTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     read_only: bool,
     window: &mut Window,
@@ -223,7 +218,7 @@ fn open(
 /// Reads the aggregate for its arguments, then asks.
 pub fn drop(
     target: AggregateTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -257,7 +252,7 @@ pub fn drop(
                     .spawn(cx, async move |cx| {
                         let result = done.await;
                         let _ = cx.update(|window, cx| match result {
-                            Ok(()) => reload(&target, &weak, window, cx),
+                            Ok(()) => reload(&target, &weak, cx),
                             Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
                         });
                     })
@@ -296,7 +291,7 @@ impl Page {
 }
 
 pub struct AggregateForm {
-    servers: WeakEntity<ServersPanel>,
+    servers: WeakEntity<Connections>,
     target: AggregateTarget,
     /// The loaded aggregate, for Alter.
     original: Option<AggregateDef>,
@@ -328,7 +323,7 @@ impl AggregateForm {
         original: Option<AggregateDef>,
         schemas: Vec<SharedString>,
         roles: Vec<(SharedString, bool)>,
-        servers: WeakEntity<ServersPanel>,
+        servers: WeakEntity<Connections>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -513,7 +508,7 @@ impl AggregateForm {
                 cx.notify();
                 match result {
                     Ok(()) => {
-                        reload(&this.target, &this.servers, window, cx);
+                        reload(&this.target, &this.servers, cx);
                         cx.emit(DocumentEvent::Done);
                     }
                     Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
@@ -578,7 +573,7 @@ impl Focusable for AggregateForm {
 }
 
 impl Document for AggregateForm {
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.target.server)
     }
 

@@ -11,11 +11,12 @@ use gpui_kit::*;
 use wds_catalog::forms::{SyntaxCheck, TriggerDef};
 use wds_catalog::{Dialect, Folder, Kind, Node, TablePart};
 
+use crate::connections::Connections;
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
 use crate::options::Options;
 use crate::register_dialog::field;
-use crate::servers_panel::ServersPanel;
+use crate::servers::ServerId;
 use crate::sql_highlighter;
 use crate::table_form::{Choice, choice, input, picked};
 use crate::tree_menu::Target;
@@ -23,7 +24,7 @@ use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
 
 /// A trigger or rule (`kind`), or the table or folder that lists them.
 pub struct TriggerTarget {
-    pub server: String,
+    pub server: ServerId,
     pub dialect: Dialect,
     pub db: String,
     pub kind: Kind,
@@ -104,15 +105,15 @@ fn lists(node: &Node, db: &str, kind: Kind) -> bool {
 }
 
 fn reload(
-    servers: &WeakEntity<ServersPanel>,
-    server: &str,
+    servers: &WeakEntity<Connections>,
+    server: &ServerId,
     db: &str,
     kind: Kind,
-    window: &mut Window,
     cx: &mut App,
 ) {
     let _ = servers.update(cx, |servers, cx| {
-        servers.reload_matching(server, |node| lists(node, db, kind), window, cx)
+        let db = db.to_owned();
+        servers.reload_matching(server, move |node| lists(node, &db, kind), cx)
     });
 }
 
@@ -120,7 +121,7 @@ fn reload(
 /// first.
 pub fn create(
     target: TriggerTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     window: &mut Window,
     cx: &mut App,
@@ -163,7 +164,7 @@ pub fn create(
 
 pub fn alter(
     target: TriggerTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     window: &mut Window,
     cx: &mut App,
@@ -174,7 +175,7 @@ pub fn alter(
 /// The trigger or rule as Alter shows it, read only.
 pub fn properties(
     target: TriggerTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     window: &mut Window,
     cx: &mut App,
@@ -185,7 +186,7 @@ pub fn properties(
 /// Reads the definition, then opens the form.
 fn open(
     target: TriggerTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     read_only: bool,
     window: &mut Window,
@@ -236,7 +237,7 @@ fn open(
 
 pub fn drop(
     target: TriggerTarget,
-    servers: WeakEntity<ServersPanel>,
+    servers: WeakEntity<Connections>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -272,7 +273,7 @@ pub fn drop(
             .spawn(cx, async move |cx| {
                 let result = done.await;
                 let _ = cx.update(|window, cx| match result {
-                    Ok(()) => reload(&servers, &server, &db, kind, window, cx),
+                    Ok(()) => reload(&servers, &server, &db, kind, cx),
                     Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
                 });
             })
@@ -295,7 +296,7 @@ enum Page {
 }
 
 pub struct TriggerForm {
-    servers: WeakEntity<ServersPanel>,
+    servers: WeakEntity<Connections>,
     target: TriggerTarget,
     /// The loaded trigger or rule, for Alter.
     original: Option<TriggerDef>,
@@ -319,7 +320,7 @@ impl TriggerForm {
         target: TriggerTarget,
         original: Option<TriggerDef>,
         schemas: Vec<SharedString>,
-        servers: WeakEntity<ServersPanel>,
+        servers: WeakEntity<Connections>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -446,14 +447,7 @@ impl TriggerForm {
                 match result {
                     Ok(()) => {
                         let target = &this.target;
-                        reload(
-                            &this.servers,
-                            &target.server,
-                            &target.db,
-                            target.kind,
-                            window,
-                            cx,
-                        );
+                        reload(&this.servers, &target.server, &target.db, target.kind, cx);
                         cx.emit(DocumentEvent::Done);
                     }
                     Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
@@ -567,7 +561,7 @@ impl Focusable for TriggerForm {
 }
 
 impl Document for TriggerForm {
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.target.server)
     }
 

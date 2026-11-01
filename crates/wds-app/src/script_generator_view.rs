@@ -13,6 +13,7 @@ use crate::grid::tool_button;
 use crate::icons::AppIcon;
 use crate::message::Message;
 use crate::script_generator::{self as setup, Generator, Progress, Settings};
+use crate::servers::ServerId;
 use crate::sql_highlighter;
 use crate::work_area::{Document, DocumentEvent};
 
@@ -111,7 +112,9 @@ impl ScriptView {
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let script = self.editor.read(cx).value().to_string();
         let name = match &self.settings.schema {
-            _ if self.settings.generator == Generator::Server => self.settings.server.clone(),
+            _ if self.settings.generator == Generator::Server => {
+                self.services.name(&self.settings.server, cx)
+            }
             Some(schema) => format!("{}.{schema}", self.settings.database),
             None => self.settings.database.clone(),
         };
@@ -134,7 +137,7 @@ impl ScriptView {
                 .services
                 .registry
                 .read(cx)
-                .find(&server)
+                .get(&server)
                 .map(|reg| reg.database.clone())
                 .unwrap_or_default(),
             Generator::Schema | Generator::Er | Generator::Data => self.settings.database.clone(),
@@ -208,11 +211,11 @@ impl Focusable for ScriptView {
 }
 
 impl Document for ScriptView {
-    fn title(&self, _: &App) -> SharedString {
-        format!("Script: {}", self.settings.label()).into()
+    fn title(&self, cx: &App) -> SharedString {
+        format!("Script: {}", self.settings.label(&self.services, cx)).into()
     }
 
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.settings.server)
     }
 

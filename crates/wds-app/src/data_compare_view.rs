@@ -360,9 +360,9 @@ impl DataCompareView {
         );
         let mut text = format!(
             "-- Makes {} › {} like {} › {}\n",
-            changed.server,
+            self.services.name(&changed.server, cx),
             changed.label(),
-            other.server,
+            self.services.name(&other.server, cx),
             other.label()
         );
         if outcome.source.truncated || outcome.target.truncated {
@@ -390,7 +390,7 @@ impl DataCompareView {
             };
             format!(
                 "{title}: {} › {}, {} rows{more}",
-                side.server,
+                self.services.name(&side.server, cx),
                 side.label(),
                 read.side.rows.len()
             )

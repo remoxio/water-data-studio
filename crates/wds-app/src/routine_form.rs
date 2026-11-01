@@ -12,13 +12,14 @@ use gpui_kit::*;
 use wds_catalog::forms::{RoutineDef, SyntaxCheck};
 use wds_catalog::{Dialect, Folder, Node};
 
+use crate::connections::Connections;
 use crate::grid::{Cell, EditGrid, GridState};
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
 use crate::options::Options;
 use crate::permissions::GrantsEditor;
 use crate::register_dialog::field;
-use crate::servers_panel::ServersPanel;
+use crate::servers::ServerId;
 use crate::table_form::{Choice, choice, input, picked};
 use crate::tree_menu::Target;
 use crate::view_form::{property_row, sql_editor};
@@ -27,7 +28,7 @@ use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
 /// A procedure or function, or the folder that lists them.
 #[derive(Clone)]
 pub struct RoutineTarget {
-    pub server: String,
+    pub server: ServerId,
     pub dialect: Dialect,
     pub db: String,
     /// Procedures or Functions.
@@ -103,22 +104,17 @@ fn lists(node: &Node, db: &str, folder: Folder) -> bool {
     matches!(node, Node::Folder { db: d, folder: f, .. } if d == db && *f == folder)
 }
 
-fn reload(
-    target: &RoutineTarget,
-    servers: &WeakEntity<ServersPanel>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn reload(target: &RoutineTarget, servers: &WeakEntity<Connections>, cx: &mut App) {
     let (db, folder) = (target.db.clone(), target.listed_in);
     let _ = servers.update(cx, |servers, cx| {
-        servers.reload_matching(&target.server, |node| lists(node, &db, folder), window, cx)
+        servers.reload_matching(&target.server, move |node| lists(node, &db, folder), cx)
     });
 }
 
 /// Reads the schemas, then opens the form.
 pub fn create(
     target: RoutineTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     window: &mut Window,
     cx: &mut App,
@@ -155,7 +151,7 @@ pub fn create(
 
 pub fn alter(
     target: RoutineTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     window: &mut Window,
     cx: &mut App,
@@ -166,7 +162,7 @@ pub fn alter(
 /// The procedure or function as Alter shows it, read only.
 pub fn properties(
     target: RoutineTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     window: &mut Window,
     cx: &mut App,
@@ -178,7 +174,7 @@ pub fn properties(
 /// the form.
 fn open(
     target: RoutineTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     read_only: bool,
     window: &mut Window,
@@ -241,7 +237,7 @@ fn open(
 
 pub fn drop(
     target: RoutineTarget,
-    servers: WeakEntity<ServersPanel>,
+    servers: WeakEntity<Connections>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -271,7 +267,7 @@ pub fn drop(
             .spawn(cx, async move |cx| {
                 let result = done.await;
                 let _ = cx.update(|window, cx| match result {
-                    Ok(()) => reload(&target, &servers, window, cx),
+                    Ok(()) => reload(&target, &servers, cx),
                     Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
                 });
             })
@@ -313,7 +309,7 @@ impl Page {
 }
 
 pub struct RoutineForm {
-    servers: WeakEntity<ServersPanel>,
+    servers: WeakEntity<Connections>,
     target: RoutineTarget,
     /// The loaded one, for Alter.
     original: Option<RoutineDef>,
@@ -347,7 +343,7 @@ impl RoutineForm {
         original: Option<RoutineDef>,
         schemas: Vec<SharedString>,
         roles: Vec<(SharedString, bool)>,
-        servers: WeakEntity<ServersPanel>,
+        servers: WeakEntity<Connections>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -588,7 +584,7 @@ impl RoutineForm {
                 cx.notify();
                 match result {
                     Ok(()) => {
-                        reload(&this.target, &this.servers, window, cx);
+                        reload(&this.target, &this.servers, cx);
                         cx.emit(DocumentEvent::Done);
                     }
                     Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
@@ -735,7 +731,7 @@ impl Focusable for RoutineForm {
 }
 
 impl Document for RoutineForm {
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.target.server)
     }
 

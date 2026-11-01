@@ -1,8 +1,29 @@
 //! The server types and registrations of [`wds_servers`], and the colours
 //! their tabs are marked with.
 
-use gpui_kit::{Hsla, rgb};
+use gpui_kit::{App, Entity, Hsla, rgb};
 pub use wds_servers::*;
+
+use registry::ServerRegistry;
+
+/// A server's name as shown; empty for none registered.
+pub fn name_of(registry: &Entity<ServerRegistry>, server: &ServerId, cx: &App) -> String {
+    registry
+        .read(cx)
+        .get(server)
+        .map(|reg| reg.name.clone())
+        .unwrap_or_default()
+}
+
+/// The server registered as `name`, as a list of names picks it; an empty
+/// ID for none.
+pub fn id_of(registry: &Entity<ServerRegistry>, name: &str, cx: &App) -> ServerId {
+    registry
+        .read(cx)
+        .find(name)
+        .map(|reg| reg.id.clone())
+        .unwrap_or_default()
+}
 
 pub fn tab_color(name: &str) -> Option<Hsla> {
     TAB_COLORS

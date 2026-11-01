@@ -8,12 +8,14 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use crate::connections::Connections;
 use crate::register_dialog::field;
-use crate::servers::Registration;
+use crate::servers::{Registration, ServerId};
 
 const WIDTH: f32 = 480.;
 /// Approximate dialog height, to centre it vertically.
@@ -28,6 +30,36 @@ pub struct Login {
 
 /// Receives the result once: the login, or `None` when cancelled.
 type Done = Box<dyn FnOnce(Option<Login>, &mut Window, &mut App)>;
+
+impl Connections {
+    /// Asks for the login of `server` when it has none yet; `done` runs
+    /// once it has one, not when the prompt is cancelled, and never inside
+    /// this call.
+    pub fn log_in(
+        &mut self,
+        server: &ServerId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) {
+        let Some(reg) = self.registration(server).cloned() else {
+            return;
+        };
+        if self.credentials_for(server).is_some() {
+            return window.defer(cx, done);
+        }
+        let this = cx.entity().downgrade();
+        let server = server.clone();
+        open(&reg, None, window, cx, move |login, window, cx| {
+            let Some(login) = login else { return };
+            let saved = this.update(cx, |this, cx| this.logged_in(&server, login, cx));
+            if let Ok(Err(err)) = saved {
+                window.push_notification(Notification::error(err), cx);
+            }
+            done(window, cx);
+        });
+    }
+}
 
 /// Asks for the password of `reg`. `error` explains why it is asked again,
 /// such as a rejected password.

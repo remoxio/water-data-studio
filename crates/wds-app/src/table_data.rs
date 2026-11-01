@@ -21,6 +21,7 @@ use wds_catalog::{Dialect, Quote};
 use wds_jdbc::{Connection, ResultTable, StatementResult, Values};
 
 use crate::completion::{Location, PartCompletions, SqlCompletions};
+use crate::connections::{Connections, error_text};
 use crate::grid::tool_button;
 use crate::icons::AppIcon;
 use crate::large_values::{self, Origin, Request};
@@ -30,8 +31,7 @@ use crate::options::Options;
 use crate::result_grid::{
     self, AddRow, EditCell, FilterByValue, Pending, RemoveRows, ResultGrid, RevertRows, SetNull,
 };
-use crate::servers::Registration;
-use crate::servers_panel::{ServersPanel, error_text};
+use crate::servers::{Registration, ServerId};
 use crate::session::{self, Session};
 use crate::sql_highlighter;
 use crate::sql_preview;
@@ -46,7 +46,7 @@ const CLOSED: &str = "The connection thread stopped unexpectedly.";
 
 /// The table a tab shows.
 pub struct TableAt {
-    pub server: String,
+    pub server: ServerId,
     pub database: String,
     pub schema: String,
     pub table: String,
@@ -116,7 +116,7 @@ impl TableData {
         at: TableAt,
         dialect: Dialect,
         reg: Registration,
-        servers: WeakEntity<ServersPanel>,
+        servers: WeakEntity<Connections>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -730,7 +730,7 @@ impl Document for TableData {
         format!("Data: {}", self.at.table).into()
     }
 
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.at.server)
     }
 

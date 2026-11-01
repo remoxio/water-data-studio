@@ -10,8 +10,9 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::debugger::Requirement;
 
+use crate::connections::Connections;
 use crate::icons::AppIcon;
-use crate::servers_panel::ServersPanel;
+use crate::servers::ServerId;
 
 const WIDTH: f32 = 620.;
 
@@ -20,9 +21,9 @@ pub type Again = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub fn show(
     requirements: Vec<Requirement>,
-    server: String,
+    server: ServerId,
     database: String,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     again: Again,
     window: &mut Window,
     cx: &mut App,
@@ -49,9 +50,9 @@ pub fn show(
 
 struct Setup {
     requirements: Vec<Requirement>,
-    server: String,
+    server: ServerId,
     database: String,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     again: Again,
     /// Enable is running.
     busy: bool,

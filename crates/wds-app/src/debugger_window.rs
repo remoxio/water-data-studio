@@ -24,12 +24,12 @@ use wds_catalog::{Dialect, Folder, Node, Row};
 use wds_jdbc::StatementResult;
 
 use crate::appearance;
+use crate::connections::Connections;
 use crate::debug_setup;
 use crate::grid::{self, Cell, EditGrid, GridState};
 use crate::icons::AppIcon;
 use crate::message::Message;
-use crate::servers::Registration;
-use crate::servers_panel::ServersPanel;
+use crate::servers::{Registration, ServerId};
 use crate::session::{self, Session};
 use crate::sql_highlighter;
 use crate::toolbar::{separator, toolbar};
@@ -61,7 +61,7 @@ pub fn bind_keys(cx: &mut App) {
 /// A routine, or a package's, to debug from the tree.
 #[derive(Clone)]
 pub struct DebugTarget {
-    server: String,
+    server: ServerId,
     dialect: Dialect,
     db: String,
     function: bool,
@@ -121,7 +121,7 @@ impl DebugTarget {
 /// or first Set Up Debugging when the server lacks something.
 pub fn open(
     target: DebugTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     window: &mut Window,
     cx: &mut App,
@@ -138,7 +138,12 @@ pub fn open(
         servers.registration_for(&target.server, &target.db)
     });
     let Some(reg) = reg else {
-        let text = format!("Not connected to {}.", target.server);
+        let name = servers
+            .read(cx)
+            .name(&target.server)
+            .unwrap_or_default()
+            .to_owned();
+        let text = format!("Not connected to {name}.");
         return Message::error(title, text).show(window, cx);
     };
     let reads = debugger.reads(&target.routine);
@@ -735,7 +740,7 @@ impl DebuggerWindow {
             let text = if stopped {
                 "Stopped.".to_owned()
             } else {
-                crate::servers_panel::error_text(&error)
+                crate::connections::error_text(&error)
             };
             self.output.push((text, !stopped));
         } else {
@@ -1006,7 +1011,7 @@ fn output(results: &[StatementResult], messages: bool) -> Vec<(String, bool)> {
             StatementResult::Message(text) if messages => lines.push((text.clone(), false)),
             StatementResult::Message(_) => {}
             StatementResult::Error(text) => {
-                lines.push((crate::servers_panel::error_text(&text.message), true))
+                lines.push((crate::connections::error_text(&text.message), true))
             }
         }
     }
@@ -1022,8 +1027,8 @@ impl Focusable for DebuggerWindow {
 }
 
 impl Document for DebuggerWindow {
-    fn server(&self) -> Option<&str> {
-        Some(&self.reg.name)
+    fn server(&self) -> Option<&ServerId> {
+        Some(&self.reg.id)
     }
 
     fn title(&self, _: &App) -> SharedString {

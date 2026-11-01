@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 
-use crate::{Registration, secret};
+use crate::{Registration, ServerId, secret};
 
 /// The fewest characters of an ID that find a server.
 pub const ID_PREFIX_MIN: usize = 4;
@@ -222,7 +222,7 @@ impl ServerRegistry {
             if seen.insert(self.servers[ix].id.clone()) && !self.servers[ix].id.is_empty() {
                 continue;
             }
-            self.servers[ix].id = new_id();
+            self.servers[ix].id = ServerId::new();
             seen.insert(self.servers[ix].id.clone());
             let _ = self.write(&self.servers[ix]);
         }
@@ -245,10 +245,14 @@ impl ServerRegistry {
         self.servers.iter().find(|s| s.name == name)
     }
 
+    pub fn get(&self, id: &ServerId) -> Option<&Registration> {
+        self.servers.iter().find(|s| s.id == *id)
+    }
+
     /// The server with the ID, or the only one whose ID starts with it.
     pub fn find_id(&self, id: &str) -> Result<&Registration, String> {
         let id = id.trim().to_lowercase();
-        if let Some(reg) = self.servers.iter().find(|s| s.id == id) {
+        if let Some(reg) = self.servers.iter().find(|s| s.id.as_str() == id) {
             return Ok(reg);
         }
         if id.len() < ID_PREFIX_MIN {
@@ -259,7 +263,7 @@ impl ServerRegistry {
         let found: Vec<&Registration> = self
             .servers
             .iter()
-            .filter(|s| s.id.starts_with(&id))
+            .filter(|s| s.id.as_str().starts_with(&id))
             .collect();
         match found[..] {
             [reg] => Ok(reg),
@@ -268,7 +272,7 @@ impl ServerRegistry {
                 "Several connections' IDs start with \"{id}\":\n{}",
                 found
                     .iter()
-                    .map(|s| format!("  {}  {}", s.id, s.name))
+                    .map(|s| format!("  {}  {}", s.id.as_str(), s.name))
                     .collect::<Vec<_>>()
                     .join("\n")
             )),
@@ -302,14 +306,14 @@ impl ServerRegistry {
             reg.id = self.servers[ix].id.clone();
         }
         // A clone's is another's.
-        let taken = |id: &str| {
+        let taken = |id: &ServerId| {
             self.servers
                 .iter()
                 .enumerate()
-                .any(|(ix, s)| s.id == id && Some(ix) != previous)
+                .any(|(ix, s)| s.id == *id && Some(ix) != previous)
         };
         if reg.id.is_empty() || taken(&reg.id) {
-            reg.id = new_id();
+            reg.id = ServerId::new();
         }
         self.write(&reg)?;
         if let Some(ix) = previous {
@@ -469,10 +473,6 @@ impl ServerRegistry {
             _ => Ok(()),
         }
     }
-}
-
-fn new_id() -> String {
-    uuid::Uuid::new_v4().to_string()
 }
 
 fn write_server(dir: &Path, reg: &Registration) -> io::Result<()> {
@@ -786,7 +786,7 @@ mod tests {
         .unwrap();
         let registry = ServerRegistry::load_from(&config).unwrap();
         let id = registry.find("Old").unwrap().id.clone();
-        assert_eq!(id.len(), 36);
+        assert_eq!(id.as_str().len(), 36);
         let loaded = ServerRegistry::load_from(&config).unwrap();
         assert_eq!(loaded.find("Old").unwrap().id, id, "written back");
 
@@ -822,11 +822,14 @@ mod tests {
         assert!(clone != id && clone != copy);
 
         assert_eq!(
-            registry.find_id(&id.to_uppercase()).unwrap().name,
+            registry.find_id(&id.as_str().to_uppercase()).unwrap().name,
             "Renamed"
         );
-        assert_eq!(registry.find_id(&clone[..8]).unwrap().name, "Clone");
-        assert!(registry.find_id(&id[..3]).is_err());
+        assert_eq!(
+            registry.find_id(&clone.as_str()[..8]).unwrap().name,
+            "Clone"
+        );
+        assert!(registry.find_id(&id.as_str()[..3]).is_err());
         assert!(registry.find_id("zzzz").is_err());
         fs::remove_dir_all(&config).unwrap();
     }

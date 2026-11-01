@@ -10,11 +10,12 @@ use gpui_kit::*;
 use wds_catalog::forms::NewDatabase;
 use wds_catalog::{Dialect, Node, Row};
 
+use crate::connections::Connections;
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
 use crate::options::Options;
 use crate::register_dialog::field;
-use crate::servers_panel::ServersPanel;
+use crate::servers::ServerId;
 use crate::sql_highlighter;
 use crate::table_form::{Choice, choice};
 use crate::work_area::{Document, DocumentEvent, button_bar};
@@ -24,9 +25,9 @@ const GENERAL: usize = 0;
 const PREVIEW_SQL: usize = 1;
 
 pub struct DatabaseForm {
-    servers: WeakEntity<ServersPanel>,
+    servers: WeakEntity<Connections>,
     dialect: Dialect,
-    server: String,
+    server: ServerId,
     /// The database the statement runs in.
     connect_to: String,
     name: Entity<InputState>,
@@ -49,9 +50,9 @@ impl DatabaseForm {
     ///
     /// [`database_lists`]: wds_catalog::forms::Forms::database_lists
     pub fn new(
-        servers: WeakEntity<ServersPanel>,
+        servers: WeakEntity<Connections>,
         dialect: Dialect,
-        server: String,
+        server: ServerId,
         connect_to: String,
         lists: Vec<Vec<Row>>,
         window: &mut Window,
@@ -207,7 +208,7 @@ impl DatabaseForm {
                     Ok(()) => {
                         let server = this.server.clone();
                         let _ = this.servers.update(cx, |servers, cx| {
-                            servers.reload(&server, &Node::Databases, window, cx)
+                            servers.reload(&server, &Node::Databases, cx)
                         });
                         cx.emit(DocumentEvent::Done);
                     }
@@ -268,7 +269,7 @@ impl Focusable for DatabaseForm {
 }
 
 impl Document for DatabaseForm {
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.server)
     }
 

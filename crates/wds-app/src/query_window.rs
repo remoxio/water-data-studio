@@ -1,6 +1,7 @@
 //! Query Analyzer: toolbars, an SQL editor, and the results of a run.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -40,6 +41,7 @@ use wds_catalog::{Dialect, Row, ServerOutput, TablePart, describe, format, sql_e
 use wds_jdbc::{Canceller, Connection, Cursor, ResultTable, StatementResult, Transaction, Values};
 
 use crate::completion::{Location, SqlCompletions};
+use crate::connections::{Connections, ConnectionsEvent, error_text};
 use crate::files_panel::FileKind;
 use crate::find_bar::FindBar;
 use crate::history::Kept;
@@ -65,8 +67,7 @@ use crate::result_grid::{
     RevertRows, SetNull,
 };
 use crate::save_results;
-use crate::servers::Registration;
-use crate::servers_panel::{ServersPanel, error_text};
+use crate::servers::{Registration, ServerId};
 use crate::session::{self, Session};
 use crate::sql_highlighter;
 use crate::table_data::{self, PAGE, count_rows};
@@ -570,8 +571,8 @@ enum FoldCommand {
 
 pub struct QueryWindow {
     title: String,
-    servers: WeakEntity<ServersPanel>,
-    server: String,
+    servers: WeakEntity<Connections>,
+    server: ServerId,
     database: String,
     schema: Option<String>,
     login: String,
@@ -655,6 +656,7 @@ pub struct QueryWindow {
     /// Its tab was closed: it is out of the history.
     closed: bool,
     _subscriptions: [Subscription; 6],
+    _renamed: Option<Subscription>,
 }
 
 impl QueryWindow {
@@ -662,8 +664,8 @@ impl QueryWindow {
     /// the initial text comes here.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        servers: WeakEntity<ServersPanel>,
-        server: String,
+        servers: WeakEntity<Connections>,
+        server: ServerId,
         title: String,
         login: String,
         database: String,
@@ -708,6 +710,14 @@ impl QueryWindow {
         let quit = cx.on_app_quit(|this, cx| {
             this.keep_now(cx);
             async {}
+        });
+        // A server renamed keeps its windows, under its new name.
+        let renamed = servers.upgrade().map(|servers| {
+            cx.subscribe(&servers, |this, _, event, cx| {
+                if let ConnectionsEvent::Synced { .. } = event {
+                    this.server_renamed(cx);
+                }
+            })
         });
         let location = Location {
             server: server.clone(),
@@ -788,11 +798,33 @@ impl QueryWindow {
             keeping: false,
             closed: false,
             _subscriptions: [changes, picked, options, found, focused, quit],
+            _renamed: renamed,
         };
         if keeps {
             this.keep(cx);
         }
         this
+    }
+
+    fn server_renamed(&mut self, cx: &mut Context<Self>) {
+        let Some(servers) = self.servers.upgrade() else {
+            return;
+        };
+        if let Some((title, _)) = servers.read(cx).query_title(&self.server)
+            && title != self.title
+        {
+            self.title = title;
+            self.keep(cx);
+            cx.notify();
+        }
+    }
+
+    /// The name of the window's server, as shown.
+    fn server_name(&self, cx: &App) -> String {
+        self.servers
+            .upgrade()
+            .and_then(|servers| Some(servers.read(cx).name(&self.server)?.to_owned()))
+            .unwrap_or_default()
     }
 
     /// What the history keeps of the window; none for an empty one.
@@ -801,8 +833,13 @@ impl QueryWindow {
         if text.is_empty() && self.file.is_none() {
             return None;
         }
+        let name = self
+            .servers
+            .upgrade()
+            .and_then(|servers| Some(servers.read(cx).name(&self.server)?.to_owned()));
         Some(Kept {
-            server: self.server.clone(),
+            server_id: Some(self.server.clone()),
+            server: name.unwrap_or_default(),
             database: self.database.clone(),
             schema: self.schema.clone(),
             file: self.file.as_ref().map(|file| file.path.clone()),
@@ -1231,26 +1268,39 @@ impl QueryWindow {
         let Some(servers) = self.servers.upgrade() else {
             return;
         };
-        let listed = servers.read(cx).server_list();
+        let servers = servers.read(cx);
+        let listed = servers.server_list();
         let pick = Pick {
             title: "Change Server",
             none: None,
-            current: self.server.clone(),
+            current: servers.name(&self.server).unwrap_or_default().to_owned(),
         };
+        // Picked by name, as listed.
+        let ids: HashMap<String, ServerId> = listed
+            .iter()
+            .map(|(id, name, _)| (name.clone(), id.clone()))
+            .collect();
+        let listed = listed
+            .into_iter()
+            .map(|(_, name, about)| (name.into(), about.into()))
+            .collect();
         let this = cx.entity().downgrade();
         pick_dialog::open_described(
             pick,
             async move { Ok(listed) },
             window,
             cx,
-            move |server, window, cx| {
+            move |name, window, cx| {
+                let Some(server) = ids.get(&name).cloned() else {
+                    return;
+                };
                 let _ = this.update(cx, |this, cx| this.pick_server(server, window, cx));
             },
         );
     }
 
     /// An open transaction is rolled back first, once the user says so.
-    fn pick_server(&mut self, server: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick_server(&mut self, server: ServerId, window: &mut Window, cx: &mut Context<Self>) {
         if server.is_empty() || server == self.server {
             return;
         }
@@ -1270,7 +1320,7 @@ impl QueryWindow {
         });
     }
 
-    fn switch_server(&mut self, server: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn switch_server(&mut self, server: ServerId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(servers) = self.servers.upgrade() else {
             return;
         };
@@ -1313,7 +1363,8 @@ impl QueryWindow {
             select.set_selected_value(&current, window, cx);
         });
         self.show_menu(cx);
-        self.tell(format!("Changed to {}", self.server), cx);
+        let name = self.server_name(cx);
+        self.tell(format!("Changed to {name}"), cx);
         self.load_databases(true, None, window, cx);
     }
 
@@ -3230,7 +3281,8 @@ impl QueryWindow {
     pub fn ai_context(&self, cx: &App) -> Vec<String> {
         let mut lines = vec![format!(
             "Active Query Analyzer: server \"{}\", database \"{}\"",
-            self.server, self.database
+            self.server_name(cx),
+            self.database
         )];
         let sql = self.editor.read(cx).value();
         if !sql.trim().is_empty() {
@@ -3759,7 +3811,7 @@ enum Sheet {
 /// server WDS cannot browse.
 fn complete(
     editor: &Entity<EditorState>,
-    servers: &WeakEntity<ServersPanel>,
+    servers: &WeakEntity<Connections>,
     dialect: Option<Dialect>,
     location: Location,
     cx: &mut App,
@@ -3915,8 +3967,8 @@ fn plan_rows(results: Vec<StatementResult>) -> Result<Vec<Row>, String> {
 /// Where Describe reads: the window's server and database, on the Servers
 /// panel's connection.
 struct Place {
-    servers: WeakEntity<ServersPanel>,
-    server: String,
+    servers: WeakEntity<Connections>,
+    server: ServerId,
     database: String,
 }
 
@@ -4303,7 +4355,7 @@ impl Focusable for QueryWindow {
 }
 
 impl Document for QueryWindow {
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.server)
     }
 

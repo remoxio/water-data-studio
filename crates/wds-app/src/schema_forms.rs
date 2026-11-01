@@ -8,10 +8,11 @@ use gpui_kit::component::{Icon, Sizable, v_flex};
 use gpui_kit::*;
 use wds_catalog::{Dialect, Quote};
 
+use crate::connections::Connections;
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
 use crate::register_dialog::field;
-use crate::servers_panel::ServersPanel;
+use crate::servers::ServerId;
 use crate::sql_highlighter;
 use crate::work_area::{Document, DocumentEvent, button_bar};
 
@@ -21,9 +22,9 @@ const PREVIEW_SQL: usize = 1;
 const NAME_REQUIRED: &str = "/* Required: Schema name */";
 
 pub struct CreateForm {
-    servers: WeakEntity<ServersPanel>,
+    servers: WeakEntity<Connections>,
     dialect: Dialect,
-    server: String,
+    server: ServerId,
     database: String,
     database_field: Entity<InputState>,
     name: Entity<InputState>,
@@ -35,9 +36,9 @@ pub struct CreateForm {
 
 impl CreateForm {
     pub fn new(
-        servers: WeakEntity<ServersPanel>,
+        servers: WeakEntity<Connections>,
         dialect: Dialect,
-        server: String,
+        server: ServerId,
         database: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -111,9 +112,9 @@ impl CreateForm {
                     Ok(()) => {
                         let schemas = this.dialect.schemas_node(&this.database);
                         let server = this.server.clone();
-                        let _ = this.servers.update(cx, |servers, cx| {
-                            servers.reload(&server, &schemas, window, cx)
-                        });
+                        let _ = this
+                            .servers
+                            .update(cx, |servers, cx| servers.reload(&server, &schemas, cx));
                         cx.emit(DocumentEvent::Done);
                     }
                     Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
@@ -156,7 +157,7 @@ impl Focusable for CreateForm {
 }
 
 impl Document for CreateForm {
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.server)
     }
 
@@ -226,7 +227,7 @@ impl Render for CreateForm {
 
 pub struct PropertiesForm {
     focus: FocusHandle,
-    server: String,
+    server: ServerId,
     schema: String,
     database: Entity<InputState>,
     name: Entity<InputState>,
@@ -234,7 +235,7 @@ pub struct PropertiesForm {
 
 impl PropertiesForm {
     pub fn new(
-        server: String,
+        server: ServerId,
         database: &str,
         schema: &str,
         window: &mut Window,
@@ -259,7 +260,7 @@ impl Focusable for PropertiesForm {
 }
 
 impl Document for PropertiesForm {
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.server)
     }
 

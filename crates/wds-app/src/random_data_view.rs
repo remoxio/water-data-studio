@@ -28,6 +28,7 @@ use crate::options::Options;
 use crate::output_text::OutputText;
 use crate::register_dialog::section;
 use crate::script_generator::{self, Settings};
+use crate::servers::{ServerId, id_of, name_of};
 use crate::table_form::{Choice, choice, picked};
 use crate::work_area::{Document, DocumentEvent};
 
@@ -48,7 +49,7 @@ enum Output {
 /// Opens the generator on `server`, at the database and schema `near`.
 pub fn open(
     services: Services,
-    server: Option<String>,
+    server: Option<ServerId>,
     near: Option<Near>,
     window: &mut Window,
     cx: &mut App,
@@ -61,12 +62,14 @@ pub fn open(
         .filter(|reg| crate::servers::dialect(&reg.server_type).is_some())
         .map(|reg| reg.name.clone().into())
         .collect();
-    let Some(first) = servers.first().cloned() else {
+    let Some(first) = servers.first() else {
         return Message::warning(TITLE, "Register a server first.").show(window, cx);
     };
-    let (server, near) = match server.filter(|name| servers.iter().any(|s| s.as_ref() == name)) {
+    let first = id_of(&services.registry, first, cx);
+    let offered = |id: &ServerId| servers.contains(&name_of(&services.registry, id, cx).into());
+    let (server, near) = match server.filter(offered) {
         Some(server) => (server, near),
-        None => (first.to_string(), None),
+        None => (first, None),
     };
     let workspace = services.workspace.clone();
     let view = cx.new(|cx| RandomDataView::new(services, &servers, server, near, window, cx));
@@ -86,7 +89,7 @@ fn number(input: &Entity<InputState>, default: i64, cx: &App) -> i64 {
 pub struct RandomDataView {
     services: Services,
     servers: Choice,
-    server: String,
+    server: ServerId,
     near: Option<Near>,
     database: Choice,
     schema: Choice,
@@ -117,7 +120,7 @@ impl RandomDataView {
     fn new(
         services: Services,
         servers: &[SharedString],
-        server: String,
+        server: ServerId,
         near: Option<Near>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -126,7 +129,12 @@ impl RandomDataView {
             let value = value.to_owned();
             cx.new(|cx| InputState::new(window, cx).default_value(value))
         };
-        let servers = choice(servers, &server, window, cx);
+        let servers = choice(
+            servers,
+            &name_of(&services.registry, &server, cx),
+            window,
+            cx,
+        );
         let database = choice(&[], "", window, cx);
         let schema = choice(&[], "", window, cx);
         let subscriptions = vec![
@@ -134,7 +142,7 @@ impl RandomDataView {
                 &servers,
                 window,
                 |this, _, _: &SelectEvent<Vec<SharedString>>, window, cx| {
-                    let server = picked(&this.servers, cx);
+                    let server = id_of(&this.services.registry, &picked(&this.servers, cx), cx);
                     if server != this.server {
                         this.server = server;
                         this.near = None;
@@ -235,7 +243,7 @@ impl RandomDataView {
             .services
             .registry
             .read(cx)
-            .find(&server)
+            .get(&server)
             .map(|reg| reg.database.clone())
             .unwrap_or_default();
         let near = self.near.as_ref().map(|(db, _)| db.clone());
@@ -442,7 +450,8 @@ impl RandomDataView {
         self.running = true;
         self.log.clear();
         let started = Instant::now();
-        self.say(format!("Connecting to {}…", job.server), false, window, cx);
+        let name = self.services.name(&job.server, cx);
+        self.say(format!("Connecting to {name}…"), false, window, cx);
         cx.notify();
         let servers = self.services.servers.clone();
         let workspace = self.services.workspace.clone();
@@ -488,7 +497,7 @@ impl RandomDataView {
 
 /// What one Generate does.
 struct Job {
-    server: String,
+    server: ServerId,
     database: String,
     schema: String,
     dialect: Dialect,
@@ -505,7 +514,7 @@ struct Job {
     separator: String,
 }
 
-type Servers = WeakEntity<crate::servers_panel::ServersPanel>;
+type Servers = WeakEntity<crate::connections::Connections>;
 type Say<'a> = &'a dyn Fn(&mut AsyncWindowContext, String, bool);
 
 /// Runs `sql`, its rows at most `max`.
@@ -841,11 +850,11 @@ impl Focusable for RandomDataView {
 }
 
 impl Document for RandomDataView {
-    fn title(&self, _: &App) -> SharedString {
-        format!("Random Data: {}", self.server).into()
+    fn title(&self, cx: &App) -> SharedString {
+        format!("Random Data: {}", self.services.name(&self.server, cx)).into()
     }
 
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.server)
     }
 }

@@ -30,6 +30,7 @@ use wds_catalog::tree::Layout;
 use wds_catalog::{Dialect, Expand, Folder, Node};
 use wds_catalog::{Row, schema_script, server_script};
 
+use crate::connections::LoginAs;
 use crate::data_compare::Services;
 use crate::er_view::{self, ErView};
 use crate::export::{self, Format, Listed as _};
@@ -42,7 +43,7 @@ use crate::options::Options;
 use crate::register_dialog::{field, section};
 use crate::script_generator_view::ScriptView;
 use crate::server_tree::{Picked, ServerTree};
-use crate::servers_panel::LoginAs;
+use crate::servers::ServerId;
 use crate::table_form::{Choice, choice, input, picked};
 
 const WIDTH: f32 = 960.;
@@ -97,7 +98,7 @@ pub enum Tab {
 #[derive(Clone)]
 pub struct Settings {
     pub generator: Generator,
-    pub server: String,
+    pub server: ServerId,
     pub database: String,
     /// `None`: every schema.
     pub schema: Option<String>,
@@ -131,7 +132,7 @@ pub struct Settings {
 impl Settings {
     /// For `server`, with the Scripting Options as they are.
     pub fn new(
-        server: String,
+        server: ServerId,
         database: String,
         schema: Option<String>,
         dialect: Option<Dialect>,
@@ -164,7 +165,7 @@ impl Settings {
     }
 
     /// The server's own objects of `server`.
-    pub fn of_server(server: String, dialect: Option<Dialect>, cx: &App) -> Self {
+    pub fn of_server(server: ServerId, dialect: Option<Dialect>, cx: &App) -> Self {
         Self {
             generator: Generator::Server,
             grants: true,
@@ -174,7 +175,7 @@ impl Settings {
 
     /// A diagram of the tables of `server`'s `database`.
     pub fn of_diagram(
-        server: String,
+        server: ServerId,
         database: String,
         schema: Option<String>,
         dialect: Option<Dialect>,
@@ -191,7 +192,7 @@ impl Settings {
     /// The rows of the tables and views of `server`'s `database`, written
     /// as they were last.
     pub fn of_export(
-        server: String,
+        server: ServerId,
         database: String,
         schema: Option<String>,
         dialect: Option<Dialect>,
@@ -219,15 +220,16 @@ impl Settings {
 
     /// `server › database › schema` for titles; the server alone for its
     /// own objects.
-    pub fn label(&self) -> String {
+    pub fn label(&self, services: &Services, cx: &App) -> String {
+        let server = services.name(&self.server, cx);
         if self.generator == Generator::Server {
-            return self.server.clone();
+            return server;
         }
         match &self.schema {
             Some(schema) if schema != &self.database => {
-                format!("{} › {} › {schema}", self.server, self.database)
+                format!("{server} › {} › {schema}", self.database)
             }
-            _ => format!("{} › {}", self.server, self.database),
+            _ => format!("{server} › {}", self.database),
         }
     }
 }
@@ -352,6 +354,8 @@ pub fn generate<F: Fn(Progress, &mut AsyncApp) + 'static>(
 ) -> impl Future<Output = Result<String, String>> + use<F> {
     let progress: Report = Rc::new(progress);
     let dialect = services.dialect(&settings.server, cx);
+    let label = settings.label(services, cx);
+    let name = services.name(&settings.server, cx);
     let database = source_database(services, &settings, cx);
     let options = cx.global::<Options>().clone();
     let servers = services.servers.clone();
@@ -375,7 +379,7 @@ pub fn generate<F: Fn(Progress, &mut AsyncApp) + 'static>(
     let mut cx = cx.to_async();
     async move {
         let (Some(dialect), Some(listed)) = (dialect, listed) else {
-            return Err(format!("{} cannot be scripted yet.", settings.server));
+            return Err(format!("{name} cannot be scripted yet."));
         };
         if matches!(settings.generator, Generator::Er | Generator::Data) {
             return Err("Only scripts are generated here.".into());
@@ -458,7 +462,7 @@ pub fn generate<F: Fn(Progress, &mut AsyncApp) + 'static>(
                         .collect(),
                 ),
             };
-            text.push_str(&format!("-- {of} script of {}\n", settings.label()));
+            text.push_str(&format!("-- {of} script of {label}\n"));
             text.push_str(&format!("-- {}\n", kinds.join(", ")));
             if statements
                 .iter()
@@ -490,7 +494,7 @@ fn source_database(services: &Services, settings: &Settings, cx: &App) -> String
         Generator::Server => services
             .registry
             .read(cx)
-            .find(&settings.server)
+            .get(&settings.server)
             .map(|reg| reg.database.clone())
             .unwrap_or_default(),
     }
@@ -498,11 +502,11 @@ fn source_database(services: &Services, settings: &Settings, cx: &App) -> String
 
 /// What sessions on `server` can connect as: [`NORMAL`], then its type's
 /// roles.
-fn roles(services: &Services, server: &str, cx: &App) -> Vec<SharedString> {
+fn roles(services: &Services, server: &ServerId, cx: &App) -> Vec<SharedString> {
     let roles = services
         .registry
         .read(cx)
-        .find(server)
+        .get(server)
         .and_then(|reg| crate::servers::by_name(&reg.server_type))
         .and_then(|ty| ty.naming.as_ref())
         .map_or(&[][..], |naming| naming.roles);
@@ -620,7 +624,7 @@ struct Listed {
 struct GeneratorDialog {
     services: Services,
     step: Step,
-    server: String,
+    server: ServerId,
     servers: Entity<ServerTree>,
     /// Whether another login than the server's own is used.
     another: bool,
@@ -628,14 +632,14 @@ struct GeneratorDialog {
     password: Entity<InputState>,
     role: Choice,
     /// The server and login the databases were read as.
-    databases_for: Option<(String, Option<LoginAs>)>,
+    databases_for: Option<(ServerId, Option<LoginAs>)>,
     database: Choice,
     schema: Choice,
     /// The dialect's folders, and whether each is scripted.
     folders: Vec<(Folder, bool)>,
     /// The objects of every folder, once read for the source they are of.
     listed: Vec<Listed>,
-    listed_for: Option<(String, String, Option<String>, Option<LoginAs>)>,
+    listed_for: Option<(ServerId, String, Option<String>, Option<LoginAs>)>,
     excluded: HashSet<Key>,
     /// While the objects are read: the percent read.
     listing: Option<f32>,
@@ -888,7 +892,7 @@ impl GeneratorDialog {
             .services
             .registry
             .read(cx)
-            .find(&server)
+            .get(&server)
             .map(|reg| reg.database.clone())
             .unwrap_or_default();
         let Ok(done) = self.services.servers.update(cx, |servers, _| {
@@ -1396,7 +1400,7 @@ impl GeneratorDialog {
             .child(options.render_encoding(format));
         let query = format!(
             "The INSERT statements open in a new Query Analyzer on {} › {}.",
-            self.server,
+            self.services.name(&self.server, cx),
             picked(&self.database, cx)
         );
         v_flex()

@@ -194,7 +194,7 @@ impl SyncDialog {
         let separator = self.separator(cx);
         let mut text = String::new();
         if self.header {
-            let side = |s: &crate::schema_compare::Side| format!("{} › {}", s.server, s.database);
+            let side = |s: &crate::schema_compare::Side| s.label(&self.services, cx);
             let schemas: Vec<String> = map
                 .iter()
                 .map(|(s, t)| {

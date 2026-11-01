@@ -7,8 +7,8 @@ use std::thread;
 use futures::channel::oneshot;
 use wds_jdbc::{Connection, JvmOptions, drivers, jvm};
 
+use crate::connections::error_text;
 use crate::servers::Registration;
-use crate::servers_panel::error_text;
 
 type Job = Box<dyn FnOnce(&mut Option<Connection>) + Send>;
 

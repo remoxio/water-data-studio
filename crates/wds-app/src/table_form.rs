@@ -12,6 +12,7 @@ use wds_catalog::table::{ColumnDef, ConstraintDef, ConstraintKind, Identity, Tab
 use wds_catalog::{Dialect, Folder};
 use wds_catalog::{Kind, Node, Row};
 
+use crate::connections::Connections;
 use crate::grid::{self, Cell, EditGrid, GridState, section};
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
@@ -20,7 +21,8 @@ use crate::options::Options;
 use crate::permissions::{self, GrantsEditor, Target};
 use crate::property_grid::{Property, PropertyGrid, PropertyGridState};
 use crate::register_dialog::field;
-use crate::servers_panel::{ServersPanel, item_icon};
+use crate::servers::ServerId;
+use crate::servers_panel::item_icon;
 use crate::sql_highlighter;
 use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
 use crate::{collation_dialog, properties_dialog, storage_dialog};
@@ -170,11 +172,11 @@ enum Slot {
 }
 
 pub struct TableForm {
-    servers: WeakEntity<ServersPanel>,
+    servers: WeakEntity<Connections>,
     work_area: WeakEntity<WorkArea>,
     dialect: Dialect,
     features: TableFeatures,
-    server: String,
+    server: ServerId,
     database: String,
     /// The loaded table, for Alter.
     original: Option<TableDef>,
@@ -214,10 +216,10 @@ impl TableForm {
     /// `schema`.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        servers: WeakEntity<ServersPanel>,
+        servers: WeakEntity<Connections>,
         work_area: WeakEntity<WorkArea>,
         dialect: Dialect,
-        server: String,
+        server: ServerId,
         database: String,
         schema: String,
         original: Option<TableDef>,
@@ -816,7 +818,7 @@ impl TableForm {
                     Ok(()) => {
                         let server = this.server.clone();
                         let _ = this.servers.update(cx, |servers, cx| {
-                            servers.reload_matching(&server, &lists_tables, window, cx)
+                            servers.reload_matching(&server, lists_tables, cx)
                         });
                         cx.emit(DocumentEvent::Done);
                     }
@@ -1589,7 +1591,7 @@ impl Focusable for TableForm {
 }
 
 impl Document for TableForm {
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.server)
     }
 

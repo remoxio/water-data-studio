@@ -17,12 +17,12 @@ use serde_json::{Value, json};
 use wds_catalog::admin::{Admin, Existing, Export, Import, Job};
 
 use crate::client_tools::Heard;
+use crate::connections::error_text;
 use crate::db_admin::{self, Place, Run, Task, footer, launch, muted, progress_row, read};
 use crate::message::Message;
 use crate::options::Options;
 use crate::register_dialog::{field, section};
 use crate::servers::Registration;
-use crate::servers_panel::error_text;
 use crate::session::{self, Session};
 use crate::value_viewer::size_text;
 
@@ -811,7 +811,7 @@ impl ImportDialog {
             window,
             cx,
             move |place, window, cx| {
-                place.reload(window, cx);
+                place.reload(cx);
                 tell_problems("Restore", &problems, &log, &directory, window, cx);
             },
             job,

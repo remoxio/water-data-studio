@@ -14,11 +14,12 @@ use gpui_kit::*;
 use wds_catalog::forms::OperatorDef;
 use wds_catalog::{Dialect, Folder, Node};
 
+use crate::connections::Connections;
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
 use crate::options::Options;
 use crate::register_dialog::field;
-use crate::servers_panel::ServersPanel;
+use crate::servers::ServerId;
 use crate::table_form::{Choice, choice, input, picked};
 use crate::tree_menu::Target;
 use crate::view_form::sql_editor;
@@ -26,7 +27,7 @@ use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
 
 /// An operator, as the tree lists it, or the folder that lists them.
 pub struct OperatorTarget {
-    pub server: String,
+    pub server: ServerId,
     pub dialect: Dialect,
     pub db: String,
     pub schema: String,
@@ -61,18 +62,12 @@ impl OperatorTarget {
     }
 }
 
-fn reload(
-    target: &OperatorTarget,
-    servers: &WeakEntity<ServersPanel>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn reload(target: &OperatorTarget, servers: &WeakEntity<Connections>, cx: &mut App) {
     let db = target.db.clone();
     let _ = servers.update(cx, |servers, cx| {
         servers.reload_matching(
             &target.server,
-            |node| matches!(node, Node::Folder { db: d, folder: Folder::Operators, .. } if *d == db),
-            window,
+            move |node| matches!(node, Node::Folder { db: d, folder: Folder::Operators, .. } if *d == db),
             cx,
         )
     });
@@ -81,7 +76,7 @@ fn reload(
 /// Reads the operator, then hands it over; tells when it is gone.
 fn read(
     target: OperatorTarget,
-    servers: &Entity<ServersPanel>,
+    servers: &Entity<Connections>,
     title: &'static str,
     window: &mut Window,
     cx: &mut App,
@@ -119,7 +114,7 @@ fn read(
 /// Reads the schemas, then opens the form.
 pub fn create(
     target: OperatorTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     window: &mut Window,
     cx: &mut App,
@@ -152,7 +147,7 @@ pub fn create(
 
 pub fn alter(
     target: OperatorTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     window: &mut Window,
     cx: &mut App,
@@ -163,7 +158,7 @@ pub fn alter(
 /// The operator as Alter shows it, read only.
 pub fn properties(
     target: OperatorTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     window: &mut Window,
     cx: &mut App,
@@ -173,7 +168,7 @@ pub fn properties(
 
 fn open(
     target: OperatorTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     read_only: bool,
     window: &mut Window,
@@ -207,7 +202,7 @@ fn open(
 /// Reads the operator for its operand types, then asks.
 pub fn drop(
     target: OperatorTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -240,7 +235,7 @@ pub fn drop(
                     .spawn(cx, async move |cx| {
                         let result = done.await;
                         let _ = cx.update(|window, cx| match result {
-                            Ok(()) => reload(&target, &weak, window, cx),
+                            Ok(()) => reload(&target, &weak, cx),
                             Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
                         });
                     })
@@ -278,7 +273,7 @@ impl Page {
 }
 
 pub struct OperatorForm {
-    servers: WeakEntity<ServersPanel>,
+    servers: WeakEntity<Connections>,
     target: OperatorTarget,
     /// The loaded operator, for Alter.
     original: Option<OperatorDef>,
@@ -307,7 +302,7 @@ impl OperatorForm {
         target: OperatorTarget,
         original: Option<OperatorDef>,
         schemas: Vec<SharedString>,
-        servers: WeakEntity<ServersPanel>,
+        servers: WeakEntity<Connections>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -463,7 +458,7 @@ impl OperatorForm {
                 cx.notify();
                 match result {
                     Ok(()) => {
-                        reload(&this.target, &this.servers, window, cx);
+                        reload(&this.target, &this.servers, cx);
                         cx.emit(DocumentEvent::Done);
                     }
                     Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
@@ -554,7 +549,7 @@ impl Focusable for OperatorForm {
 }
 
 impl Document for OperatorForm {
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.target.server)
     }
 

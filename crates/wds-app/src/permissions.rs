@@ -14,12 +14,13 @@ use gpui_kit::*;
 use wds_catalog::Dialect;
 use wds_catalog::table::{ColumnGrant, Grant, Privilege};
 
+use crate::connections::Connections;
 use crate::grid::{Cell, EditGrid, GridState, tool_button};
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
 use crate::options::Options;
 use crate::register_dialog::field;
-use crate::servers_panel::ServersPanel;
+use crate::servers::ServerId;
 use crate::sql_highlighter;
 use crate::table_form::{Choice, choice};
 use crate::toolbar;
@@ -356,7 +357,7 @@ impl Render for GrantsEditor {
 /// Whose permissions on which table.
 pub struct Target {
     pub dialect: Dialect,
-    pub server: String,
+    pub server: ServerId,
     pub database: String,
     pub schema: String,
     pub table: String,
@@ -368,7 +369,7 @@ pub struct Target {
 
 /// Reads the grantee's column privileges, then opens them in a new tab.
 pub fn open(
-    servers: WeakEntity<ServersPanel>,
+    servers: WeakEntity<Connections>,
     work_area: WeakEntity<WorkArea>,
     target: Target,
     window: &mut Window,
@@ -412,7 +413,7 @@ enum Page {
 }
 
 pub struct ColumnPermissionsForm {
-    servers: WeakEntity<ServersPanel>,
+    servers: WeakEntity<Connections>,
     target: Target,
     original: Vec<ColumnGrant>,
     /// One per column, in the table's order.
@@ -427,7 +428,7 @@ pub struct ColumnPermissionsForm {
 
 impl ColumnPermissionsForm {
     fn new(
-        servers: WeakEntity<ServersPanel>,
+        servers: WeakEntity<Connections>,
         target: Target,
         original: Vec<ColumnGrant>,
         window: &mut Window,
@@ -599,7 +600,7 @@ impl Focusable for ColumnPermissionsForm {
 }
 
 impl Document for ColumnPermissionsForm {
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.target.server)
     }
 

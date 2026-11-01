@@ -12,13 +12,14 @@ use gpui_kit::*;
 use wds_catalog::forms::TablespaceDef;
 use wds_catalog::{Dialect, Folder, Node};
 
+use crate::connections::Connections;
 use crate::grid::{Cell, EditGrid, GridState};
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
 use crate::options::Options;
 use crate::permissions::GrantsEditor;
 use crate::register_dialog::field;
-use crate::servers_panel::ServersPanel;
+use crate::servers::ServerId;
 use crate::table_form::{Choice, choice, input, picked};
 use crate::view_form::sql_editor;
 use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
@@ -26,23 +27,17 @@ use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
 /// A tablespace, or the folder that lists them; `db` is where the
 /// statements run.
 pub struct TablespaceTarget {
-    pub server: String,
+    pub server: ServerId,
     pub dialect: Dialect,
     pub db: String,
     pub name: Option<String>,
 }
 
-fn reload(
-    target: &TablespaceTarget,
-    servers: &WeakEntity<ServersPanel>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn reload(target: &TablespaceTarget, servers: &WeakEntity<Connections>, cx: &mut App) {
     let _ = servers.update(cx, |servers, cx| {
         servers.reload_matching(
             &target.server,
-            |node| matches!(node, Node::Tablespaces),
-            window,
+            move |node| matches!(node, Node::Tablespaces),
             cx,
         )
     });
@@ -51,7 +46,7 @@ fn reload(
 /// Reads the roles, and the tablespace for Alter, then opens the form.
 pub fn open(
     target: TablespaceTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     read_only: bool,
     window: &mut Window,
@@ -109,7 +104,7 @@ pub fn open(
 
 pub fn drop(
     target: TablespaceTarget,
-    servers: WeakEntity<ServersPanel>,
+    servers: WeakEntity<Connections>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -131,7 +126,7 @@ pub fn drop(
             .spawn(cx, async move |cx| {
                 let result = done.await;
                 let _ = cx.update(|window, cx| match result {
-                    Ok(()) => reload(&target, &servers, window, cx),
+                    Ok(()) => reload(&target, &servers, cx),
                     Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
                 });
             })
@@ -170,7 +165,7 @@ impl Page {
 }
 
 pub struct TablespaceForm {
-    servers: WeakEntity<ServersPanel>,
+    servers: WeakEntity<Connections>,
     target: TablespaceTarget,
     /// The loaded tablespace, for Alter.
     original: Option<TablespaceDef>,
@@ -194,7 +189,7 @@ impl TablespaceForm {
         target: TablespaceTarget,
         original: Option<TablespaceDef>,
         roles: Vec<(SharedString, bool)>,
-        servers: WeakEntity<ServersPanel>,
+        servers: WeakEntity<Connections>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -376,7 +371,7 @@ impl TablespaceForm {
                 cx.notify();
                 match result {
                     Ok(()) => {
-                        reload(&this.target, &this.servers, window, cx);
+                        reload(&this.target, &this.servers, cx);
                         cx.emit(DocumentEvent::Done);
                     }
                     Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
@@ -426,7 +421,7 @@ impl Focusable for TablespaceForm {
 }
 
 impl Document for TablespaceForm {
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.target.server)
     }
 

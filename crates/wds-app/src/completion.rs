@@ -19,8 +19,9 @@ use wds_catalog::completion::{
 };
 use wds_catalog::{Dialect, Quote};
 
+use crate::connections::Connections;
 use crate::options::{self, Options};
-use crate::servers_panel::ServersPanel;
+use crate::servers::ServerId;
 
 const LIMIT: usize = 300;
 
@@ -55,13 +56,13 @@ type Names = Rc<Vec<(String, String)>>;
 
 /// Where the window's queries run.
 pub struct Location {
-    pub server: String,
+    pub server: ServerId,
     pub database: String,
     pub schema: Option<String>,
 }
 
 struct Inner {
-    servers: WeakEntity<ServersPanel>,
+    servers: WeakEntity<Connections>,
     dialect: Dialect,
     location: RefCell<Location>,
     lists: RefCell<HashMap<List, Names>>,
@@ -76,7 +77,7 @@ pub struct TableColumns {
 }
 
 impl SqlCompletions {
-    pub fn new(servers: WeakEntity<ServersPanel>, dialect: Dialect, location: Location) -> Self {
+    pub fn new(servers: WeakEntity<Connections>, dialect: Dialect, location: Location) -> Self {
         Self(Rc::new(Inner {
             servers,
             dialect,

@@ -276,7 +276,7 @@ fn list(registry: &ServerRegistry, group: Option<&str>, json: bool) -> Result<()
                 (_, None) => reg.host.clone(),
             };
             [
-                reg.id.clone(),
+                reg.id.as_str().to_owned(),
                 reg.name.clone(),
                 reg.server_type.clone(),
                 server,
@@ -341,7 +341,7 @@ fn shown_value(property: &DriverSetting) -> String {
 fn show(reg: &Registration) {
     let location = by_name(&reg.server_type).map(|t| t.location);
     let mut rows = vec![
-        ("ID", reg.id.clone()),
+        ("ID", reg.id.as_str().to_owned()),
         ("Name", reg.name.clone()),
         ("Type", reg.server_type.clone()),
         ("Environment", reg.environment.clone()),
@@ -452,7 +452,7 @@ fn add(registry: &mut ServerRegistry, details: Details) -> Result<(), String> {
     registry.save(None, reg.clone())?;
     let id = registry
         .find(&reg.name)
-        .map(|saved| saved.id.clone())
+        .map(|saved| saved.id.as_str().to_owned())
         .unwrap_or_default();
     eprintln!("Added \"{}\".", reg.name);
     println!("{id}");
@@ -471,7 +471,8 @@ fn edit(registry: &mut ServerRegistry, id: &str, details: Details) -> Result<(),
         }
         eprintln!(
             "Editing \"{}\" ({}). Enter keeps the value in brackets; - clears it.",
-            old.name, old.id
+            old.name,
+            old.id.as_str()
         );
         reg.name = prompt::checked("Name", &old.name, |name| {
             new_name(registry, name, Some(&old.name))
@@ -524,7 +525,10 @@ fn del(registry: &mut ServerRegistry, id: &str, yes: bool) -> Result<(), String>
         if !prompt::interactive() {
             return Err("Add --yes to delete it without being asked.".into());
         }
-        if !prompt::yes(&format!("Delete \"{}\" ({})?", reg.name, reg.id), false)? {
+        if !prompt::yes(
+            &format!("Delete \"{}\" ({})?", reg.name, reg.id.as_str()),
+            false,
+        )? {
             eprintln!("Not deleted.");
             return Ok(());
         }
@@ -661,7 +665,7 @@ fn new_name(
     match registry.find(&name) {
         Some(other) if Some(other.name.as_str()) != editing => Err(format!(
             "\"{name}\" is the name of another connection ({}).",
-            other.id
+            other.id.as_str()
         )),
         _ => Ok(name),
     }

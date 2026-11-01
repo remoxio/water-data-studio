@@ -26,7 +26,7 @@ use crate::icons::AppIcon;
 use crate::message::Message;
 use crate::register_dialog::section;
 use crate::script_generator::{self, Settings};
-use crate::servers::Registration;
+use crate::servers::{Registration, ServerId, id_of, name_of};
 use crate::table_form::{Choice, choice, picked};
 
 const TITLE: &str = "Data Masking";
@@ -120,19 +120,21 @@ pub type Near = (String, Option<String>);
 /// tables `near` first.
 pub fn open(
     services: Services,
-    server: Option<String>,
+    server: Option<ServerId>,
     near: Option<Near>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let servers = offered(&services, cx);
-    let Some(first) = servers.first().cloned() else {
+    let Some(first) = servers.first() else {
         let text = "Register a server first: its rules are kept with it.";
         return Message::warning(TITLE, text).show(window, cx);
     };
-    let (server, near) = match server.filter(|name| servers.iter().any(|s| s.as_ref() == name)) {
+    let first = id_of(&services.registry, first, cx);
+    let offered = |id: &ServerId| servers.contains(&name_of(&services.registry, id, cx).into());
+    let (server, near) = match server.filter(offered) {
         Some(server) => (server, near),
-        None => (first.to_string(), None),
+        None => (first, None),
     };
     let view = cx.new(|cx| MaskingDialog::new(services, &servers, server, near, window, cx));
     window.open_dialog(cx, move |dialog, window, _| {
@@ -149,11 +151,11 @@ pub fn open(
 struct MaskingDialog {
     services: Services,
     servers: Choice,
-    server: String,
+    server: ServerId,
     /// Where the first server's rules are added for first.
-    near: Option<(String, Near)>,
+    near: Option<(ServerId, Near)>,
     /// Each server's rules as edited, saved together.
-    edits: HashMap<String, Masking>,
+    edits: HashMap<ServerId, Masking>,
     /// The Mask With of each of the server's rules.
     withs: Vec<Entity<InputState>>,
     grid: Entity<GridState>,
@@ -165,18 +167,23 @@ impl MaskingDialog {
     fn new(
         services: Services,
         servers: &[SharedString],
-        server: String,
+        server: ServerId,
         near: Option<Near>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let near = near.map(|near| (server.clone(), near));
-        let choice = choice(servers, &server, window, cx);
+        let choice = choice(
+            servers,
+            &name_of(&services.registry, &server, cx),
+            window,
+            cx,
+        );
         let subscription = cx.subscribe_in(
             &choice,
             window,
             |this, _, _: &SelectEvent<Vec<SharedString>>, window, cx| {
-                let server = picked(&this.servers, cx);
+                let server = id_of(&this.services.registry, &picked(&this.servers, cx), cx);
                 if server != this.server {
                     this.server = server;
                     this.show_rules(window, cx);
@@ -202,7 +209,7 @@ impl MaskingDialog {
         let registry = self.services.registry.read(cx);
         self.edits.entry(self.server.clone()).or_insert_with(|| {
             registry
-                .find(&self.server)
+                .get(&self.server)
                 .map(|reg| reg.masking.clone())
                 .unwrap_or_default()
         })
@@ -278,17 +285,18 @@ impl MaskingDialog {
         let registry = self.services.registry.clone();
         let saved = registry.update(cx, |registry, cx| {
             for (server, masking) in &self.edits {
-                let Some(reg) = registry.find(server).cloned() else {
+                let Some(reg) = registry.get(server).cloned() else {
                     continue;
                 };
                 if reg.masking == *masking {
                     continue;
                 }
+                let name = reg.name.clone();
                 let reg = Registration {
                     masking: masking.clone(),
                     ..reg
                 };
-                registry.save(Some(server), reg)?;
+                registry.save(Some(&name), reg)?;
             }
             cx.notify();
             Ok::<(), String>(())
@@ -453,7 +461,7 @@ type Added = Rc<dyn Fn(Vec<MaskRule>, &mut Window, &mut App)>;
 
 fn open_add(
     services: Services,
-    server: String,
+    server: ServerId,
     near: Option<Near>,
     done: Added,
     window: &mut Window,
@@ -484,7 +492,7 @@ struct ColumnRow {
 /// Picks a table or view, and which of its columns are masked with what.
 struct AddRules {
     services: Services,
-    server: String,
+    server: ServerId,
     dialect: Dialect,
     near: Option<Near>,
     database: Choice,
@@ -503,7 +511,7 @@ struct AddRules {
 impl AddRules {
     fn new(
         services: Services,
-        server: String,
+        server: ServerId,
         dialect: Dialect,
         near: Option<Near>,
         done: Added,
@@ -577,7 +585,7 @@ impl AddRules {
             .services
             .registry
             .read(cx)
-            .find(&server)
+            .get(&server)
             .map(|reg| reg.database.clone())
             .unwrap_or_default();
         let near = self.near.as_ref().map(|(db, _)| db.clone());

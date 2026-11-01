@@ -23,6 +23,7 @@ use wds_catalog::tree::Layout;
 use wds_catalog::{Dialect, Folder, Node, Quote};
 use wds_jdbc::{Column, Connection};
 
+use crate::connections::error_text;
 use crate::data_compare::Services;
 use crate::data_masking::Near;
 use crate::grid::{Cell, EditGrid, GridState};
@@ -31,8 +32,7 @@ use crate::message::Message;
 use crate::output_text::OutputText;
 use crate::register_dialog::section;
 use crate::script_generator::{self, Settings};
-use crate::servers::Registration;
-use crate::servers_panel::error_text;
+use crate::servers::{Registration, ServerId, id_of, name_of};
 use crate::session::{self, Session};
 use crate::table_form::{Choice, choice, picked};
 use crate::work_area::{Document, DocumentEvent};
@@ -50,7 +50,7 @@ const ERRORS_TOLD: usize = 10;
 /// `table` when one is chosen.
 pub fn open(
     services: Services,
-    server: Option<String>,
+    server: Option<ServerId>,
     near: Option<Near>,
     table: Option<String>,
     window: &mut Window,
@@ -64,14 +64,15 @@ pub fn open(
         .filter(|reg| crate::servers::dialect(&reg.server_type).is_some())
         .map(|reg| reg.name.clone().into())
         .collect();
-    let Some(first) = servers.first().cloned() else {
+    let Some(first) = servers.first() else {
         return Message::warning(TITLE, "Register a server first.").show(window, cx);
     };
-    let (server, near, table) =
-        match server.filter(|name| servers.iter().any(|s| s.as_ref() == name)) {
-            Some(server) => (server, near, table),
-            None => (first.to_string(), None, None),
-        };
+    let first = id_of(&services.registry, first, cx);
+    let offered = |id: &ServerId| servers.contains(&name_of(&services.registry, id, cx).into());
+    let (server, near, table) = match server.filter(offered) {
+        Some(server) => (server, near, table),
+        None => (first, None, None),
+    };
     let workspace = services.workspace.clone();
     let view = cx.new(|cx| ImportView::new(services, &servers, server, near, table, window, cx));
     window.defer(cx, move |window, cx| {
@@ -111,7 +112,7 @@ pub struct ImportView {
     read_as: Option<ReadAs>,
     reading: bool,
     servers: Choice,
-    server: String,
+    server: ServerId,
     near: Option<Near>,
     /// The table chosen in the tree, picked once listed.
     wanted: Option<String>,
@@ -139,7 +140,7 @@ impl ImportView {
     fn new(
         services: Services,
         servers: &[SharedString],
-        server: String,
+        server: ServerId,
         near: Option<Near>,
         wanted: Option<String>,
         window: &mut Window,
@@ -153,7 +154,12 @@ impl ImportView {
         let encoding = choice(&encodings, "UTF-8", window, cx);
         let delimiter = choice(&delimiters, "Auto", window, cx);
         let sheet = choice(&[], "", window, cx);
-        let servers = choice(servers, &server, window, cx);
+        let servers = choice(
+            servers,
+            &name_of(&services.registry, &server, cx),
+            window,
+            cx,
+        );
         let database = choice(&[], "", window, cx);
         let schema = choice(&[], "", window, cx);
         let table = choice(&[NEW_TABLE.into()], NEW_TABLE, window, cx);
@@ -184,7 +190,7 @@ impl ImportView {
                 this.read_file(window, cx)
             }),
             cx.subscribe_in(&servers, window, |this, _, _: &Event, window, cx| {
-                let server = picked(&this.servers, cx);
+                let server = id_of(&this.services.registry, &picked(&this.servers, cx), cx);
                 if server != this.server {
                     this.server = server;
                     this.near = None;
@@ -493,7 +499,7 @@ impl ImportView {
             .services
             .registry
             .read(cx)
-            .find(&server)
+            .get(&server)
             .map(|reg| reg.database.clone())
             .unwrap_or_default();
         let near = self.near.as_ref().map(|(db, _)| db.clone());
@@ -842,12 +848,11 @@ impl ImportView {
                             this.wanted = Some(name);
                             this.load_tables(window, cx);
                         });
-                        let _ = cx.update(|window, cx| {
+                        let _ = cx.update(|_, cx| {
                             let _ = servers.update(cx, |servers, cx| {
                                 servers.reload_matching(
                                     &server,
-                                    |node| matches!(node, Node::Folder { db, folder: Folder::Tables, .. } if *db == database),
-                                    window,
+                                    move |node| matches!(node, Node::Folder { db, folder: Folder::Tables, .. } if *db == database),
                                     cx,
                                 )
                             });
@@ -1034,11 +1039,11 @@ impl Focusable for ImportView {
 }
 
 impl Document for ImportView {
-    fn title(&self, _: &App) -> SharedString {
-        format!("Import Data: {}", self.server).into()
+    fn title(&self, cx: &App) -> SharedString {
+        format!("Import Data: {}", self.services.name(&self.server, cx)).into()
     }
 
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.server)
     }
 }

@@ -15,13 +15,14 @@ use gpui_kit::*;
 use wds_catalog::forms::{TypeDef, TypeKind, TypePart};
 use wds_catalog::{Dialect, Folder, Node};
 
+use crate::connections::Connections;
 use crate::grid::{Cell, EditGrid, GridState};
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
 use crate::options::Options;
 use crate::permissions::GrantsEditor;
 use crate::register_dialog::field;
-use crate::servers_panel::ServersPanel;
+use crate::servers::ServerId;
 use crate::table_form::{Choice, choice, input, picked};
 use crate::tree_menu::Target;
 use crate::view_form::sql_editor;
@@ -48,7 +49,7 @@ fn kind_label(kind: TypeKind) -> &'static str {
 
 /// A type, or the folder that lists them.
 pub struct DatatypeTarget {
-    pub server: String,
+    pub server: ServerId,
     pub dialect: Dialect,
     pub db: String,
     pub schema: String,
@@ -83,20 +84,14 @@ impl DatatypeTarget {
     }
 }
 
-fn reload(
-    target: &DatatypeTarget,
-    servers: &WeakEntity<ServersPanel>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn reload(target: &DatatypeTarget, servers: &WeakEntity<Connections>, cx: &mut App) {
     let db = target.db.clone();
     let _ = servers.update(cx, |servers, cx| {
         servers.reload_matching(
             &target.server,
-            |node| {
+            move |node| {
                 matches!(node, Node::Folder { db: d, folder: Folder::Datatypes, .. } if *d == db)
             },
-            window,
             cx,
         )
     });
@@ -105,7 +100,7 @@ fn reload(
 /// Reads the schemas, then opens the form.
 pub fn create(
     target: DatatypeTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     window: &mut Window,
     cx: &mut App,
@@ -140,7 +135,7 @@ pub fn create(
 /// Reads the type, its grants and the roles, then opens the form.
 pub fn alter(
     target: DatatypeTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     window: &mut Window,
     cx: &mut App,
@@ -151,7 +146,7 @@ pub fn alter(
 /// The datatype as Alter shows it, read only.
 pub fn properties(
     target: DatatypeTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     window: &mut Window,
     cx: &mut App,
@@ -161,7 +156,7 @@ pub fn properties(
 
 fn open(
     target: DatatypeTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     read_only: bool,
     window: &mut Window,
@@ -217,7 +212,7 @@ fn open(
 
 pub fn drop(
     target: DatatypeTarget,
-    servers: WeakEntity<ServersPanel>,
+    servers: WeakEntity<Connections>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -245,7 +240,7 @@ pub fn drop(
             .spawn(cx, async move |cx| {
                 let result = done.await;
                 let _ = cx.update(|window, cx| match result {
-                    Ok(()) => reload(&target, &servers, window, cx),
+                    Ok(()) => reload(&target, &servers, cx),
                     Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
                 });
             })
@@ -301,7 +296,7 @@ struct PartRow {
 }
 
 pub struct DatatypeForm {
-    servers: WeakEntity<ServersPanel>,
+    servers: WeakEntity<Connections>,
     target: DatatypeTarget,
     /// The loaded type, for Alter.
     original: Option<TypeDef>,
@@ -342,7 +337,7 @@ impl DatatypeForm {
         original: Option<TypeDef>,
         schemas: Vec<SharedString>,
         roles: Vec<(SharedString, bool)>,
-        servers: WeakEntity<ServersPanel>,
+        servers: WeakEntity<Connections>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -575,7 +570,7 @@ impl DatatypeForm {
                 cx.notify();
                 match result {
                     Ok(()) => {
-                        reload(&this.target, &this.servers, window, cx);
+                        reload(&this.target, &this.servers, cx);
                         cx.emit(DocumentEvent::Done);
                     }
                     Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
@@ -764,7 +759,7 @@ impl Focusable for DatatypeForm {
 }
 
 impl Document for DatatypeForm {
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.target.server)
     }
 

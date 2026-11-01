@@ -14,6 +14,7 @@ use crate::grid::{Cell, EditGrid, GridState, check, label};
 use crate::icons::AppIcon;
 use crate::property_grid::{Property, PropertyGrid, PropertyGridState};
 use crate::register_dialog::section;
+use crate::servers::ServerId;
 use crate::work_area::{Document, DocumentEvent, button_bar};
 
 const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
@@ -48,7 +49,7 @@ pub fn in_page_order(
 }
 
 pub struct DatabaseProperties {
-    server: String,
+    server: ServerId,
     name: String,
     pages: &'static [DatabasePage],
     rows: Vec<PageRows>,
@@ -62,7 +63,7 @@ pub struct DatabaseProperties {
 
 impl DatabaseProperties {
     pub fn new(
-        server: String,
+        server: ServerId,
         name: String,
         pages: &'static [DatabasePage],
         rows: Vec<PageRows>,
@@ -399,7 +400,7 @@ impl Focusable for DatabaseProperties {
 }
 
 impl Document for DatabaseProperties {
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.server)
     }
 

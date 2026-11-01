@@ -24,7 +24,7 @@ use crate::icons::AppIcon;
 use crate::message::Message;
 use crate::pick_dialog::{self, Pick};
 use crate::servers::{
-    self, DriverSetting, ENVIRONMENTS, Location, Registration, SERVER_TYPES, ServerType,
+    self, DriverSetting, ENVIRONMENTS, Location, Registration, SERVER_TYPES, ServerId, ServerType,
 };
 use crate::session::Session;
 use wds_catalog::tree::Layout;
@@ -67,9 +67,9 @@ pub enum Opening {
     /// Into the server group with this path ("" for none).
     Register(String),
     /// A new registration with the settings of this one.
-    Clone(String),
+    Clone(ServerId),
     /// Server Properties.
-    Edit(String),
+    Edit(ServerId),
 }
 
 /// Opens the dialog as a modal child of `window`, centred on it.
@@ -99,7 +99,7 @@ pub struct RegisterDialog {
     /// Name of the registration being edited; `None` when registering.
     editing: Option<String>,
     /// The edited registration's ID; a new one gets its own when saved.
-    id: String,
+    id: ServerId,
     /// The masking rules of the server edited or cloned, kept as they are.
     masking: Masking,
     type_ix: usize,
@@ -161,12 +161,17 @@ impl RegisterDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (source, editing, group) = match opening {
-            Opening::Register(group) => (None, None, group),
-            Opening::Clone(name) => (Some(name), None, String::new()),
-            Opening::Edit(name) => (Some(name.clone()), Some(name), String::new()),
+        let (source, edit, group) = match opening {
+            Opening::Register(group) => (None, false, group),
+            Opening::Clone(server) => (Some(server), false, String::new()),
+            Opening::Edit(server) => (Some(server), true, String::new()),
         };
-        let existing = source.and_then(|name| registry.read(cx).find(&name).cloned());
+        let existing = source.and_then(|server| registry.read(cx).get(&server).cloned());
+        // By the name it is saved under.
+        let editing = existing
+            .as_ref()
+            .filter(|_| edit)
+            .map(|reg| reg.name.clone());
         let password = existing
             .as_ref()
             .and_then(ServerRegistry::password)
@@ -274,7 +279,7 @@ impl RegisterDialog {
             masking: reg.masking,
             id: match editing {
                 Some(_) => reg.id,
-                None => String::new(),
+                None => ServerId::default(),
             },
             registry,
             editing,
@@ -1251,7 +1256,7 @@ impl RegisterDialog {
 
     /// What `wds conn` finds the server by.
     fn id_field(&self, cx: &App) -> Div {
-        let id = self.id.clone();
+        let id = self.id.as_str().to_owned();
         field(
             "ID:",
             h_flex()

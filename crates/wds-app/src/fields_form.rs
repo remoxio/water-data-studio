@@ -14,11 +14,12 @@ use gpui_kit::*;
 use wds_catalog::accounts::{Setting, SettingKind};
 use wds_catalog::{Dialect, Folder, Node, Row};
 
+use crate::connections::Connections;
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
 use crate::options::Options;
 use crate::register_dialog::field;
-use crate::servers_panel::ServersPanel;
+use crate::servers::ServerId;
 use crate::table_form::{Choice, choice, picked};
 use crate::view_form::sql_editor;
 use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
@@ -29,7 +30,7 @@ const UNSET: &str = "<Default>";
 /// An object of a folder the dialect describes by fields, or the folder;
 /// `db` is where the statements run.
 pub struct FieldsTarget {
-    pub server: String,
+    pub server: ServerId,
     pub dialect: Dialect,
     pub db: String,
     pub folder: Folder,
@@ -37,21 +38,15 @@ pub struct FieldsTarget {
     pub name: Option<String>,
 }
 
-fn reload(
-    target: &FieldsTarget,
-    servers: &WeakEntity<ServersPanel>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn reload(target: &FieldsTarget, servers: &WeakEntity<Connections>, cx: &mut App) {
     let folder = target.folder;
     let _ = servers.update(cx, |servers, cx| {
         servers.reload_matching(
             &target.server,
-            |node| {
+            move |node| {
                 matches!(node, Node::Folder { folder: f, .. } if *f == folder)
                     || folder == Folder::Tablespaces && matches!(node, Node::Tablespaces)
             },
-            window,
             cx,
         )
     });
@@ -60,7 +55,7 @@ fn reload(
 /// DROP, where the dialect has no command for it; asks first.
 pub fn drop(
     target: FieldsTarget,
-    servers: WeakEntity<ServersPanel>,
+    servers: WeakEntity<Connections>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -95,7 +90,7 @@ pub fn drop(
                 .spawn(cx, async move |cx| {
                     let result = done.await;
                     let _ = cx.update(|window, cx| match result {
-                        Ok(()) => reload(&target, &servers, window, cx),
+                        Ok(()) => reload(&target, &servers, cx),
                         Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
                     });
                 })
@@ -107,7 +102,7 @@ pub fn drop(
 /// Reads the lists, and the object for Alter, then opens the form.
 pub fn open(
     target: FieldsTarget,
-    servers: Entity<ServersPanel>,
+    servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     read_only: bool,
     window: &mut Window,
@@ -158,7 +153,7 @@ enum State {
 }
 
 pub struct FieldsForm {
-    servers: WeakEntity<ServersPanel>,
+    servers: WeakEntity<Connections>,
     target: FieldsTarget,
     name: Entity<InputState>,
     /// Alter's values as read.
@@ -178,7 +173,7 @@ impl FieldsForm {
         target: FieldsTarget,
         rows: Vec<Vec<Row>>,
         read_only: bool,
-        servers: WeakEntity<ServersPanel>,
+        servers: WeakEntity<Connections>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -339,7 +334,7 @@ impl FieldsForm {
                 cx.notify();
                 match result {
                     Ok(()) => {
-                        reload(&this.target, &this.servers, window, cx);
+                        reload(&this.target, &this.servers, cx);
                         cx.emit(DocumentEvent::Done);
                     }
                     Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
@@ -409,7 +404,7 @@ impl Focusable for FieldsForm {
 }
 
 impl Document for FieldsForm {
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.target.server)
     }
 

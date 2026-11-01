@@ -37,6 +37,7 @@ use crate::options::Options;
 use crate::query_builder_dialogs as dialogs;
 use crate::result_grid::ResultGrid;
 use crate::script_generator::{self, Settings};
+use crate::servers::ServerId;
 use crate::sql_highlighter;
 use crate::table_form::{Choice, choice, picked};
 use crate::toolbar::separator;
@@ -140,7 +141,7 @@ enum Deck {
 /// with `table` in it, once read.
 pub fn open(
     services: Services,
-    server: String,
+    server: ServerId,
     near: Near,
     table: Option<(String, String, bool)>,
     window: &mut Window,
@@ -162,7 +163,7 @@ pub fn open(
 
 pub struct QueryBuilderView {
     services: Services,
-    server: String,
+    server: ServerId,
     dialect: Dialect,
     database: Choice,
     schema: Choice,
@@ -201,7 +202,7 @@ pub struct QueryBuilderView {
 impl QueryBuilderView {
     fn new(
         services: Services,
-        server: String,
+        server: ServerId,
         dialect: Dialect,
         near: Near,
         table: Option<(String, String, bool)>,
@@ -660,7 +661,7 @@ impl QueryBuilderView {
             .services
             .registry
             .read(cx)
-            .find(&self.server)
+            .get(&self.server)
             .cloned()
             .map(|reg| reg.in_database(&database));
         self.running = true;
@@ -1826,10 +1827,11 @@ impl Focusable for QueryBuilderView {
 
 impl Document for QueryBuilderView {
     fn title(&self, cx: &App) -> SharedString {
-        format!("{TITLE}: {} › {}", self.server, picked(&self.database, cx)).into()
+        let server = self.services.name(&self.server, cx);
+        format!("{TITLE}: {server} › {}", picked(&self.database, cx)).into()
     }
 
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.server)
     }
 }

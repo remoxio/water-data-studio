@@ -2,14 +2,15 @@
 
 use gpui_kit::*;
 
+use crate::connections::Connections;
 use crate::pick_dialog::{self, Pick};
-use crate::servers_panel::ServersPanel;
+use crate::servers::ServerId;
 
 /// `done` gets the collation picked, empty for the database's.
 #[allow(clippy::too_many_arguments)]
 pub fn open(
-    servers: WeakEntity<ServersPanel>,
-    server: &str,
+    servers: WeakEntity<Connections>,
+    server: &ServerId,
     database: &str,
     sql: &'static str,
     current: &str,

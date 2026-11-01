@@ -33,12 +33,12 @@ use wds_catalog::admin::{
 use wds_catalog::{Dialect, Row};
 
 use crate::client_tools::Heard;
+use crate::connections::{Connections, error_text};
 use crate::icons::AppIcon;
 use crate::message::Message;
 use crate::options::Options;
 use crate::register_dialog::{field, section};
-use crate::servers::Registration;
-use crate::servers_panel::{ServersPanel, error_text};
+use crate::servers::{Registration, ServerId};
 use crate::session::{self, Session};
 use crate::value_viewer::size_text;
 use crate::workspace::Workspace;
@@ -49,7 +49,7 @@ const WIDTH: f32 = 600.;
 /// Where a task works.
 #[derive(Clone)]
 pub struct Place {
-    pub server: String,
+    pub server: ServerId,
     /// "" where it is still to be named: Restore on the Databases folder.
     /// A schema, where the dialect's tasks are a schema's.
     pub database: String,
@@ -62,7 +62,7 @@ pub struct Place {
     /// The database's own registration, for what runs in it.
     pub own: Registration,
     pub workspace: WeakEntity<Workspace>,
-    pub servers: WeakEntity<ServersPanel>,
+    pub servers: WeakEntity<Connections>,
 }
 
 impl Place {
@@ -104,7 +104,7 @@ impl Place {
     }
 
     /// Reads the server's databases again, or the schemas.
-    pub(crate) fn reload(&self, window: &mut Window, cx: &mut App) {
+    pub(crate) fn reload(&self, cx: &mut App) {
         let server = self.server.clone();
         let node = match self.admin().exports() {
             true => self.dialect.schemas_node(&self.db),
@@ -112,7 +112,7 @@ impl Place {
         };
         let _ = self
             .servers
-            .update(cx, |servers, cx| servers.reload(&server, &node, window, cx));
+            .update(cx, |servers, cx| servers.reload(&server, &node, cx));
     }
 }
 
@@ -482,7 +482,7 @@ impl OfflineDialog {
                         told,
                         window,
                         cx,
-                        |place, window, cx| place.reload(window, cx),
+                        |place, _, cx| place.reload(cx),
                     )
                 });
             })
@@ -552,7 +552,7 @@ pub fn bring_online(place: Place, window: &mut Window, cx: &mut App) {
                 Ok(()) => {
                     let told = format!("{} is online.", place.database);
                     window.push_notification(Notification::success(told), cx);
-                    place.reload(window, cx);
+                    place.reload(cx);
                 }
                 Err(err) => Message::error("Bring Online", err).show(window, cx),
             });
@@ -1593,7 +1593,7 @@ impl RestoreDialog {
                             told,
                             window,
                             cx,
-                            |place, window, cx| place.reload(window, cx),
+                            |place, _, cx| place.reload(cx),
                         )
                     });
                 })

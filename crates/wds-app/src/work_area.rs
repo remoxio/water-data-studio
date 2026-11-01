@@ -18,7 +18,7 @@ use gpui_kit::*;
 use crate::icons::AppIcon;
 use crate::message::Message;
 use crate::options::{Options, TAB_POSITION};
-use crate::servers;
+use crate::servers::{self, ServerId};
 use wds_servers::registry::ServerRegistry;
 
 const STRIPE: Pixels = px(6.);
@@ -63,7 +63,7 @@ pub trait Document: Render + Focusable + EventEmitter<DocumentEvent> {
     }
 
     /// The server the document works on, whose tab colour marks its tab.
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         None
     }
 
@@ -118,7 +118,7 @@ trait DocumentHandle {
     fn view(&self) -> AnyView;
     fn title(&self, cx: &App) -> SharedString;
     fn has_changes(&self, cx: &App) -> bool;
-    fn server(&self, cx: &App) -> Option<String>;
+    fn server(&self, cx: &App) -> Option<ServerId>;
     fn discard_text(&self, cx: &App) -> &'static str;
     fn closed(&self, cx: &mut App);
     fn activated(&self, cx: &mut App);
@@ -160,8 +160,8 @@ impl<T: Document> DocumentHandle for Entity<T> {
         self.read(cx).has_changes(cx)
     }
 
-    fn server(&self, cx: &App) -> Option<String> {
-        self.read(cx).server().map(str::to_owned)
+    fn server(&self, cx: &App) -> Option<ServerId> {
+        self.read(cx).server().cloned()
     }
 
     fn discard_text(&self, cx: &App) -> &'static str {
@@ -550,7 +550,7 @@ impl WorkArea {
     /// The tab colour of the document's server.
     fn tab_color(&self, tab: &dyn DocumentHandle, cx: &App) -> Option<Hsla> {
         let server = tab.server(cx)?;
-        servers::tab_color(&self.registry.read(cx).find(&server)?.tab_color)
+        servers::tab_color(&self.registry.read(cx).get(&server)?.tab_color)
     }
 
     fn message_place(&self) -> Option<Bounds<Pixels>> {

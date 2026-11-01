@@ -14,13 +14,14 @@ use wds_catalog::accounts::{AccountDef, Accounts, ObjectGrant, Privileges, Setti
 use wds_catalog::table::Privilege;
 use wds_catalog::{Dialect, Folder, Node, Row};
 
+use crate::connections::Connections;
 use crate::grid::{Cell, EditGrid, GridState, tool_button};
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
 use crate::options::Options;
 use crate::permissions::{self, PRIVILEGE_WIDTH, cycle, legend, privilege_cell, privilege_width};
 use crate::register_dialog::field;
-use crate::servers_panel::ServersPanel;
+use crate::servers::ServerId;
 use crate::sql_highlighter;
 use crate::table_form::{Choice, choice, picked};
 use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
@@ -48,12 +49,12 @@ enum Page {
 /// run in, and the dialect's accounts.
 #[derive(Clone)]
 pub struct Place {
-    pub servers: WeakEntity<ServersPanel>,
+    pub servers: WeakEntity<Connections>,
     pub work_area: WeakEntity<WorkArea>,
     pub dialect: Dialect,
     /// The server's, or a database's (SQL Server's users).
     pub accounts: &'static dyn Accounts,
-    pub server: String,
+    pub server: ServerId,
     pub database: String,
     /// Where the accounts are listed: the database's Users and Roles, or
     /// none for the server's.
@@ -448,7 +449,7 @@ impl AccountForm {
                 cx.notify();
                 match result {
                     Ok(()) => {
-                        reload_security(&this.place, window, cx);
+                        reload_security(&this.place, cx);
                         cx.emit(DocumentEvent::Done);
                     }
                     Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
@@ -830,18 +831,17 @@ impl AccountForm {
 
 /// Reloads the Security folders, or the database's Users and Roles, after
 /// a change.
-pub fn reload_security(place: &Place, window: &mut Window, cx: &mut App) {
+pub fn reload_security(place: &Place, cx: &mut App) {
     let server = place.server.clone();
     let listed_in = place.listed_in.clone();
     let _ = place.servers.update(cx, |servers, cx| {
         servers.reload_matching(
             &server,
-            |node| match (&listed_in, node) {
+            move |node| match (&listed_in, node) {
                 (None, Node::Roles { db: None, .. } | Node::Members { .. }) => true,
                 (Some(db), Node::Roles { db: Some(d), .. }) => d == db,
                 _ => false,
             },
-            window,
             cx,
         )
     });
@@ -856,7 +856,7 @@ impl Focusable for AccountForm {
 }
 
 impl Document for AccountForm {
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.place.server)
     }
 
@@ -1372,7 +1372,7 @@ impl Focusable for ObjectPermissionsForm {
 }
 
 impl Document for ObjectPermissionsForm {
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.place.server)
     }
 

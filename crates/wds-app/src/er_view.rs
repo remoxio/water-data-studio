@@ -31,6 +31,7 @@ use crate::icons::AppIcon;
 use crate::menus::{Save, SaveAs};
 use crate::message::Message;
 use crate::script_generator::{self as setup, Progress, Report, Settings, Tab};
+use crate::servers::ServerId;
 use crate::toolbar::separator;
 use crate::work_area::{Document, DocumentEvent};
 
@@ -62,7 +63,11 @@ actions!(er_view, [RemoveFromDiagram]);
 struct Saved {
     format: String,
     version: u32,
+    /// By name, as another computer has it registered too.
     server: String,
+    /// This computer's, which a rename keeps.
+    #[serde(default)]
+    server_id: Option<ServerId>,
     database: String,
     schema: Option<String>,
     tables: bool,
@@ -170,9 +175,17 @@ pub fn open_file(
             return None;
         }
     };
-    let dialect = services.dialect(&saved.server, cx);
+    let server = {
+        let registry = services.registry.read(cx);
+        let by_id = saved.server_id.as_ref().and_then(|id| registry.get(id));
+        by_id
+            .or_else(|| registry.find(&saved.server))
+            .map(|reg| reg.id.clone())
+            .unwrap_or_default()
+    };
+    let dialect = services.dialect(&server, cx);
     let mut settings = Settings::of_diagram(
-        saved.server.clone(),
+        server,
         saved.database.clone(),
         saved.schema.clone(),
         dialect,
@@ -257,6 +270,7 @@ pub fn read<F: Fn(Progress, &mut AsyncApp) + 'static>(
 ) -> impl Future<Output = Result<Diagram, String>> + use<F> {
     let progress: Report = Rc::new(progress);
     let dialect = services.dialect(&settings.server, cx);
+    let name = services.name(&settings.server, cx);
     let servers = services.servers.clone();
     let listing = {
         let progress = progress.clone();
@@ -270,7 +284,7 @@ pub fn read<F: Fn(Progress, &mut AsyncApp) + 'static>(
     let mut cx = cx.to_async();
     async move {
         let (Some(dialect), Some(listed)) = (dialect, listed) else {
-            return Err(format!("{} cannot be drawn yet.", settings.server));
+            return Err(format!("{name} cannot be drawn yet."));
         };
         let objects: Vec<Scripted> = listed
             .await?
@@ -886,7 +900,7 @@ impl ErView {
         }
     }
 
-    fn saved(&self) -> Saved {
+    fn saved(&self, cx: &App) -> Saved {
         let s = &self.settings;
         let object = |(folder, schema, name): &setup::Key| SavedObject {
             view: *folder == Folder::Views,
@@ -898,7 +912,8 @@ impl ErView {
         Saved {
             format: FORMAT.to_owned(),
             version: 1,
-            server: s.server.clone(),
+            server: self.services.name(&s.server, cx),
+            server_id: Some(s.server.clone()),
             database: s.database.clone(),
             schema: s.schema.clone(),
             tables: s.folders.contains(&Folder::Tables),
@@ -976,7 +991,7 @@ impl ErView {
     }
 
     fn write(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let json = serde_json::to_vec_pretty(&self.saved()).expect("a diagram is JSON");
+        let json = serde_json::to_vec_pretty(&self.saved(cx)).expect("a diagram is JSON");
         match wds_servers::files::write_atomic(&path, &json) {
             Ok(()) => {
                 self.folder = path.parent().map(Path::to_path_buf);
@@ -1638,10 +1653,10 @@ impl Focusable for ErView {
 }
 
 impl Document for ErView {
-    fn title(&self, _: &App) -> SharedString {
+    fn title(&self, cx: &App) -> SharedString {
         match self.file.as_ref().and_then(|file| file.file_stem()) {
             Some(name) => name.to_string_lossy().into_owned().into(),
-            None => format!("ER Diagram: {}", self.settings.label()).into(),
+            None => format!("ER Diagram: {}", self.settings.label(&self.services, cx)).into(),
         }
     }
 
@@ -1653,7 +1668,7 @@ impl Document for ErView {
         "Closing the diagram will discard changes you've made."
     }
 
-    fn server(&self) -> Option<&str> {
+    fn server(&self) -> Option<&ServerId> {
         Some(&self.settings.server)
     }
 }

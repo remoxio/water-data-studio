@@ -1,5 +1,6 @@
-//! The Servers panel. Children load on first expand, on the session of the
-//! node's (server, database); the GPUI Kit `Tree` is rebuilt from the model.
+//! The Servers panel. Children load on first expand, on the connections'
+//! session of the node's (server, database); the GPUI Kit `Tree` is rebuilt
+//! from the model.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -10,15 +11,16 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, WindowExt, h_flex, v_flex}
 use gpui_kit::*;
 use wds_catalog::tree::Lister;
 use wds_catalog::{Child, Dialect, Expand, Folder, Kind as CatalogKind, Node, Query, Quote, Row};
-use wds_jdbc::{Connection, ResultTable, ServerInfo, StatementResult};
 
+use crate::connections::{
+    Connections, ConnectionsEvent, LoadError, THREAD_STOPPED, catalog_for, readable,
+};
 use crate::icons::AppIcon;
 use crate::login_dialog::{self, Login};
 use crate::menus::{self, Refresh};
 use crate::message::Message;
 use crate::options::Options;
-use crate::servers::Registration;
-use crate::session::{self, Session};
+use crate::servers::{Registration, ServerId};
 use crate::tree_menu::{self, Target};
 use crate::tree_row::{Click, DraggedObjects, OnDrop, tree_row};
 use crate::tree_search::{QuickSearch, Typed};
@@ -47,7 +49,7 @@ enum Kind {
     /// A server group: its path, "/"-separated.
     Group(String),
     Catalog {
-        server: String,
+        server: ServerId,
         node: Node,
     },
 }
@@ -82,7 +84,7 @@ impl TreeNode {
     }
 
     /// Takes the servers' nodes out of this one and its groups.
-    fn take_servers(&mut self, servers: &mut HashMap<String, TreeNode>) {
+    fn take_servers(&mut self, servers: &mut HashMap<ServerId, TreeNode>) {
         for mut node in self.children.drain(..) {
             match &node.kind {
                 Kind::Catalog { server, .. } => {
@@ -100,7 +102,7 @@ impl TreeNode {
         path: &str,
         groups: &[String],
         servers: &[Registration],
-        nodes: &mut HashMap<String, TreeNode>,
+        nodes: &mut HashMap<ServerId, TreeNode>,
         collapsed: &HashSet<String>,
     ) {
         for group in groups.iter().filter(|g| parent_group(g) == path) {
@@ -109,21 +111,24 @@ impl TreeNode {
             self.children.push(node);
         }
         for reg in servers.iter().filter(|s| s.group == path) {
-            if let Some(node) = nodes.remove(&reg.name) {
+            if let Some(node) = nodes.remove(&reg.id) {
                 self.children.push(node);
             }
         }
     }
 
-    fn server(server: &str) -> Self {
-        Self::catalog(server, server, None, Child::new(Node::Server))
+    /// Its id starts with the server's ID, which stays when it is renamed.
+    fn server(reg: &Registration) -> Self {
+        let mut node = Self::catalog(reg.id.as_str(), &reg.id, None, Child::new(Node::Server));
+        node.label = reg.name.clone().into();
+        node
     }
 
     /// Ids are paths: one object can be listed in several places.
-    fn catalog(parent_id: &str, server: &str, dialect: Option<Dialect>, child: Child) -> Self {
+    fn catalog(parent_id: &str, server: &ServerId, dialect: Option<Dialect>, child: Child) -> Self {
         let Child { node, empty, note } = child;
         let label = match (&node, dialect) {
-            (Node::Server, _) => server.into(),
+            (Node::Server, _) => SharedString::default(),
             (other, Some(dialect)) => dialect.label(other).into(),
             (other, None) => other.label().into(),
         };
@@ -133,7 +138,7 @@ impl TreeNode {
             // Known to be empty: shown without an expander.
             load: if empty { Load::Loaded } else { Load::NotLoaded },
             kind: Kind::Catalog {
-                server: server.to_owned(),
+                server: server.clone(),
                 node,
             },
             expanded: false,
@@ -150,7 +155,7 @@ impl TreeNode {
         self.children.iter().find_map(|child| child.find(id))
     }
 
-    fn find_catalog(&self, server: &str, node: &Node) -> Option<SharedString> {
+    fn find_catalog(&self, server: &ServerId, node: &Node) -> Option<SharedString> {
         if let Kind::Catalog {
             server: own_server,
             node: own_node,
@@ -166,7 +171,12 @@ impl TreeNode {
     }
 
     /// The ids of the loaded nodes of `server` that `matches` picks.
-    fn collect(&self, server: &str, matches: &dyn Fn(&Node) -> bool, ids: &mut Vec<SharedString>) {
+    fn collect(
+        &self,
+        server: &ServerId,
+        matches: &dyn Fn(&Node) -> bool,
+        ids: &mut Vec<SharedString>,
+    ) {
         if let Kind::Catalog {
             server: own_server,
             node,
@@ -234,52 +244,10 @@ impl TreeNode {
     }
 }
 
-#[derive(Clone)]
-struct Credentials {
-    login: String,
-    password: String,
-}
-
-/// A login other than the server's own, for one tool's queries; it has
-/// connections of its own.
-#[derive(Clone, PartialEq)]
-pub struct LoginAs {
-    pub login: String,
-    pub password: String,
-    /// What an Oracle session connects as; empty for a normal one.
-    pub role: String,
-}
-
-/// The name `login`'s connections to `server` are kept under.
-fn session_server(server: &str, login: Option<&LoginAs>) -> String {
-    match login {
-        Some(login) => format!("{server}\u{1}{}\u{1}{}", login.login, login.role),
-        None => server.to_owned(),
-    }
-}
-
-struct LoadError {
-    message: String,
-    /// The server refused the login, so asking again may help.
-    login_rejected: bool,
-    /// The SSH server's key is not known: trusting it may help.
-    unknown_key: Option<Box<HostKey>>,
-}
-
-impl From<String> for LoadError {
-    fn from(message: String) -> Self {
-        Self {
-            message,
-            login_rejected: false,
-            unknown_key: None,
-        }
-    }
-}
-
 struct Request {
     id: SharedString,
     generation: u64,
-    server: String,
+    server: ServerId,
     catalog: Node,
     children: Lister,
 }
@@ -301,15 +269,15 @@ struct Look {
 
 pub struct ServersPanel {
     registry: Entity<ServerRegistry>,
+    connections: Entity<Connections>,
     tree: Entity<TreeState>,
     /// Passes focus on to the tree.
     focus_handle: FocusHandle,
     root: TreeNode,
-    known: HashMap<String, Registration>,
-    sessions: HashMap<(String, String), Session>,
+    /// As last synced, for what the rows show.
+    known: HashMap<ServerId, Registration>,
     generation: u64,
-    credentials: HashMap<String, Credentials>,
-    awaiting_login: HashMap<String, Vec<SharedString>>,
+    awaiting_login: HashMap<ServerId, Vec<SharedString>>,
     /// Selected row hidden by a reload.
     hidden_selection: Option<SharedString>,
     /// The tree highlights the last right-clicked row until a rebuild.
@@ -330,17 +298,18 @@ pub struct ServersPanel {
 
 impl ServersPanel {
     pub fn new(
-        registry: Entity<ServerRegistry>,
+        connections: Entity<Connections>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let registry = connections.read(cx).registry().clone();
         let tree = cx.new(|cx| TreeState::new(cx));
         let focus_handle = cx.focus_handle();
         let subscriptions = vec![
             cx.on_focus(&focus_handle, window, |this, window, cx| {
                 this.tree.update(cx, |tree, cx| tree.focus(window, cx))
             }),
-            cx.observe(&registry, |this, _, cx| this.sync_servers(cx)),
+            cx.subscribe_in(&connections, window, Self::connections_changed),
             // Server › DBA Tools follows the selected server.
             cx.observe(&tree, |this, tree, cx| {
                 let server_type = this.selected_target(cx).map(|target| target.server_type);
@@ -361,6 +330,7 @@ impl ServersPanel {
         ];
         let mut this = Self {
             registry,
+            connections,
             tree,
             focus_handle,
             root: TreeNode {
@@ -374,9 +344,7 @@ impl ServersPanel {
                 note: None,
             },
             known: HashMap::new(),
-            sessions: HashMap::new(),
             generation: 0,
-            credentials: HashMap::new(),
             awaiting_login: HashMap::new(),
             hidden_selection: None,
             right_clicked: false,
@@ -388,8 +356,24 @@ impl ServersPanel {
             quick: QuickSearch::default(),
             _subscriptions: subscriptions,
         };
-        this.sync_servers(cx);
+        this.sync_servers(&[], cx);
         this
+    }
+
+    fn connections_changed(
+        &mut self,
+        _: &Entity<Connections>,
+        event: &ConnectionsEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ConnectionsEvent::Synced { reset } => self.sync_servers(reset, cx),
+            ConnectionsEvent::Reload { server, node } => self.reload(server, node, window, cx),
+            ConnectionsEvent::ReloadMatching { server, matches } => {
+                self.reload_matching(server, |node| matches(node), window, cx)
+            }
+        }
     }
 
     fn end_quick(&mut self, cx: &mut Context<Self>) {
@@ -455,7 +439,7 @@ impl ServersPanel {
         self.menu_target(&self.tree.read(cx).selected_item()?.id)
     }
 
-    pub fn selected_server(&self, cx: &App) -> Option<String> {
+    pub fn selected_server(&self, cx: &App) -> Option<ServerId> {
         let item = self.tree.read(cx).selected_item()?;
         match &self.root.find(&item.id)?.kind {
             Kind::Catalog { server, .. } => Some(server.clone()),
@@ -542,323 +526,9 @@ impl ServersPanel {
             .unwrap_or_default()
     }
 
-    /// The database `server` is registered with; may be empty.
-    pub fn registered_database(&self, server: &str) -> Option<String> {
-        Some(self.known.get(server)?.database.clone())
-    }
-
-    pub fn login_name(&self, server: &str) -> Option<String> {
-        match self.credentials.get(server) {
-            Some(credentials) => Some(credentials.login.clone()),
-            None => Some(self.known.get(server)?.login.clone()),
-        }
-    }
-
-    /// A Query Analyzer's title on `server`, and the login it runs as.
-    pub fn query_title(&self, server: &str) -> Option<(String, String)> {
-        let login = self.login_name(server)?;
-        Some((self.known.get(server)?.tab_title(&login), login))
-    }
-
-    /// Every registered server's name, with its group, type and host, by
-    /// group.
-    pub fn server_list(&self) -> Vec<(SharedString, SharedString)> {
-        let mut regs: Vec<&Registration> = self.known.values().collect();
-        regs.sort_by(|a, b| (&a.group, &a.name).cmp(&(&b.group, &b.name)));
-        regs.into_iter()
-            .map(|reg| {
-                let at = match (reg.host.trim(), reg.port) {
-                    ("", _) => reg.database.clone(),
-                    (host, Some(port)) => format!("{host}:{port}"),
-                    (host, None) => host.to_owned(),
-                };
-                let mut parts = vec![reg.server_type.clone(), at];
-                if !reg.group.is_empty() {
-                    parts.insert(0, reg.group.replace('/', " › "));
-                }
-                parts.retain(|part| !part.is_empty());
-                (reg.name.clone().into(), parts.join(" · ").into())
-            })
-            .collect()
-    }
-
-    /// The registration with the login known for `server`, connecting to
-    /// `database`; `None` until a login is known.
-    pub fn server_type(&self, server: &str) -> Option<&str> {
-        Some(&self.known.get(server)?.server_type)
-    }
-
-    /// The registration with another login than the panel's.
-    pub fn registration_as(
-        &self,
-        server: &str,
-        database: &str,
-        login: &str,
-        password: &str,
-    ) -> Option<Registration> {
-        let reg = self.known.get(server)?.clone();
-        let reg = Registration {
-            login: login.to_owned(),
-            password: password.to_owned(),
-            ..reg
-        };
-        Some(reg.in_database(database))
-    }
-
-    pub fn registration_for(&mut self, server: &str, database: &str) -> Option<Registration> {
-        self.registration_with(server, database, None)
-    }
-
-    /// The registration of `server` in `database`, logged in as `login`, else
-    /// as the server's own login.
-    pub(crate) fn registration_with(
+    fn reload(
         &mut self,
-        server: &str,
-        database: &str,
-        login: Option<&LoginAs>,
-    ) -> Option<Registration> {
-        let reg = self.known.get(server)?.clone();
-        let reg = match login {
-            Some(login) => Registration {
-                login: login.login.clone(),
-                password: login.password.clone(),
-                role: login.role.clone(),
-                ..reg
-            },
-            None => {
-                let credentials = self.credentials_for(&reg)?;
-                Registration {
-                    login: credentials.login,
-                    password: credentials.password,
-                    ..reg
-                }
-            }
-        };
-        Some(reg.in_database(database))
-    }
-
-    /// The databases of `server` that accept connections, from its catalog.
-    pub fn databases(
-        &mut self,
-        server: &str,
-    ) -> impl Future<Output = Result<Vec<String>, String>> + use<> {
-        self.databases_as(server, None)
-    }
-
-    /// The same, logged in as `login`.
-    pub fn databases_as(
-        &mut self,
-        server: &str,
-        login: Option<&LoginAs>,
-    ) -> impl Future<Output = Result<Vec<String>, String>> + use<> {
-        let known = self.known.get(server).cloned();
-        let filter = known
-            .as_ref()
-            .map(|reg| reg.filter.clone())
-            .unwrap_or_default();
-        let query = known.as_ref().and_then(catalog_for).and_then(|dialect| {
-            match dialect.expand(&Node::Databases) {
-                Expand::Query(query) => Some(query),
-                Expand::Fixed(_) => None,
-            }
-        });
-        let reg = match (known, &query) {
-            (Some(known), Some(query)) => {
-                let database = query.database.clone().unwrap_or(known.database);
-                self.registration_with(server, &database, login)
-            }
-            _ => None,
-        };
-        let done = match (reg, query) {
-            (Some(reg), Some(query)) => {
-                let session = self
-                    .sessions
-                    .entry((session_server(server, login), reg.database.clone()))
-                    .or_insert_with(Session::new);
-                let (sql, params, children) = (query.sql, query.params, query.children);
-                Ok(session.run(move |conn| {
-                    run_query(conn, reg, sql, &params)
-                        .map(|rows| children.list(&Node::Databases, &rows))
-                        .map_err(|err| error_text(&err.message))
-                }))
-            }
-            _ => Err(format!("Not connected to {server}.")),
-        };
-        async move {
-            let children = done?
-                .await
-                .map_err(|_| "The connection thread stopped unexpectedly.".to_owned())??;
-            Ok(children
-                .into_iter()
-                .filter(|child| !child.empty && filter.shows(&child.node))
-                .map(|child| child.node.label())
-                .collect())
-        }
-    }
-
-    /// Runs the queries in order on the tree's connection to `database`, and
-    /// returns their rows.
-    pub fn query_all(
-        &mut self,
-        server: &str,
-        database: &str,
-        queries: Vec<(&'static str, Vec<String>)>,
-    ) -> impl Future<Output = Result<Vec<Vec<Row>>, String>> + use<> {
-        self.query_all_as(server, database, None, queries)
-    }
-
-    /// The same, logged in as `login`.
-    pub fn query_all_as(
-        &mut self,
-        server: &str,
-        database: &str,
-        login: Option<&LoginAs>,
-        queries: Vec<(&'static str, Vec<String>)>,
-    ) -> impl Future<Output = Result<Vec<Vec<Row>>, String>> + use<> {
-        let job = self.connection_job_as(server, database, login, move |conn, reg| {
-            queries
-                .iter()
-                .map(|(sql, params)| run_query(conn, reg.clone(), sql, params))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|err| error_text(&err.message))
-        });
-        async move {
-            job?.await
-                .unwrap_or_else(|_| Err(THREAD_STOPPED.to_owned()))
-        }
-    }
-
-    /// Runs `sql` on the tree's connection to `database`: its first result
-    /// set, with the columns, at most `max_rows` rows of it.
-    pub fn query_table(
-        &mut self,
-        server: &str,
-        database: &str,
-        sql: String,
-        max_rows: Option<usize>,
-    ) -> impl Future<Output = Result<ResultTable, String>> + use<> {
-        let job = self.connection_job(server, database, move |conn, reg| {
-            connect(conn, reg).map_err(|err| error_text(&err.message))?;
-            let results = conn
-                .as_ref()
-                .expect("connected above")
-                .execute_checked(&sql, max_rows)
-                .map_err(|err| error_text(&err.to_string()))?;
-            results
-                .into_iter()
-                .find_map(|result| match result {
-                    StatementResult::Rows(table) => Some(table),
-                    _ => None,
-                })
-                .ok_or_else(|| "The query returns no rows.".to_owned())
-        });
-        async move {
-            job?.await
-                .unwrap_or_else(|_| Err(THREAD_STOPPED.to_owned()))
-        }
-    }
-
-    /// Runs the statements in one transaction, rolled back on an error.
-    pub fn execute_all(
-        &mut self,
-        server: &str,
-        database: &str,
-        statements: Vec<String>,
-    ) -> impl Future<Output = Result<(), String>> + use<> {
-        let job = self.connection_job(server, database, move |conn, reg| {
-            transaction(conn, reg, &statements, None, true)
-        });
-        async move {
-            job?.await
-                .unwrap_or_else(|_| Err(THREAD_STOPPED.to_owned()))
-        }
-    }
-
-    /// Runs the statements in a transaction that is rolled back: Check
-    /// Syntax. `around` runs before them and after, after even when one
-    /// failed.
-    pub fn check_all(
-        &mut self,
-        server: &str,
-        database: &str,
-        statements: Vec<String>,
-        around: Option<(&'static str, &'static str)>,
-    ) -> impl Future<Output = Result<(), String>> + use<> {
-        let job = self.connection_job(server, database, move |conn, reg| {
-            transaction(conn, reg, &statements, around, false)
-        });
-        async move {
-            job?.await
-                .unwrap_or_else(|_| Err(THREAD_STOPPED.to_owned()))
-        }
-    }
-
-    /// Queues `job` on the session of (server, database), with its login.
-    fn connection_job<T: Send + 'static>(
-        &mut self,
-        server: &str,
-        database: &str,
-        job: impl FnOnce(&mut Option<Connection>, Registration) -> Result<T, String> + Send + 'static,
-    ) -> Result<futures::channel::oneshot::Receiver<Result<T, String>>, String> {
-        self.connection_job_as(server, database, None, job)
-    }
-
-    fn connection_job_as<T: Send + 'static>(
-        &mut self,
-        server: &str,
-        database: &str,
-        login: Option<&LoginAs>,
-        job: impl FnOnce(&mut Option<Connection>, Registration) -> Result<T, String> + Send + 'static,
-    ) -> Result<futures::channel::oneshot::Receiver<Result<T, String>>, String> {
-        let reg = self
-            .registration_with(server, database, login)
-            .ok_or_else(|| {
-                format!("Not connected to {server}; expand it in the Servers panel first.")
-            })?;
-        let session = self
-            .sessions
-            .entry((session_server(server, login), database.to_owned()))
-            .or_insert_with(Session::new);
-        Ok(session.run(move |conn| job(conn, reg)))
-    }
-
-    /// Runs on the tree's connection to `database`.
-    pub fn execute(
-        &mut self,
-        server: &str,
-        database: &str,
-        sql: String,
-    ) -> impl Future<Output = Result<(), String>> + use<> {
-        let reg = self.known.get(server).cloned();
-        let credentials = reg.as_ref().and_then(|reg| self.credentials_for(reg));
-        let done = match (reg, credentials) {
-            (Some(reg), Some(credentials)) => {
-                let reg = Registration {
-                    login: credentials.login,
-                    password: credentials.password,
-                    ..reg
-                }
-                .in_database(database);
-                let session = self
-                    .sessions
-                    .entry((server.to_owned(), reg.database.clone()))
-                    .or_insert_with(Session::new);
-                Ok(session.run(move |conn| run_statement(conn, reg, &sql)))
-            }
-            _ => Err(format!(
-                "Not connected to {server}; expand it in the Servers panel first."
-            )),
-        };
-        async move {
-            done?
-                .await
-                .unwrap_or_else(|_| Err("The connection thread stopped unexpectedly.".to_owned()))
-        }
-    }
-
-    pub fn reload(
-        &mut self,
-        server: &str,
+        server: &ServerId,
         node: &Node,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -870,9 +540,9 @@ impl ServersPanel {
     }
 
     /// Reloads every loaded node `matches` picks, wherever it is listed.
-    pub fn reload_matching(
+    fn reload_matching(
         &mut self,
-        server: &str,
+        server: &ServerId,
         matches: impl Fn(&Node) -> bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -884,64 +554,36 @@ impl ServersPanel {
         }
     }
 
-    /// A server whose connection settings changed starts over.
-    fn sync_servers(&mut self, cx: &mut Context<Self>) {
+    /// The servers as registered now; those `reset` start over.
+    fn sync_servers(&mut self, reset: &[ServerId], cx: &mut Context<Self>) {
         let registry = self.registry.read(cx);
         let (servers, groups) = (registry.servers().to_vec(), registry.groups().to_vec());
         let mut previous = HashMap::new();
         self.root.take_servers(&mut previous);
         let mut nodes = HashMap::new();
         for reg in &servers {
-            let known = self.known.get(&reg.name);
-            let unchanged = known.is_some_and(|known| same_connection(known, reg));
-            let refiltered = known.is_some_and(|known| known.filter != reg.filter);
-            let node = match previous.remove(&reg.name) {
-                Some(node) if unchanged && !refiltered => node,
-                // Listed again, through the new filter, on the same connections.
-                Some(_) if unchanged => TreeNode::server(&reg.name),
-                _ => {
-                    self.close_sessions(&reg.name);
-                    self.credentials.remove(&reg.name);
-                    TreeNode::server(&reg.name)
+            let refiltered = self
+                .known
+                .get(&reg.id)
+                .is_some_and(|known| known.filter != reg.filter);
+            let node = match previous.remove(&reg.id) {
+                Some(mut node) if !reset.contains(&reg.id) && !refiltered => {
+                    // Renamed, it keeps what it listed.
+                    node.label = reg.name.clone().into();
+                    node
                 }
+                _ => TreeNode::server(reg),
             };
-            nodes.insert(reg.name.clone(), node);
-        }
-        for gone in previous.keys() {
-            self.close_sessions(gone);
-            self.credentials.remove(gone);
+            nodes.insert(reg.id.clone(), node);
         }
         self.collapsed.retain(|group| groups.contains(group));
         self.root
             .fill("", &groups, &servers, &mut nodes, &self.collapsed);
         self.known = servers
             .into_iter()
-            .map(|reg| (reg.name.clone(), reg))
+            .map(|reg| (reg.id.clone(), reg))
             .collect();
         self.rebuild(cx);
-    }
-
-    /// Closes the tree's connection to `database`, so it can be dropped.
-    pub fn close_database(
-        &mut self,
-        server: &str,
-        database: &str,
-    ) -> impl Future<Output = ()> + use<> {
-        let closed = self
-            .sessions
-            .remove(&(server.to_owned(), database.to_owned()))
-            .map(|session| session.run(|conn| *conn = None));
-        async move {
-            if let Some(closed) = closed {
-                let _ = closed.await;
-            }
-        }
-    }
-
-    fn close_sessions(&mut self, server: &str) {
-        let others = format!("{server}\u{1}");
-        self.sessions
-            .retain(|(name, _), _| name != server && !name.starts_with(&others));
     }
 
     fn set_expanded(
@@ -1008,7 +650,16 @@ impl ServersPanel {
             }
             Expand::Query(query) => query,
         };
-        let Some(credentials) = self.credentials_for(&reg) else {
+        let Query {
+            database,
+            sql,
+            params,
+            children,
+        } = query;
+        let read = self.connections.update(cx, |connections, _| {
+            connections.read_rows(&server, database, sql, params)
+        });
+        let Some(rows) = read else {
             return self.ask_login(&server, id, None, window, cx);
         };
 
@@ -1022,24 +673,6 @@ impl ServersPanel {
         }
         self.rebuild(cx);
 
-        let Query {
-            database,
-            sql,
-            params,
-            children,
-        } = query;
-        let database = database.unwrap_or_else(|| reg.database.clone());
-        let reg = Registration {
-            login: credentials.login,
-            password: credentials.password,
-            ..reg
-        }
-        .in_database(&database);
-        let session = self
-            .sessions
-            .entry((server.clone(), reg.database.clone()))
-            .or_insert_with(Session::new);
-        let rows = session.run(move |conn| run_query(conn, reg, sql, &params));
         let request = Request {
             id,
             generation,
@@ -1048,11 +681,9 @@ impl ServersPanel {
             children,
         };
         cx.spawn_in(window, async move |this, cx| {
-            let rows = rows.await.unwrap_or_else(|_| {
-                Err("The connection thread stopped unexpectedly."
-                    .to_owned()
-                    .into())
-            });
+            let rows = rows
+                .await
+                .unwrap_or_else(|_| Err(THREAD_STOPPED.to_owned().into()));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.loaded(request, rows, window, cx)
             });
@@ -1108,7 +739,9 @@ impl ServersPanel {
             Err(err) if err.login_rejected => {
                 // Ask again, showing why.
                 node.load = Load::NotLoaded;
-                self.credentials.remove(&request.server);
+                let server = request.server.clone();
+                self.connections
+                    .update(cx, |connections, _| connections.forget_login(&server));
                 let reason = readable(&err.message).to_owned();
                 return self.ask_login(&request.server, request.id, Some(reason), window, cx);
             }
@@ -1117,40 +750,18 @@ impl ServersPanel {
         self.rebuild(cx);
     }
 
-    fn credentials_for(&mut self, reg: &Registration) -> Option<Credentials> {
-        if let Some(credentials) = self.credentials.get(&reg.name) {
-            return Some(credentials.clone());
-        }
-        if crate::servers::by_name(&reg.server_type).is_some_and(|ty| !ty.auth(&reg.auth).login) {
-            return Some(Credentials {
-                login: String::new(),
-                password: String::new(),
-            });
-        }
-        let password = reg
-            .remember_password
-            .then(|| ServerRegistry::password(reg))
-            .flatten()?;
-        let credentials = Credentials {
-            login: reg.login.clone(),
-            password,
-        };
-        self.credentials
-            .insert(reg.name.clone(), credentials.clone());
-        Some(credentials)
-    }
-
     /// Queues `id` behind an open prompt.
     /// Asks whether to trust the SSH server's key; trusted, `id` opens.
     fn ask_trust(
         &mut self,
-        server: &str,
+        server: &ServerId,
         id: SharedString,
         key: HostKey,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let panel = cx.entity().downgrade();
+        let server = self.known.get(server).map_or("", |reg| reg.name.as_str());
         let text = format!(
             "{server} is reached through the SSH server {}, whose key is not known yet:\n\n{}\n\n\
              Trust it only if it is the key the server's owner gave you.",
@@ -1172,13 +783,13 @@ impl ServersPanel {
 
     fn ask_login(
         &mut self,
-        server: &str,
+        server: &ServerId,
         id: SharedString,
         error: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let waiting = self.awaiting_login.entry(server.to_owned()).or_default();
+        let waiting = self.awaiting_login.entry(server.clone()).or_default();
         waiting.push(id);
         if waiting.len() > 1 {
             return;
@@ -1188,7 +799,7 @@ impl ServersPanel {
         };
         self.rebuild(cx);
         let panel = cx.entity().downgrade();
-        let server = server.to_owned();
+        let server = server.clone();
         login_dialog::open(&reg, error, window, cx, move |login, window, cx| {
             let _ = panel.update(cx, |this, cx| this.logged_in(&server, login, window, cx));
         });
@@ -1196,7 +807,7 @@ impl ServersPanel {
 
     fn logged_in(
         &mut self,
-        server: &str,
+        server: &ServerId,
         login: Option<Login>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1211,35 +822,11 @@ impl ServersPanel {
             }
             return self.rebuild(cx);
         };
-        self.credentials.insert(
-            server.to_owned(),
-            Credentials {
-                login: login.login.clone(),
-                password: login.password.clone(),
-            },
-        );
-        if login.remember
-            && let Some(reg) = self.known.get(server).cloned()
-        {
-            let reg = Registration {
-                login: login.login,
-                password: login.password,
-                remember_password: true,
-                ..reg
-            };
-            // Known first, so the registry change does not count as an edit
-            // that starts the tree over.
-            self.known.insert(server.to_owned(), reg.clone());
-            let saved = self.registry.update(cx, |registry, cx| {
-                let saved = registry.save(Some(server), reg);
-                if saved.is_ok() {
-                    cx.notify();
-                }
-                saved
-            });
-            if let Err(err) = saved {
-                window.push_notification(Notification::error(err), cx);
-            }
+        let saved = self.connections.update(cx, |connections, cx| {
+            connections.logged_in(server, login, cx)
+        });
+        if let Err(err) = saved {
+            window.push_notification(Notification::error(err), cx);
         }
         for id in waiting {
             self.load(id, window, cx);
@@ -1350,89 +937,28 @@ impl ServersPanel {
     }
 
     /// Expands the server and its databases, logging in when needed.
-    pub fn connect(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.root.find_catalog(name, &Node::Server) else {
+    pub fn connect(&mut self, server: &ServerId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.root.find_catalog(server, &Node::Server) else {
             return;
         };
         self.set_expanded(&id, true, window, cx);
-        if let Some(databases) = self.root.find_catalog(name, &Node::Databases) {
+        if let Some(databases) = self.root.find_catalog(server, &Node::Databases) {
             self.set_expanded(&databases, true, window, cx);
         }
         self.rebuild(cx);
     }
 
-    /// Asks for the login of `server` when it has none yet; `done` runs once
-    /// it has one, not when the prompt is cancelled, and never inside this
-    /// call.
-    pub fn log_in(
-        &mut self,
-        server: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        done: impl FnOnce(&mut Window, &mut App) + 'static,
-    ) {
-        let Some(reg) = self.known.get(server).cloned() else {
-            return;
-        };
-        if self.credentials_for(&reg).is_some() {
-            return window.defer(cx, done);
-        }
-        let panel = cx.entity().downgrade();
-        let server = server.to_owned();
-        login_dialog::open(&reg, None, window, cx, move |login, window, cx| {
-            let logged_in = login.is_some();
-            let _ = panel.update(cx, |this, cx| this.logged_in(&server, login, window, cx));
-            if logged_in {
-                done(window, cx);
-            }
-        });
-    }
-
-    pub fn reconnect(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.disconnect(name, cx);
-        self.connect(name, window, cx);
-    }
-
-    /// What the server and its driver say about themselves, and the first
-    /// value of `sql`, a query for the server's own description.
-    pub fn server_info(
-        &mut self,
-        server: &str,
-        sql: Option<&'static str>,
-    ) -> impl Future<Output = Result<(ServerInfo, Option<String>), String>> + use<> {
-        let database = self
-            .known
-            .get(server)
-            .map(|reg| reg.database.clone())
-            .unwrap_or_default();
-        let job = self.connection_job(server, &database, move |conn, reg| {
-            connect(conn, reg).map_err(|err| error_text(&err.message))?;
-            let conn = conn.as_ref().expect("connected above");
-            let info = conn
-                .server_info()
-                .map_err(|err| error_text(&err.to_string()))?;
-            let text = match sql {
-                Some(sql) => conn
-                    .query(sql, &[])
-                    .map_err(|err| error_text(&err.to_string()))?
-                    .rows
-                    .first()
-                    .and_then(|row| row.first().cloned().flatten()),
-                None => None,
-            };
-            Ok((info, text))
-        });
-        async move {
-            job?.await
-                .unwrap_or_else(|_| Err(THREAD_STOPPED.to_owned()))
-        }
+    pub fn reconnect(&mut self, server: &ServerId, window: &mut Window, cx: &mut Context<Self>) {
+        self.disconnect(server, cx);
+        self.connect(server, window, cx);
     }
 
     /// Closes the tree's connections to the server and closes its node,
     /// in whatever group it is.
-    pub fn disconnect(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.close_sessions(name);
-        let Some(id) = self.root.find_catalog(name, &Node::Server) else {
+    pub fn disconnect(&mut self, server: &ServerId, cx: &mut Context<Self>) {
+        self.connections
+            .update(cx, |connections, _| connections.close_sessions(server));
+        let Some(id) = self.root.find_catalog(server, &Node::Server) else {
             return self.rebuild(cx);
         };
         if let Some(node) = self.root.find_mut(&id) {
@@ -1454,9 +980,9 @@ impl ServersPanel {
         let naming: Naming = self
             .known
             .iter()
-            .filter_map(|(name, reg)| {
+            .filter_map(|(server, reg)| {
                 let dialect = catalog_for(reg)?;
-                Some((name.clone(), (dialect, options.quote(dialect))))
+                Some((server.clone(), (dialect, options.quote(dialect))))
             })
             .collect();
         let root = to_item(&self.root, &naming, &mut looks);
@@ -1487,164 +1013,8 @@ pub(crate) fn parent_group(group: &str) -> &str {
     group.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
-fn catalog_for(reg: &Registration) -> Option<Dialect> {
-    crate::servers::dialect(&reg.server_type)
-}
-
-fn same_connection(a: &Registration, b: &Registration) -> bool {
-    (
-        &a.server_type,
-        &a.host,
-        a.port,
-        &a.database,
-        &a.login,
-        &a.ssh,
-        &a.ssl,
-    ) == (
-        &b.server_type,
-        &b.host,
-        b.port,
-        &b.database,
-        &b.login,
-        &b.ssh,
-        &b.ssl,
-    )
-}
-
-/// SQLState class 28 is "invalid authorization"; PostgreSQL reports a
-/// missing password as 08004, a rejected connection.
-fn is_login_rejected(err: &wds_jdbc::Error) -> bool {
-    matches!(err, wds_jdbc::Error::Java { sql_state: Some(state), .. }
-        if state.starts_with("28") || state == "08004")
-}
-
-fn run_query(
-    conn: &mut Option<Connection>,
-    reg: Registration,
-    sql: &str,
-    params: &[String],
-) -> Result<Vec<Row>, LoadError> {
-    connect(conn, reg)?;
-    let params: Vec<&str> = params.iter().map(String::as_str).collect();
-    let table = conn
-        .as_ref()
-        .expect("connected above")
-        .query(sql, &params)
-        .map_err(|e| {
-            // The connection may be broken; reconnect on the next attempt.
-            *conn = None;
-            e.to_string()
-        })?;
-    Ok(table.rows)
-}
-
-/// Runs `sql`, every statement of it to succeed. SQL Server runs a batch
-/// on past a failed statement: the error tells so.
-fn run_statement(
-    conn: &mut Option<Connection>,
-    reg: Registration,
-    sql: &str,
-) -> Result<(), String> {
-    connect(conn, reg).map_err(|err| error_text(&err.message))?;
-    let done = run_checked(conn.as_ref().expect("connected above"), sql);
-    done.map_err(|failed| {
-        if failed.lost {
-            *conn = None;
-        }
-        match failed.ran_on {
-            true => format!("{}\n\nThe batch's other statements ran.", failed.message),
-            false => failed.message,
-        }
-    })
-}
-
-struct Failed {
-    message: String,
-    /// The statements after the failed one ran.
-    ran_on: bool,
-    /// The connection is gone.
-    lost: bool,
-}
-
-fn run_checked(conn: &Connection, sql: &str) -> Result<(), Failed> {
-    match conn.execute(sql, None) {
-        Ok(results) => match results.iter().find_map(StatementResult::error) {
-            None => Ok(()),
-            Some(err) => Err(Failed {
-                message: error_text(&err.message),
-                ran_on: true,
-                lost: false,
-            }),
-        },
-        Err(err) => Err(Failed {
-            message: error_text(&err.to_string()),
-            ran_on: false,
-            // SQLState class 08: the connection is gone; reconnect next time.
-            lost: matches!(&err, wds_jdbc::Error::Java { sql_state: Some(state), .. } if state.starts_with("08")),
-        }),
-    }
-}
-
-/// Runs `statements` in one transaction, between the two of `around`;
-/// the transaction is kept when all ran and `keep` says so.
-fn transaction(
-    conn: &mut Option<Connection>,
-    reg: Registration,
-    statements: &[String],
-    around: Option<(&str, &str)>,
-    keep: bool,
-) -> Result<(), String> {
-    connect(conn, reg).map_err(|err| error_text(&err.message))?;
-    let open = conn.as_ref().expect("connected above");
-    let tx = open
-        .transaction()
-        .map_err(|err| error_text(&err.to_string()))?;
-    let mut lost = false;
-    let mut run = |sql: &str| {
-        run_checked(open, sql).map_err(|failed| {
-            lost |= failed.lost;
-            failed.message
-        })
-    };
-    let mut done = around.map_or(Ok(()), |(before, _)| run(before));
-    for sql in statements {
-        if done.is_err() {
-            break;
-        }
-        done = run(sql);
-    }
-    if let Some((_, after)) = around {
-        let after = run(after);
-        done = done.and(after);
-    }
-    let ended = match (done, keep) {
-        (Ok(()), true) => tx.commit().map_err(|err| session::commit_failed(&err)),
-        (done, _) => match (done, tx.rollback()) {
-            (Ok(()), Ok(())) => Ok(()),
-            (Ok(()), Err(err)) => Err(session::rollback_failed(&err)),
-            (Err(failed), rollback) => Err(session::not_kept(&failed, rollback, "")),
-        },
-    };
-    if lost {
-        *conn = None;
-    }
-    ended
-}
-
-fn connect(conn: &mut Option<Connection>, reg: Registration) -> Result<(), LoadError> {
-    session::connect(conn, &reg).map_err(|err| LoadError {
-        login_rejected: is_login_rejected(&err),
-        unknown_key: reg
-            .ssh
-            .enabled
-            .then(|| ssh::unknown_key(&reg.ssh).map(Box::new))
-            .flatten(),
-        message: err.to_string(),
-    })
-}
-
 /// Each server's dialect, and how its names are quoted.
-type Naming = HashMap<String, (Dialect, Quote)>;
+type Naming = HashMap<ServerId, (Dialect, Quote)>;
 
 fn to_item(node: &TreeNode, naming: &Naming, looks: &mut HashMap<SharedString, Look>) -> TreeItem {
     looks.insert(node.id.clone(), look(node, naming));
@@ -1669,24 +1039,6 @@ fn to_item(node: &TreeNode, naming: &Naming, looks: &mut HashMap<SharedString, L
     TreeItem::new(node.id.clone(), node.label.clone())
         .expanded(node.expanded)
         .children(children)
-}
-
-const THREAD_STOPPED: &str = "The connection thread stopped unexpectedly.";
-
-/// First line, without the Java exception class.
-fn readable(err: &str) -> &str {
-    let line = err.lines().next().unwrap_or(err);
-    match line.split_once(": ") {
-        Some((class, message)) if class.contains('.') && !class.contains(' ') => message,
-        _ => line,
-    }
-}
-
-pub(crate) fn error_text(err: &str) -> String {
-    match err.split_once('\n') {
-        Some((_, rest)) => format!("{}\n{rest}", readable(err)),
-        None => readable(err).to_owned(),
-    }
 }
 
 fn note(
@@ -1752,11 +1104,11 @@ fn look(node: &TreeNode, naming: &Naming) -> Look {
         _ => None,
     }
     .map_or_else(|| node.label.clone(), Into::into);
+    // Moved by name.
     let server = match &node.kind {
         Kind::Catalog {
-            server,
-            node: Node::Server,
-        } => Some(server.into()),
+            node: Node::Server, ..
+        } => Some(node.label.clone()),
         _ => None,
     };
     let group = match &node.kind {
@@ -1970,77 +1322,5 @@ impl Render for ServersPanel {
                 .flex_1(),
             )
             .children(self.quick.render(cx))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::readable;
-
-    #[test]
-    fn errors_drop_the_exception_class() {
-        assert_eq!(
-            readable(
-                "org.postgresql.util.PSQLException: password authentication failed\n  caused by: x"
-            ),
-            "password authentication failed"
-        );
-        assert_eq!(
-            readable("Browsing MySQL servers is not available yet."),
-            "Browsing MySQL servers is not available yet."
-        );
-    }
-}
-
-#[cfg(test)]
-mod live {
-    use super::{Registration, run_statement, transaction};
-
-    fn sql_server() -> Registration {
-        Registration {
-            server_type: "MS SQL Server".into(),
-            host: std::env::var("WDS_TESTENV_HOST").unwrap_or_else(|_| "192.168.122.60".into()),
-            port: Some(1433),
-            login: "sa".into(),
-            password: std::env::var("WDS_TESTENV_PASSWORD")
-                .unwrap_or_else(|_| "Wds_Test_2026".into()),
-            ssl: wds_servers::ssl::Ssl {
-                mode: wds_servers::ssl::REQUIRE.into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-        .in_database("wds_scratch")
-    }
-
-    /// SQL Server runs a batch on past a failed statement: the batch still
-    /// fails, and its transaction keeps nothing.
-    #[test]
-    #[ignore = "needs the test VM, see testenv/README.md"]
-    fn a_partly_failed_batch_fails_and_is_rolled_back() {
-        let reg = sql_server();
-        let mut conn = None;
-        let run = |conn: &mut _, sql: &str| run_statement(conn, reg.clone(), sql);
-        let _ = run(&mut conn, "drop table if exists dbo.wds_batch_test");
-        run(&mut conn, "create table dbo.wds_batch_test (id int)").unwrap();
-
-        let batch = "insert into dbo.wds_batch_test values (1); select 1/0; insert into dbo.wds_batch_test values (2)";
-        let failed = transaction(&mut conn, reg.clone(), &[batch.into()], None, true).unwrap_err();
-        assert!(failed.contains("zero"), "{failed}");
-        let count = |conn: &mut Option<wds_jdbc::Connection>| {
-            let open = conn.as_ref().unwrap();
-            open.query("select count(*) from dbo.wds_batch_test", &[])
-                .unwrap()
-                .rows[0][0]
-                .clone()
-        };
-        assert_eq!(count(&mut conn).as_deref(), Some("0"));
-        assert!(conn.as_ref().unwrap().auto_commit());
-
-        // Without one, the rest ran, and the error says so.
-        let failed = run(&mut conn, batch).unwrap_err();
-        assert!(failed.contains("other statements ran"), "{failed}");
-        assert_eq!(count(&mut conn).as_deref(), Some("2"));
-        run(&mut conn, "drop table dbo.wds_batch_test").unwrap();
     }
 }
