@@ -68,7 +68,7 @@ impl TextFile {
             text
         };
         let bom = if self.bom { BOM } else { "" };
-        std::fs::write(&self.path, format!("{bom}{text}"))
+        wds_servers::files::write_atomic(&self.path, format!("{bom}{text}").as_bytes())
     }
 
     /// Asks where to save, starting at `current`'s folder or where Save As

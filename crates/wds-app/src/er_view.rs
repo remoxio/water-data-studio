@@ -977,7 +977,7 @@ impl ErView {
 
     fn write(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let json = serde_json::to_vec_pretty(&self.saved()).expect("a diagram is JSON");
-        match std::fs::write(&path, json) {
+        match wds_servers::files::write_atomic(&path, &json) {
             Ok(()) => {
                 self.folder = path.parent().map(Path::to_path_buf);
                 self.file = Some(path.clone());

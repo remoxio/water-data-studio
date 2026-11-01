@@ -27,6 +27,9 @@ pub struct ServerRegistry {
     servers: Vec<Registration>,
     /// Every group's path, "/"-separated, sorted; empty ones too.
     groups: Vec<String>,
+    /// The files and folders that could not be read, and why: the others
+    /// load all the same.
+    problems: Vec<String>,
 }
 
 impl ServerRegistry {
@@ -52,9 +55,11 @@ impl ServerRegistry {
             dir,
             servers: Vec::new(),
             groups: Vec::new(),
+            problems: Vec::new(),
         };
         if registry.dir.exists() {
-            registry.read_folder("")?;
+            fs::read_dir(&registry.dir)?;
+            registry.read_folder("");
         }
         #[cfg(feature = "keychain")]
         registry.take_keychain_passwords();
@@ -77,7 +82,13 @@ impl ServerRegistry {
             return Ok(false);
         }
         (self.servers, self.groups) = (fresh.servers, fresh.groups);
+        self.problems = fresh.problems;
         Ok(true)
+    }
+
+    /// What could not be read at the last load, a line each.
+    pub fn problems(&self) -> &[String] {
+        &self.problems
     }
 
     /// The `connections` folder, made when missing.
@@ -92,72 +103,86 @@ impl ServerRegistry {
             dir: config_dir().join("connections"),
             servers: Vec::new(),
             groups: Vec::new(),
+            problems: Vec::new(),
         }
     }
 
-    fn read_folder(&mut self, group: &str) -> io::Result<()> {
-        for entry in fs::read_dir(self.dir.join(group))? {
-            let path = entry?.path();
+    fn read_folder(&mut self, group: &str) {
+        let folder = self.dir.join(group);
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(err) => return self.problems.push(format!("{}: {err}", folder.display())),
+        };
+        for entry in entries {
+            let path = match entry {
+                Ok(entry) => entry.path(),
+                Err(err) => {
+                    self.problems.push(format!("{}: {err}", folder.display()));
+                    continue;
+                }
+            };
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             if path.is_dir() {
                 let child = join(group, &name);
                 self.groups.push(child.clone());
-                self.read_folder(&child)?;
+                self.read_folder(&child);
             } else if path
                 .extension()
                 .is_some_and(|e| e == EXTENSION || e == OLD_EXTENSION)
             {
-                let path = if path.extension().is_some_and(|e| e == OLD_EXTENSION) {
-                    let renamed = path.with_extension(EXTENSION);
-                    fs::rename(&path, &renamed)?;
-                    renamed
-                } else {
-                    path
-                };
-                let text = fs::read_to_string(&path)?;
-                let invalid =
-                    |e: serde_json::Error| io::Error::other(format!("{}: {e}", path.display()));
-                let json: serde_json::Value = serde_json::from_str(&text).map_err(invalid)?;
-                let settings = settings_of(&self.dir);
-                let password = json
-                    .get("password")
-                    .and_then(|sealed| sealed.as_str())
-                    .and_then(|sealed| secret::open(&settings, sealed))
-                    .unwrap_or_default();
-                let sealed_at =
-                    |at: &str| json.pointer(at).and_then(|v| v.as_str()).map(str::to_owned);
-                let (ssh_secret, ssl_password) =
-                    (sealed_at("/ssh/secret"), sealed_at("/ssl/password"));
-                // Files from before the Driver tab: the type's properties
-                // were in its URL.
-                let has_properties = json.get("properties").is_some();
-                let mut reg: Registration = serde_json::from_value(json).map_err(invalid)?;
-                if !has_properties {
-                    reg.properties = crate::default_properties(&reg.server_type);
+                match self.read_server(&path) {
+                    Ok(reg) => self.servers.push(Registration {
+                        group: group.to_owned(),
+                        ..reg
+                    }),
+                    Err(err) => self.problems.push(format!("{}: {err}", path.display())),
                 }
-                // A type renamed since.
-                if let Some(ty) = crate::by_name(&reg.server_type) {
-                    reg.server_type = ty.name.to_owned();
-                }
-                for property in reg.properties.iter_mut().filter(|p| p.is_secret()) {
-                    if let Some(value) = secret::open(&settings, &property.value) {
-                        property.value = value;
-                    }
-                }
-                if let Some(sealed) = ssh_secret {
-                    reg.ssh.secret = secret::open(&settings, &sealed).unwrap_or_default();
-                }
-                if let Some(sealed) = ssl_password {
-                    reg.ssl.password = secret::open(&settings, &sealed).unwrap_or_default();
-                }
-                self.servers.push(Registration {
-                    group: group.to_owned(),
-                    password,
-                    ..reg
-                });
             }
         }
-        Ok(())
+    }
+
+    fn read_server(&self, path: &Path) -> io::Result<Registration> {
+        let path = if path.extension().is_some_and(|e| e == OLD_EXTENSION) {
+            let renamed = path.with_extension(EXTENSION);
+            fs::rename(path, &renamed)?;
+            renamed
+        } else {
+            path.to_owned()
+        };
+        let text = fs::read_to_string(&path)?;
+        let invalid = io::Error::other;
+        let json: serde_json::Value = serde_json::from_str(&text).map_err(invalid)?;
+        let settings = settings_of(&self.dir);
+        let password = json
+            .get("password")
+            .and_then(|sealed| sealed.as_str())
+            .and_then(|sealed| secret::open(&settings, sealed))
+            .unwrap_or_default();
+        let sealed_at = |at: &str| json.pointer(at).and_then(|v| v.as_str()).map(str::to_owned);
+        let (ssh_secret, ssl_password) = (sealed_at("/ssh/secret"), sealed_at("/ssl/password"));
+        // Files from before the Driver tab: the type's properties
+        // were in its URL.
+        let has_properties = json.get("properties").is_some();
+        let mut reg: Registration = serde_json::from_value(json).map_err(invalid)?;
+        if !has_properties {
+            reg.properties = crate::default_properties(&reg.server_type);
+        }
+        // A type renamed since.
+        if let Some(ty) = crate::by_name(&reg.server_type) {
+            reg.server_type = ty.name.to_owned();
+        }
+        for property in reg.properties.iter_mut().filter(|p| p.is_secret()) {
+            if let Some(value) = secret::open(&settings, &property.value) {
+                property.value = value;
+            }
+        }
+        if let Some(sealed) = ssh_secret {
+            reg.ssh.secret = secret::open(&settings, &sealed).unwrap_or_default();
+        }
+        if let Some(sealed) = ssl_password {
+            reg.ssl.password = secret::open(&settings, &sealed).unwrap_or_default();
+        }
+        Ok(Registration { password, ..reg })
     }
 
     /// Earlier versions kept remembered passwords in the system keychain:
@@ -287,15 +312,20 @@ impl ServerRegistry {
             reg.id = new_id();
         }
         self.write(&reg)?;
-        self.add_group(&reg.group);
         if let Some(ix) = previous {
             let old = &self.servers[ix];
-            if old.name != reg.name || old.group != reg.group {
-                self.delete_file(old)?;
+            if file_of(&self.dir, old) != file_of(&self.dir, &reg)
+                && let Err(err) = self.delete_file(old)
+            {
+                // Not two files of one server.
+                let _ = self.delete_file(&reg);
+                return Err(err);
             }
-            self.servers[ix] = reg;
-        } else {
-            self.servers.push(reg);
+        }
+        self.add_group(&reg.group);
+        match previous {
+            Some(ix) => self.servers[ix] = reg,
+            None => self.servers.push(reg),
         }
         self.sort();
         Ok(())
@@ -315,10 +345,17 @@ impl ServerRegistry {
         let Some(ix) = self.servers.iter().position(|s| s.name == name) else {
             return Ok(());
         };
-        let from = file_of(&self.dir, &self.servers[ix]);
-        self.servers[ix].group = group.to_owned();
-        let to = file_of(&self.dir, &self.servers[ix]);
-        fs::rename(&from, &to).map_err(|e| format!("Could not move {}: {e}", from.display()))
+        let moved = Registration {
+            group: group.to_owned(),
+            ..self.servers[ix].clone()
+        };
+        let (from, to) = (
+            file_of(&self.dir, &self.servers[ix]),
+            file_of(&self.dir, &moved),
+        );
+        fs::rename(&from, &to).map_err(|e| format!("Could not move {}: {e}", from.display()))?;
+        self.servers[ix] = moved;
+        Ok(())
     }
 
     /// Makes the group `name` in `parent` ("" for none).
@@ -467,7 +504,7 @@ fn write_server(dir: &Path, reg: &Registration) -> io::Result<()> {
         json["properties"] = serde_json::Value::Array(Vec::new());
     }
     let json = serde_json::to_string_pretty(&json).map_err(io::Error::other)?;
-    fs::write(path, json)
+    crate::files::write_atomic(&path, json.as_bytes())
 }
 
 /// The settings folder `connections/` is in, which holds the key.
@@ -610,6 +647,51 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// One damaged file is told of; the others load.
+    #[test]
+    fn a_damaged_file_leaves_the_others_loading() {
+        let config = scratch("damaged");
+        let mut registry = ServerRegistry::load_from(&config).unwrap();
+        registry.save(None, server("Good", "")).unwrap();
+        registry.save(None, server("Grouped", "Team")).unwrap();
+        let dir = config.join("connections");
+        fs::write(dir.join("Half.conn"), "{\"name\": \"Half\", \"serv").unwrap();
+        let loaded = ServerRegistry::load_from(&config).unwrap();
+        let names: Vec<&str> = loaded.servers().iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Good", "Grouped"]);
+        assert_eq!(loaded.problems().len(), 1);
+        assert!(
+            loaded.problems()[0].contains("Half.conn"),
+            "{:?}",
+            loaded.problems()
+        );
+        fs::remove_dir_all(&config).unwrap();
+    }
+
+    /// What the files could not take, the registry does not take either.
+    #[test]
+    fn failed_file_changes_leave_the_registry_as_it_was() {
+        let config = scratch("failed");
+        let mut registry = ServerRegistry::load_from(&config).unwrap();
+        registry.save(None, server("Moved", "")).unwrap();
+        // A file of that name stands where the group's folder would be.
+        fs::write(config.join("connections").join("Nowhere"), "").unwrap();
+        assert!(registry.move_server("Moved", "Nowhere").is_err());
+        assert_eq!(registry.find("Moved").unwrap().group, "");
+
+        let renamed = Registration {
+            name: "Renamed".into(),
+            group: "Nowhere".into(),
+            ..registry.find("Moved").unwrap().clone()
+        };
+        assert!(registry.save(Some("Moved"), renamed).is_err());
+        assert!(registry.find("Renamed").is_none());
+        let again = ServerRegistry::load_from(&config).unwrap();
+        let names: Vec<&str> = again.servers().iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Moved"]);
+        fs::remove_dir_all(&config).unwrap();
     }
 
     #[test]

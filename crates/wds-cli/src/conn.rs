@@ -208,12 +208,16 @@ impl Details {
 pub fn run(conn: Conn) -> Result<(), String> {
     let config = conn.config_dir.unwrap_or_else(registry::config_dir);
     let load = || {
-        ServerRegistry::load_from(&config).map_err(|e| {
+        let registry = ServerRegistry::load_from(&config).map_err(|e| {
             format!(
                 "Could not read the connections in {}: {e}",
                 config.display()
             )
-        })
+        })?;
+        for problem in registry.problems() {
+            eprintln!("warning: skipped {problem}");
+        }
+        Ok::<_, String>(registry)
     };
     match conn.action {
         Action::List { group, json } => list(&load()?, group.as_deref(), json),

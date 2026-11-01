@@ -149,20 +149,32 @@ fn main() {
         gpui_kit::init(cx);
         #[cfg(target_os = "macos")]
         desktop_entry::set_dock_icon();
-        cx.set_global(options::Options::load());
+        let (options, options_error) = options::Options::load();
+        cx.set_global(options);
         menus::init(cx);
 
-        let (registry, mut load_error) = match ServerRegistry::load() {
-            Ok(registry) => (registry, None),
-            Err(err) => (
-                ServerRegistry::empty(),
-                Some(format!("Could not read the registered servers: {err}")),
-            ),
+        let mut problems: Vec<String> = options_error.into_iter().collect();
+        let registry = match ServerRegistry::load() {
+            Ok(registry) => {
+                if !registry.problems().is_empty() {
+                    problems.push(format!(
+                        "These registered servers could not be read:\n{}",
+                        registry.problems().join("\n")
+                    ));
+                }
+                registry
+            }
+            Err(err) => {
+                problems.push(format!("Could not read the registered servers: {err}"));
+                ServerRegistry::empty()
+            }
         };
         if let Err(err) = moved {
-            let text = format!("Could not move the settings to ~/.waterdatastudio: {err}");
-            load_error = Some(load_error.map_or(text.clone(), |e| format!("{e}\n{text}")));
+            problems.push(format!(
+                "Could not move the settings to ~/.waterdatastudio: {err}"
+            ));
         }
+        let load_error = (!problems.is_empty()).then(|| problems.join("\n\n"));
         let registry = cx.new(|_| registry);
         cx.on_action({
             let registry = registry.clone();

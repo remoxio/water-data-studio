@@ -22,18 +22,43 @@ fn cipher(dir: &Path, create: bool) -> io::Result<Option<Aes256Gcm>> {
         Err(err) if err.kind() == io::ErrorKind::NotFound && create => {
             let key = Aes256Gcm::generate_key(OsRng).to_vec();
             fs::create_dir_all(dir)?;
-            fs::write(&path, &key)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+            match create_key(&path, &key) {
+                Ok(()) => key,
+                // Another program made one meanwhile: it is the key.
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                    return cipher(dir, false);
+                }
+                Err(err) => return Err(err),
             }
-            key
         }
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err),
     };
     Ok(Some(Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key))))
+}
+
+/// Written whole, only its owner let read it, then linked in where no key
+/// is: a crash leaves no half key, and two programs no two keys.
+fn create_key(path: &Path, key: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let partial = path.with_extension(format!("key.{}.part", std::process::id()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options.open(&partial).and_then(|mut file| {
+        file.write_all(key)?;
+        file.sync_all()
+    });
+    let linked = written.and_then(|()| match fs::hard_link(&partial, path) {
+        // A file system without links.
+        Err(err) if err.kind() != io::ErrorKind::AlreadyExists && !path.exists() => {
+            fs::rename(&partial, path)
+        }
+        linked => linked,
+    });
+    let _ = fs::remove_file(&partial);
+    linked
 }
 
 /// `password` as a connection file keeps it, under the key of `dir`.

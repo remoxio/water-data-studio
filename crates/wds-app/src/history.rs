@@ -37,13 +37,9 @@ pub fn new_id() -> String {
     format!("{millis:013x}{count:04x}")
 }
 
-/// Written whole to another file first, so a crash midway leaves the last.
 pub fn save(id: &str, kept: &Kept) -> io::Result<()> {
-    fs::create_dir_all(folder())?;
     let json = serde_json::to_vec_pretty(kept).map_err(io::Error::other)?;
-    let partial = folder().join(format!("{id}.json.part"));
-    fs::write(&partial, json)?;
-    fs::rename(partial, path(id))
+    wds_servers::files::write_atomic(&path(id), &json)
 }
 
 pub fn remove(id: &str) {

@@ -574,12 +574,30 @@ pub struct Options(BTreeMap<String, Value>);
 impl Global for Options {}
 
 impl Options {
-    pub fn load() -> Self {
-        let mut options: Self = fs::read(config_dir().join("options.json"))
-            .ok()
-            .and_then(|json| serde_json::from_slice(&json).ok())
-            .map(Self)
-            .unwrap_or_default();
+    /// The settings, and why they are the defaults when the file cannot
+    /// be read; it is then copied aside, for the next save not to lose it.
+    pub fn load() -> (Self, Option<String>) {
+        let path = config_dir().join("options.json");
+        let read = match fs::read(&path) {
+            Ok(json) => serde_json::from_slice(&json).map_err(|err| err.to_string()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(err) => Err(err.to_string()),
+        };
+        let (mut options, problem) = match read {
+            Ok(values) => (Self(values), None),
+            Err(err) => {
+                let aside = path.with_extension("json.bad");
+                let kept = match fs::copy(&path, &aside) {
+                    Ok(_) => format!("It was copied to {}.", aside.display()),
+                    Err(copy) => format!("Copying it aside failed too: {copy}."),
+                };
+                let text = format!(
+                    "The settings in {} could not be read, so the defaults are used: {err}\n{kept}",
+                    path.display()
+                );
+                (Self::default(), Some(text))
+            }
+        };
         // Quoting was "None" or "Always" before it showed its style.
         for setting in PAGES.iter().flat_map(|page| page.settings) {
             if let Kind::Choice(choices @ ["None", _], _) = setting.kind
@@ -588,14 +606,12 @@ impl Options {
                 options.set(setting.key, Value::String(choices[1].to_owned()));
             }
         }
-        options
+        (options, problem)
     }
 
     pub fn save(&self) -> io::Result<()> {
-        let dir = config_dir();
-        fs::create_dir_all(&dir)?;
         let json = serde_json::to_vec_pretty(&self.0).map_err(io::Error::other)?;
-        fs::write(dir.join("options.json"), json)
+        wds_servers::files::write_atomic(&config_dir().join("options.json"), &json)
     }
 
     pub fn check(&self, key: &str) -> bool {

@@ -3921,7 +3921,7 @@ impl Workspace {
             if !text.ends_with('\n') {
                 text.push('\n');
             }
-            let written = std::fs::write(&path, text);
+            let written = wds_servers::files::write_atomic(&path, text.as_bytes());
             let _ = this.update_in(cx, |this, window, cx| match written {
                 Ok(()) => {
                     this.last_script_folder = path.parent().map(Path::to_path_buf);
