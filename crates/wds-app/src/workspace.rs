@@ -44,11 +44,11 @@ use crate::keymap::Keymap;
 use crate::login_dialog::{self, Login};
 use crate::menus::{
     About, CloseTab, CloseWindow, Connect, DataCompare, DataMasking, DatabaseSynchronization,
-    Disconnect, DisconnectAllQueries, ErDiagramGenerator, Execute, ExportData, ImportFromAds,
-    KeyboardShortcuts, NextTab, Open, OpenRecent, Pending, PreviousTab, QueryAnalyzer,
-    QueryAnalyzerAs, QueryBuilder, RandomDataGenerator, Reconnect, ReconnectAllQueries,
-    RegisterServer, RegisterServerClone, RestorePanelLayout, Save, SaveAs, SaveResults,
-    SchemaCompare, SchemaScriptGenerator, ServerProperties, ServerScriptGenerator,
+    Disconnect, DisconnectAllQueries, ErDiagramGenerator, Execute, ExportData, ImportData,
+    ImportFromAds, KeyboardShortcuts, NextTab, Open, OpenRecent, Pending, PreviousTab,
+    QueryAnalyzer, QueryAnalyzerAs, QueryBuilder, RandomDataGenerator, Reconnect,
+    ReconnectAllQueries, RegisterServer, RegisterServerClone, RestorePanelLayout, Save, SaveAs,
+    SaveResults, SchemaCompare, SchemaScriptGenerator, ServerProperties, ServerScriptGenerator,
     ServerSupportInformation, ShowSettings, ToggleAiPanel, ToggleAllPanels, ToggleFilePanel,
     ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
 };
@@ -3251,6 +3251,26 @@ impl Workspace {
         crate::random_data_view::open(services, server, near, window, cx);
     }
 
+    /// Tools › Import Data, into the table chosen in the tree, or at its
+    /// database and schema.
+    fn import_data(&mut self, _: &ImportData, window: &mut Window, cx: &mut Context<Self>) {
+        let (server, near) = self.chosen_place(cx);
+        let table = match self.servers.read(cx).selected_target(cx).map(|t| t.node) {
+            Some(Node::Object {
+                folder: Folder::Tables,
+                name,
+                ..
+            }) => Some(name),
+            _ => None,
+        };
+        let services = data_compare::Services {
+            servers: self.servers.downgrade(),
+            workspace: cx.entity().downgrade(),
+            registry: self.registry.clone(),
+        };
+        crate::import_data::open(services, server, near, table, window, cx);
+    }
+
     /// Query Builder on the database, schema or table chosen in the tree.
     fn query_builder(&mut self, _: &QueryBuilder, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.servers.read(cx).selected_target(cx) else {
@@ -4067,6 +4087,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::disconnect))
             .on_action(cx.listener(Self::connect))
             .on_action(cx.listener(Self::reconnect))
+            .on_action(cx.listener(Self::import_data))
             .on_action(cx.listener(|this, _: &ReconnectAllQueries, window, cx| {
                 this.disconnect_queries(true, window, cx)
             }))

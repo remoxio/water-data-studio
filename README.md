@@ -246,6 +246,24 @@ double click opens a table's Alter Table form or a view's Alter View; New
 Table opens Create Table in the diagram's schema; Remove from Diagram
 (Delete) leaves a box out; Script opens the Schema Script Generator at the
 diagram's tables.
+Tools › Import Data (also the tree's Tools menu, at the table chosen) puts
+the rows of a CSV or other delimited file, or of an Excel or OpenDocument
+sheet (xlsx, xls, xlsb, ods; read with calamine), into a new table or one
+there is. A text file is read in the encoding chosen (a byte order mark wins;
+bytes not of it are told), its delimiter guessed unless chosen, quoted fields
+keeping delimiters and line breaks; numbers may have a decimal comma, and
+empty values may be NULL. A new table's columns get types from their values
+(whole numbers, decimals with their precision, booleans, ISO dates such as
+`2026.10.31.` and timestamps, text with room to spare; digits with leading
+zeros stay text), in the server's own type names, all editable, and names in
+the case the server needs no quotes for; a table there is takes the file's
+columns by name, or in order. Every value is checked against its column
+first, row and column told of what cannot go in; then the rows go in 200 an
+INSERT (a block of INSERTs on Oracle) in one transaction, optionally after
+deleting the table's rows. A row the server turns down is found and named,
+and a failure or Stop rolls everything back, dropping a table made for it.
+Dates are written so no session setting can misread them (`DATE '…'` on
+Oracle, `'YYYYMMDD'` and `'…T…'` on SQL Server).
 The Files panel (Alt+2) shows the folders mounted in it (right-click File
 System › Mount Folder…), each folder read as it is opened; F5 reads the open
 ones again, and typing is a quick search as in the server tree. A double

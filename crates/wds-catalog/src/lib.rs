@@ -9,6 +9,7 @@ pub mod admin;
 pub mod completion;
 pub mod data_compare;
 pub mod data_export;
+pub mod data_import;
 pub mod db2;
 pub mod debugger;
 pub mod describe;

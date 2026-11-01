@@ -98,6 +98,7 @@ actions!(
         ErDiagramGenerator,
         DataMasking,
         ExportData,
+        ImportData,
         SchemaCompare,
         DatabaseSynchronization,
         RandomDataGenerator,
@@ -849,7 +850,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
         }),
         menu(b, "Tools", |b| {
             vec![
-                b.pending("Import Data", ""),
+                b.action("Import Data", "", ImportData),
                 b.action("Export Data", "", ExportData),
                 sep(),
                 b.action("Schema Script Generator", "", SchemaScriptGenerator),

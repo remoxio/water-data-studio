@@ -42,6 +42,8 @@ mod format_options;
 mod grid;
 mod history;
 mod icons;
+mod import_data;
+mod import_file;
 mod index_form;
 mod keymap;
 mod keys_dialog;

@@ -494,6 +494,22 @@ fn bom(encoding: &str) -> usize {
     }
 }
 
+/// `bytes` read as `encoding`, or as the byte order mark they start with
+/// says, and whether some bytes were not of it.
+pub fn decode(bytes: &[u8], encoding: &str) -> (String, bool) {
+    if let Some((found, bom)) = Encoding::for_bom(bytes) {
+        let (text, errors) = found.decode_without_bom_handling(&bytes[bom..]);
+        return (text.into_owned(), errors);
+    }
+    let found = match encoding {
+        "UTF-16 LE" => encoding_rs::UTF_16LE,
+        "UTF-16 BE" => encoding_rs::UTF_16BE,
+        other => Encoding::for_label(charset(other).as_bytes()).unwrap_or(encoding_rs::UTF_8),
+    };
+    let (text, errors) = found.decode_without_bom_handling(bytes);
+    (text.into_owned(), errors)
+}
+
 /// `text` in `encoding`, and whether some characters had no place in it
 /// and went as `?`. UTF-16 starts with its byte order mark.
 pub fn encode(text: &str, encoding: &str) -> (Vec<u8>, bool) {

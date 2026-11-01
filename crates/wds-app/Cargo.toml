@@ -16,7 +16,9 @@ des = "0.8"
 dirs = "6"
 # Shows how two objects' definitions differ; GPUI Kit builds it already.
 similar = "2"
-# Writes saved results in the encoding asked for.
+# Reads Excel and OpenDocument sheets for Import Data.
+calamine = { version = "0.37", features = ["dates"] }
+# Writes saved results in the encoding asked for, and reads imported files.
 encoding_rs = "0.8"
 futures = { version = "0.3", default-features = false, features = ["std"] }
 gpui-kit = { version = "0.7.3", features = ["tree-sitter-sql"] }

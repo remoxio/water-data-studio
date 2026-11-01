@@ -1181,7 +1181,7 @@ fn tools(
             menu.menu_icon(
                 "Import Data",
                 AppIcon::FileInput,
-                pending("Tools", "Import Data"),
+                Box::new(crate::menus::ImportData),
             )
             .menu_icon(
                 "Export Data",
