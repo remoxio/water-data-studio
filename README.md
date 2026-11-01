@@ -316,6 +316,20 @@ DBMS_OUTPUT, read after each batch) shows in Messages, which comes to the
 front after a run without result sets. Query › Show DBMS_OUTPUT (Alt+F9),
 on by default, is an Oracle window's own: off, its runs neither turn
 DBMS_OUTPUT on nor read it, and the server stops keeping it.
+Query › Execute Current (Ctrl+Enter) runs the selection, or else the
+statement at the caret (DataGrip's and Aqua Data Studio's key profiles give
+it their Ctrl+Enter). A run asks before an UPDATE or DELETE without WHERE (or
+a join, LIMIT or TOP), which changes every row of its table, and asks for
+the values of its parameters: `:name`, `${name}`, `?` (not on PostgreSQL,
+where it is a JSON operator) and, on Oracle, `&name`; values go into the SQL
+as written and are offered again next time. Settings › General › Query
+Execution turns either question off; Query › Ask for Parameters (the
+toolbar's `(x)`) is the same switch. Query › Disconnect closes a window's
+connection, which the next run opens again, Reconnect opens a new one at
+once, and Change Server moves the window, its script kept, to another
+server, its results gone; Reconnect All Windows and Disconnect All Windows
+do it for every Query Analyzer. Each says first when it rolls back an open
+transaction.
 Query › Stop (Shift+F5) cancels the statement running, or a page of rows
 being read, and runs no more of the script; the server tells it stopped
 (`canceling statement due to user request`, ORA-01013). Query › Auto

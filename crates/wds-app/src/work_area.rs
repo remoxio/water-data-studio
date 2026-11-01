@@ -398,6 +398,14 @@ impl WorkArea {
         self.activate(at, window, cx);
     }
 
+    /// Its documents of type `T`.
+    pub fn all<T: 'static>(&self) -> Vec<Entity<T>> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| tab.view().downcast::<T>().ok())
+            .collect()
+    }
+
     pub fn current<T: 'static>(&self) -> Option<Entity<T>> {
         self.tabs.get(self.active)?.view().downcast::<T>().ok()
     }

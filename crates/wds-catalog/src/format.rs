@@ -176,11 +176,7 @@ pub fn statement_at(
     }
     let batch = &text[start..end];
     let at = offset.checked_sub(start)?.min(batch.len());
-    let toks = tokens(batch, Syntax::of(dialect))?;
-    let spans: Vec<Range<usize>> = units(batch, &toks, dialect)
-        .into_iter()
-        .map(|unit| toks[unit.start].range.start..toks[unit.end - 1].range.end)
-        .collect();
+    let spans = statement_ranges(batch, dialect);
     let line_of = |pos: usize| batch[..pos].matches('\n').count();
     let found = spans
         .iter()
@@ -197,6 +193,19 @@ pub fn statement_at(
                 .find(|span| span.start >= at && line_of(span.start) == line_of(at))
         })?;
     Some(start + found.start..start + found.end)
+}
+
+/// Where the statements of `batch` are: they end at semicolons outside
+/// parentheses and BEGIN … END, at Oracle's `/` lines, and where SQL
+/// Server's next statement starts.
+pub fn statement_ranges(batch: &str, dialect: Option<Dialect>) -> Vec<Range<usize>> {
+    let Some(toks) = tokens(batch, Syntax::of(dialect)) else {
+        return std::iter::once(0..batch.len()).collect();
+    };
+    units(batch, &toks, dialect)
+        .into_iter()
+        .map(|unit| toks[unit.start].range.start..toks[unit.end - 1].range.end)
+        .collect()
 }
 
 /// Where `offset` in `old` is in `new`, which has the same text but for

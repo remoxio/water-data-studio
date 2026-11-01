@@ -72,6 +72,34 @@ pub fn reads_only(text: &str, syntax: Syntax) -> bool {
         && !words.iter().any(|word| any(word, &WRITING))
 }
 
+/// "UPDATE" or "DELETE" when `statement` is one that changes every row of
+/// its table: without WHERE, and without a join, LIMIT or TOP to narrow it.
+pub fn changes_every_row(statement: &str, syntax: Syntax) -> Option<&'static str> {
+    const VERBS: [&str; 5] = ["select", "insert", "update", "delete", "merge"];
+    const NARROWING: [&str; 4] = ["where", "join", "limit", "top"];
+    let mut depth = 0usize;
+    let mut words = Vec::new();
+    scan(statement, syntax, |found| match found {
+        Scanned::Open(_) => depth += 1,
+        Scanned::Close(_) => depth = depth.saturating_sub(1),
+        Scanned::Word(word) if depth == 0 => words.push(&statement[word]),
+        _ => {}
+    });
+    let any = |word: &str, of: &[&str]| of.iter().any(|k| word.eq_ignore_ascii_case(k));
+    let first = *words.first()?;
+    // A WITH's query is the first verb after its parts.
+    let verb = match first.eq_ignore_ascii_case("with") {
+        true => *words.iter().find(|word| any(word, &VERBS))?,
+        false => first,
+    };
+    let verb = match verb.to_ascii_lowercase().as_str() {
+        "update" => "UPDATE",
+        "delete" => "DELETE",
+        _ => return None,
+    };
+    (!words.iter().any(|word| any(word, &NARROWING))).then_some(verb)
+}
+
 /// Whether `text` is one query that only reads, so its rows can be read
 /// a page at a time and counted by running it again.
 pub fn single_query(text: &str, syntax: Syntax) -> bool {
@@ -713,6 +741,38 @@ mod tests {
             ("exec p", false),
         ] {
             assert_eq!(single_query(text, ms), single, "{text}");
+        }
+    }
+
+    #[test]
+    fn finds_changes_of_every_row() {
+        let pg = Syntax::of(Some(Dialect::Postgres));
+        for (text, every) in [
+            ("delete from t", Some("DELETE")),
+            ("DELETE t", Some("DELETE")),
+            ("update t set a = 1", Some("UPDATE")),
+            (
+                "update t set a = (select max(b) from u where u.id = 1)",
+                Some("UPDATE"),
+            ),
+            (
+                "with x as (select 1 where true) delete from t",
+                Some("DELETE"),
+            ),
+            ("-- where\ndelete from t", Some("DELETE")),
+            ("delete from t where 'where' = a", None),
+            ("update t set a = 1 where current of c", None),
+            ("delete t1 from t1 join t2 on t1.id = t2.id", None),
+            ("delete top (10) from t", None),
+            ("update t set a = 1 limit 5", None),
+            ("select * from t", None),
+            ("insert into t select * from u", None),
+            (
+                "create trigger x after delete on t for each row delete from u",
+                None,
+            ),
+        ] {
+            assert_eq!(changes_every_row(text, pg), every, "{text}");
         }
     }
 

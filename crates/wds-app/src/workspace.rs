@@ -44,12 +44,13 @@ use crate::keymap::Keymap;
 use crate::login_dialog::{self, Login};
 use crate::menus::{
     About, CloseTab, CloseWindow, Connect, DataCompare, DataMasking, DatabaseSynchronization,
-    Disconnect, ErDiagramGenerator, Execute, ExportData, ImportFromAds, KeyboardShortcuts, NextTab,
-    Open, OpenRecent, Pending, PreviousTab, QueryAnalyzer, QueryAnalyzerAs, QueryBuilder,
-    RandomDataGenerator, Reconnect, RegisterServer, RegisterServerClone, RestorePanelLayout, Save,
-    SaveAs, SaveResults, SchemaCompare, SchemaScriptGenerator, ServerProperties,
-    ServerScriptGenerator, ServerSupportInformation, ShowSettings, ToggleAiPanel, ToggleAllPanels,
-    ToggleFilePanel, ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
+    Disconnect, DisconnectAllQueries, ErDiagramGenerator, Execute, ExportData, ImportFromAds,
+    KeyboardShortcuts, NextTab, Open, OpenRecent, Pending, PreviousTab, QueryAnalyzer,
+    QueryAnalyzerAs, QueryBuilder, RandomDataGenerator, Reconnect, ReconnectAllQueries,
+    RegisterServer, RegisterServerClone, RestorePanelLayout, Save, SaveAs, SaveResults,
+    SchemaCompare, SchemaScriptGenerator, ServerProperties, ServerScriptGenerator,
+    ServerSupportInformation, ShowSettings, ToggleAiPanel, ToggleAllPanels, ToggleFilePanel,
+    ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
 };
 use crate::message::{Message, SQL_FAILED};
 use crate::name_dialog;
@@ -753,6 +754,19 @@ impl Workspace {
         if let Some(name) = self.server_or_note(window, cx) {
             self.servers
                 .update(cx, |panel, cx| panel.reconnect(&name, window, cx));
+        }
+    }
+
+    /// Query › Reconnect All Windows and Disconnect All Windows: every Query
+    /// Analyzer of this window.
+    fn disconnect_queries(&mut self, reconnect: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let queries: Vec<Entity<QueryWindow>> = self
+            .areas
+            .iter()
+            .flat_map(|area| area.view.read(cx).all::<QueryWindow>())
+            .collect();
+        for query in queries {
+            query.update(cx, |query, cx| query.disconnect(reconnect, window, cx));
         }
     }
 
@@ -4053,6 +4067,12 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::disconnect))
             .on_action(cx.listener(Self::connect))
             .on_action(cx.listener(Self::reconnect))
+            .on_action(cx.listener(|this, _: &ReconnectAllQueries, window, cx| {
+                this.disconnect_queries(true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DisconnectAllQueries, window, cx| {
+                this.disconnect_queries(false, window, cx)
+            }))
             .on_action(cx.listener(Self::register_server_clone))
             .on_action(cx.listener(Self::unregister_server))
             .on_action(cx.listener(Self::server_support_information))

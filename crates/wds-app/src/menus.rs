@@ -38,6 +38,7 @@ actions!(
         QueryAnalyzerAs,
         QueryBuilder,
         Execute,
+        ExecuteCurrent,
         ExecuteExplain,
         ExecuteExplainAnalyze,
         StopQuery,
@@ -45,6 +46,12 @@ actions!(
         CommitTransaction,
         RollbackTransaction,
         ToggleServerOutput,
+        ToggleParameters,
+        ReconnectQuery,
+        DisconnectQuery,
+        ChangeServer,
+        ReconnectAllQueries,
+        DisconnectAllQueries,
         FormatStatement,
         FormatScript,
         Describe,
@@ -209,6 +216,8 @@ struct Builder {
     menu: SharedString,
     mac: bool,
     auto_complete: bool,
+    /// Runs ask for the values of their parameters.
+    parameters: bool,
     query: MenuQuery,
     /// Aqua Data Studio has registered servers here, to import.
     ads: bool,
@@ -739,23 +748,29 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                         b.query_action("Text", "secondary-shift-t", ResultsText),
                     ]
                 }),
-                b.pending("Execute Current", "pc:secondary-enter | mac:ctrl-enter"),
+                b.query_action(
+                    "Execute Current",
+                    "pc:secondary-enter | mac:ctrl-enter",
+                    ExecuteCurrent,
+                ),
                 b.query_action("Execute Explain", "secondary-shift-enter", ExecuteExplain),
                 b.query_action("Execute Explain Analyze", "", ExecuteExplainAnalyze),
                 b.query_action("Stop", "mac:cmd-. | shift-f5", StopQuery),
                 sep(),
                 b.query_action("Describe", "secondary-d", Describe),
+                b.action("Ask for Parameters", "", ToggleParameters)
+                    .checked(b.parameters),
                 sep(),
                 b.query_action("Auto Commit", "secondary-shift-a", ToggleAutoCommit)
                     .checked(b.query.auto_commit),
                 b.query_action("Commit", "secondary-shift-c", CommitTransaction),
                 b.query_action("Rollback", "secondary-shift-r", RollbackTransaction),
                 sep(),
-                b.pending("Reconnect", "pc:secondary-shift-insert"),
-                b.pending("Disconnect", ""),
-                b.pending("Change Server", ""),
-                b.pending("Reconnect All Windows", ""),
-                b.pending("Disconnect All Windows", ""),
+                b.query_action("Reconnect", "pc:secondary-shift-insert", ReconnectQuery),
+                b.query_action("Disconnect", "", DisconnectQuery),
+                b.query_action("Change Server...", "", ChangeServer),
+                b.action("Reconnect All Windows", "", ReconnectAllQueries),
+                b.action("Disconnect All Windows", "", DisconnectAllQueries),
                 sep(),
                 b.action("Auto Complete", "", ToggleAutoComplete)
                     .checked(b.auto_complete),
@@ -942,6 +957,7 @@ fn builder(cx: &App) -> Builder {
     Builder {
         mac: cfg!(target_os = "macos"),
         auto_complete: cx.global::<Options>().check(options::AUTO_COMPLETE),
+        parameters: cx.global::<Options>().check(options::ASK_PARAMETERS),
         query: cx.try_global::<MenuQuery>().copied().unwrap_or_default(),
         ads: crate::ads_import::default_folder().is_some_and(|folder| folder.is_dir()),
         recent: crate::recent::files(cx),
@@ -976,14 +992,17 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &ClearRecent, cx| crate::recent::clear(cx));
     cx.on_action(|_: &OnlineDocumentation, cx| cx.open_url(crate::about_dialog::HOME));
-    cx.on_action(|_: &ToggleAutoComplete, cx| {
-        let on = !cx.global::<Options>().check(options::AUTO_COMPLETE);
-        cx.global_mut::<Options>()
-            .set(options::AUTO_COMPLETE, Value::Bool(on));
-        let _ = cx.global::<Options>().save();
-        refresh(cx);
-    });
+    cx.on_action(|_: &ToggleAutoComplete, cx| toggle(options::AUTO_COMPLETE, cx));
+    cx.on_action(|_: &ToggleParameters, cx| toggle(options::ASK_PARAMETERS, cx));
     set_menus(menus, cx);
+}
+
+/// Turns a checked item's setting on or off.
+fn toggle(key: &str, cx: &mut App) {
+    let on = !cx.global::<Options>().check(key);
+    cx.global_mut::<Options>().set(key, Value::Bool(on));
+    let _ = cx.global::<Options>().save();
+    refresh(cx);
 }
 
 /// Builds the menus again, for their checked items and keys.

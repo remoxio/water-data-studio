@@ -22,6 +22,7 @@ pub mod masking;
 pub mod mssql;
 pub mod mysql;
 pub mod oracle;
+pub mod parameters;
 pub mod plan;
 pub mod postgres;
 pub mod query_builder;

@@ -550,6 +550,34 @@ impl ServersPanel {
         }
     }
 
+    /// A Query Analyzer's title on `server`, and the login it runs as.
+    pub fn query_title(&self, server: &str) -> Option<(String, String)> {
+        let login = self.login_name(server)?;
+        Some((self.known.get(server)?.tab_title(&login), login))
+    }
+
+    /// Every registered server's name, with its group, type and host, by
+    /// group.
+    pub fn server_list(&self) -> Vec<(SharedString, SharedString)> {
+        let mut regs: Vec<&Registration> = self.known.values().collect();
+        regs.sort_by(|a, b| (&a.group, &a.name).cmp(&(&b.group, &b.name)));
+        regs.into_iter()
+            .map(|reg| {
+                let at = match (reg.host.trim(), reg.port) {
+                    ("", _) => reg.database.clone(),
+                    (host, Some(port)) => format!("{host}:{port}"),
+                    (host, None) => host.to_owned(),
+                };
+                let mut parts = vec![reg.server_type.clone(), at];
+                if !reg.group.is_empty() {
+                    parts.insert(0, reg.group.replace('/', " › "));
+                }
+                parts.retain(|part| !part.is_empty());
+                (reg.name.clone().into(), parts.join(" · ").into())
+            })
+            .collect()
+    }
+
     /// The registration with the login known for `server`, connecting to
     /// `database`; `None` until a login is known.
     pub fn server_type(&self, server: &str) -> Option<&str> {

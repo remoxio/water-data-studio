@@ -12,8 +12,8 @@ use gpui_kit::component::animation::ease_in_out_cubic;
 
 use gpui_kit::component::button::{Button, ButtonVariants, Toggle, ToggleVariants};
 use gpui_kit::component::input::{
-    Copy, Cut, Editor, EditorState, Escape, Input, InputEvent, InputState, Paste, Position, Redo,
-    Replace, Search, SelectAll, Undo,
+    CompletionProvider, Copy, Cut, Editor, EditorState, Escape, Input, InputEvent, InputState,
+    Paste, Position, Redo, Replace, Search, SelectAll, Undo,
 };
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
@@ -32,10 +32,11 @@ use gpui_kit::*;
 use wds_catalog::completion::table_refs;
 use wds_catalog::data_compare::{primary_key, table_columns};
 use wds_catalog::index::IndexDef;
+use wds_catalog::parameters::{self, Parameter};
 use wds_catalog::plan::Explain;
 use wds_catalog::scripts::Reads;
 use wds_catalog::table_data::{ColumnSource, described_sources};
-use wds_catalog::{Dialect, Row, ServerOutput, TablePart, describe, sql_edit};
+use wds_catalog::{Dialect, Row, ServerOutput, TablePart, describe, format, sql_edit};
 use wds_jdbc::{Canceller, Connection, Cursor, ResultTable, StatementResult, Values};
 
 use crate::completion::{Location, SqlCompletions};
@@ -45,16 +46,18 @@ use crate::history::Kept;
 use crate::icons::AppIcon;
 use crate::large_values::{self, Origin, Request};
 use crate::menus::{
-    CommitTransaction, CopyWithHeaders, Describe, Execute, ExecuteExplain, ExecuteExplainAnalyze,
-    FindNext, FindPrevious, FindWordAtCaret, Fold, FoldAll, FoldSelection, Pending, QUERY_WINDOW,
-    RefreshAutoSchema, ResultsForm, ResultsGrid, ResultsText, ResultsToggle, RollbackTransaction,
-    Save, SaveAs, SaveResults, StopQuery, ToLowerCase, ToUpperCase, ToggleAutoCommit,
-    ToggleAutoComplete, ToggleServerOutput, Unfold, UnfoldAll, UnfoldSelection, ViewValue,
+    ChangeServer, CommitTransaction, CopyWithHeaders, Describe, DisconnectQuery, Execute,
+    ExecuteCurrent, ExecuteExplain, ExecuteExplainAnalyze, FindNext, FindPrevious, FindWordAtCaret,
+    Fold, FoldAll, FoldSelection, Pending, QUERY_WINDOW, ReconnectQuery, RefreshAutoSchema,
+    ResultsForm, ResultsGrid, ResultsText, ResultsToggle, RollbackTransaction, Save, SaveAs,
+    SaveResults, StopQuery, ToLowerCase, ToUpperCase, ToggleAutoCommit, ToggleAutoComplete,
+    ToggleParameters, ToggleServerOutput, Unfold, UnfoldAll, UnfoldSelection, ViewValue,
 };
 use crate::message::Message;
 use crate::minimap::Minimap;
 use crate::options::{self, Options};
 use crate::output_text::{self, OutputText};
+use crate::pick_dialog::{self, Pick};
 use crate::plan_view::{Entry, PlanView};
 use crate::result_chart::{self, Kind as ChartKind, Total};
 use crate::result_grid::{
@@ -230,6 +233,9 @@ struct RunState {
     /// Something runs that Stop stops.
     busy: bool,
     transaction: bool,
+    /// The window has a connection to close.
+    connected: bool,
+    parameters: bool,
 }
 
 fn second_row(state: RunState) -> Vec<Tool> {
@@ -239,13 +245,7 @@ fn second_row(state: RunState) -> Vec<Tool> {
     vec![
         pending(I::Brackets, "Parse", "Query", "Parse").tint(Blue),
         tool(I::Play, "Execute", Execute).tint(Green),
-        pending(
-            I::PlayerSkipForward,
-            "Execute Current",
-            "Query",
-            "Execute Current",
-        )
-        .tint(Green),
+        tool(I::PlayerSkipForward, "Execute Current", ExecuteCurrent).tint(Green),
         tool(I::BinaryTree, "Execute Explain", ExecuteExplain).tint(Cyan),
         tool(I::PlayerStop, "Stop", StopQuery)
             .tint(Red)
@@ -265,15 +265,11 @@ fn second_row(state: RunState) -> Vec<Tool> {
             .tint(Orange)
             .disabled(!state.transaction),
         Sep,
-        pending(I::RefreshCw, "Reconnect", "Query", "Reconnect").tint(Blue),
-        pending(I::PlugOff, "Disconnect", "Query", "Disconnect").tint(Red),
-        pending(
-            I::Database,
-            "Change Server Connection",
-            "Query",
-            "Change Server",
-        )
-        .tint(Blue),
+        tool(I::RefreshCw, "Reconnect", ReconnectQuery).tint(Blue),
+        tool(I::PlugOff, "Disconnect", DisconnectQuery)
+            .tint(Red)
+            .disabled(!state.connected),
+        tool(I::Database, "Change Server Connection", ChangeServer).tint(Blue),
         Sep,
         Tool::Toggle {
             icon: I::Wand,
@@ -291,13 +287,13 @@ fn second_row(state: RunState) -> Vec<Tool> {
         .tint(Cyan),
         tool(I::Schema, "Refresh Auto Schema", RefreshAutoSchema).tint(Blue),
         Sep,
-        pending(
-            I::Variable,
-            "Parameterized Script",
-            "Query Analyzer",
-            "Parameterized Script",
-        )
-        .tint(Blue),
+        Tool::Toggle {
+            icon: I::Variable,
+            tint: Blue,
+            label: "Ask for Parameters",
+            action: Box::new(ToggleParameters),
+            on: state.parameters,
+        },
         Sep,
         pending(I::ShieldLock, "Data Masking", "Tools", "Data Masking").tint(Amber),
         Sep,
@@ -713,24 +709,12 @@ impl QueryWindow {
             this.keep_now(cx);
             async {}
         });
-        let completions = dialect.map(|dialect| {
-            let completions = Rc::new(SqlCompletions::new(
-                servers.clone(),
-                dialect,
-                Location {
-                    server: server.clone(),
-                    database: database.clone(),
-                    schema: schema.clone(),
-                },
-            ));
-            completions.preload(cx);
-            editor.update(cx, |editor, _| {
-                let lsp = editor.lsp_mut();
-                lsp.completion_provider = Some(completions.clone());
-                lsp.completion_menu.max_width = px(360.);
-            });
-            completions
-        });
+        let location = Location {
+            server: server.clone(),
+            database: database.clone(),
+            schema: schema.clone(),
+        };
+        let completions = complete(&editor, &servers, dialect, location, cx);
         let minimap = cx.new(|cx| Minimap::new(editor.clone(), dialect, cx));
         let find_bar = cx.new(|cx| FindBar::new(editor.clone(), window, cx));
         let found = cx.observe(&find_bar, |this, bar, cx| {
@@ -1150,6 +1134,195 @@ impl QueryWindow {
         .detach();
     }
 
+    /// Query › Disconnect, and with `reconnect` Query › Reconnect: closes
+    /// the window's connection, which the next run opens again; Reconnect
+    /// opens it at once. An open transaction is rolled back, once the user
+    /// says so.
+    pub(crate) fn disconnect(
+        &mut self,
+        reconnect: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy() {
+            return self.tell("Stop the run first, or wait for it to end.".into(), cx);
+        }
+        if !self.transaction {
+            return self.close_connection(reconnect, window, cx);
+        }
+        let (title, buttons): (&str, &'static [&'static str]) = match reconnect {
+            true => ("Reconnect", &["Roll Back and Reconnect", "Cancel"]),
+            false => ("Disconnect", &["Roll Back and Disconnect", "Cancel"]),
+        };
+        let this = cx.entity().downgrade();
+        Message::warning(
+            title,
+            "Closing the connection rolls back the open transaction.",
+        )
+        .buttons(buttons, 1)
+        .ask(window, cx, move |answer, window, cx| {
+            if answer == Some(0) {
+                let _ = this.update(cx, |this, cx| this.close_connection(reconnect, window, cx));
+            }
+        });
+    }
+
+    fn close_connection(&mut self, reconnect: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Each clone of the session keeps its thread, and so the connection.
+        self.session = None;
+        self.edit_session = None;
+        self.count_stop.store(true, Ordering::Release);
+        for result in &mut self.results {
+            result.paging = None;
+        }
+        self.transaction = false;
+        if !reconnect {
+            return self.tell("Disconnected".into(), cx);
+        }
+        let again: Then = Box::new(|this, window, cx| this.close_connection(true, window, cx));
+        let Some(reg) = self.registration(again, window, cx) else {
+            return cx.notify();
+        };
+        let link = self.link();
+        let done = self
+            .session
+            .get_or_insert_with(Session::new)
+            .run(move |conn| open(conn, &reg, &link).map(|_| ()));
+        self.status = Some("Connecting…".into());
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let opened = done
+                .await
+                .unwrap_or_else(|_| Err("The connection thread stopped unexpectedly.".into()));
+            let _ = this.update_in(cx, |this, window, cx| match opened {
+                Ok(()) => this.tell("Reconnected".into(), cx),
+                Err(message) => {
+                    this.session = None;
+                    this.tell("Reconnect failed".into(), cx);
+                    Message::error("Reconnect", message).show(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Query › Change Server: the window runs on the server picked, and the
+    /// old server's results go.
+    fn change_server(&mut self, _: &ChangeServer, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy() {
+            return self.tell("Stop the run first, or wait for it to end.".into(), cx);
+        }
+        if self
+            .results
+            .iter()
+            .any(|result| result.grid.read(cx).delegate().pending().any())
+        {
+            return Message::warning(
+                "Change Server",
+                "Submit or revert the changes to the results first.",
+            )
+            .show(window, cx);
+        }
+        let Some(servers) = self.servers.upgrade() else {
+            return;
+        };
+        let listed = servers.read(cx).server_list();
+        let pick = Pick {
+            title: "Change Server",
+            none: None,
+            current: self.server.clone(),
+        };
+        let this = cx.entity().downgrade();
+        pick_dialog::open_described(
+            pick,
+            async move { Ok(listed) },
+            window,
+            cx,
+            move |server, window, cx| {
+                let _ = this.update(cx, |this, cx| this.pick_server(server, window, cx));
+            },
+        );
+    }
+
+    /// An open transaction is rolled back first, once the user says so.
+    fn pick_server(&mut self, server: String, window: &mut Window, cx: &mut Context<Self>) {
+        if server.is_empty() || server == self.server {
+            return;
+        }
+        if !self.transaction {
+            return self.switch_server(server, window, cx);
+        }
+        let this = cx.entity().downgrade();
+        Message::warning(
+            "Change Server",
+            "Another server needs a new connection, which rolls back the open transaction.",
+        )
+        .buttons(&["Roll Back and Change", "Cancel"], 1)
+        .ask(window, cx, move |answer, window, cx| {
+            if answer == Some(0) {
+                let _ = this.update(cx, |this, cx| this.switch_server(server, window, cx));
+            }
+        });
+    }
+
+    fn switch_server(&mut self, server: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(servers) = self.servers.upgrade() else {
+            return;
+        };
+        let panel = servers.read(cx);
+        let (Some((title, login)), Some(server_type)) =
+            (panel.query_title(&server), panel.server_type(&server))
+        else {
+            return;
+        };
+        let dialect = crate::servers::dialect(server_type);
+        let database = panel
+            .registered_database(&server)
+            .filter(|database| !database.is_empty())
+            .unwrap_or_else(|| own_database(dialect).to_owned());
+        self.close_connection(false, window, cx);
+        self.clear_results(window, cx);
+        self.server = server;
+        self.title = title;
+        self.login = login;
+        self.password = None;
+        self.server_output = true;
+        if dialect != self.dialect {
+            self.dialect = dialect;
+            self.folds = self.editor.update(cx, |editor, cx| {
+                sql_highlighter::install(editor, dialect, cx)
+            });
+            self.minimap
+                .update(cx, |minimap, cx| minimap.set_dialect(dialect, cx));
+        }
+        let location = Location {
+            server: self.server.clone(),
+            database: database.clone(),
+            schema: None,
+        };
+        self.completions = complete(&self.editor, &self.servers, dialect, location, cx);
+        self.in_database(database.clone(), cx);
+        let current = SharedString::from(database);
+        self.databases.update(cx, |select, cx| {
+            select.set_items(vec![current.clone()], window, cx);
+            select.set_selected_value(&current, window, cx);
+        });
+        self.show_menu(cx);
+        self.tell(format!("Changed to {}", self.server), cx);
+        self.load_databases(true, None, window, cx);
+    }
+
+    /// The results go, as at the start of a run.
+    fn clear_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.results.clear();
+        self.messages.clear();
+        self.sheet = None;
+        self.runs += 1;
+        self.messages_text.set(&[], window, cx);
+        self.text = Vec::new();
+        self.refresh_text(window, cx);
+    }
+
     /// The schema belongs to the old database.
     fn in_database(&mut self, database: String, cx: &mut Context<Self>) {
         if let Some(completions) = &self.completions {
@@ -1164,25 +1337,30 @@ impl QueryWindow {
 
     /// Runs the whole script, as Execute does.
     pub(crate) fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.execute(&Execute, window, cx);
+        self.execute(Scope::Script, window, cx);
     }
 
-    /// The selection's batches, or the whole script's; each statement on
-    /// its own with `statements`.
-    fn batches(&self, statements: bool, cx: &App) -> Vec<String> {
+    /// The selection's batches, else the whole script's or, with `scope`
+    /// Current, the statement's at the caret; each statement on its own
+    /// with `statements`. `None` when there is no statement at the caret.
+    fn batches(&self, statements: bool, scope: Scope, cx: &App) -> Option<Vec<String>> {
         let editor = self.editor.read(cx);
         let text = editor.value();
         let selected = editor.selected_range();
-        let script = match text.get(selected) {
-            Some(selection) if !selection.trim().is_empty() => selection.to_owned(),
-            _ => text.to_string(),
-        };
         let separator = cx.global::<Options>().separator_for(self.dialect);
+        let script = match (text.get(selected.clone()), scope) {
+            (Some(selection), _) if !selection.trim().is_empty() => selection.to_owned(),
+            (_, Scope::Script) => text.to_string(),
+            (_, Scope::Current) => {
+                let range = format::statement_at(&text, selected.start, self.dialect, &separator)?;
+                text[range].to_owned()
+            }
+        };
         let batches = wds_catalog::batches(&script, &separator);
-        match (statements, self.dialect) {
+        Some(match (statements, self.dialect) {
             (true, Some(dialect)) => batches.iter().flat_map(|b| dialect.statements(b)).collect(),
             _ => batches,
-        }
+        })
     }
 
     /// The login the window runs as; without one yet, asks for it and then
@@ -1210,19 +1388,148 @@ impl QueryWindow {
         reg
     }
 
-    /// Runs the selection, or the whole script, batch by batch.
-    fn execute(&mut self, _: &Execute, window: &mut Window, cx: &mut Context<Self>) {
+    /// Runs the selection, else the whole script or, with `scope` Current,
+    /// the statement at the caret; batch by batch.
+    fn execute(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
         if self.running {
             return;
         }
-        let batches = self.batches(true, cx);
+        let Some(batches) = self.batches(true, scope, cx) else {
+            return self.tell("There is no statement at the caret.".into(), cx);
+        };
         if batches.is_empty() {
             return;
         }
-        let run: Then = Box::new(|this, window, cx| this.execute(&Execute, window, cx));
+        let run: Then = Box::new(move |this, window, cx| this.execute(scope, window, cx));
         let Some(reg) = self.registration(run, window, cx) else {
             return;
         };
+        self.confirm_every_row(reg, batches, window, cx);
+    }
+
+    /// Asks before UPDATE and DELETE statements that change every row of
+    /// their tables, then runs on.
+    fn confirm_every_row(
+        &mut self,
+        reg: Registration,
+        batches: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let syntax = sql_edit::Syntax::of(self.dialect);
+        let verbs: Vec<&str> = match cx.global::<Options>().check(options::CONFIRM_EVERY_ROW) {
+            true => batches
+                .iter()
+                .flat_map(|batch| {
+                    format::statement_ranges(batch, self.dialect)
+                        .into_iter()
+                        .filter_map(move |range| sql_edit::changes_every_row(&batch[range], syntax))
+                })
+                .collect(),
+            false => Vec::new(),
+        };
+        let text = match verbs.as_slice() {
+            [] => return self.ask_parameters(reg, batches, window, cx),
+            ["DELETE"] => {
+                "The DELETE statement has no WHERE clause: it deletes every row of its table."
+                    .to_owned()
+            }
+            [_] => "The UPDATE statement has no WHERE clause: it changes every row of its table."
+                .to_owned(),
+            verbs => format!(
+                "{} statements ({}) have no WHERE clause: each changes every row of its table.",
+                verbs.len(),
+                verbs.join(", ")
+            ),
+        };
+        let this = cx.entity().downgrade();
+        Message::warning("Execute", text)
+            .buttons(&["Execute", "Cancel"], 1)
+            .ask(window, cx, move |answer, window, cx| {
+                if answer == Some(0) {
+                    let _ =
+                        this.update(cx, |this, cx| this.ask_parameters(reg, batches, window, cx));
+                }
+            });
+    }
+
+    /// Asks for the values of the batches' parameters, then runs them with
+    /// the values in.
+    fn ask_parameters(
+        &mut self,
+        reg: Registration,
+        batches: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !cx.global::<Options>().check(options::ASK_PARAMETERS) {
+            return self.run_batches(reg, batches, window, cx);
+        }
+        let found: Vec<Vec<Parameter>> = batches
+            .iter()
+            .map(|batch| parameters::find(batch, self.dialect))
+            .collect();
+        // Each `?` is one of its own; a name, however often it is used.
+        let mut positional = 0;
+        let keys: Vec<Vec<String>> = found
+            .iter()
+            .map(|batch| {
+                batch
+                    .iter()
+                    .map(|parameter| match &parameter.name {
+                        Some(name) => name.clone(),
+                        None => {
+                            positional += 1;
+                            format!("? ({positional})")
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut names: Vec<String> = Vec::new();
+        for key in keys.iter().flatten() {
+            if !names.iter().any(|name| name.eq_ignore_ascii_case(key)) {
+                names.push(key.clone());
+            }
+        }
+        if names.is_empty() {
+            return self.run_batches(reg, batches, window, cx);
+        }
+        let this = cx.entity().downgrade();
+        crate::parameters_dialog::open(names, window, cx, move |values, window, cx| {
+            let value = |key: &str| {
+                values
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(key))
+                    .map(|(_, value)| value.clone())
+                    .unwrap_or_default()
+            };
+            let batches: Vec<String> = batches
+                .iter()
+                .zip(&found)
+                .zip(&keys)
+                .map(|((batch, found), keys)| {
+                    let mut keys = keys.iter();
+                    parameters::substitute(batch, found, |_| {
+                        value(keys.next().expect("a key each"))
+                    })
+                })
+                .collect();
+            let reg = reg.clone();
+            let _ = this.update(cx, |this, cx| this.run_batches(reg, batches, window, cx));
+        });
+    }
+
+    fn run_batches(
+        &mut self,
+        reg: Registration,
+        batches: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.running {
+            return;
+        }
         let started = chrono::Local::now();
         let output = self
             .dialect
@@ -3079,12 +3386,13 @@ impl QueryWindow {
         let syntax = sql_edit::Syntax::of(Some(dialect));
         let units: Vec<String> = match explain.statements {
             true => self
-                .batches(false, cx)
+                .batches(false, Scope::Script, cx)
+                .unwrap_or_default()
                 .iter()
                 .flat_map(|batch| dialect.statements(batch))
                 .flat_map(|statement| sql_edit::statements(&statement, syntax))
                 .collect(),
-            false => self.batches(false, cx),
+            false => self.batches(false, Scope::Script, cx).unwrap_or_default(),
         };
         if units.is_empty() {
             return;
@@ -3438,6 +3746,38 @@ fn tinted(icon: AppIcon, tint: Tint, cx: &App) -> Icon {
 enum Sheet {
     Description(OutputText),
     Plan(Entity<PlanView>),
+}
+
+/// Completion of `dialect`'s SQL at `location`, in `editor`; none for a
+/// server WDS cannot browse.
+fn complete(
+    editor: &Entity<EditorState>,
+    servers: &WeakEntity<ServersPanel>,
+    dialect: Option<Dialect>,
+    location: Location,
+    cx: &mut App,
+) -> Option<Rc<SqlCompletions>> {
+    let completions = dialect.map(|dialect| {
+        let completions = Rc::new(SqlCompletions::new(servers.clone(), dialect, location));
+        completions.preload(cx);
+        completions
+    });
+    editor.update(cx, |editor, _| {
+        let lsp = editor.lsp_mut();
+        lsp.completion_provider = completions
+            .clone()
+            .map(|completions| completions as Rc<dyn CompletionProvider>);
+        lsp.completion_menu.max_width = px(360.);
+    });
+    completions
+}
+
+/// What Execute runs without a selection.
+#[derive(Clone, Copy)]
+enum Scope {
+    Script,
+    /// The statement at the caret.
+    Current,
 }
 
 /// How a window's connection runs: what stops its statements, and
@@ -4127,8 +4467,24 @@ impl Render for QueryWindow {
                     this.save_results(None, window, cx)
                 }),
             )
-            .on_action(cx.listener(Self::execute))
+            .on_action(
+                cx.listener(|this, _: &Execute, window, cx| {
+                    this.execute(Scope::Script, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ExecuteCurrent, window, cx| {
+                this.execute(Scope::Current, window, cx)
+            }))
             .on_action(cx.listener(Self::stop))
+            .on_action(
+                cx.listener(|this, _: &ReconnectQuery, window, cx| {
+                    this.disconnect(true, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &DisconnectQuery, window, cx| {
+                this.disconnect(false, window, cx)
+            }))
+            .on_action(cx.listener(Self::change_server))
             .on_action(cx.listener(Self::toggle_auto_commit))
             .on_action(cx.listener(Self::toggle_server_output))
             .on_action(cx.listener(|this, _: &CommitTransaction, window, cx| {
@@ -4195,6 +4551,8 @@ impl Render for QueryWindow {
                     auto_commit: self.auto_commit,
                     busy: self.busy(),
                     transaction: self.transaction,
+                    connected: self.session.is_some(),
+                    parameters: cx.global::<Options>().check(options::ASK_PARAMETERS),
                 }),
                 cx,
             ))

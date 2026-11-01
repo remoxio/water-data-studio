@@ -127,6 +127,10 @@ pub fn script_keys(dialect: Dialect) -> ScriptKeys {
     }
 }
 pub const AUTO_COMPLETE: &str = "auto_completion.enabled";
+/// Runs ask for the values of `:name`, `?` and `${name}`.
+pub const ASK_PARAMETERS: &str = "execution.ask_parameters";
+/// Runs ask before an UPDATE or DELETE without WHERE.
+pub const CONFIRM_EVERY_ROW: &str = "execution.confirm_every_row";
 
 /// The quoting each server reads; "None" quotes only names that need it.
 const QUOTE_DOUBLE: &[&str] = &["None", "\"name\""];
@@ -135,15 +139,15 @@ const QUOTE_BACKTICKS: &[&str] = &["None", "`name`"];
 
 pub const GENERAL_APPEARANCE: usize = 0;
 pub const GENERAL_SCRIPTING: usize = 1;
-pub const SCRIPTS_POSTGRES: usize = 4;
-pub const SCRIPTS_SQL_SERVER: usize = 5;
-pub const SCRIPTS_MYSQL: usize = 6;
-pub const SCRIPTS_MARIADB: usize = 7;
-pub const SCRIPTS_ORACLE: usize = 8;
-pub const SCRIPTS_SQLITE: usize = 9;
-pub const SCRIPTS_DB2: usize = 10;
-pub const AI_ASSISTANT: usize = 11;
-pub const CLIENT_TOOLS: usize = 12;
+pub const SCRIPTS_POSTGRES: usize = 5;
+pub const SCRIPTS_SQL_SERVER: usize = 6;
+pub const SCRIPTS_MYSQL: usize = 7;
+pub const SCRIPTS_MARIADB: usize = 8;
+pub const SCRIPTS_ORACLE: usize = 9;
+pub const SCRIPTS_SQLITE: usize = 10;
+pub const SCRIPTS_DB2: usize = 11;
+pub const AI_ASSISTANT: usize = 12;
+pub const CLIENT_TOOLS: usize = 13;
 /// Off, or the provider the AI Assist panel talks with.
 pub const AI_PROVIDER: &str = "ai.provider";
 pub const AI_OFF: &str = "Off";
@@ -237,6 +241,21 @@ pub const PAGES: &[Page] = &[
             label: "Enable Auto Completion",
             kind: Kind::Check(true),
         }],
+    },
+    Page {
+        path: ["General", "Query Execution"],
+        settings: &[
+            Setting {
+                key: ASK_PARAMETERS,
+                label: "Ask for values of :name, ? and ${name} parameters",
+                kind: Kind::Check(true),
+            },
+            Setting {
+                key: CONFIRM_EVERY_ROW,
+                label: "Ask before UPDATE or DELETE without WHERE",
+                kind: Kind::Check(true),
+            },
+        ],
     },
     Page {
         path: ["Scripts", "PostgreSQL"],

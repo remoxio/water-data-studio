@@ -77,6 +77,11 @@ impl Minimap {
         this
     }
 
+    pub fn set_dialect(&mut self, dialect: Option<Dialect>, cx: &mut Context<Self>) {
+        self.dialect = dialect;
+        self.schedule(cx);
+    }
+
     /// Draws the script again once typing pauses.
     fn schedule(&mut self, cx: &mut Context<Self>) {
         self.refresh = cx.spawn(async move |this, cx| {

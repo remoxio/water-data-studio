@@ -56,6 +56,7 @@ mod operator_form;
 mod options;
 mod options_dialog;
 mod output_text;
+mod parameters_dialog;
 mod permissions;
 mod pick_dialog;
 mod plan_view;
