@@ -1499,6 +1499,7 @@ fn same_connection(a: &Registration, b: &Registration) -> bool {
         &a.database,
         &a.login,
         &a.ssh,
+        &a.ssl,
     ) == (
         &b.server_type,
         &b.host,
@@ -1506,6 +1507,7 @@ fn same_connection(a: &Registration, b: &Registration) -> bool {
         &b.database,
         &b.login,
         &b.ssh,
+        &b.ssl,
     )
 }
 

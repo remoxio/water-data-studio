@@ -30,14 +30,16 @@ use crate::session::Session;
 use wds_catalog::tree::Layout;
 use wds_servers::registry::ServerRegistry;
 use wds_servers::ssh::{self, SshTunnel};
+use wds_servers::ssl::{self, Ssl};
 use wds_servers::{NameFilter, Show, TreeFilter};
 
-const TABS: [&str; 9] = [
+const TABS: [&str; 10] = [
     "General",
     "Filter",
     "Advanced",
     "Driver",
     "SSH",
+    "SSL",
     "Permissions",
     "Script",
     "Shell",
@@ -47,6 +49,7 @@ const GENERAL_TAB: usize = 0;
 const FILTER_TAB: usize = 1;
 const DRIVER_TAB: usize = 3;
 const SSH_TAB: usize = 4;
+const SSL_TAB: usize = 5;
 /// How a filter's names are taken, as [`Show`] is in order.
 const SHOWS: [&str; 3] = ["All", "Only those listed", "All but those listed"];
 
@@ -137,6 +140,12 @@ pub struct RegisterDialog {
     /// The password, or the key file's passphrase.
     ssh_secret: Entity<InputState>,
     ssh_key_file: Entity<InputState>,
+    /// The SSL tab: the modes are the type's.
+    ssl_mode: Choice,
+    ssl_ca: Entity<InputState>,
+    ssl_cert: Entity<InputState>,
+    ssl_key: Entity<InputState>,
+    ssl_password: Entity<InputState>,
     /// Where the server is kept.
     group: String,
     testing: bool,
@@ -242,6 +251,15 @@ impl RegisterDialog {
                     .placeholder("~/.ssh/id_ed25519, id_ecdsa or id_rsa")
                     .default_value(reg.ssh.key_file.clone())
             }),
+            ssl_mode: watched(&ssl_modes(ty), &reg.ssl.mode, window, cx),
+            ssl_ca: text_input(reg.ssl.ca_file.clone(), window, cx),
+            ssl_cert: text_input(reg.ssl.cert_file.clone(), window, cx),
+            ssl_key: text_input(reg.ssl.key_file.clone(), window, cx),
+            ssl_password: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(true)
+                    .default_value(reg.ssl.password.clone())
+            }),
             group: reg.group,
             masking: reg.masking,
             id: match editing {
@@ -300,6 +318,13 @@ impl RegisterDialog {
         }
         self.auth = auth_choice(self.server_type(), "", window, cx);
         self.role = watched(&role_choices(self.server_type()), "", window, cx);
+        let mode = self
+            .ssl_mode
+            .read(cx)
+            .selected_value()
+            .copied()
+            .unwrap_or_default();
+        self.ssl_mode = watched(&ssl_modes(self.server_type()), mode, window, cx);
         cx.notify();
     }
 
@@ -354,8 +379,110 @@ impl RegisterDialog {
                 schemas: name_filter(&self.schema_show, &self.schema_names, cx),
             },
             ssh: self.ssh_tunnel(cx)?,
+            ssl: Ssl {
+                mode: match choice(&self.ssl_mode).as_str() {
+                    ssl::DEFAULT => String::new(),
+                    mode => mode.to_owned(),
+                },
+                ca_file: text(&self.ssl_ca),
+                cert_file: text(&self.ssl_cert),
+                key_file: text(&self.ssl_key),
+                password: self.ssl_password.read(cx).value().to_string(),
+            },
             ..Default::default()
         })
+    }
+
+    /// The SSL tab: the connection's TLS, as the driver's properties.
+    fn render_ssl(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let note = move |text: String| div().text_sm().text_color(muted).child(text);
+        let ty = self.server_type();
+        let Some(tls) = ssl::tls(ty.name) else {
+            return v_flex().flex_1().child(note(format!(
+                "Set {}'s SSL on the Driver tab, with its driver's properties.",
+                ty.name
+            )));
+        };
+        let file =
+            |id: &'static str,
+             label: &'static str,
+             input: &Entity<InputState>,
+             what: &str,
+             cx: &mut Context<Self>| {
+                let input_for_browse = input.clone();
+                v_flex()
+                    .gap_1()
+                    .child(field(
+                        label,
+                        h_flex()
+                            .gap_2()
+                            .child(div().flex_1().child(Input::new(input)))
+                            .child(Button::new(id).outline().label("Browse").on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    this.browse_file(input_for_browse.clone(), window, cx)
+                                }),
+                            )),
+                    ))
+                    .child(field("", note(what.to_owned())))
+            };
+        let oracle = ty.name == "Oracle";
+        v_flex()
+            .flex_1()
+            .gap_2()
+            .child(note(
+                "TLS for the connection, set as the driver's properties: they win over the \
+                 Driver tab's. Driver default leaves it to them."
+                    .into(),
+            ))
+            .child(field("Mode:", Select::new(&self.ssl_mode)))
+            .when(oracle, |form| {
+                form.child(field(
+                    "",
+                    note(
+                        "A mode turns the connection to TCPS: the General tab's port is then \
+                         the listener's TCPS port, often 2484."
+                            .into(),
+                    ),
+                ))
+            })
+            .when_some(tls.ca, |form, what| {
+                form.child(file(
+                    "ssl-ca-browse",
+                    "CA Certificate:",
+                    &self.ssl_ca,
+                    what,
+                    cx,
+                ))
+            })
+            .when_some(tls.cert, |form, what| {
+                form.child(file(
+                    "ssl-cert-browse",
+                    "Client Certificate:",
+                    &self.ssl_cert,
+                    what,
+                    cx,
+                ))
+            })
+            .when_some(tls.key, |form, what| {
+                form.child(file(
+                    "ssl-key-browse",
+                    "Client Key:",
+                    &self.ssl_key,
+                    what,
+                    cx,
+                ))
+            })
+            .when_some(tls.password, |form, what| {
+                form.child(field(
+                    "Password:",
+                    Input::new(&self.ssl_password).mask_toggle(),
+                ))
+                .child(field(
+                    "",
+                    note(format!("{what}; kept sealed in the server's file.")),
+                ))
+            })
     }
 
     fn ssh_tunnel(&self, cx: &App) -> Result<SshTunnel, String> {
@@ -1240,6 +1367,11 @@ fn name_filter(show: &Choice, names: &Entity<TextareaState>, cx: &App) -> NameFi
     NameFilter { show, names }
 }
 
+/// The SSL modes of the type, Driver default alone where it has none.
+fn ssl_modes(ty: &ServerType) -> Vec<&'static str> {
+    ssl::tls(ty.name).map_or(vec![ssl::DEFAULT], |tls| tls.modes.to_vec())
+}
+
 fn text_input(
     value: impl Into<SharedString>,
     window: &mut Window,
@@ -1338,6 +1470,7 @@ impl Render for RegisterDialog {
             FILTER_TAB => self.render_filter(cx).into_any_element(),
             DRIVER_TAB => self.render_driver(cx).into_any_element(),
             SSH_TAB => self.render_ssh(cx).into_any_element(),
+            SSL_TAB => self.render_ssl(cx).into_any_element(),
             other => div()
                 .flex_1()
                 .text_sm()

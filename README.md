@@ -156,6 +156,19 @@ and kept once trusted; a key that changed is refused. The password or
 passphrase is sealed in the server's file like the login's. The backup and
 restore tools and `wds conn test` go through the tunnel too; a URL on the
 Driver tab or an Oracle TNS name cannot.
+The SSL tab sets the connection's TLS as the driver's own properties, which
+win over the Driver tab's: Off, Require (encrypted, any certificate), Verify
+CA or Verify Full (the certificate's host name too), with the CA's
+certificate, the client's certificate and key, and a password, each as the
+driver takes it. PostgreSQL (`sslmode`, PEM files, a PKCS-8 or PKCS-12
+key), SQL Server (`encrypt`, `trustServerCertificate`, a trust store, or
+the server's PEM certificate with Strict, TDS 8), MySQL (`sslMode`, Java key
+stores), MariaDB (`sslMode`, a PEM certificate, a key store), Oracle (TCPS
+on the listener's TCPS port, trust and key stores, `ssl_server_dn_match`) and
+Db2 (`sslConnection`, a certificate or trust store); other types set theirs
+on the Driver tab. The backup tools follow it. Tested on the VM: Require
+connects to MySQL and SQL Server, whose certificates are their own making,
+and Verify Full turns them down.
 
 In the server tree, right-click selects a node and opens its menu (a schema,
 a folder of objects, an object). F5 (DataGrip's keys: Ctrl+F5) refreshes the

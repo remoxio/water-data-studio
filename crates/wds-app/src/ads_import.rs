@@ -406,6 +406,7 @@ pub fn registration(
         masking: previous.map(|p| p.masking.clone()).unwrap_or_default(),
         filter: previous.map(|p| p.filter.clone()).unwrap_or_default(),
         ssh: previous.map(|p| p.ssh.clone()).unwrap_or_default(),
+        ssl: previous.map(|p| p.ssl.clone()).unwrap_or_default(),
     };
     (previous.map(|p| p.name.clone()), reg)
 }

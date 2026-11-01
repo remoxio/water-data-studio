@@ -17,7 +17,7 @@ pub struct Endpoint {
     pub hosts: Vec<(String, Option<u16>)>,
     pub user: String,
     pub password: String,
-    /// The URL's parameters, then the driver properties.
+    /// The URL's parameters, then the driver properties and the SSL tab's.
     pub params: Vec<(String, String)>,
 }
 
@@ -39,6 +39,7 @@ impl Endpoint {
                 .filter(|p| !p.name.trim().is_empty())
                 .map(|p| (p.name.trim().to_owned(), p.value.clone())),
         );
+        params.extend(wds_servers::ssl::properties(&reg.server_type, &reg.ssl));
         let hosts = hosts
             .split(',')
             .filter(|host| !host.is_empty())

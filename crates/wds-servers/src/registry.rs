@@ -124,10 +124,10 @@ impl ServerRegistry {
                     .and_then(|sealed| sealed.as_str())
                     .and_then(|sealed| secret::open(&settings, sealed))
                     .unwrap_or_default();
-                let ssh_secret = json
-                    .pointer("/ssh/secret")
-                    .and_then(|sealed| sealed.as_str())
-                    .map(str::to_owned);
+                let sealed_at =
+                    |at: &str| json.pointer(at).and_then(|v| v.as_str()).map(str::to_owned);
+                let (ssh_secret, ssl_password) =
+                    (sealed_at("/ssh/secret"), sealed_at("/ssl/password"));
                 // Files from before the Driver tab: the type's properties
                 // were in its URL.
                 let has_properties = json.get("properties").is_some();
@@ -146,6 +146,9 @@ impl ServerRegistry {
                 }
                 if let Some(sealed) = ssh_secret {
                     reg.ssh.secret = secret::open(&settings, &sealed).unwrap_or_default();
+                }
+                if let Some(sealed) = ssl_password {
+                    reg.ssl.password = secret::open(&settings, &sealed).unwrap_or_default();
                 }
                 self.servers.push(Registration {
                     group: group.to_owned(),
@@ -454,6 +457,10 @@ fn write_server(dir: &Path, reg: &Registration) -> io::Result<()> {
     if reg.ssh.enabled && !reg.ssh.secret.is_empty() {
         let sealed = secret::seal(&settings_of(dir), &reg.ssh.secret)?;
         json["ssh"]["secret"] = serde_json::Value::String(sealed);
+    }
+    if !reg.ssl.is_empty() && !reg.ssl.password.is_empty() {
+        let sealed = secret::seal(&settings_of(dir), &reg.ssl.password)?;
+        json["ssl"]["password"] = serde_json::Value::String(sealed);
     }
     // An empty list is kept: it is not a file from before the Driver tab.
     if reg.properties.is_empty() {

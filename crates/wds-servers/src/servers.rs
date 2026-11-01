@@ -9,6 +9,7 @@ use wds_jdbc::ConnectOptions;
 
 use crate::masking::Masking;
 use crate::ssh::SshTunnel;
+use crate::ssl::{self, Ssl};
 
 /// Where a server type's database lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -505,6 +506,9 @@ pub struct Registration {
     /// The SSH server the connection goes through.
     #[serde(skip_serializing_if = "SshTunnel::is_off")]
     pub ssh: SshTunnel,
+    /// The connection's TLS, beyond the driver's own way.
+    #[serde(skip_serializing_if = "Ssl::is_empty")]
+    pub ssl: Ssl,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -681,6 +685,9 @@ impl Registration {
                 return Some(naming.tns_url.replace("{database}", self.database.trim()));
             }
             (Some(naming), SID) => naming.sid_url,
+            _ if ssl::tcps(&self.server_type, &self.ssl) => {
+                "jdbc:oracle:thin:@tcps://{host}:{port}/{database}"
+            }
             _ => ty.url,
         };
         let port = match (self.port, ty.location) {
@@ -729,12 +736,18 @@ impl Registration {
                 .filter(|p| !p.name.trim().is_empty())
                 .map(|p| (p.name.trim().to_owned(), p.value.clone())),
         );
+        properties.extend(ssl::properties(&self.server_type, &self.ssl));
         properties
     }
 
     /// How to connect, through the SSH tunnel when there is one, a port of
     /// this computer standing in for the server's; an error says why not.
     pub fn open_options(&self, drivers_dir: PathBuf) -> Result<ConnectOptions, String> {
+        if ssl::tcps(&self.server_type, &self.ssl) && self.naming == SID {
+            return Err(
+                "Oracle's TCPS needs the database named by its service, not its SID.".into(),
+            );
+        }
         let tunneled;
         let reg = match self.ssh.enabled {
             true => {
