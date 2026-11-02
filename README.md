@@ -503,6 +503,12 @@ cargo test -p wds-catalog --test sqlite -- --ignored --nocapture     # SQLite, o
 `testenv/` creates a libvirt VM running PostgreSQL, MySQL, MariaDB, SQL Server,
 Oracle, Db2, Informix, SAP ASE (Sybase), Derby, Hive, Cassandra and MongoDB.
 
+CI (`.github/workflows/ci.yml`) checks formatting, lints and the tests that
+need no server on every push and pull request. Every server's tests run on
+the test VM itself, a self-hosted runner labelled `wds-testenv` that
+`testenv/runner/setup.sh` sets up: Actions › CI › Run workflow, with "Also
+run the database server tests" ticked. The VM must be running.
+
 ## Packaging and releases
 
 `packaging/package.sh` builds the installers for the platform it runs on into

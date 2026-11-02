@@ -3,7 +3,7 @@ name: CI
 # Formatting, lints and the tests that need no database server, on every
 # push to main and every pull request. The SQLite tests run on the sample
 # testenv/sqlite builds. The other servers' tests need the test VM
-# (testenv/): run by hand, on a runner that reaches it.
+# (testenv/): run by hand, on its self-hosted runner.
 on:
   push:
     branches: [main]
@@ -60,12 +60,15 @@ jobs:
           cargo test -p wds-catalog --test admin -- --ignored sqlite
           cargo test -p wds-jdbc --test samples -- --ignored sqlite
 
+  # The runner is the test VM itself (testenv/runner/setup.sh): the tests'
+  # default host and password are its own.
   servers:
     if: github.event_name == 'workflow_dispatch' && inputs.servers
     runs-on: [self-hosted, wds-testenv]
+    timeout-minutes: 90
     env:
-      WDS_TESTENV_HOST: ${{ vars.WDS_TESTENV_HOST }}
-      WDS_TESTENV_PASSWORD: ${{ secrets.WDS_TESTENV_PASSWORD }}
+      # Less to link on the VM's memory; failures still name their lines.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v5
       - name: Drivers
@@ -73,4 +76,4 @@ jobs:
       - name: SQLite sample
         run: testenv/sqlite/load-sample.sh
       - name: Server tests
-        run: cargo test --workspace -- --ignored
+        run: cargo test --workspace --no-fail-fast -- --ignored

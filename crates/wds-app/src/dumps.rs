@@ -687,8 +687,9 @@ mod live {
         .unwrap_or_else(|err| panic!("{}: {err}", job.command()));
     }
 
-    fn scratch() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("wds dumps {}", std::process::id()));
+    /// The test's own: the tests run side by side.
+    fn scratch(test: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("wds dumps {} {test}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -719,7 +720,7 @@ mod live {
                 .execute(&format!("drop database if exists {db} with (force)"), None)
                 .unwrap();
         }
-        let dir = scratch();
+        let dir = scratch("postgres");
         let custom = dir.join("water data.dump");
         let plain = dir.join("water's data.sql");
         let dump = |path: &Path, custom: bool| Dump {
@@ -778,7 +779,7 @@ mod live {
                 .execute(sql, None)
                 .unwrap_or_else(|err| panic!("{sql}: {err}"));
         }
-        let dir = scratch();
+        let dir = scratch(client.name());
         let path = dir.join(format!("{} water.sql", client.name()));
         let dump = Dump {
             database: SOURCE.into(),

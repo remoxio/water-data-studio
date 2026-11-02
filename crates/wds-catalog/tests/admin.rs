@@ -548,7 +548,8 @@ fn oracle_export_and_import() {
 fn oracle_export_stops_and_fails_cleanly() {
     let admin = Dialect::Oracle.admin().expect("Oracle has tasks");
     let conn = oracle();
-    let jobs = "select count(*) from user_datapump_jobs";
+    // Its own: another test may run a job of the same user meanwhile.
+    let jobs = "select count(*) from user_datapump_jobs where job_name = ?";
     let export = Export {
         job: "WDS_EXPORT_STOPPED".into(),
         schema: "HYDRO".into(),
@@ -565,7 +566,7 @@ fn oracle_export_stops_and_fails_cleanly() {
     std::thread::sleep(std::time::Duration::from_secs(3));
     assert_eq!(one(&conn, admin.job_state(), &[&export.job]), "EXECUTING");
     run(&conn, &[admin.stop_job(&export.job)]);
-    assert_eq!(one(&conn, jobs, &[]), "0");
+    assert_eq!(one(&conn, jobs, &[&export.job]), "0");
     let size = one(&conn, admin.file_size(), &["DATA_PUMP_DIR", &export.file]);
     assert_eq!(size, "");
     // Stopping one that ended is no error.
@@ -583,7 +584,7 @@ fn oracle_export_stops_and_fails_cleanly() {
         .map(|err| err.to_string())
         .unwrap_or_default();
     assert!(err.contains("ORA-"), "{err}");
-    assert_eq!(one(&conn, jobs, &[]), "0");
+    assert_eq!(one(&conn, jobs, &[&bad.job]), "0");
     let missing = Import {
         job: "WDS_IMPORT_MISSING".into(),
         directory: "DATA_PUMP_DIR".into(),
@@ -599,6 +600,6 @@ fn oracle_export_stops_and_fails_cleanly() {
         .map(|err| err.to_string())
         .unwrap_or_default();
     assert!(err.contains("ORA-31640"), "{err}");
-    assert_eq!(one(&conn, jobs, &[]), "0");
+    assert_eq!(one(&conn, jobs, &[&missing.job]), "0");
     remove(&conn, &["wds_admin_stopped.log", "not_there.log"]);
 }
