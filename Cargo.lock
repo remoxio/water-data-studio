@@ -8543,6 +8543,7 @@ dependencies = [
  "wds-desktop",
  "wds-jdbc",
  "wds-servers",
+ "wds-service",
  "winresource",
  "zip",
 ]
@@ -8561,11 +8562,14 @@ name = "wds-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "futures",
  "libc",
  "rpassword",
  "serde_json",
+ "wds-catalog",
  "wds-jdbc",
  "wds-servers",
+ "wds-service",
 ]
 
 [[package]]
@@ -8601,6 +8605,16 @@ dependencies = [
  "uuid",
  "wds-catalog",
  "wds-jdbc",
+]
+
+[[package]]
+name = "wds-service"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "wds-catalog",
+ "wds-jdbc",
+ "wds-servers",
 ]
 
 [[package]]

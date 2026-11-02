@@ -337,7 +337,7 @@ impl TableData {
                 .and_then(wds_jdbc::checked)
                 .map_err(|err| error_text(&err.to_string()))?;
             let millis = start.elapsed().as_millis();
-            let masked = crate::data_masking::apply(&reg, &sql, &mut results);
+            let masked = wds_service::masking::apply(&reg, &sql, &mut results);
             let rows = results
                 .into_iter()
                 .find_map(|result| match result {

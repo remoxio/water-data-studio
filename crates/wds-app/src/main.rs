@@ -87,7 +87,6 @@ mod server_info;
 mod server_tree;
 mod servers;
 mod servers_panel;
-mod session;
 mod shortcuts;
 mod sql_highlighter;
 mod sql_open_dialog;
@@ -119,6 +118,7 @@ use futures::StreamExt;
 use gpui_kit::{App, AppContext, AssetSource, Entity, Result, SharedString};
 
 use wds_servers::registry::{self, ServerRegistry};
+use wds_service::session;
 
 /// The app's icons, then the component library's own.
 struct AppAssets;

@@ -12,11 +12,9 @@ use gpui_kit::component::select::{Select, SelectEvent};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use wds_catalog::masking::{self, Target, Told};
 use wds_catalog::scripts::Scripted;
 use wds_catalog::tree::Layout;
 use wds_catalog::{Dialect, Folder};
-use wds_jdbc::StatementResult;
 pub use wds_servers::masking::{MaskRule, Masking};
 
 use crate::data_compare::Services;
@@ -35,72 +33,6 @@ const BODY_HEIGHT: f32 = 540.;
 const ADD_TITLE: &str = "Add Masking Rules";
 const ADD_WIDTH: f32 = 760.;
 const ADD_HEIGHT: f32 = 500.;
-/// What a masked column's header gets.
-const MASKED: &str = " (masked)";
-
-/// Masks what `sql` gave on the server of `reg`, as its rules say: the
-/// columns masked, of each result set.
-pub fn apply(reg: &Registration, sql: &str, results: &mut [StatementResult]) -> Vec<Vec<usize>> {
-    let masking = &reg.masking;
-    let rules: Vec<&MaskRule> = masking.rules.iter().filter(|r| r.enabled).collect();
-    if !masking.enabled || rules.is_empty() {
-        return Vec::new();
-    }
-    let targets: Vec<Target> = rules
-        .iter()
-        .map(|rule| Target {
-            database: &rule.database,
-            schema: &rule.schema,
-            table: &rule.table,
-            column: &rule.column,
-        })
-        .collect();
-    let told: Vec<Vec<Told>> = results
-        .iter()
-        .filter_map(|result| match result {
-            StatementResult::Rows(table) => Some(
-                table
-                    .columns
-                    .iter()
-                    .map(|column| Told {
-                        label: column.name.clone(),
-                        catalog: column.source.catalog.clone(),
-                        schema: column.source.schema.clone(),
-                        table: column.source.table.clone(),
-                        column: column.source.column.clone(),
-                    })
-                    .collect(),
-            ),
-            _ => None,
-        })
-        .collect();
-    let found = masking::masked(sql, &reg.database, &told, &targets);
-    let tables = results.iter_mut().filter_map(|result| match result {
-        StatementResult::Rows(table) => Some(table),
-        _ => None,
-    });
-    let mut masked = Vec::new();
-    for (table, found) in tables.zip(found) {
-        masked.push(Vec::new());
-        for (ix, target) in found.into_iter().enumerate() {
-            let Some(target) = target else {
-                continue;
-            };
-            masked.last_mut().expect("pushed above").push(ix);
-            let with = Some(rules[target].with.clone()).filter(|with| !with.is_empty());
-            for row in &mut table.rows {
-                if let Some(cell) = row.get_mut(ix) {
-                    *cell = with.clone();
-                }
-            }
-            if masking.mark_headers {
-                table.columns[ix].name.push_str(MASKED);
-            }
-        }
-    }
-    masked
-}
-
 /// The servers the tool offers: those of a known type.
 fn offered(services: &Services, cx: &App) -> Vec<SharedString> {
     services
@@ -911,48 +843,5 @@ impl Render for AddRules {
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     ),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use wds_jdbc::{Column, ResultTable, StatementResult};
-
-    use super::{MaskRule, Masking, apply};
-    use crate::servers::Registration;
-
-    #[test]
-    fn masked_columns_show_their_text_or_null() {
-        let reg = Registration {
-            database: "waterdata".into(),
-            masking: Masking {
-                enabled: true,
-                mark_headers: true,
-                rules: vec![MaskRule {
-                    enabled: true,
-                    database: "waterdata".into(),
-                    schema: "hydro".into(),
-                    table: "stations".into(),
-                    column: "name".into(),
-                    with: String::new(),
-                }],
-            },
-            ..Registration::default()
-        };
-        let column = |name: &str| Column {
-            name: name.into(),
-            ..Column::default()
-        };
-        let mut results = vec![StatementResult::Rows(ResultTable {
-            columns: vec![column("code"), column("name")],
-            rows: vec![vec![Some("DU001".into()), Some("Mohács".into())]],
-            truncated: false,
-        })];
-        apply(&reg, "select code, name from hydro.stations", &mut results);
-        let StatementResult::Rows(table) = &results[0] else {
-            panic!("rows");
-        };
-        assert_eq!(table.rows[0], [Some("DU001".into()), None]);
-        assert_eq!(table.columns[1].name, "name (masked)");
     }
 }

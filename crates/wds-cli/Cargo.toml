@@ -10,9 +10,12 @@ name = "wds"
 path = "src/main.rs"
 
 [dependencies]
+wds-catalog.workspace = true
 wds-jdbc.workspace = true
 wds-servers.workspace = true
+wds-service.workspace = true
 clap.workspace = true
+futures = { version = "0.3", default-features = false, features = ["executor"] }
 rpassword = "7"
 serde_json = "1"
 

@@ -6,9 +6,9 @@ use std::thread;
 
 use futures::channel::oneshot;
 use wds_jdbc::{Connection, JvmOptions, drivers, jvm};
+use wds_servers::Registration;
 
-use crate::connections::error_text;
-use crate::servers::Registration;
+use crate::error_text;
 
 type Job = Box<dyn FnOnce(&mut Option<Connection>) + Send>;
 
@@ -61,6 +61,12 @@ pub fn commit_failed(err: &wds_jdbc::Error) -> String {
 #[derive(Clone)]
 pub struct Session {
     jobs: mpsc::Sender<Job>,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Session {

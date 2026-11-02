@@ -33,8 +33,9 @@ Java exceptions come back as `Error::Java`, carrying the cause chain and SQLStat
 | Path | What |
 |---|---|
 | `crates/wds-jdbc` | Library: JVM bootstrap, driver loading, connections, query execution |
-| `crates/wds-cli` | `wds` binary: runs SQL through a driver, and manages the registered connections |
+| `crates/wds-cli` | `wds` binary: runs SQL through a driver, manages the registered connections, and runs scripts and browses them through `wds-service` |
 | `crates/wds-servers` | Registered servers: the server types, the connection files and the passwords sealed in them; UI-free |
+| `crates/wds-service` | The work on registered servers that the app and `wds` share: sessions, logins, the tree's reads, checked runs, scripts, data masking; UI-free |
 | `crates/wds-catalog` | The server tree, scripts and object forms for each SQL dialect (PostgreSQL, SQL Server, MySQL, MariaDB, Oracle, SQLite); UI-free |
 | `crates/wds-desktop` | Reads the desktop's fonts, accent colour and palette (KDE, GNOME, Windows, macOS); UI-free |
 | `crates/wds-app` | `waterdatastudio`, the desktop app ([GPUI Kit](https://github.com/longbridge/gpui-kit)) |
@@ -119,6 +120,27 @@ wds conn add --name H2 --type "Generic JDBC" --url jdbc:h2:/data/h2/wds \
 Passwords are never options: `--remember-password` asks for one (or takes
 `WDS_PASSWORD`), `--password-stdin` reads it from standard input, and it is
 kept encrypted, as the app keeps it.
+
+`wds run`, `wds databases` and `wds browse` work on a registered connection
+through the same code as the app: its remembered password (else
+`WDS_PASSWORD`, `--password-stdin`, or asked), SSH tunnel, SSL and data
+masking.
+
+```sh
+wds run 3f2a "select * from hydro.stations"          # each argument a batch
+wds run 3f2a -d waterdata -f report.sql --format csv # or json; - reads standard input
+wds run 3f2a --transaction -f changes.sql             # all kept, or rolled back
+wds run 3f2a --check -f changes.sql                   # run, then rolled back
+wds databases 3f2a
+wds browse 3f2a Databases waterdata hydro Tables      # as the Servers tree lists them
+```
+
+A script is split as the Query Analyzer splits it: into batches at lines
+holding only the separator (`GO`, for Oracle `/`; `--separator`), and for
+servers whose drivers take one statement at a time, into statements. Without
+`--transaction`, each statement commits as it ends and one the driver fails
+stops the script. Result sets go to standard output, errors to standard
+error; a failed statement makes `wds` exit with 1.
 
 ## Desktop app
 

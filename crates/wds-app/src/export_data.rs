@@ -796,7 +796,7 @@ pub(crate) fn masked(
         rows,
         truncated: false,
     })];
-    crate::data_masking::apply(reg, sql, &mut results);
+    wds_service::masking::apply(reg, sql, &mut results);
     match results {
         [StatementResult::Rows(table)] => (table.columns, table.rows),
         _ => unreachable!("rows stay rows"),

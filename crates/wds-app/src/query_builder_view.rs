@@ -676,7 +676,7 @@ impl QueryBuilderView {
                         let more = table.truncated;
                         let mut results = [StatementResult::Rows(table)];
                         if let Some(reg) = &reg {
-                            crate::data_masking::apply(reg, &sql, &mut results);
+                            wds_service::masking::apply(reg, &sql, &mut results);
                         }
                         let [StatementResult::Rows(table)] = results else {
                             return;

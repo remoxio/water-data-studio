@@ -85,10 +85,8 @@ mod run;
 
 use lifecycle::Lifecycle;
 use results::{ChartView, Paging, ResultView, Unread};
-use run::{
-    Link, Outcome, Ran, Scope, Writable, one_by_one, open, run_explain, run_script, text_of,
-    writable,
-};
+use run::{Link, Outcome, Ran, Scope, Writable, open, run_explain, run_script, text_of, writable};
+use wds_service::script;
 
 /// What runs once the databases are listed.
 type Then = Box<dyn FnOnce(&mut QueryWindow, &mut Window, &mut Context<QueryWindow>)>;
@@ -1011,12 +1009,9 @@ impl QueryWindow {
                 text[range].to_owned()
             }
         };
-        let batches = wds_catalog::batches(&script, &separator);
-        Some(match (statements, self.dialect) {
-            (true, Some(dialect)) => batches.iter().flat_map(|b| dialect.statements(b)).collect(),
-            // Most drivers run one statement at a time, or give one result.
-            (true, None) => batches.iter().flat_map(|b| one_by_one(b)).collect(),
-            _ => batches,
+        Some(match statements {
+            true => script::units(&script, &separator, self.dialect),
+            false => wds_catalog::batches(&script, &separator),
         })
     }
 

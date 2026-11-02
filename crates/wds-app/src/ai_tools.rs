@@ -603,7 +603,7 @@ pub async fn run(
                 .map_err(closed)?;
             let table = done.await?;
             let mut results = [StatementResult::Rows(table)];
-            crate::data_masking::apply(&reg.in_database(&database), &sql, &mut results);
+            wds_service::masking::apply(&reg.in_database(&database), &sql, &mut results);
             let [StatementResult::Rows(table)] = results else {
                 return Err("The query returned no rows.".into());
             };

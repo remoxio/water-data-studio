@@ -1,19 +1,17 @@
 //! `wds conn`: the connections WDS has registered, each found by its ID.
 
-use std::io::{self, BufRead};
 use std::path::PathBuf;
-use std::time::Instant;
 
 use clap::{Args, Subcommand};
 use serde_json::{Map, Value, json};
-use wds_jdbc::{JvmOptions, drivers, jvm};
 use wds_servers::registry::{self, ServerRegistry};
 use wds_servers::{
     DriverSetting, ENVIRONMENTS, Location, Registration, SERVER_TYPES, ServerType, by_name,
     find_type,
 };
 
-use crate::{jdbc_error, parse_property, prompt};
+use crate::registered::{self, Access};
+use crate::{parse_property, prompt};
 
 /// What a secret driver property shows instead of its value.
 const HIDDEN: &str = "********";
@@ -68,15 +66,8 @@ enum Action {
     Test {
         /// The connection's ID, or its first characters
         id: String,
-        /// Read the password from standard input's first line [default: the remembered one, WDS_PASSWORD, or asked]
-        #[arg(long)]
-        password_stdin: bool,
-        /// Directory holding the driver jars [default: ./drivers next to the executable]
-        #[arg(long, env = "WDS_DRIVERS_DIR")]
-        drivers_dir: Option<PathBuf>,
-        /// Java installation to host the JVM [default: WDS_JAVA_HOME, ./jre, JAVA_HOME, java on PATH]
-        #[arg(long)]
-        java_home: Option<PathBuf>,
+        #[command(flatten)]
+        access: Access,
     },
     /// List the server types
     Types,
@@ -206,19 +197,7 @@ impl Details {
 }
 
 pub fn run(conn: Conn) -> Result<(), String> {
-    let config = conn.config_dir.unwrap_or_else(registry::config_dir);
-    let load = || {
-        let registry = ServerRegistry::load_from(&config).map_err(|e| {
-            format!(
-                "Could not read the connections in {}: {e}",
-                config.display()
-            )
-        })?;
-        for problem in registry.problems() {
-            eprintln!("warning: skipped {problem}");
-        }
-        Ok::<_, String>(registry)
-    };
+    let load = || registered::load(conn.config_dir.clone());
     match conn.action {
         Action::List { group, json } => list(&load()?, group.as_deref(), json),
         Action::Show { id } => {
@@ -228,12 +207,7 @@ pub fn run(conn: Conn) -> Result<(), String> {
         Action::Add(details) => add(&mut load()?, details),
         Action::Edit { id, details } => edit(&mut load()?, &id, details),
         Action::Del { id, yes } => del(&mut load()?, &id, yes),
-        Action::Test {
-            id,
-            password_stdin,
-            drivers_dir,
-            java_home,
-        } => test(&load()?, &id, password_stdin, drivers_dir, java_home),
+        Action::Test { id, access } => test(&load()?, &id, &access),
         Action::Types => {
             types();
             Ok(())
@@ -446,7 +420,8 @@ fn add(registry: &mut ServerRegistry, details: Details) -> Result<(), String> {
         || (asking && has_login(&reg) && prompt::yes("Remember the password?", false)?);
     if remember {
         reg.remember_password = true;
-        reg.password = password(details.password_stdin, "Password")?.ok_or_else(no_password)?;
+        reg.password =
+            prompt::password(details.password_stdin, "Password")?.ok_or_else(no_password)?;
     }
     new_name(registry, &reg.name, None)?;
     registry.save(None, reg.clone())?;
@@ -489,7 +464,7 @@ fn edit(registry: &mut ServerRegistry, id: &str, details: Details) -> Result<(),
                     Some(_) => "Password (Enter keeps the remembered one)",
                     None => "Password",
                 };
-                let typed = password(false, label)?.unwrap_or_default();
+                let typed = prompt::password(false, label)?.unwrap_or_default();
                 reg.remember_password = true;
                 reg.password = match kept {
                     Some(kept) if typed.is_empty() => kept,
@@ -506,7 +481,8 @@ fn edit(registry: &mut ServerRegistry, id: &str, details: Details) -> Result<(),
         }
         if details.remember() {
             reg.remember_password = true;
-            reg.password = password(details.password_stdin, "Password")?.ok_or_else(no_password)?;
+            reg.password =
+                prompt::password(details.password_stdin, "Password")?.ok_or_else(no_password)?;
         }
     }
     if reg == old {
@@ -538,33 +514,12 @@ fn del(registry: &mut ServerRegistry, id: &str, yes: bool) -> Result<(), String>
     Ok(())
 }
 
-fn test(
-    registry: &ServerRegistry,
-    id: &str,
-    password_stdin: bool,
-    drivers_dir: Option<PathBuf>,
-    java_home: Option<PathBuf>,
-) -> Result<(), String> {
-    let mut reg = registry.find_id(id)?.clone();
-    reg.password = match ServerRegistry::password(&reg) {
-        Some(remembered) if !password_stdin => remembered,
-        _ if !password_stdin && (!has_login(&reg) || reg.login.is_empty()) => String::new(),
-        _ => password(password_stdin, &format!("Password for {}", reg.login))?.unwrap_or_default(),
-    };
-    let options = reg.open_options(drivers_dir.unwrap_or_else(drivers::default_drivers_dir))?;
-    let java_home = jvm::find_java_home(java_home.as_deref()).map_err(jdbc_error)?;
-    jvm::start(&JvmOptions {
-        java_home: Some(java_home),
-        ..Default::default()
-    })
-    .map_err(jdbc_error)?;
-    let started = Instant::now();
-    let conn = wds_jdbc::connect(&options).map_err(jdbc_error)?;
-    let info = conn.server_info().map_err(jdbc_error)?;
+fn test(registry: &ServerRegistry, id: &str, access: &Access) -> Result<(), String> {
+    let opened = access.open(registry, id, None)?;
+    let info = &opened.info;
     println!(
         "Connected to \"{}\" in {:.2} s.",
-        reg.name,
-        started.elapsed().as_secs_f64()
+        opened.reg.name, opened.took
     );
     println!("Server:  {} {}", info.product_name, info.product_version);
     println!("Driver:  {} {}", info.driver_name, info.driver_version);
@@ -622,25 +577,6 @@ fn ask_details(reg: &mut Registration, registry: &ServerRegistry) -> Result<(), 
         registry::group_path(registry, group)
     })?;
     Ok(())
-}
-
-/// The password from standard input, WDS_PASSWORD or the terminal.
-fn password(from_stdin: bool, label: &str) -> Result<Option<String>, String> {
-    if from_stdin {
-        let mut line = String::new();
-        io::stdin()
-            .lock()
-            .read_line(&mut line)
-            .map_err(|e| format!("Could not read the password: {e}"))?;
-        return Ok(Some(line.trim_end_matches(['\r', '\n']).to_owned()));
-    }
-    if let Ok(password) = std::env::var("WDS_PASSWORD") {
-        return Ok(Some(password));
-    }
-    if prompt::interactive() {
-        return prompt::hidden(label).map(Some);
-    }
-    Ok(None)
 }
 
 fn no_password() -> String {

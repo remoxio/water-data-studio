@@ -42,6 +42,7 @@ wds-ai.workspace = true
 wds-desktop.workspace = true
 wds-jdbc.workspace = true
 wds-servers = { workspace = true, features = ["keychain"] }
+wds-service.workspace = true
 rust_xlsxwriter = { version = "0.101.0", default-features = false }
 # Zips several results' CSV files; rust_xlsxwriter builds it already.
 zip = { version = "9.0", default-features = false, features = ["deflate"] }

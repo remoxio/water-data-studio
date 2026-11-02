@@ -1,8 +1,9 @@
-//! `wds`: connect to a database through a JDBC driver and run SQL, and
-//! manage the connections WDS has registered.
+//! `wds`: connect to a database through a JDBC driver and run SQL, manage
+//! the connections WDS has registered, and work on them as the app does.
 
 mod conn;
 mod prompt;
+mod registered;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -13,7 +14,7 @@ use wds_jdbc::{ConnectOptions, JvmOptions, ResultTable, StatementResult, drivers
 #[derive(Parser)]
 #[command(
     version,
-    about = "Run SQL through a JDBC driver hosted in an embedded JVM, and manage WDS's connections",
+    about = "Run SQL through a JDBC driver hosted in an embedded JVM, and manage and use WDS's connections",
     args_conflicts_with_subcommands = true,
     subcommand_negates_reqs = true
 )]
@@ -73,6 +74,15 @@ enum Command {
         after_help = CONN_EXAMPLES
     )]
     Conn(conn::Conn),
+    /// Run SQL or a script on a registered connection, as the Query Analyzer does
+    #[command(after_help = RUN_EXAMPLES)]
+    Run(registered::RunArgs),
+    /// List a registered connection's databases
+    #[command(visible_alias = "dbs")]
+    Databases(registered::Target),
+    /// List what a registered connection's server tree holds at a place
+    #[command(after_help = BROWSE_EXAMPLES)]
+    Browse(registered::BrowseArgs),
 }
 
 const CONN_EXAMPLES: &str = "Examples:
@@ -84,6 +94,22 @@ const CONN_EXAMPLES: &str = "Examples:
   wds conn del 3f2a
 
 A connection is found by its ID, or the first characters of it (at least 4).";
+
+const RUN_EXAMPLES: &str = "Examples:
+  wds run 3f2a \"select * from hydro.stations\"
+  wds run 3f2a -d waterdata -f report.sql --format csv > report.csv
+  wds run 3f2a --transaction -f changes.sql
+  wds run 3f2a --check -f changes.sql
+
+A script is split into batches at lines that hold only the separator, and
+for servers whose drivers take one statement at a time, into statements.
+Without --transaction each statement commits as it ends, and a statement
+the driver fails stops the script.";
+
+const BROWSE_EXAMPLES: &str = "Examples:
+  wds browse 3f2a
+  wds browse 3f2a Databases
+  wds browse 3f2a Databases waterdata Schemas hydro Tables";
 
 pub(crate) fn parse_property(s: &str) -> Result<(String, String), String> {
     s.split_once('=')
@@ -98,8 +124,14 @@ fn main() -> ExitCode {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
     let args = Args::parse();
-    if let Some(Command::Conn(conn)) = args.command {
-        return match conn::run(conn) {
+    if let Some(command) = args.command {
+        let done = match command {
+            Command::Conn(conn) => conn::run(conn),
+            Command::Run(run) => registered::run(run),
+            Command::Databases(target) => registered::databases(target),
+            Command::Browse(browse) => registered::browse(browse),
+        };
+        return match done {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");
@@ -181,7 +213,7 @@ fn run(args: Args) -> wds_jdbc::Result<()> {
     }
 }
 
-fn print_table(table: &ResultTable) {
+pub(crate) fn print_table(table: &ResultTable) {
     const NULL: &str = "NULL";
     let cell = |v: &Option<String>| {
         v.as_deref()

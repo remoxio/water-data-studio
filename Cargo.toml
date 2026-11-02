@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/wds-jdbc", "crates/wds-cli", "crates/wds-app", "crates/wds-catalog", "crates/wds-desktop", "crates/wds-ai", "crates/wds-servers"]
+members = ["crates/wds-jdbc", "crates/wds-cli", "crates/wds-app", "crates/wds-catalog", "crates/wds-desktop", "crates/wds-ai", "crates/wds-servers", "crates/wds-service"]
 # Patched third-party crates are not workspace members (no tests or lints run).
 exclude = ["vendor"]
 
@@ -15,6 +15,7 @@ wds-catalog = { path = "crates/wds-catalog" }
 wds-desktop = { path = "crates/wds-desktop" }
 wds-ai = { path = "crates/wds-ai" }
 wds-servers = { path = "crates/wds-servers" }
+wds-service = { path = "crates/wds-service" }
 jni = { version = "0.22.4", features = ["invocation"] }
 java-locator = "0.1.9"
 thiserror = "2.0.21"

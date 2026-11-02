@@ -1,7 +1,7 @@
 //! Questions asked on the terminal, on standard error so standard output
 //! stays the command's own.
 
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, BufRead, IsTerminal, Write};
 
 /// Someone is there to answer.
 pub fn interactive() -> bool {
@@ -56,4 +56,23 @@ pub fn yes(question: &str, default: bool) -> Result<bool, String> {
 /// A password, not shown as it is typed.
 pub fn hidden(label: &str) -> Result<String, String> {
     rpassword::prompt_password(format!("{label}: ")).map_err(|_| "Cancelled.".into())
+}
+
+/// The password from standard input, WDS_PASSWORD or the terminal.
+pub fn password(from_stdin: bool, label: &str) -> Result<Option<String>, String> {
+    if from_stdin {
+        let mut line = String::new();
+        io::stdin()
+            .lock()
+            .read_line(&mut line)
+            .map_err(|e| format!("Could not read the password: {e}"))?;
+        return Ok(Some(line.trim_end_matches(['\r', '\n']).to_owned()));
+    }
+    if let Ok(password) = std::env::var("WDS_PASSWORD") {
+        return Ok(Some(password));
+    }
+    if interactive() {
+        return hidden(label).map(Some);
+    }
+    Ok(None)
 }
