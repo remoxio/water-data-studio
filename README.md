@@ -556,8 +556,12 @@ there after adding a driver. jConnect is never packaged; SAP does not allow it.
 
 `.github/workflows/release.yml` runs this on GitHub's Linux, Windows and macOS
 runners. Pushing a tag `v<version>` (the version in `Cargo.toml`) publishes the
-installers as a release of the public
-[waterdatastudio-releases](https://github.com/remoxio/water-data-studio)
-repository, using the `RELEASES_TOKEN` secret: a fine-grained token with
-Contents read and write on that repository. Run by hand, the workflow only
+installers as a release of this repository. Run by hand, the workflow only
 builds, and the installers are the run's artifacts.
+
+## License
+
+Water Data Studio is licensed under either of the [Apache License, Version
+2.0](LICENSE-APACHE) or the [MIT license](LICENSE-MIT), at your option.
+`vendor/` holds Longbridge's GPUI Component, under the Apache License 2.0 (its
+own `LICENSE-APACHE`).

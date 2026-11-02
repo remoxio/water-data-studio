@@ -10,6 +10,9 @@ locally, as Docker containers.
 | SSH | `ssh wds@192.168.122.60` (your `~/.ssh/id_ed25519.pub`) |
 | Password for every server | `Wds_Test_2026` (from `.env`), unless noted below |
 
+The passwords here and in the tests are fixtures of this VM, which only its
+host reaches through libvirt's NAT network: never use them anywhere else.
+
 ## Usage
 
 ```sh
