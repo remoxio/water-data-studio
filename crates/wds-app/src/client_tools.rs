@@ -6,7 +6,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -544,7 +544,7 @@ pub fn run(job: &Job, stop: &AtomicBool, heard: impl Fn(Heard) + Sync) -> Result
         });
         let status = loop {
             if stop.load(Ordering::Acquire) {
-                let _ = child.kill();
+                self::stop(&mut child);
                 let _ = child.wait();
                 break Err("Stopped.".to_owned());
             }
@@ -587,7 +587,8 @@ fn shortened(line: &str) -> String {
     }
 }
 
-/// A console program run from a window opens no console of its own.
+/// A console program run from a window opens no console of its own; on
+/// Unix it leads a process group of its own, which [`stop`] ends whole.
 fn no_window(command: &mut Command) {
     #[cfg(windows)]
     {
@@ -595,8 +596,22 @@ fn no_window(command: &mut Command) {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    #[cfg(not(windows))]
-    let _ = command;
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+}
+
+/// Ends the tool and, on Unix, the processes it started, such as pg_dump's
+/// workers, which would keep its output open.
+fn stop(child: &mut Child) {
+    #[cfg(unix)]
+    if let Ok(group) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: a plain signal to the group the child leads.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+    let _ = child.kill();
 }
 
 #[cfg(test)]
@@ -751,7 +766,8 @@ mod tests {
         let job = Job {
             client: Client::MySql,
             program: PathBuf::from("/bin/sh"),
-            args: vec!["-c".into(), "echo '-- going' >&2; sleep 30".into()],
+            // A shell that starts the sleep as a process of its own.
+            args: vec!["-c".into(), "echo '-- going' >&2; sleep 30; exit 0".into()],
             password: String::new(),
             input: None,
         };
