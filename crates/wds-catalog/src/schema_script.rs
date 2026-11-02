@@ -429,11 +429,7 @@ pub(crate) fn edges(
 
 /// The objects in creation order: by kind, then their place in `objects`,
 /// moved after what they need. A cycle is broken where the kinds say.
-pub(crate) fn order(
-    dialect: Dialect,
-    objects: &[Scripted],
-    edges: &[(usize, usize)],
-) -> Vec<usize> {
+pub fn order(dialect: Dialect, objects: &[Scripted], edges: &[(usize, usize)]) -> Vec<usize> {
     let key = |ix: usize| (objects[ix].folder.map_or(7, |f| rank(dialect, f)), ix);
     let mut needs: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); objects.len()];
     for &(user, needed) in edges {

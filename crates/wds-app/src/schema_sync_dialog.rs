@@ -14,7 +14,8 @@ use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::Dialect;
-use wds_catalog::schema_sync::{self, Dependent, Difference, Fill, Level, NotNull, Sync, Warning};
+use wds_catalog::schema_sync::{self, Dependent, Difference, Fill, Level, NotNull, Warning};
+use wds_service::schema_compare::{self, Heading};
 
 use crate::data_compare::Services;
 use crate::export::{Listed, Separator};
@@ -22,7 +23,7 @@ use crate::format_options::{chosen, listed};
 use crate::grid::{Cell, EditGrid, GridState};
 use crate::options::Options;
 use crate::register_dialog::{field, section};
-use crate::schema_compare::{Settings, Snapshot};
+use crate::schema_compare::{Settings, Side, Snapshot, side_label};
 use crate::sql_highlighter;
 use crate::table_form::{Choice, choice, picked};
 
@@ -150,27 +151,7 @@ impl SyncDialog {
     /// The script, and its warnings.
     fn script_text(&self, cx: &App) -> (String, Vec<Warning>) {
         let d = self.dialect;
-        let options = cx.global::<Options>();
-        let map = self.settings.schema_map();
-        let new_schemas: Vec<String> = match d.has_schemas() {
-            true => map
-                .iter()
-                .map(|(_, t)| t.clone())
-                .filter(|t| !self.target.schemas.iter().any(|s| s == t))
-                .collect(),
-            false => Vec::new(),
-        };
-        let sync = Sync {
-            dialect: d,
-            quote: options.quote(d),
-            source: &self.source.defined,
-            target: &self.target.defined,
-            source_edges: &self.source.edges,
-            target_edges: &self.target.edges,
-            schemas: &map,
-            options: &self.settings.options,
-            new_schemas: &new_schemas,
-        };
+        let map = self.settings.schema_map(d);
         let dependents: Vec<Dependent> = self
             .dependents
             .iter()
@@ -190,67 +171,31 @@ impl SyncDialog {
                 (issue.issue.clone(), fill)
             })
             .collect();
-        let plan = sync.plan(&self.chosen, &dependents, &fills);
-        let separator = self.separator(cx);
-        let mut text = String::new();
-        if self.header {
-            let side = |s: &crate::schema_compare::Side| s.label(&self.services, cx);
-            let schemas: Vec<String> = map
-                .iter()
-                .map(|(s, t)| {
-                    if s == t {
-                        s.clone()
-                    } else {
-                        format!("{s} → {t}")
-                    }
-                })
-                .collect();
-            text.push_str(&format!(
-                "-- Makes {} like {}\n",
-                side(&self.settings.target),
-                side(&self.settings.source)
-            ));
-            if !schemas.is_empty() {
-                text.push_str(&format!("-- Schemas: {}\n", schemas.join(", ")));
-            }
-            text.push_str(&format!(
-                "-- Made by Water Data Studio on {}\n",
-                chrono::Local::now().format("%Y-%m-%d %H:%M")
-            ));
-            text.push_str(
-                "-- Run it on the target. It runs without a transaction: back the database up \
-                 first, and stop the run at its first error.\n",
-            );
-            for warning in plan.warnings.iter().filter(|w| w.level == Level::High) {
-                text.push_str(&format!("-- {}: {}\n", warning.object, warning.text));
-            }
-            text.push('\n');
-        }
-        let preamble: Vec<String> = d
-            .scripts()
-            .generator_preamble()
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect();
-        text.push_str(&wds_catalog::script(&preamble, &separator));
-        // Comments not yet in a batch with a statement.
-        let mut loose = self.header && preamble.is_empty();
-        let mut about = "";
-        for step in &plan.steps {
-            if self.comments && step.about != about {
-                text.push_str(&format!("\n-- {}\n", step.about));
-                loose = true;
-            }
-            about = &step.about;
-            if loose && !separator.is_empty() && schema_sync::keeps_comments(d, &step.sql) {
-                text.push_str(&format!("{separator}\n"));
-            }
-            loose = false;
-            text.push_str(&wds_catalog::script(
-                std::slice::from_ref(&step.sql),
-                &separator,
-            ));
-        }
+        let plan = schema_compare::plan(
+            d,
+            cx.global::<Options>().quote(d),
+            &self.source,
+            &self.target,
+            &map,
+            &self.settings.options,
+            &self.chosen,
+            &dependents,
+            &fills,
+        );
+        let side = |s: &Side| side_label(s, &self.services, cx);
+        let (source, target) = (side(&self.settings.source), side(&self.settings.target));
+        let heading = Heading {
+            source: &source,
+            target: &target,
+            schemas: &map,
+        };
+        let text = schema_compare::script(
+            d,
+            &plan,
+            &self.separator(cx),
+            self.header.then_some(&heading),
+            self.comments,
+        );
         (text, plan.warnings)
     }
 
@@ -274,7 +219,7 @@ impl SyncDialog {
         let text = self.text(window, cx);
         let target = self.settings.target.clone();
         // Several schemas: the database's own search path.
-        let schema = match self.settings.schema_map().as_slice() {
+        let schema = match self.settings.schema_map(self.dialect).as_slice() {
             [(_, one)] => Some(one.clone()),
             _ => None,
         };

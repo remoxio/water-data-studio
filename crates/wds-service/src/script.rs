@@ -11,14 +11,6 @@ use wds_servers::Registration;
 use crate::connections::catalog_for;
 use crate::{error_text, masking, session};
 
-/// The Query Analyzer's statement separator, as its settings start out.
-pub fn default_separator(dialect: Option<Dialect>) -> &'static str {
-    match dialect {
-        Some(Dialect::Oracle) => "/",
-        _ => "GO",
-    }
-}
-
 /// What `script` runs as: its batches, at the lines that hold only
 /// `separator`, each split into the statements its server runs one by one.
 pub fn units(script: &str, separator: &str, dialect: Option<Dialect>) -> Vec<String> {

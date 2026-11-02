@@ -93,7 +93,7 @@ fn folds(dialect: Dialect) -> bool {
     )
 }
 
-fn fold(dialect: Dialect, name: &str) -> String {
+pub fn fold(dialect: Dialect, name: &str) -> String {
     match folds(dialect) {
         true => name.to_lowercase(),
         false => name.to_owned(),
@@ -788,6 +788,16 @@ impl Sync<'_> {
             .filter_map(|c| c.target)
             .filter(|t| self.target[*t].table.is_some())
             .collect();
+        // What is on a table that goes, such as its indexes, goes with it.
+        gone.retain(|&t| {
+            let on = &self.target[t].object;
+            on.table.is_empty()
+                || !dropped_tables.iter().any(|&table| {
+                    let table = &self.target[table].object;
+                    fold(d, &table.schema) == fold(d, &on.schema)
+                        && fold(d, &table.name) == fold(d, &on.table)
+                })
+        });
 
         // Tables changed in place, as (target, wanted).
         let altered: Vec<(usize, TableDef, TableDef)> = chosen
@@ -875,7 +885,7 @@ impl Sync<'_> {
                 made.push((
                     self.source[s].object.clone(),
                     forms.create_table(&keyless, self.quote),
-                    format!("Create {}", self.kind_name(&self.source[s])),
+                    format!("Create {}", self.made_name(&self.source[s])),
                 ));
                 new_tables.push((keyless, wanted));
                 continue;
@@ -890,7 +900,7 @@ impl Sync<'_> {
                 made.push((
                     self.source[s].object.clone(),
                     self.created(&self.source[s], true),
-                    format!("Create {}", self.kind_name(&self.source[s])),
+                    format!("Create {}", self.made_name(&self.source[s])),
                 ));
             }
         }
@@ -1140,6 +1150,18 @@ impl Sync<'_> {
             !key.is_empty() && seen.insert(key)
         });
         plan
+    }
+
+    /// A source object's kind and name as the target gets it.
+    fn made_name(&self, defined: &Defined) -> String {
+        let made = Defined {
+            object: Scripted {
+                schema: mapped(self.schemas, &defined.object.schema).to_owned(),
+                ..defined.object.clone()
+            },
+            ..Defined::default()
+        };
+        self.kind_name(&made)
     }
 
     fn kind_name(&self, defined: &Defined) -> String {
@@ -1632,6 +1654,50 @@ mod tests {
         assert!(at("ALTER COLUMN name") < at("ADD CONSTRAINT rivers_name_key"));
         assert!(at("ADD CONSTRAINT rivers_name_key") < at("CREATE INDEX [rivers_by_km]"));
         assert!(!sql.iter().any(|s| s.contains("[rivers_km]")));
+    }
+
+    #[test]
+    fn what_is_on_a_dropped_table_goes_with_it() {
+        let source = [table("rivers", vec![column("name", "text", false)])];
+        let target = [
+            source[0].clone(),
+            table("sensors", vec![column("station", "int", false)]),
+            index(
+                "sensors_station",
+                "sensors",
+                "CREATE INDEX sensors_station ON hydro.sensors (station)",
+            ),
+        ];
+        let chosen: Vec<Difference> = compare(
+            Dialect::MySql,
+            &source,
+            &target,
+            &schemas(),
+            &Options::default(),
+        )
+        .into_iter()
+        .filter(|d| d.status != Status::Identical)
+        .collect();
+        assert_eq!(chosen.len(), 2);
+        let options = Options::default();
+        let sync = Sync {
+            dialect: Dialect::MySql,
+            quote: Quote::Needed,
+            source: &source,
+            target: &target,
+            source_edges: &[],
+            target_edges: &[(2, 1)],
+            schemas: &schemas(),
+            options: &options,
+            new_schemas: &[],
+        };
+        let sql: Vec<String> = sync
+            .plan(&chosen, &[], &[])
+            .steps
+            .into_iter()
+            .map(|s| s.sql)
+            .collect();
+        assert_eq!(sql, ["DROP TABLE hydro.sensors"]);
     }
 
     #[test]

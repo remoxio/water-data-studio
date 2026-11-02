@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use clap::{Args, ValueEnum};
@@ -14,6 +14,7 @@ use wds_jdbc::{JvmOptions, ResultTable, ServerInfo, jvm};
 use wds_servers::registry::{self, ServerRegistry};
 use wds_servers::{Registration, ssh};
 use wds_service::connections::catalog_for;
+use wds_service::options::Options;
 use wds_service::script::{self, Mode, Outcome, Ran, Script};
 use wds_service::{Connections, Credentials, error_text, readable};
 
@@ -57,7 +58,7 @@ pub struct RunArgs {
     /// Database to run in [default: the connection's]
     #[arg(short, long)]
     database: Option<String>,
-    /// A line holding only this ends a batch [default: GO; for Oracle, /]
+    /// A line holding only this ends a batch [default: the Settings', as the Query Analyzer has it]
     #[arg(long)]
     separator: Option<String>,
     /// Maximum rows to fetch per result set (0 = unlimited)
@@ -126,6 +127,21 @@ impl Access {
         database: Option<&str>,
     ) -> Result<Opened, String> {
         let reg = registry.find_id(id)?.clone();
+        self.start()?;
+        let mut connections = Connections::new(registry.servers());
+        let database = database.unwrap_or(&reg.database).to_owned();
+        let (info, took) = self.log_in(&mut connections, &reg, &database)?;
+        Ok(Opened {
+            connections,
+            reg,
+            database,
+            info,
+            took,
+        })
+    }
+
+    /// Starts the JVM, with the drivers where they were told to be.
+    pub fn start(&self) -> Result<(), String> {
         if let Some(dir) = &self.drivers_dir {
             // SAFETY: before the JVM's and the sessions' threads start.
             unsafe { std::env::set_var("WDS_DRIVERS_DIR", dir) };
@@ -135,11 +151,21 @@ impl Access {
             java_home: Some(java_home),
             ..Default::default()
         })
-        .map_err(jdbc_error)?;
+        .map(|_| ())
+        .map_err(jdbc_error)
+    }
 
-        let mut connections = Connections::new(registry.servers());
+    /// Logs in to `reg`'s server and connects to `database`: what it is,
+    /// and how long connecting took, in seconds. With --password-stdin,
+    /// each call reads a line.
+    pub fn log_in(
+        &self,
+        connections: &mut Connections,
+        reg: &Registration,
+        database: &str,
+    ) -> Result<(ServerInfo, f64), String> {
         let server = reg.id.clone();
-        let label = format!("Password for {}", reg.login);
+        let label = format!("Password for {} on {}", reg.login, reg.name);
         let asked = match self.password_stdin {
             true => prompt::password(true, &label)?,
             false => match connections.credentials_for(&server) {
@@ -152,19 +178,10 @@ impl Access {
             let login = reg.login.clone();
             connections.log_in(&server, Credentials { login, password }, false);
         }
-        let database = database.unwrap_or(&reg.database).to_owned();
         let started = Instant::now();
         loop {
-            let err = match block_on(connections.open(&server, &database)) {
-                Ok(info) => {
-                    return Ok(Opened {
-                        connections,
-                        reg,
-                        database,
-                        info,
-                        took: started.elapsed().as_secs_f64(),
-                    });
-                }
+            let err = match block_on(connections.open(&server, database)) {
+                Ok(info) => return Ok((info, started.elapsed().as_secs_f64())),
                 Err(err) => err,
             };
             let asking = prompt::interactive();
@@ -189,6 +206,17 @@ impl Access {
             }
         }
     }
+}
+
+/// The settings in `config`, else in the settings folder; the defaults
+/// when they cannot be read.
+pub fn settings(config: Option<&Path>) -> Options {
+    let (options, problem) =
+        Options::load_from(&config.map_or_else(registry::config_dir, Path::to_owned));
+    if let Some(problem) = problem {
+        eprintln!("warning: {problem}");
+    }
+    options
 }
 
 impl Target {
@@ -231,7 +259,7 @@ pub fn run(args: RunArgs) -> Result<(), String> {
     let dialect = catalog_for(&reg);
     let separator = args
         .separator
-        .unwrap_or_else(|| script::default_separator(dialect).to_owned());
+        .unwrap_or_else(|| settings(args.target.config_dir.as_deref()).separator_for(dialect));
     let mode = match (args.transaction, args.check) {
         (true, _) => Mode::Transaction,
         (_, true) => Mode::Check,

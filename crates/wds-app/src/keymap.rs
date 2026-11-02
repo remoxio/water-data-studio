@@ -128,14 +128,7 @@ pub enum Profile {
     VsCode,
 }
 
-/// The profiles' names, as Settings offers them.
-pub const PROFILES: &[&str] = &[
-    "Water Data Studio",
-    "SQL Server Management Studio",
-    "JetBrains DataGrip",
-    "Aqua Data Studio",
-    "Visual Studio Code",
-];
+pub use crate::options::KEYMAP_PROFILES as PROFILES;
 
 impl Profile {
     pub const ALL: [Profile; 5] = [

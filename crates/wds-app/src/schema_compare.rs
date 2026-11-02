@@ -3,7 +3,6 @@
 //! compared in a tab of their own, which also writes the script that makes
 //! the target like the source.
 
-use std::collections::HashSet;
 use std::future::Future;
 use std::rc::Rc;
 
@@ -14,12 +13,10 @@ use gpui_kit::component::select::{Select, SelectEvent};
 use gpui_kit::component::{ActiveTheme, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use wds_catalog::schema_script;
-use wds_catalog::schema_sync::{self, Defined};
-use wds_catalog::scripts::{Reads, ScriptOptions, Scripted, Verb};
-use wds_catalog::table::ConstraintKind;
-use wds_catalog::tree::Layout;
-use wds_catalog::{Dialect, Folder, Row};
+use wds_catalog::schema_sync;
+use wds_catalog::{Dialect, Folder};
+use wds_service::schema_compare;
+pub use wds_service::schema_compare::{Side, Snapshot, folders};
 
 use crate::data_compare::Services;
 use crate::grid::tool_button;
@@ -28,7 +25,6 @@ use crate::message::Message;
 use crate::options::Options;
 use crate::register_dialog::{field, section};
 use crate::schema_compare_view::{self, CompareView};
-use crate::script_generator::{self, READS_AT_ONCE};
 use crate::servers::{ServerId, id_of, name_of};
 use crate::table_form::{Choice, choice, picked};
 
@@ -52,15 +48,6 @@ impl Tool {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Side {
-    pub server: ServerId,
-    pub database: String,
-    /// The schemas compared; for the target, the one a single source
-    /// schema is compared with, else none: the source's names.
-    pub schemas: Vec<String>,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub tool: Tool,
@@ -82,45 +69,19 @@ impl Settings {
     }
 
     /// Each source schema with the target schema it is compared with.
-    pub fn schema_map(&self) -> Vec<(String, String)> {
-        match (
-            self.source.schemas.as_slice(),
-            self.target.schemas.as_slice(),
-        ) {
-            ([one], [other]) => vec![(one.clone(), other.clone())],
-            (all, _) => all.iter().map(|s| (s.clone(), s.clone())).collect(),
-        }
+    pub fn schema_map(&self, dialect: Dialect) -> Vec<(String, String)> {
+        schema_compare::schema_map(dialect, &self.source, &self.target)
     }
 
     pub fn label(&self, services: &Services, cx: &App) -> String {
-        let side = |side: &Side| side.label(services, cx);
+        let side = |side: &Side| side_label(side, services, cx);
         format!("{} → {}", side(&self.source), side(&self.target))
     }
 }
 
-impl Side {
-    /// `server › database`, as headings show it.
-    pub fn label(&self, services: &Services, cx: &App) -> String {
-        format!("{} › {}", services.name(&self.server, cx), self.database)
-    }
-}
-
-/// The kinds compared: the generator's, but constraints, which come with
-/// their tables.
-pub fn folders(dialect: Dialect) -> Vec<Folder> {
-    schema_script::folders(dialect)
-        .into_iter()
-        .filter(|f| *f != Folder::Constraints)
-        .collect()
-}
-
-/// One database's objects as read, what they need of each other, and its
-/// schemas.
-#[derive(Debug, Clone, Default)]
-pub struct Snapshot {
-    pub defined: Vec<Defined>,
-    pub edges: Vec<(usize, usize)>,
-    pub schemas: Vec<String>,
+/// `server › database`, as headings show it.
+pub fn side_label(side: &Side, services: &Services, cx: &App) -> String {
+    format!("{} › {}", services.name(&side.server, cx), side.database)
 }
 
 /// How far a read is, 0 to 100.
@@ -137,173 +98,22 @@ pub fn read(
     progress: Progress,
     cx: &mut App,
 ) -> impl Future<Output = Result<Snapshot, String>> + use<> {
-    let Side {
-        server,
-        database,
-        schemas,
-    } = side;
-    let o = ScriptOptions {
-        qualify: true,
-        grants: compared.grants,
-        drop_first: false,
-        conditional_drop: false,
-        ..crate::workspace::script_options(cx.global::<Options>(), dialect)
-    };
-    let single = match schemas.as_slice() {
-        [one] => Some(one.clone()),
-        _ => None,
-    };
-    let generator = script_generator::Settings::new(
-        server.clone(),
-        database.clone(),
-        single.clone(),
-        Some(dialect),
-        cx,
-    );
-    let listing = {
-        let progress = progress.clone();
-        move |done: usize, total: usize, cx: &mut AsyncApp| {
-            progress(10. * done as f32 / total.max(1) as f32, cx)
-        }
-    };
-    let listed = script_generator::list(services, &generator, dialect, folders, listing, cx);
-    let servers = services.servers.clone();
+    let options = crate::workspace::script_options(cx.global::<Options>(), dialect);
+    let compared = compared.clone();
+    let mut reader = services.reader(&side.server, None, cx);
     let mut cx = cx.to_async();
     async move {
-        let run = |reads: Reads, cx: &mut AsyncApp| {
-            servers
-                .update(cx, |servers, _| {
-                    servers.query_all(&server, &database, reads)
-                })
-                .map_err(|_| "The window was closed.".to_owned())
-        };
-        let layout = dialect.layout();
-        let wanted: HashSet<&str> = schemas.iter().map(String::as_str).collect();
-        let scripts = dialect.scripts();
-        // What the server made, such as extensions' objects, is left out
-        // with what is on it.
-        let members: HashSet<(String, String)> = match scripts.member_objects() {
-            Some(sql) => run(vec![(sql, vec![])], &mut cx)?.await?[0]
-                .iter()
-                .map(|row| {
-                    let text = |ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
-                    (text(0), text(1))
-                })
-                .collect(),
-            None => HashSet::new(),
-        };
-        let base = |name: &str| {
-            name.split_once('(')
-                .map_or(name, |(b, _)| b)
-                .trim()
-                .to_owned()
-        };
-        let objects: Vec<Scripted> = listed
-            .await?
-            .into_iter()
-            .filter(|o| layout == Layout::DatabaseIsSchema || wanted.contains(o.schema.as_str()))
-            .filter(|o| !members.contains(&(o.schema.clone(), base(&o.name))))
-            .filter(|o| !members.contains(&(o.schema.clone(), o.table.clone())))
-            .collect();
-        let forms = dialect.forms();
-        // Each object's reads: CREATE, DROP, and a table's definition.
-        let create_verb = |o: &Scripted| {
-            let replace = matches!(o.folder, Some(Folder::Functions | Folder::Procedures))
-                && scripts.scripted(o.folder).contains(&Verb::CreateOrReplace);
-            if replace {
-                Verb::CreateOrReplace
-            } else {
-                Verb::Create
-            }
-        };
-        let mut reads: Reads = Vec::new();
-        let mut parts = Vec::with_capacity(objects.len());
-        for object in &objects {
-            let start = reads.len();
-            reads.extend(scripts.reads(object, create_verb(object), &o));
-            let create = start..reads.len();
-            reads.extend(scripts.reads(object, Verb::Drop, &o));
-            let drop = create.end..reads.len();
-            let table_start = reads.len();
-            if object.folder == Some(Folder::Tables) {
-                reads.extend(forms.table_reads(&object.schema, &object.name));
-            }
-            parts.push((create, drop, table_start..reads.len()));
-        }
-        let total = reads.len().max(1) as f32;
-        let mut rows: Vec<Vec<Row>> = Vec::with_capacity(reads.len());
-        for chunk in reads.chunks(READS_AT_ONCE) {
-            progress(10. + 85. * rows.len() as f32 / total, &mut cx);
-            rows.extend(run(chunk.to_vec(), &mut cx)?.await?);
-        }
-        let mut defined: Vec<Defined> = objects
-            .iter()
-            .zip(&parts)
-            .map(|(object, (create, drop, table))| {
-                let script = |verb: Verb, range: &std::ops::Range<usize>| {
-                    scripts
-                        .script(object, verb, &rows[range.clone()], &o)
-                        .unwrap_or_else(|err| vec![format!("-- {err}")])
-                };
-                Defined {
-                    object: object.clone(),
-                    create: script(create_verb(object), create),
-                    drop: script(Verb::Drop, drop),
-                    table: (object.folder == Some(Folder::Tables)).then(|| {
-                        forms.table_def(&object.schema, &object.name, &rows[table.clone()])
-                    }),
-                }
-            })
-            .collect();
-        // The indexes of primary keys and unique constraints come with them.
-        let keys: HashSet<(String, String)> = defined
-            .iter()
-            .filter_map(|d| d.table.as_ref())
-            .flat_map(|t| {
-                t.constraints
-                    .iter()
-                    .filter(|c| {
-                        matches!(
-                            c.kind,
-                            ConstraintKind::PrimaryKey
-                                | ConstraintKind::Unique
-                                | ConstraintKind::Exclusion
-                        )
-                    })
-                    .map(|c| (t.schema.to_lowercase(), c.name.to_lowercase()))
-            })
-            .collect();
-        defined.retain(|d| {
-            d.object.folder != Some(Folder::Indexes)
-                || !keys.contains(&(d.object.schema.to_lowercase(), d.object.name.to_lowercase()))
-        });
-        progress(95., &mut cx);
-        let objects: Vec<Scripted> = defined.iter().map(|d| d.object.clone()).collect();
-        let dependency_reads = scripts.dependency_reads(&database, single.as_deref());
-        let (defined, edges) = if dependency_reads.is_empty() {
-            (defined, Vec::new())
-        } else {
-            let rows = run(dependency_reads, &mut cx)?.await?;
-            let (edges, parts) = schema_sync::dependencies(&objects, &rows);
-            // Sequences of identity and serial columns come with their tables.
-            schema_sync::without_parts(&defined, &edges, &parts)
-        };
-        let all_schemas = match layout {
-            Layout::DatabaseIsSchema => vec![database.clone()],
-            _ => {
-                let rows = run(vec![(dialect.catalog().schemas(), vec![])], &mut cx)?.await?;
-                rows[0]
-                    .iter()
-                    .filter_map(|row| row.first().cloned().flatten())
-                    .collect()
-            }
-        };
-        progress(100., &mut cx);
-        Ok(Snapshot {
-            defined,
-            edges,
-            schemas: all_schemas,
-        })
+        let mut progress = |percent: f32| progress(percent, &mut cx);
+        schema_compare::snapshot(
+            &mut reader,
+            &side,
+            dialect,
+            &folders,
+            &compared,
+            &options,
+            &mut progress,
+        )
+        .await
     }
 }
 

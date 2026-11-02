@@ -127,8 +127,11 @@ impl CompareView {
                 });
             })
         };
-        let target_schemas: Vec<String> =
-            settings.schema_map().into_iter().map(|(_, t)| t).collect();
+        let target_schemas: Vec<String> = settings
+            .schema_map(dialect)
+            .into_iter()
+            .map(|(_, t)| t)
+            .collect();
         let source = schema_compare::read(
             &self.services,
             settings.source.clone(),
@@ -168,7 +171,7 @@ impl CompareView {
 
     fn set(&mut self, source: Snapshot, target: Snapshot, cx: &mut Context<Self>) {
         let Some(dialect) = self.dialect else { return };
-        let map = self.settings.schema_map();
+        let map = self.settings.schema_map(dialect);
         let mut differences = schema_sync::compare(
             dialect,
             &source.defined,
@@ -423,8 +426,8 @@ impl CompareView {
         };
         let header = format!(
             "− {}    + {}",
-            self.settings.target.label(&self.services, cx),
-            self.settings.source.label(&self.services, cx),
+            schema_compare::side_label(&self.settings.target, &self.services, cx),
+            schema_compare::side_label(&self.settings.source, &self.services, cx),
         );
         let lines: Vec<AnyElement> = match selected {
             None => vec![

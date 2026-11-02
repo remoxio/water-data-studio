@@ -1,6 +1,7 @@
 //! `wds`: connect to a database through a JDBC driver and run SQL, manage
 //! the connections WDS has registered, and work on them as the app does.
 
+mod compare;
 mod conn;
 mod prompt;
 mod registered;
@@ -83,6 +84,9 @@ enum Command {
     /// List what a registered connection's server tree holds at a place
     #[command(after_help = BROWSE_EXAMPLES)]
     Browse(registered::BrowseArgs),
+    /// Compare two registered databases or schemas: the script that makes the target like the source
+    #[command(subcommand)]
+    Compare(compare::Compare),
 }
 
 const CONN_EXAMPLES: &str = "Examples:
@@ -130,6 +134,7 @@ fn main() -> ExitCode {
             Command::Run(run) => registered::run(run),
             Command::Databases(target) => registered::databases(target),
             Command::Browse(browse) => registered::browse(browse),
+            Command::Compare(compare) => compare::run(compare),
         };
         return match done {
             Ok(()) => ExitCode::SUCCESS,

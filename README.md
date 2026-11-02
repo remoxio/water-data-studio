@@ -33,9 +33,9 @@ Java exceptions come back as `Error::Java`, carrying the cause chain and SQLStat
 | Path | What |
 |---|---|
 | `crates/wds-jdbc` | Library: JVM bootstrap, driver loading, connections, query execution |
-| `crates/wds-cli` | `wds` binary: runs SQL through a driver, manages the registered connections, and runs scripts and browses them through `wds-service` |
+| `crates/wds-cli` | `wds` binary: runs SQL through a driver, manages the registered connections, and runs scripts, browses and compares them through `wds-service` |
 | `crates/wds-servers` | Registered servers: the server types, the connection files and the passwords sealed in them; UI-free |
-| `crates/wds-service` | The work on registered servers that the app and `wds` share: sessions, logins, the tree's reads, checked runs, scripts, data masking; UI-free |
+| `crates/wds-service` | The work on registered servers that the app and `wds` share: sessions, logins, the tree's reads, checked runs, scripts, schema and data compares, data masking, the settings; UI-free |
 | `crates/wds-catalog` | The server tree, scripts and object forms for each SQL dialect (PostgreSQL, SQL Server, MySQL, MariaDB, Oracle, SQLite); UI-free |
 | `crates/wds-desktop` | Reads the desktop's fonts, accent colour and palette (KDE, GNOME, Windows, macOS); UI-free |
 | `crates/wds-app` | `waterdatastudio`, the desktop app ([GPUI Kit](https://github.com/longbridge/gpui-kit)) |
@@ -121,10 +121,10 @@ Passwords are never options: `--remember-password` asks for one (or takes
 `WDS_PASSWORD`), `--password-stdin` reads it from standard input, and it is
 kept encrypted, as the app keeps it.
 
-`wds run`, `wds databases` and `wds browse` work on a registered connection
-through the same code as the app: its remembered password (else
-`WDS_PASSWORD`, `--password-stdin`, or asked), SSH tunnel, SSL and data
-masking.
+`wds run`, `wds databases`, `wds browse` and `wds compare` work on a
+registered connection through the same code as the app: its remembered
+password (else `WDS_PASSWORD`, `--password-stdin`, or asked), SSH tunnel, SSL,
+data masking, and the scripting settings of `options.json`.
 
 ```sh
 wds run 3f2a "select * from hydro.stations"          # each argument a batch
@@ -136,11 +136,40 @@ wds browse 3f2a Databases waterdata hydro Tables      # as the Servers tree list
 ```
 
 A script is split as the Query Analyzer splits it: into batches at lines
-holding only the separator (`GO`, for Oracle `/`; `--separator`), and for
-servers whose drivers take one statement at a time, into statements. Without
+holding only the Settings' separator (`--separator`), and for servers whose
+drivers take one statement at a time, into statements. Without
 `--transaction`, each statement commits as it ends and one the driver fails
 stops the script. Result sets go to standard output, errors to standard
 error; a failed statement makes `wds` exit with 1.
+
+`wds compare` writes the script that makes a target database or schema like a
+source, as Schema Compare and Data Compare do. A side is
+`ID[/DATABASE[/SCHEMA,…]]`: the database defaults to the connection's, the
+schemas to all but the system's.
+
+```sh
+wds compare schema 3f2a/waterdata/hydro 3f2a/waterdata2 -o upgrade.sql
+wds compare schema dev-1/app prod-7/app --list        # the differences only
+wds compare data 3f2a/waterdata/hydro 3f2a/waterdata2 -o rows.sql
+wds run 3f2a -d waterdata2 --transaction -f upgrade.sql
+```
+
+- **Schema:** tables are altered in place; other objects are dropped and
+  made again, or replaced. The script runs in dependency order: whatever in
+  the target depends on an object that goes or changes is dropped first and
+  made again after. Warnings (dropped columns, narrower types, columns
+  becoming NOT NULL) go to standard error and the script's header;
+  `--fill` and `--allow-null` handle the NOT NULL columns, `--no-drop`
+  keeps what only the target has.
+- **Data:** each table's rows are matched by its primary key; tables
+  without one are skipped and named. Rows are added and changed with
+  referenced tables first, and removed with referencing tables first, as
+  the target's foreign keys need. PostgreSQL and SQL Server turn the
+  target's triggers off while the rows change (`--fire-triggers` keeps
+  them); MySQL, MariaDB, Oracle and Db2 cannot within a transaction, and
+  `wds` says when they will run. PostgreSQL's identity and serial numbering
+  is moved past the inserted rows; the script's header names Oracle's and
+  Db2's, which stay.
 
 ## Desktop app
 

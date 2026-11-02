@@ -3416,15 +3416,7 @@ impl Render for Workspace {
 
 /// Settings › Scripting, for PostgreSQL.
 pub(crate) fn script_options(options: &Options, dialect: Dialect) -> ScriptOptions {
-    ScriptOptions {
-        quote: options.quote(dialect),
-        qualify: options.qualify(dialect),
-        indent: options.text("scripting.indentation").parse().unwrap_or(4),
-        drop_first: options.check(options::DROP_ON_CREATE),
-        conditional_drop: options.check("scripting.conditional_drop_tables"),
-        grants: options.check("scripting.grant_on_create"),
-        format_select: options.check("scripting.format_select"),
-    }
+    options.script_options(dialect)
 }
 
 /// The database and object a node scripts.

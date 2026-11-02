@@ -498,6 +498,50 @@ pub fn script(
     deletes.into_iter().chain(updates).chain(inserts).collect()
 }
 
+/// What turns a table's own triggers off while a script changes its rows,
+/// and on again; none where the server cannot within a transaction.
+pub fn triggers_off(dialect: Dialect, table: &str) -> Option<[String; 2]> {
+    match dialect {
+        Dialect::Postgres => Some([
+            format!("ALTER TABLE {table} DISABLE TRIGGER USER"),
+            format!("ALTER TABLE {table} ENABLE TRIGGER USER"),
+        ]),
+        Dialect::SqlServer => Some([
+            format!("DISABLE TRIGGER ALL ON {table}"),
+            format!("ENABLE TRIGGER ALL ON {table}"),
+        ]),
+        _ => None,
+    }
+}
+
+/// How an identity column's numbering gets past the values a script
+/// inserts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Renumber {
+    /// The server moves it as the rows go in.
+    Itself,
+    /// This statement moves it.
+    Statement(String),
+    /// It stays: new rows may be given numbers the inserted ones have.
+    Stays,
+}
+
+/// `table` as SQL names it.
+pub fn renumber(dialect: Dialect, table: &str, column: &str, quote: Quote) -> Renumber {
+    match dialect {
+        Dialect::Postgres => Renumber::Statement(format!(
+            "SELECT setval(pg_get_serial_sequence('{}', '{}'), max({})) FROM {table}",
+            table.replace('\'', "''"),
+            column.replace('\'', "''"),
+            dialect.name(column, quote)
+        )),
+        Dialect::Oracle | Dialect::Db2 => Renumber::Stays,
+        Dialect::SqlServer | Dialect::MySql | Dialect::MariaDb | Dialect::Sqlite => {
+            Renumber::Itself
+        }
+    }
+}
+
 /// A value as SQL writes it.
 pub fn literal(value: Option<&str>, kind: ValueKind, dialect: Dialect) -> String {
     let Some(value) = value else {

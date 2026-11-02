@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use futures::FutureExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
@@ -13,13 +14,17 @@ use gpui_kit::component::select::{Select, SelectEvent};
 use gpui_kit::component::{ActiveTheme, Disableable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use wds_catalog::Dialect;
 use wds_catalog::data_compare::{
-    self, Comparison, DataColumn, DataSide, Direction, Statements, TableColumn, ValueKind,
-    primary_key, table_columns,
+    self as rows, Comparison, Direction, Statements, TableColumn, primary_key, table_columns,
 };
+use wds_catalog::scripts::Reads;
+use wds_catalog::{Dialect, Row};
+use wds_jdbc::ResultTable;
+use wds_service::data_compare;
+pub use wds_service::data_compare::Read;
+use wds_service::reader::{Pending, Reader};
 
-use crate::connections::Connections;
+use crate::connections::{Connections, LoginAs};
 use crate::data_compare_view::DataCompareView;
 use crate::icons::AppIcon;
 use crate::message::Message;
@@ -113,6 +118,16 @@ pub struct Services {
 }
 
 impl Services {
+    /// Reads on `server`, logged in as `login` or as the server is.
+    pub fn reader(&self, server: &ServerId, login: Option<LoginAs>, cx: &App) -> AppReader {
+        AppReader {
+            servers: self.servers.clone(),
+            server: server.clone(),
+            login,
+            cx: cx.to_async(),
+        }
+    }
+
     pub fn dialect(&self, server: &ServerId, cx: &App) -> Option<Dialect> {
         let reg = self.registry.read(cx).get(server)?;
         crate::servers::dialect(&reg.server_type)
@@ -124,12 +139,37 @@ impl Services {
     }
 }
 
-/// One side's rows as read.
-#[derive(Clone)]
-pub struct Read {
-    pub side: DataSide,
-    /// More rows were there than Max Rows let in.
-    pub truncated: bool,
+/// A compare's reads on one server, through the app's connections.
+pub struct AppReader {
+    servers: WeakEntity<Connections>,
+    server: ServerId,
+    login: Option<LoginAs>,
+    cx: AsyncApp,
+}
+
+const WINDOW_CLOSED: &str = "The window was closed.";
+
+impl Reader for AppReader {
+    fn rows(&mut self, database: &str, reads: Reads) -> Pending<Vec<Vec<Row>>> {
+        let (server, login) = (&self.server, self.login.as_ref());
+        let done = self.servers.update(&mut self.cx, |servers, _| {
+            servers.query_all_as(server, database, login, reads)
+        });
+        async move { done.map_err(|_| WINDOW_CLOSED.to_owned())?.await }.boxed_local()
+    }
+
+    fn table(
+        &mut self,
+        database: &str,
+        sql: String,
+        max_rows: Option<usize>,
+    ) -> Pending<ResultTable> {
+        let server = &self.server;
+        let done = self.servers.update(&mut self.cx, |servers, _| {
+            servers.query_table(server, database, sql, max_rows)
+        });
+        async move { done.map_err(|_| WINDOW_CLOSED.to_owned())?.await }.boxed_local()
+    }
 }
 
 /// A finished compare: what the results show.
@@ -817,7 +857,7 @@ pub fn start(
     async move {
         let (source, target) = futures::join!(source, target);
         let (source, target) = (source?, target?);
-        let comparison = data_compare::compare(
+        let comparison = rows::compare(
             &source.side,
             &target.side,
             &settings.source.keys(),
@@ -841,37 +881,24 @@ fn read(
     quote: Option<wds_catalog::Quote>,
     cx: &mut App,
 ) -> impl Future<Output = Result<Read, String>> + use<> {
-    let servers = context.servers.clone();
     let dialect = context.dialect(&side.server, cx);
     let name = context.name(&side.server, cx);
     let side = side.clone();
-    let columns = match (&side.query, &side.table, dialect) {
-        (None, Some((schema, table)), Some(dialect)) => servers
-            .update(cx, |servers, _| {
-                servers.query_all(
-                    &side.server,
-                    &side.database,
-                    vec![(dialect.data_columns(), vec![schema.clone(), table.clone()])],
-                )
-            })
-            .ok(),
-        _ => None,
-    };
-    let servers_for_rows = servers.clone();
-    let mut cx_async = cx.to_async();
+    let mut reader = context.reader(&side.server, None, cx);
     async move {
         let (Some(dialect), Some(quote)) = (dialect, quote) else {
             return Err(format!("{name} cannot be compared yet."));
         };
-        let (sql, described) = match (&side.query, columns) {
+        let database = side.database.as_str();
+        let (sql, described) = match (&side.query, &side.table) {
             (Some(query), _) => (query.clone(), Vec::new()),
-            (None, Some(columns)) => {
-                let described = table_columns(&columns.await?[0]);
-                let (schema, table) = side.table.clone().unwrap_or_default();
-                let sql = data_compare::select(
+            (None, Some((schema, table))) => {
+                let described =
+                    data_compare::described(&mut reader, dialect, database, schema, table).await?;
+                let sql = rows::select(
                     dialect,
-                    &schema,
-                    &table,
+                    schema,
+                    table,
                     &described,
                     &split(&side.columns),
                     &side.keys(),
@@ -882,38 +909,7 @@ fn read(
             }
             (None, None) => return Err("Choose a table or write a query.".into()),
         };
-        let rows = servers_for_rows
-            .update(&mut cx_async, |servers, _| {
-                servers.query_table(&side.server, &side.database, sql, max_rows)
-            })
-            .map_err(|_| "The window was closed.".to_owned())?;
-        let table = rows.await?;
-        let columns = table
-            .columns
-            .iter()
-            .map(|column| {
-                let about = described
-                    .iter()
-                    .find(|c| c.name.eq_ignore_ascii_case(&column.name));
-                DataColumn {
-                    name: column.name.clone(),
-                    kind: if about.is_some_and(|c| c.hex) {
-                        ValueKind::Binary
-                    } else {
-                        ValueKind::of_sql_type(column.sql_type)
-                    },
-                    identity: column.auto_increment,
-                    generated: about.is_some_and(|c| c.generated),
-                }
-            })
-            .collect();
-        Ok(Read {
-            side: DataSide {
-                columns,
-                rows: table.rows,
-            },
-            truncated: table.truncated,
-        })
+        data_compare::read(&mut reader, database, sql, &described, max_rows).await
     }
 }
 

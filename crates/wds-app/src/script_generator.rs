@@ -27,8 +27,10 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::scripts::{Reads, Scripted};
 use wds_catalog::tree::Layout;
-use wds_catalog::{Dialect, Expand, Folder, Node};
+use wds_catalog::{Dialect, Folder};
 use wds_catalog::{Row, schema_script, server_script};
+use wds_service::reader::Reader;
+use wds_service::schema_compare;
 
 use crate::connections::LoginAs;
 use crate::data_compare::Services;
@@ -53,8 +55,7 @@ const ARROW: f32 = 18.;
 const ALL_SCHEMAS: &str = "All schemas";
 /// A session with no role.
 const NORMAL: &str = "Normal";
-/// Definitions read per round trip, between progress reports.
-pub(crate) const READS_AT_ONCE: usize = 8;
+pub(crate) use wds_service::schema_compare::READS_AT_ONCE;
 
 /// How far a script is: what is being done, and the percent done.
 #[derive(Clone)]
@@ -244,101 +245,40 @@ pub(crate) fn list<F: Fn(usize, usize, &mut AsyncApp) + 'static>(
     listing: F,
     cx: &mut App,
 ) -> impl Future<Output = Result<Vec<Scripted>, String>> + use<F> {
-    let servers = services.servers.clone();
     let generator = settings.generator;
-    let (server, database) = (
-        settings.server.clone(),
-        source_database(services, settings, cx),
-    );
-    let (chosen, login) = (settings.schema.clone(), settings.login.clone());
+    let database = source_database(services, settings, cx);
+    let chosen = settings.schema.clone();
+    let mut reader = services.reader(&settings.server, settings.login.clone(), cx);
     let mut cx = cx.to_async();
     async move {
-        let run = |db: String, sql: &'static str, params: Vec<String>, cx: &mut AsyncApp| {
-            servers
-                .update(cx, |servers, _| {
-                    servers.query_all_as(&server, &db, login.as_ref(), vec![(sql, params)])
-                })
-                .map_err(|_| "The window was closed.".to_owned())
-        };
-        if generator == Generator::Server {
-            let mut objects = Vec::new();
-            for (ix, &folder) in folders.iter().enumerate() {
-                listing(ix, folders.len(), &mut cx);
-                let Some(kind) = server_script::kind(dialect, folder) else {
-                    continue;
-                };
-                let rows = run(database.clone(), kind.list, Vec::new(), &mut cx)?.await?;
-                let text =
-                    |row: &Row, ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
-                objects.extend(rows[0].iter().map(|row| Scripted {
-                    folder: Some(folder),
-                    schema: text(row, 0),
-                    name: text(row, 1),
-                    table: String::new(),
-                }));
-            }
-            return Ok(objects);
+        if generator != Generator::Server {
+            let mut listing = |done: usize, total: usize| listing(done, total, &mut cx);
+            return schema_compare::objects(
+                &mut reader,
+                dialect,
+                &database,
+                chosen.as_deref(),
+                &folders,
+                &mut listing,
+            )
+            .await;
         }
-        let schemas = match (dialect.layout(), &chosen) {
-            (Layout::DatabaseIsSchema, _) => vec![database.clone()],
-            (Layout::Folders, _) => vec![dialect.completion().default_schema.to_owned()],
-            (_, Some(schema)) => vec![schema.clone()],
-            (_, None) => {
-                let rows = run(
-                    database.clone(),
-                    dialect.catalog().schemas(),
-                    vec![],
-                    &mut cx,
-                )?
-                .await?;
-                let system = dialect.catalog().system_schemas();
-                rows[0]
-                    .iter()
-                    .map(|row| row.first().cloned().flatten().unwrap_or_default())
-                    .filter(|schema| !system.contains(&schema.as_str()))
-                    .collect()
-            }
-        };
         let mut objects = Vec::new();
-        let total = schemas.len() * folders.len();
-        for (ix, (schema, &folder)) in schemas
-            .iter()
-            .flat_map(|schema| folders.iter().map(move |folder| (schema, folder)))
-            .enumerate()
-        {
-            listing(ix, total, &mut cx);
-            let node = Node::Folder {
-                db: database.clone(),
-                schema: schema.clone(),
-                folder,
-            };
-            let Expand::Query(query) = dialect.expand(&node) else {
+        for (ix, &folder) in folders.iter().enumerate() {
+            listing(ix, folders.len(), &mut cx);
+            let Some(kind) = server_script::kind(dialect, folder) else {
                 continue;
             };
-            let db = query.database.clone().unwrap_or_else(|| database.clone());
-            let rows = run(db, query.sql, query.params.clone(), &mut cx)?.await?;
-            for child in query.children.list(&node, &rows[0]) {
-                if let Node::Object {
-                    schema,
-                    name,
-                    table,
-                    ..
-                } = child.node
-                {
-                    // SQL Server's folders list every schema.
-                    if chosen.as_ref().is_some_and(|c| c != &schema)
-                        && dialect.layout() == Layout::Folders
-                    {
-                        continue;
-                    }
-                    objects.push(Scripted {
-                        folder: Some(folder),
-                        schema,
-                        name,
-                        table,
-                    });
-                }
-            }
+            let rows = reader
+                .rows(&database, vec![(kind.list, Vec::new())])
+                .await?;
+            let text = |row: &Row, ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
+            objects.extend(rows[0].iter().map(|row| Scripted {
+                folder: Some(folder),
+                schema: text(row, 0),
+                name: text(row, 1),
+                table: String::new(),
+            }));
         }
         Ok(objects)
     }

@@ -1,9 +1,14 @@
 //! Water Data Studio's database work apart from any view: a session per
-//! server, login and database, the logins given, the catalog's reads, and
-//! checked runs. The desktop app and `wds` both run on it.
+//! server, login and database, the logins given, the catalog's reads,
+//! checked runs, schema and data compares, and the settings. The desktop
+//! app and `wds` both run on it.
 
 pub mod connections;
+pub mod data_compare;
 pub mod masking;
+pub mod options;
+pub mod reader;
+pub mod schema_compare;
 pub mod script;
 pub mod session;
 
