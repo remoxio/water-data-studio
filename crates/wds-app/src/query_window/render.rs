@@ -587,7 +587,7 @@ impl QueryWindow {
                 .child(v_flex().flex_1().min_h_0().child(page))
                 .into_any_element();
         }
-        if self.messages.is_empty() {
+        if self.text.is_empty() {
             return div().size_full().bg(theme.muted).into_any_element();
         }
         let as_text = self.output == Output::Text;

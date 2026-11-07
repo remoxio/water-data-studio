@@ -161,8 +161,9 @@ impl QueryWindow {
         }
     }
 
-    /// The Text page: each result with its rows as read, between the messages.
-    pub(super) fn text_lines(&self, cx: &App) -> Vec<(String, bool)> {
+    /// The run's messages, each result told by how many of its rows are
+    /// read, and with them as text when `rows`, for the Text page.
+    pub(super) fn text_lines(&self, rows: bool, cx: &App) -> Vec<(String, bool)> {
         let mut lines = Vec::new();
         for part in &self.text {
             let ix = match part {
@@ -185,20 +186,24 @@ impl QueryWindow {
                 Some(_) => ", more as the grid scrolls",
                 None => "",
             };
-            let lines_of = output_text::table_lines(table);
-            lines.extend(lines_of.into_iter().map(|line| (line, false)));
-            lines.push((String::new(), false));
+            if rows {
+                let lines_of = output_text::table_lines(table);
+                lines.extend(lines_of.into_iter().map(|line| (line, false)));
+                lines.push((String::new(), false));
+            }
             lines.push((format!("{records} selected{more}{}", result.timing), false));
-            lines.push((String::new(), false));
         }
         lines
     }
 
-    /// Fills the Text page again when it shows, else once it does.
+    /// Fills the Messages tab again, and the Text page when it shows, else
+    /// once it does.
     pub(super) fn refresh_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let messages = self.text_lines(false, cx);
+        self.messages_text.set(&messages, window, cx);
         self.text_stale = self.output != Output::Text;
         if !self.text_stale {
-            let lines = self.text_lines(cx);
+            let lines = self.text_lines(true, cx);
             self.results_text.set(&lines, window, cx);
         }
     }
@@ -817,7 +822,7 @@ impl QueryWindow {
                     false => format!("{} record(s)", records(&self.results[0])),
                 },
                 page: Some(
-                    self.text_lines(cx)
+                    self.text_lines(true, cx)
                         .into_iter()
                         .map(|(line, _)| line + "\n")
                         .collect(),

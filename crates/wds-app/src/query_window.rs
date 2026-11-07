@@ -106,7 +106,8 @@ enum Output {
     Text,
 }
 
-/// A line of a run's Text page, or a result with its rows as read.
+/// A line of a run's messages, or a result: its rows as read on the Text
+/// page, and how many on both it and the Messages tab.
 enum TextPart {
     Line(String, bool),
     Result(usize),
@@ -195,8 +196,6 @@ pub struct QueryWindow {
     running: bool,
     status: Option<SharedString>,
     results: Vec<ResultView>,
-    /// The Messages tab's lines, with whether each tells of an error.
-    messages: Vec<(String, bool)>,
     /// Results as text instead of grids, all in one page with the messages.
     output: Output,
     /// Grid, Text or Chart, as last shown: what showing the hidden results
@@ -227,7 +226,8 @@ pub struct QueryWindow {
     results_gone: bool,
     messages_text: OutputText,
     results_text: OutputText,
-    /// The run's Text page; filled in when it shows.
+    /// The run's messages and results; the Text page is filled in when it
+    /// shows.
     text: Vec<TextPart>,
     text_stale: bool,
     /// What shows instead of the results till the next run.
@@ -359,7 +359,6 @@ impl QueryWindow {
             running: false,
             status: None,
             results: Vec::new(),
-            messages: Vec::new(),
             output: Output::Grid,
             shown: Output::Grid,
             chart_folder: None,
@@ -968,10 +967,8 @@ impl QueryWindow {
     /// The results go, as at the start of a run.
     fn clear_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.results.clear();
-        self.messages.clear();
         self.sheet = None;
         self.runs += 1;
-        self.messages_text.set(&[], window, cx);
         self.text = Vec::new();
         self.refresh_text(window, cx);
     }
@@ -1265,12 +1262,10 @@ impl QueryWindow {
         self.status =
             Some(format!("[{stamp}] Script {ended} - {summary} [Time: {total}ms]").into());
         self.results.clear();
-        self.messages.clear();
         self.sheet = None;
         self.runs += 1;
         // The results whose table is looked for.
         let mut lookups = Vec::new();
-        // The text page: each result as text, between the messages.
         let mut text = Vec::new();
         for outcome in outcomes {
             match outcome {
@@ -1323,13 +1318,7 @@ impl QueryWindow {
                         }));
                     }
                     let count = table.table().rows.len();
-                    let more = match &unread {
-                        Some(_) => ", more as you scroll",
-                        None => "",
-                    };
-                    let told = format!("{count} record(s) selected{more} [Time: {millis}ms]");
                     text.push(TextPart::Result(ix));
-                    self.messages.push((told, false));
                     let first = (count > 0).then_some(0);
                     let grid =
                         cx.new(|cx| TableState::new(table, window, cx).cell_selectable(true));
@@ -1412,41 +1401,23 @@ impl QueryWindow {
                 }
                 Outcome::Count { count, millis } => {
                     let told = format!("{count} record(s) affected [Time: {millis}ms]");
-                    text.push(TextPart::Line(told.clone(), false));
-                    text.push(TextPart::Line(String::new(), false));
-                    self.messages.push((told, false));
+                    text.push(TextPart::Line(told, false));
                 }
                 Outcome::Error { message } => {
+                    // Each of its lines red, as they are shown.
                     for line in message.lines() {
                         text.push(TextPart::Line(line.to_owned(), true));
                     }
-                    text.push(TextPart::Line(String::new(), false));
-                    self.messages.push((message, true));
                 }
                 Outcome::Message { text: told } => {
-                    text.push(TextPart::Line(told.clone(), false));
-                    self.messages.push((told, false));
+                    text.push(TextPart::Line(told, false));
                     continue;
                 }
             }
-            self.messages.push((String::new(), false));
+            text.push(TextPart::Line(String::new(), false));
         }
         let executed = format!("[Executed: {stamp}] [Execution: {total}ms]");
-        text.push(TextPart::Line(executed.clone(), false));
-        self.messages.push((executed, false));
-        // An error's lines are red each, as they are shown.
-        let messages: Vec<(String, bool)> = self
-            .messages
-            .iter()
-            .flat_map(|(message, error)| {
-                let lines: Vec<(String, bool)> = match message.as_str() {
-                    "" => vec![(String::new(), false)],
-                    message => message.lines().map(|l| (l.to_owned(), *error)).collect(),
-                };
-                lines
-            })
-            .collect();
-        self.messages_text.set(&messages, window, cx);
+        text.push(TextPart::Line(executed, false));
         self.text = text;
         self.refresh_text(window, cx);
         // Without result sets, the messages: what ran, printed or failed.
