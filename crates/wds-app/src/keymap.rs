@@ -287,7 +287,7 @@ const ADS: &[(&str, &str)] = &[
     ("wds::ToggleAllPanels", "secondary-alt-f12"),
     ("wds::ToggleServerPanel", "f1"),
     ("wds::ToggleFilePanel", "f2"),
-    ("wds::ToggleAiPanel", "f4"),
+    ("wds::ToggleAiPanel", "f3"),
     ("Window › Show/Hide Detail Panel", "secondary-alt-f5"),
     ("Window › Last Tab", "alt-9"),
     ("Window › Next Inner Tab", "secondary-1"),

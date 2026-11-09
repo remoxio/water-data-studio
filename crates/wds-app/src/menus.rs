@@ -903,7 +903,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 ),
                 b.action(
                     "Show/Hide AI Assist Panel",
-                    "pc:alt-4 | mac:cmd-4",
+                    "pc:alt-3 | mac:cmd-3",
                     ToggleAiPanel,
                 ),
                 b.pending("Show/Hide Detail Panel", ""),
