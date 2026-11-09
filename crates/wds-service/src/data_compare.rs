@@ -78,6 +78,53 @@ pub async fn read(
     })
 }
 
+/// One side of a table-or-query compare as headings name it: `schema.table`,
+/// `database.schema.table`, or `database (query)`.
+pub fn side_label(database: &str, table: Option<(&str, &str)>, query: bool) -> String {
+    match (query, table) {
+        (true, _) => format!("{database} (query)"),
+        (false, Some((schema, table))) if schema == database => format!("{schema}.{table}"),
+        (false, Some((schema, table))) => format!("{database}.{schema}.{table}"),
+        (false, None) => database.to_owned(),
+    }
+}
+
+/// The script that makes the `changed` table's rows like the other side's,
+/// headed by what it makes like what; `labels` are (changed, other).
+#[allow(clippy::too_many_arguments)]
+pub fn pair_script(
+    comparison: &Comparison,
+    source: &Read,
+    target: &Read,
+    direction: Direction,
+    statements: Statements,
+    changed: &str,
+    dialect: Dialect,
+    quote: Quote,
+    separator: &str,
+    labels: (&str, &str),
+) -> String {
+    let statements = data_compare::script(
+        comparison,
+        &source.side,
+        &target.side,
+        direction,
+        statements,
+        changed,
+        dialect,
+        quote,
+    );
+    let mut text = format!("-- Makes {} like {}\n", labels.0, labels.1);
+    if source.truncated || target.truncated {
+        text.push_str("-- Only the first rows were compared: rows past them are not here.\n");
+    }
+    match statements.is_empty() {
+        true => text.push_str("-- Nothing to change.\n"),
+        false => text.push_str(&wds_catalog::script(&statements, separator)),
+    }
+    text
+}
+
 /// What a database's data compare looks at.
 #[derive(Debug, Clone)]
 pub struct Options {

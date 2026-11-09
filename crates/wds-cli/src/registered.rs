@@ -76,7 +76,7 @@ pub struct RunArgs {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
-enum Format {
+pub enum Format {
     Table,
     /// Comma-separated, with a header line; a blank line between result sets
     Csv,
@@ -250,30 +250,50 @@ pub fn run(args: RunArgs) -> Result<(), String> {
     if scripts.iter().all(|script| script.trim().is_empty()) {
         return Err("Give SQL to run, or a script with --file.".into());
     }
-    let Opened {
-        mut connections,
-        reg,
-        database,
-        ..
-    } = args.target.open(args.database.as_deref())?;
-    let dialect = catalog_for(&reg);
-    let separator = args
-        .separator
-        .unwrap_or_else(|| settings(args.target.config_dir.as_deref()).separator_for(dialect));
+    let opened = args.target.open(args.database.as_deref())?;
     let mode = match (args.transaction, args.check) {
         (true, _) => Mode::Transaction,
         (_, true) => Mode::Check,
         _ => Mode::AutoCommit,
     };
+    let separator = args.separator.unwrap_or_else(|| {
+        settings(args.target.config_dir.as_deref()).separator_for(catalog_for(&opened.reg))
+    });
+    execute(
+        opened,
+        &scripts,
+        &separator,
+        args.max_rows,
+        mode,
+        args.format,
+    )
+}
+
+/// Runs `scripts` where `opened` connected, batches ended by `separator`;
+/// result sets as `format` writes them, at most `max_rows` (0 for all).
+pub fn execute(
+    opened: Opened,
+    scripts: &[String],
+    separator: &str,
+    max_rows: usize,
+    mode: Mode,
+    format: Format,
+) -> Result<(), String> {
+    let Opened {
+        mut connections,
+        reg,
+        database,
+        ..
+    } = opened;
+    let dialect = catalog_for(&reg);
     let script = Script {
         units: scripts
             .iter()
-            .flat_map(|text| script::units(text, &separator, dialect))
+            .flat_map(|text| script::units(text, separator, dialect))
             .collect(),
-        max_rows: (args.max_rows > 0).then_some(args.max_rows),
+        max_rows: (max_rows > 0).then_some(max_rows),
         mode,
     };
-    let format = args.format;
     let mut sets = 0;
     let done = connections.run_script(&reg.id, &database, script, move |ran| {
         show(&ran, format, &mut sets)

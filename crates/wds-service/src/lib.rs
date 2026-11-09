@@ -11,6 +11,7 @@ pub mod reader;
 pub mod schema_compare;
 pub mod script;
 pub mod session;
+pub mod task;
 
 pub use connections::{Connections, Credentials, LoadError, LoginAs, THREAD_STOPPED};
 

@@ -10,9 +10,10 @@ use std::path::PathBuf;
 use clap::{Args, Subcommand};
 use futures::executor::block_on;
 use futures::future;
-use wds_catalog::data_compare::Statements;
+use wds_catalog::data_compare::{Direction, RowStatus, Statements};
 use wds_catalog::schema_sync::{self, Difference, Fill, NotNull, Status};
-use wds_catalog::{Dialect, Folder, Node};
+use wds_catalog::{Dialect, Node, Quote};
+use wds_servers::registry::ServerRegistry;
 use wds_servers::{Location, Registration};
 use wds_service::Connections;
 use wds_service::connections::catalog_for;
@@ -20,6 +21,7 @@ use wds_service::data_compare;
 use wds_service::options::Options;
 use wds_service::reader::On;
 use wds_service::schema_compare::{self, Heading, Side, Snapshot};
+use wds_service::task;
 
 use crate::registered::{Access, load, settings};
 
@@ -64,23 +66,30 @@ struct Sides {
     source: String,
     /// The side the script changes, and runs on
     target: String,
+    #[command(flatten)]
+    out: Out,
+}
+
+/// Where a compare's script goes, and how the compare logs in.
+#[derive(Args)]
+pub struct Out {
     /// Write the script to this file [default: standard output]
     #[arg(short, long)]
-    output: Option<PathBuf>,
+    pub output: Option<PathBuf>,
     /// List the differences instead of writing the script
     #[arg(long)]
-    list: bool,
+    pub list: bool,
     /// A line holding only this ends each batch; "" ends statements with ; [default: the Settings']
     #[arg(long)]
-    separator: Option<String>,
+    pub separator: Option<String>,
     /// Leave out the comments the script starts with
     #[arg(long)]
     no_header: bool,
     /// Settings folder the connections are in [default: ~/.waterdatastudio]
     #[arg(long, env = "WDS_CONFIG_DIR")]
-    config_dir: Option<PathBuf>,
+    pub config_dir: Option<PathBuf>,
     #[command(flatten)]
-    access: Access,
+    pub access: Access,
 }
 
 #[derive(Args)]
@@ -153,11 +162,38 @@ pub fn run(compare: Compare) -> Result<(), String> {
     }
 }
 
-/// `ID[/DATABASE[/SCHEMA,…]]`.
+/// `ID[/DATABASE[/SCHEMA,…]]`, or a task's side.
+#[derive(Debug, PartialEq)]
 struct Spec {
-    id: String,
+    at: At,
     database: Option<String>,
     schemas: Vec<String>,
+}
+
+/// A connection: by its ID or its first characters, or as a task names it.
+#[derive(Debug, PartialEq)]
+enum At {
+    Id(String),
+    Saved(task::Connection),
+}
+
+impl At {
+    fn find<'a>(&self, registry: &'a ServerRegistry) -> Result<&'a Registration, String> {
+        match self {
+            At::Id(id) => registry.find_id(id),
+            At::Saved(at) => at.find(registry),
+        }
+    }
+}
+
+impl From<&task::SchemaSide> for Spec {
+    fn from(side: &task::SchemaSide) -> Self {
+        Self {
+            at: At::Saved(side.at.clone()),
+            database: Some(side.database.trim().to_owned()).filter(|d| !d.is_empty()),
+            schemas: side.schemas.clone(),
+        }
+    }
 }
 
 fn spec(text: &str) -> Spec {
@@ -177,7 +213,7 @@ fn spec(text: &str) -> Spec {
         })
         .unwrap_or_default();
     Spec {
-        id,
+        at: At::Id(id),
         database,
         schemas,
     }
@@ -206,35 +242,52 @@ impl Opened {
         schema_compare::schema_map(self.dialect, &self.source, &self.target)
     }
 
-    fn separator(&self, sides: &Sides) -> String {
-        sides
-            .separator
+    fn separator(&self, out: &Out) -> String {
+        out.separator
             .clone()
             .unwrap_or_else(|| self.settings.separator(self.dialect))
     }
+}
 
-    /// The script, to the file or standard output.
-    fn write(&self, sides: &Sides, text: &str) -> Result<(), String> {
-        match &sides.output {
-            Some(path) => {
-                fs::write(path, text)
-                    .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
-                eprintln!("Wrote {}.", path.display());
-                Ok(())
-            }
-            None => {
-                print!("{text}");
-                Ok(())
-            }
+/// The script, to the file or standard output.
+fn write(out: &Out, text: &str) -> Result<(), String> {
+    match &out.output {
+        Some(path) => {
+            fs::write(path, text)
+                .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+            eprintln!("Wrote {}.", path.display());
+            Ok(())
+        }
+        None => {
+            print!("{text}");
+            Ok(())
         }
     }
 }
 
-fn open(sides: &Sides) -> Result<Opened, String> {
-    let registry = load(sides.config_dir.clone())?;
-    let (source, target) = (spec(&sides.source), spec(&sides.target));
-    let source_reg = registry.find_id(&source.id)?.clone();
-    let target_reg = registry.find_id(&target.id)?.clone();
+/// Logs in to both sides' servers and connects to their databases.
+fn connect(
+    access: &Access,
+    registry: &ServerRegistry,
+    (source, source_db): (&Registration, &str),
+    (target, target_db): (&Registration, &str),
+) -> Result<Connections, String> {
+    access.start()?;
+    let mut connections = Connections::new(registry.servers());
+    access.log_in(&mut connections, source, source_db)?;
+    if target.id != source.id {
+        access.log_in(&mut connections, target, target_db)?;
+    } else if target_db != source_db {
+        block_on(connections.open(&target.id, target_db))
+            .map_err(|err| wds_service::error_text(&err.message))?;
+    }
+    Ok(connections)
+}
+
+fn open(out: &Out, source: Spec, target: Spec) -> Result<Opened, String> {
+    let registry = load(out.config_dir.clone())?;
+    let source_reg = source.at.find(&registry)?.clone();
+    let target_reg = target.at.find(&registry)?.clone();
     let Some(dialect) = catalog_for(&source_reg) else {
         return Err(format!("{} cannot be compared yet.", source_reg.name));
     };
@@ -261,16 +314,12 @@ fn open(sides: &Sides) -> Result<Opened, String> {
         database(&source, &source_reg),
         database(&target, &target_reg),
     );
-    let access = &sides.access;
-    access.start()?;
-    let mut connections = Connections::new(registry.servers());
-    access.log_in(&mut connections, &source_reg, &source_db)?;
-    if target_reg.id != source_reg.id {
-        access.log_in(&mut connections, &target_reg, &target_db)?;
-    } else if target_db != source_db {
-        block_on(connections.open(&target_reg.id, &target_db))
-            .map_err(|err| wds_service::error_text(&err.message))?;
-    }
+    let connections = connect(
+        &out.access,
+        &registry,
+        (&source_reg, &source_db),
+        (&target_reg, &target_db),
+    )?;
     let mut opened = Opened {
         connections: RefCell::new(connections),
         dialect,
@@ -288,7 +337,7 @@ fn open(sides: &Sides) -> Result<Opened, String> {
             format!("{} › {source_db}", source_reg.name),
             format!("{} › {target_db}", target_reg.name),
         ),
-        settings: settings(sides.config_dir.as_deref()),
+        settings: settings(out.config_dir.as_deref()),
     };
     if dialect.has_schemas() && opened.source.schemas.is_empty() {
         let (mut reader, _) = opened.readers();
@@ -321,37 +370,7 @@ fn own_database(dialect: Dialect, reg: &Registration) -> String {
     }
 }
 
-fn kinds(dialect: Dialect, names: &[String]) -> Result<Vec<Folder>, String> {
-    let all = schema_compare::folders(dialect);
-    if names.is_empty() {
-        return Ok(all);
-    }
-    let plain = |text: &str| text.to_lowercase().replace(['-', '_', ' '], "");
-    names
-        .iter()
-        .map(|name| {
-            all.iter()
-                .copied()
-                .find(|f| plain(f.label()) == plain(name))
-                .ok_or_else(|| {
-                    let known: Vec<String> = all
-                        .iter()
-                        .map(|f| f.label().to_lowercase().replace(' ', "-"))
-                        .collect();
-                    format!(
-                        "No kind \"{name}\" is compared here; the kinds are {}.",
-                        known.join(", ")
-                    )
-                })
-        })
-        .collect()
-}
-
 fn schema(args: SchemaArgs) -> Result<(), String> {
-    let sides = &args.sides;
-    let opened = open(sides)?;
-    let dialect = opened.dialect;
-    let folders = kinds(dialect, &args.kinds)?;
     let compared = schema_sync::Options {
         ignore_case: args.ignore_case,
         grants: args.grants,
@@ -361,6 +380,43 @@ fn schema(args: SchemaArgs) -> Result<(), String> {
         column_order: args.column_order,
         ..schema_sync::Options::default()
     };
+    let specs = (spec(&args.sides.source), spec(&args.sides.target));
+    schema_with(&args, specs, compared)
+}
+
+/// A schema compare task: what `wds compare schema` does, as the task says.
+pub fn schema_task(task: &task::SchemaCompare, out: Out) -> Result<(), String> {
+    let args = SchemaArgs {
+        sides: Sides {
+            source: String::new(),
+            target: String::new(),
+            out,
+        },
+        kinds: task.objects.clone(),
+        no_drop: false,
+        fill: Vec::new(),
+        allow_null: Vec::new(),
+        grants: false,
+        owners: false,
+        storage: false,
+        column_order: false,
+        ignore_comments: false,
+        ignore_case: false,
+        no_comments: false,
+    };
+    let specs = ((&task.source).into(), (&task.target).into());
+    schema_with(&args, specs, (&task.compared).into())
+}
+
+fn schema_with(
+    args: &SchemaArgs,
+    (source, target): (Spec, Spec),
+    compared: schema_sync::Options,
+) -> Result<(), String> {
+    let sides = &args.sides.out;
+    let opened = open(sides, source, target)?;
+    let dialect = opened.dialect;
+    let folders = schema_compare::kinds(dialect, &args.kinds)?;
     let options = opened.settings.script_options(dialect);
     let map = opened.map();
     let target_side = Side {
@@ -453,7 +509,7 @@ fn schema(args: SchemaArgs) -> Result<(), String> {
         &target.defined,
         &target.edges,
     );
-    let fills = fills(dialect, &args, &chosen, &source, &target)?;
+    let fills = fills(dialect, args, &chosen, &source, &target)?;
     let plan = schema_compare::plan(
         dialect,
         opened.settings.quote(dialect),
@@ -485,7 +541,7 @@ fn schema(args: SchemaArgs) -> Result<(), String> {
         (!sides.no_header).then_some(&heading),
         !args.no_comments,
     );
-    opened.write(sides, &text)
+    write(sides, &text)
 }
 
 /// What becomes of each column that becomes NOT NULL, as --fill and
@@ -554,7 +610,7 @@ fn fills(
                     };
                     eprintln!(
                         "warning: {long} {what}: rows without a value make the script fail; \
-                         --fill {long}=VALUE or --allow-null {long}."
+                         wds compare schema takes --fill {long}=VALUE or --allow-null {long}."
                     );
                     Fill::Leave
                 });
@@ -563,9 +619,189 @@ fn fills(
         .collect())
 }
 
+/// A data compare task: one table or query on each side, its rows matched
+/// by the key, and the script that makes one side's table like the other.
+pub fn data_task(task: &task::DataCompare, out: Out) -> Result<(), String> {
+    for (side, name) in [(&task.source, "source"), (&task.target, "target")] {
+        match &side.query {
+            Some(query) if query.trim().is_empty() => {
+                return Err(format!("The {name}'s query is empty."));
+            }
+            None if side.table.is_none() => return Err(format!("The task has no {name} table.")),
+            _ => {}
+        }
+    }
+    let keys = split(&task.source.key);
+    if keys.is_empty() {
+        return Err("The task has no key columns to match the rows.".into());
+    }
+    let registry = load(out.config_dir.clone())?;
+    let settings = settings(out.config_dir.as_deref());
+    // Each side resolved: its connection, dialect and database.
+    let resolve =
+        |side: &task::DataSide| -> Result<(Registration, Dialect, task::DataSide), String> {
+            let reg = side.at.find(&registry)?.clone();
+            let dialect =
+                catalog_for(&reg).ok_or_else(|| format!("{} cannot be compared yet.", reg.name))?;
+            let mut side = side.clone();
+            if side.database.trim().is_empty() {
+                side.database = own_database(dialect, &reg);
+            }
+            Ok((reg, dialect, side))
+        };
+    let (source_reg, source_dialect, source) = resolve(&task.source)?;
+    let (target_reg, target_dialect, target) = resolve(&task.target)?;
+    let connections = RefCell::new(connect(
+        &out.access,
+        &registry,
+        (&source_reg, &source.database),
+        (&target_reg, &target.database),
+    )?);
+    let on = |reg: &Registration| On {
+        connections: &connections,
+        server: reg.id.clone(),
+    };
+    let (mut source_reader, mut target_reader) = (on(&source_reg), on(&target_reg));
+    let (source_read, target_read) = block_on(future::join(
+        read_side(
+            &mut source_reader,
+            &source,
+            source_dialect,
+            settings.quote(source_dialect),
+            task.max_rows,
+        ),
+        read_side(
+            &mut target_reader,
+            &target,
+            target_dialect,
+            settings.quote(target_dialect),
+            task.max_rows,
+        ),
+    ));
+    let source_read = source_read.map_err(|err| format!("The source: {err}"))?;
+    let target_read = target_read.map_err(|err| format!("The target: {err}"))?;
+    let comparison = wds_catalog::data_compare::compare(
+        &source_read.side,
+        &target_read.side,
+        &keys,
+        task.ignore_case,
+    )?;
+    for (only, side) in [
+        (&comparison.source_only, "source"),
+        (&comparison.target_only, "target"),
+    ] {
+        if !only.is_empty() {
+            eprintln!(
+                "warning: only the {side} has {}: not compared.",
+                only.join(", ")
+            );
+        }
+    }
+    let count = |status: RowStatus| comparison.count(status);
+    let counts = format!(
+        "{} different, {} only in the source, {} only in the target, {} alike.",
+        count(RowStatus::Different),
+        count(RowStatus::OnlySource),
+        count(RowStatus::OnlyTarget),
+        count(RowStatus::Same)
+    );
+    if out.list {
+        println!("{counts}");
+        return Ok(());
+    }
+    eprintln!("{counts}");
+    let direction: Direction = task.script.unwrap_or(task::Make::TargetLikeSource).into();
+    let label = |reg: &Registration, side: &task::DataSide| {
+        let table = side.table.as_deref().map(|table| (schema_of(side), table));
+        let what = data_compare::side_label(&side.database, table, side.query.is_some());
+        format!("{} › {what}", reg.name)
+    };
+    let ((changed_reg, changed, dialect), (other_reg, other)) = match direction {
+        Direction::TargetLikeSource => (
+            (&target_reg, &target, target_dialect),
+            (&source_reg, &source),
+        ),
+        Direction::SourceLikeTarget => (
+            (&source_reg, &source, source_dialect),
+            (&target_reg, &target),
+        ),
+    };
+    let (Some(table), None) = (&changed.table, &changed.query) else {
+        return Err(
+            "A query's rows have no table to change: compare tables to get a script.".into(),
+        );
+    };
+    let quote = settings.quote(dialect);
+    let text = data_compare::pair_script(
+        &comparison,
+        &source_read,
+        &target_read,
+        direction,
+        task.statements.into(),
+        &dialect.qualified(schema_of(changed), table, quote),
+        dialect,
+        quote,
+        &out.separator
+            .clone()
+            .unwrap_or_else(|| settings.separator(dialect)),
+        (&label(changed_reg, changed), &label(other_reg, other)),
+    );
+    // Its header is its first line.
+    let text = match out.no_header {
+        true => text.split_once('\n').map_or("", |(_, rest)| rest),
+        false => &text,
+    };
+    write(&out, text)
+}
+
+/// The side's table's schema; MySQL's is the database.
+fn schema_of(side: &task::DataSide) -> &str {
+    side.schema.as_deref().unwrap_or(&side.database)
+}
+
+fn split(list: &str) -> Vec<String> {
+    list.split(',')
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+/// One side's rows: the table's columns read first, to read its binary
+/// values as hexadecimal and to know which ones scripts leave out.
+async fn read_side(
+    reader: &mut On<'_>,
+    side: &task::DataSide,
+    dialect: Dialect,
+    quote: Quote,
+    max_rows: Option<usize>,
+) -> Result<data_compare::Read, String> {
+    let database = side.database.as_str();
+    let (sql, described) = match (&side.query, &side.table) {
+        (Some(query), _) => (query.clone(), Vec::new()),
+        (None, Some(table)) => {
+            let schema = schema_of(side);
+            let described =
+                data_compare::described(reader, dialect, database, schema, table).await?;
+            let sql = wds_catalog::data_compare::select(
+                dialect,
+                schema,
+                table,
+                &described,
+                &split(&side.columns),
+                &split(&side.key),
+                &side.sort,
+                quote,
+            )?;
+            (sql, described)
+        }
+        (None, None) => return Err("Choose a table or write a query.".into()),
+    };
+    data_compare::read(reader, database, sql, &described, max_rows).await
+}
+
 fn data(args: DataArgs) -> Result<(), String> {
-    let sides = &args.sides;
-    let opened = open(sides)?;
+    let sides = &args.sides.out;
+    let opened = open(sides, spec(&args.sides.source), spec(&args.sides.target))?;
     let dialect = opened.dialect;
     let options = data_compare::Options {
         statements: Statements {
@@ -652,5 +888,27 @@ fn data(args: DataArgs) -> Result<(), String> {
         (!sides.no_header).then_some(&heading),
         args.fire_triggers,
     );
-    opened.write(sides, &text)
+    write(sides, &text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_task_side_is_a_spec_by_its_saved_connection() {
+        let side: task::SchemaSide = serde_json::from_str(
+            r#"{"connection": "3f2a", "name": "VM", "database": " waterdata ", "schemas": ["hydro"]}"#,
+        )
+        .unwrap();
+        let spec = Spec::from(&side);
+        assert_eq!(spec.at, At::Saved(side.at.clone()));
+        assert_eq!(spec.database.as_deref(), Some("waterdata"));
+        assert_eq!(spec.schemas, ["hydro"]);
+        let own = task::SchemaSide {
+            database: String::new(),
+            ..side
+        };
+        assert_eq!(Spec::from(&own).database, None);
+    }
 }

@@ -47,6 +47,36 @@ pub fn folders(dialect: Dialect) -> Vec<Folder> {
         .collect()
 }
 
+/// A kind as `wds compare schema --kinds` and task files name it: `tables`,
+/// `materialized-views`.
+pub fn kind_name(folder: Folder) -> String {
+    folder.label().to_lowercase().replace(' ', "-")
+}
+
+/// The kinds `names` name, as [`kind_name`] does or nearly; none for all.
+pub fn kinds(dialect: Dialect, names: &[String]) -> Result<Vec<Folder>, String> {
+    let all = folders(dialect);
+    if names.is_empty() {
+        return Ok(all);
+    }
+    let plain = |text: &str| text.to_lowercase().replace(['-', '_', ' '], "");
+    names
+        .iter()
+        .map(|name| {
+            all.iter()
+                .copied()
+                .find(|f| plain(f.label()) == plain(name))
+                .ok_or_else(|| {
+                    let known: Vec<String> = all.iter().map(|f| kind_name(*f)).collect();
+                    format!(
+                        "No kind \"{name}\" is compared here; the kinds are {}.",
+                        known.join(", ")
+                    )
+                })
+        })
+        .collect()
+}
+
 /// One database's objects as read, what they need of each other, and its
 /// schemas.
 #[derive(Debug, Clone, Default)]

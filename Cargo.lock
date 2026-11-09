@@ -8614,6 +8614,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "futures",
+ "serde",
  "serde_json",
  "wds-catalog",
  "wds-jdbc",

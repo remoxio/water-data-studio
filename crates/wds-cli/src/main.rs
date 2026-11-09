@@ -5,6 +5,7 @@ mod compare;
 mod conn;
 mod prompt;
 mod registered;
+mod task;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -87,6 +88,9 @@ enum Command {
     /// Compare two registered databases or schemas: the script that makes the target like the source
     #[command(subcommand)]
     Compare(compare::Compare),
+    /// Run a task file (.wds) the app saved: a compare's script, or a SQL script
+    #[command(after_help = TASK_EXAMPLES)]
+    Task(task::TaskArgs),
 }
 
 const CONN_EXAMPLES: &str = "Examples:
@@ -109,6 +113,16 @@ A script is split into batches at lines that hold only the separator, and
 for servers whose drivers take one statement at a time, into statements.
 Without --transaction each statement commits as it ends, and a statement
 the driver fails stops the script.";
+
+const TASK_EXAMPLES: &str = "Examples:
+  wds task nightly.wds -o upgrade.sql
+  wds task rivers.wds --list
+  wds task report.wds --format csv > report.csv
+
+A schema or data compare writes its script, as wds compare does; run it
+with wds run on the side it changes. A SQL task runs its script on its
+connection, as wds run does. A task names its connections by ID, else by
+name; options given here override the task's.";
 
 const BROWSE_EXAMPLES: &str = "Examples:
   wds browse 3f2a
@@ -135,6 +149,7 @@ fn main() -> ExitCode {
             Command::Databases(target) => registered::databases(target),
             Command::Browse(browse) => registered::browse(browse),
             Command::Compare(compare) => compare::run(compare),
+            Command::Task(task) => task::run(task),
         };
         return match done {
             Ok(()) => ExitCode::SUCCESS,
