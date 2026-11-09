@@ -1,8 +1,10 @@
-//! Data Compare: two tables or queries, their rows matched by key columns,
-//! and the script that makes one side like the other. This is the dialog
-//! that sets a compare up and the run that reads both sides.
+//! Tools › Data Compare: two tables or queries, their rows matched by key
+//! columns, and the script that makes one side like the other. These are
+//! the steps that set a compare up, which save as a task file, and the run
+//! that reads both sides.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use futures::FutureExt;
@@ -34,11 +36,30 @@ use crate::register_dialog::{field, section};
 use crate::servers::{ServerId, id_of, name_of};
 use crate::sql_highlighter;
 use crate::table_form::{Choice, choice, picked};
+use crate::task_file;
+use crate::wizard::{self, Card, Moves};
 use crate::workspace::Workspace;
 use wds_servers::registry::ServerRegistry;
 
-const WIDTH: f32 = 1040.;
-const BODY_HEIGHT: f32 = 600.;
+const TITLE: &str = "Data Compare";
+
+const STEPS: [Card; 3] = [
+    Card {
+        title: "Databases",
+        purpose: "Choose the source and the target",
+        picture: AppIcon::Database,
+    },
+    Card {
+        title: "Rows",
+        purpose: "Choose the tables or queries",
+        picture: AppIcon::Table,
+    },
+    Card {
+        title: "Options",
+        purpose: "Set what is shown and scripted",
+        picture: AppIcon::Settings,
+    },
+];
 
 /// What a compare reads on one side.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -87,14 +108,9 @@ impl Default for Settings {
 impl SideSettings {
     /// `database.table` or `schema.table` for headings.
     pub fn label(&self) -> String {
-        match (&self.query, &self.table) {
-            (Some(_), _) => format!("{} (query)", self.database),
-            (None, Some((schema, table))) if schema == &self.database => {
-                format!("{schema}.{table}")
-            }
-            (None, Some((schema, table))) => format!("{}.{schema}.{table}", self.database),
-            (None, None) => self.database.clone(),
-        }
+        let table = self.table.as_ref();
+        let table = table.map(|(schema, table)| (schema.as_str(), table.as_str()));
+        data_compare::side_label(&self.database, table, self.query.is_some())
     }
 
     fn keys(&self) -> Vec<String> {
@@ -181,25 +197,18 @@ pub struct Outcome {
     pub comparison: Comparison,
 }
 
-/// Opens the dialog with `settings`; Compare shows the results in `into`,
-/// or in a new tab.
+/// Opens the steps with `settings`, saved in `file` when they came from
+/// one; Compare shows the results in `into`, or in a new tab.
 pub fn open(
     context: Services,
     settings: Settings,
     into: Option<WeakEntity<DataCompareView>>,
+    file: Option<PathBuf>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let view = cx.new(|cx| DataCompareDialog::new(context, settings, into, window, cx));
-    window.open_dialog(cx, move |dialog, window, _| {
-        let free = window.viewport_size().height - px(BODY_HEIGHT + 80.);
-        dialog
-            .title("Data Compare")
-            .width(px(WIDTH))
-            .margin_top((free / 2.).max(px(16.)))
-            .overlay_closable(false)
-            .child(view.clone())
-    });
+    let view = cx.new(|cx| DataCompareDialog::new(context, settings, into, file, window, cx));
+    wizard::open(TITLE, view, |view| view.comparing, window, cx);
 }
 
 struct SidePanel {
@@ -292,6 +301,9 @@ pub struct DataCompareDialog {
     script: Option<Direction>,
     statements: Statements,
     into: Option<WeakEntity<DataCompareView>>,
+    /// The task file the steps came from or were saved in.
+    file: Option<PathBuf>,
+    moves: Moves,
     comparing: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -307,6 +319,7 @@ impl DataCompareDialog {
         context: Services,
         settings: Settings,
         into: Option<WeakEntity<DataCompareView>>,
+        file: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -366,6 +379,8 @@ impl DataCompareDialog {
             script: settings.script,
             statements: settings.statements,
             into,
+            file,
+            moves: Moves::default(),
             comparing: false,
             _subscriptions: subscriptions,
         };
@@ -451,7 +466,7 @@ impl DataCompareDialog {
             let _ = this.update_in(cx, |this, window, cx| {
                 let databases = match result {
                     Ok(databases) => databases,
-                    Err(err) => return Message::error("Data Compare", err).show(window, cx),
+                    Err(err) => return Message::error(TITLE, err).show(window, cx),
                 };
                 let items: Vec<SharedString> = databases.into_iter().map(Into::into).collect();
                 let wanted = [current, default]
@@ -478,7 +493,7 @@ impl DataCompareDialog {
             return;
         };
         if database.is_empty() {
-            return Message::warning("Data Compare", "Choose the database first.").show(window, cx);
+            return Message::warning(TITLE, "Choose the database first.").show(window, cx);
         }
         let Ok(read) = self.context.servers.update(cx, |servers, _| {
             servers.query_all(&server, &database, vec![(dialect.data_tables(), vec![])])
@@ -576,7 +591,7 @@ impl DataCompareDialog {
                     side.table_columns = columns;
                     cx.notify();
                 }
-                Err(err) => Message::error("Data Compare", err).show(window, cx),
+                Err(err) => Message::error(TITLE, err).show(window, cx),
             });
         })
         .detach();
@@ -585,7 +600,7 @@ impl DataCompareDialog {
     fn pick_columns(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) {
         let side = self.side(which);
         if side.table_columns.is_empty() {
-            return Message::warning("Data Compare", "Choose a table first.").show(window, cx);
+            return Message::warning(TITLE, "Choose a table first.").show(window, cx);
         }
         let settings = side.settings(&self.context.registry, cx);
         let this = cx.entity().downgrade();
@@ -632,8 +647,8 @@ impl DataCompareDialog {
             return;
         }
         let settings = self.settings(cx);
-        if let Err(missing) = check(&settings, &self.context, cx) {
-            return Message::warning("Data Compare", missing).show(window, cx);
+        if let Some(missing) = missing(STEPS.len(), &settings, &self.context, cx) {
+            return Message::warning(TITLE, missing).show(window, cx);
         }
         if let Some(mismatch) = mismatch(
             &self.source.table_columns,
@@ -642,7 +657,7 @@ impl DataCompareDialog {
         ) {
             // A question, as the results can still be read.
             let this = cx.entity().downgrade();
-            return Message::question("Data Compare", mismatch).ask(
+            return Message::question(TITLE, mismatch).ask(
                 window,
                 cx,
                 move |answer, window, cx| {
@@ -671,32 +686,43 @@ impl DataCompareDialog {
                         window.close_dialog(cx);
                         show(context, outcome, into, window, cx);
                     }
-                    Err(err) => Message::error("Data Compare", err).show(window, cx),
+                    Err(err) => Message::error(TITLE, err).show(window, cx),
                 }
             });
         })
         .detach();
     }
 
-    fn render_side(&self, which: Which, cx: &mut Context<Self>) -> impl IntoElement {
+    fn go(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = self.settings(cx);
+        if let Some(missing) = missing(step, &settings, &self.context, cx) {
+            return Message::warning(TITLE, missing).show(window, cx);
+        }
+        self.moves.go(step);
+        cx.notify();
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = self.settings(cx);
+        if let Some(missing) = missing(STEPS.len(), &settings, &self.context, cx) {
+            return Message::warning(TITLE, missing).show(window, cx);
+        }
+        let task = task_file::data_task(&settings, self.context.registry.read(cx));
+        task_file::save(
+            self.file.as_deref(),
+            TITLE,
+            move |_| task,
+            |this, path, _, cx| {
+                this.file = Some(path);
+                cx.notify();
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn render_database(&self, which: Which, cx: &mut Context<Self>) -> impl IntoElement {
         let side = self.side(which);
-        let id = |name: &str| SharedString::from(format!("{name}-{}", which as u8));
-        let table = side
-            .table
-            .as_ref()
-            .map(|(schema, table)| {
-                if self
-                    .context
-                    .dialect(&self.server(which, cx), cx)
-                    .is_some_and(|d| !d.has_schemas())
-                {
-                    table.clone()
-                } else {
-                    format!("{schema}.{table}")
-                }
-            })
-            .unwrap_or_default();
-        let query_mode = side.query_mode;
         v_flex()
             .flex_1()
             .min_w_0()
@@ -710,6 +736,45 @@ impl DataCompareDialog {
             ))
             .child(field("Server:", Select::new(&side.server)))
             .child(field("Database:", Select::new(&side.database)))
+    }
+
+    fn render_rows(&self, which: Which, cx: &mut Context<Self>) -> impl IntoElement {
+        let side = self.side(which);
+        let id = |name: &str| SharedString::from(format!("{name}-{}", which as u8));
+        let server = self.server(which, cx);
+        let short = self
+            .context
+            .dialect(&server, cx)
+            .is_some_and(|d| !d.has_schemas());
+        let table = side
+            .table
+            .as_ref()
+            .map(|(schema, table)| match short {
+                true => table.clone(),
+                false => format!("{schema}.{table}"),
+            })
+            .unwrap_or_default();
+        let title = format!(
+            "{}: {} › {}",
+            match which {
+                Which::Source => "Source",
+                Which::Target => "Target",
+            },
+            self.context.name(&server, cx),
+            picked(&side.database, cx)
+        );
+        let query_mode = side.query_mode;
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate()
+                    .child(title),
+            )
             .child(
                 RadioGroup::horizontal(id("mode"))
                     .child(Radio::new(id("table")).label("Table"))
@@ -722,7 +787,7 @@ impl DataCompareDialog {
             )
             .map(|panel| {
                 if query_mode {
-                    panel.child(Editor::new(&side.query).h(px(118.)).w_full())
+                    panel.child(Editor::new(&side.query).h(px(150.)).w_full())
                 } else {
                     panel.child(field(
                         "Table:",
@@ -770,36 +835,137 @@ impl DataCompareDialog {
             ))
             .child(field("Sort columns:", Input::new(&side.sort)))
     }
+
+    fn render_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let scripting = self.script.is_some();
+        let script_index = match self.script {
+            None => 0,
+            Some(Direction::TargetLikeSource) => 1,
+            Some(Direction::SourceLikeTarget) => 2,
+        };
+        let statement = |id: &'static str,
+                         label: &'static str,
+                         checked: bool,
+                         set: fn(&mut Statements, bool)| {
+            Checkbox::new(id)
+                .label(label)
+                .checked(checked)
+                .disabled(!scripting)
+                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                    set(&mut this.statements, *checked);
+                    cx.notify();
+                }))
+        };
+        h_flex()
+            .items_start()
+            .gap_4()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .gap_2()
+                    .child(section("Results", cx))
+                    .child(
+                        Checkbox::new("only-different")
+                            .label("Only show rows that differ")
+                            .checked(self.only_different)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.only_different = *checked;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Checkbox::new("ignore-case")
+                            .label("Ignore letter case")
+                            .checked(self.ignore_case)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.ignore_case = *checked;
+                                cx.notify();
+                            })),
+                    )
+                    .child(field("Max rows:", Input::new(&self.max_rows).w(px(120.)))),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .gap_2()
+                    .child(section("Script", cx))
+                    .child(
+                        RadioGroup::vertical("script")
+                            .child(Radio::new("no-script").label("No script"))
+                            .child(
+                                Radio::new("target-like-source")
+                                    .label("Make the target like the source"),
+                            )
+                            .child(
+                                Radio::new("source-like-target")
+                                    .label("Make the source like the target"),
+                            )
+                            .selected_index(Some(script_index))
+                            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                                this.script = match ix {
+                                    1 => Some(Direction::TargetLikeSource),
+                                    2 => Some(Direction::SourceLikeTarget),
+                                    _ => None,
+                                };
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_4()
+                            .child(statement(
+                                "insert",
+                                "INSERT",
+                                self.statements.insert,
+                                |s, on| s.insert = on,
+                            ))
+                            .child(statement(
+                                "update",
+                                "UPDATE",
+                                self.statements.update,
+                                |s, on| s.update = on,
+                            ))
+                            .child(statement(
+                                "delete",
+                                "DELETE",
+                                self.statements.delete,
+                                |s, on| s.delete = on,
+                            )),
+                    ),
+            )
+    }
 }
 
 fn side_has_table(side: &SidePanel) -> bool {
     side.table.is_some() && !side.query_mode
 }
 
-/// What is missing before a compare can run.
-fn check(settings: &Settings, context: &Services, cx: &App) -> Result<(), String> {
+/// What the steps before `step` still lack.
+fn missing(step: usize, settings: &Settings, context: &Services, cx: &App) -> Option<String> {
     for (side, name) in [(&settings.source, "source"), (&settings.target, "target")] {
-        if side.server.is_empty() || side.database.is_empty() {
-            return Err(format!("Choose the {name}'s server and database."));
+        if step > 0 && (side.server.is_empty() || side.database.is_empty()) {
+            return Some(format!("Choose the {name}'s server and database."));
         }
-        if context.dialect(&side.server, cx).is_none() {
-            return Err(format!(
+        if step > 0 && context.dialect(&side.server, cx).is_none() {
+            return Some(format!(
                 "{} cannot be compared yet.",
                 context.name(&side.server, cx)
             ));
         }
-        match &side.query {
-            Some(query) if query.trim().is_empty() => {
-                return Err(format!("Write the {name}'s query."));
+        if step > 1 {
+            match &side.query {
+                Some(query) if query.trim().is_empty() => {
+                    return Some(format!("Write the {name}'s query."));
+                }
+                None if side.table.is_none() => return Some(format!("Choose the {name}'s table.")),
+                _ => {}
             }
-            None if side.table.is_none() => return Err(format!("Choose the {name}'s table.")),
-            _ => {}
         }
     }
-    if settings.source.keys().is_empty() {
-        return Err("Choose the key columns that match the rows.".into());
+    if step > 1 && settings.source.keys().is_empty() {
+        return Some("Choose the key columns that match the rows.".into());
     }
-    Ok(())
+    None
 }
 
 /// The question when the two tables' columns differ.
@@ -943,153 +1109,64 @@ pub fn show(
 
 impl Render for DataCompareDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let border = cx.theme().border;
-        let source = self.render_side(Which::Source, cx).into_any_element();
-        let target = self.render_side(Which::Target, cx).into_any_element();
-        let scripting = self.script.is_some();
-        let script_index = match self.script {
-            None => 0,
-            Some(Direction::TargetLikeSource) => 1,
-            Some(Direction::SourceLikeTarget) => 2,
-        };
-        let statement = |id: &'static str,
-                         label: &'static str,
-                         checked: bool,
-                         set: fn(&mut Statements, bool)| {
-            Checkbox::new(id)
-                .label(label)
-                .checked(checked)
-                .disabled(!scripting)
-                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                    set(&mut this.statements, *checked);
-                    cx.notify();
-                }))
-        };
-        v_flex()
-            .w_full()
-            .h(px(BODY_HEIGHT))
-            .gap_3()
-            .child(
-                h_flex()
-                    .items_start()
-                    .gap_4()
-                    .child(source)
-                    .child(
-                        v_flex().pt(px(120.)).child(
-                            Button::new("swap")
-                                .outline()
-                                .icon(AppIcon::ArrowRightLeft)
-                                .tooltip("Swap Source and Target")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    std::mem::swap(&mut this.source, &mut this.target);
-                                    cx.notify();
-                                })),
-                        ),
-                    )
-                    .child(target),
-            )
-            .child(
-                h_flex()
-                    .items_start()
-                    .gap_4()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .gap_2()
-                            .child(section("Options", cx))
-                            .child(
-                                Checkbox::new("only-different")
-                                    .label("Only show rows that differ")
-                                    .checked(self.only_different)
-                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                        this.only_different = *checked;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Checkbox::new("ignore-case")
-                                    .label("Ignore letter case")
-                                    .checked(self.ignore_case)
-                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                        this.ignore_case = *checked;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(field("Max rows:", Input::new(&self.max_rows).w(px(120.)))),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .gap_2()
-                            .child(section("Script", cx))
-                            .child(
-                                RadioGroup::vertical("script")
-                                    .child(Radio::new("no-script").label("No script"))
-                                    .child(
-                                        Radio::new("target-like-source")
-                                            .label("Make the target like the source"),
-                                    )
-                                    .child(
-                                        Radio::new("source-like-target")
-                                            .label("Make the source like the target"),
-                                    )
-                                    .selected_index(Some(script_index))
-                                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                                        this.script = match ix {
-                                            1 => Some(Direction::TargetLikeSource),
-                                            2 => Some(Direction::SourceLikeTarget),
-                                            _ => None,
-                                        };
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_4()
-                                    .child(statement(
-                                        "insert",
-                                        "INSERT",
-                                        self.statements.insert,
-                                        |s, on| s.insert = on,
-                                    ))
-                                    .child(statement(
-                                        "update",
-                                        "UPDATE",
-                                        self.statements.update,
-                                        |s, on| s.update = on,
-                                    ))
-                                    .child(statement(
-                                        "delete",
-                                        "DELETE",
-                                        self.statements.delete,
-                                        |s, on| s.delete = on,
-                                    )),
-                            ),
-                    ),
-            )
-            .child(div().flex_1())
-            .child(
-                h_flex()
-                    .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(border)
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("compare")
-                            .primary()
-                            .label("Compare")
-                            .min_w(px(80.))
-                            .loading(self.comparing)
-                            .on_click(cx.listener(|this, _, window, cx| this.compare(window, cx))),
-                    )
-                    .child(
-                        Button::new("cancel")
+        let theme = cx.theme();
+        let (border, muted) = (theme.border, theme.muted_foreground);
+        let page = match self.moves.current {
+            0 => h_flex()
+                .items_start()
+                .gap_4()
+                .child(self.render_database(Which::Source, cx))
+                .child(
+                    v_flex().pt(px(56.)).child(
+                        Button::new("swap")
                             .outline()
-                            .label("Cancel")
-                            .min_w(px(80.))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                            .icon(AppIcon::ArrowRightLeft)
+                            .tooltip("Swap Source and Target")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                std::mem::swap(&mut this.source, &mut this.target);
+                                cx.notify();
+                            })),
                     ),
-            )
+                )
+                .child(self.render_database(Which::Target, cx))
+                .into_any_element(),
+            1 => h_flex()
+                .items_start()
+                .gap_6()
+                .child(self.render_rows(Which::Source, cx))
+                .child(self.render_rows(Which::Target, cx))
+                .into_any_element(),
+            _ => self.render_options(cx).into_any_element(),
+        };
+        let busy = self.comparing;
+        let go: wizard::Go<Self> = |this, step, window, cx| this.go(step, window, cx);
+        let header = wizard::header(&STEPS, self.moves, busy, go, cx);
+        let [back, next] = wizard::back_next(self.moves, STEPS.len(), busy, go, cx);
+        let status = div().text_sm().text_color(muted).truncate().children(
+            (self.file.as_ref())
+                .and_then(|file| file.file_name())
+                .map(|name| name.to_string_lossy().into_owned()),
+        );
+        let buttons = vec![
+            back.into_any_element(),
+            next.into_any_element(),
+            Button::new("save")
+                .outline()
+                .label("Save…")
+                .min_w(px(80.))
+                .disabled(busy)
+                .tooltip("Save as a task, to open again or run with wds task")
+                .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))
+                .into_any_element(),
+            Button::new("compare")
+                .primary()
+                .label("Compare")
+                .min_w(px(80.))
+                .loading(busy)
+                .on_click(cx.listener(|this, _, window, cx| this.compare(window, cx)))
+                .into_any_element(),
+            wizard::cancel(busy).into_any_element(),
+        ];
+        wizard::frame(header, page, self.moves, busy, status, buttons, border)
     }
 }

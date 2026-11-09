@@ -74,6 +74,8 @@ pub enum FileKind {
     Sql,
     /// An ER diagram.
     Diagram,
+    /// A task: opens its wizard.
+    Task,
     /// Opens in a text editor tab.
     Text,
     Picture,
@@ -92,6 +94,7 @@ pub fn kind(path: &Path) -> FileKind {
     match () {
         _ if is(SQL) => FileKind::Sql,
         _ if extension == crate::er_view::EXTENSION => FileKind::Diagram,
+        _ if extension == wds_service::task::EXTENSION => FileKind::Task,
         _ if is(TEXT) => FileKind::Text,
         _ if is(PICTURES) => FileKind::Picture,
         _ if is(PROGRAMS) || (extension.is_empty() && executable(path)) => FileKind::Program,
@@ -398,6 +401,7 @@ impl FilesPanel {
                     let icon = match kind(&path) {
                         FileKind::Sql => AppIcon::FileTypeSql,
                         FileKind::Diagram => AppIcon::FileCode,
+                        FileKind::Task => AppIcon::Wand,
                         FileKind::Text => AppIcon::FileText,
                         FileKind::Picture => AppIcon::Photo,
                         FileKind::Program | FileKind::Other => AppIcon::File,
@@ -874,6 +878,7 @@ mod tests {
         for (name, expected) in [
             ("report.SQL", FileKind::Sql),
             ("model.wdsdiagram", FileKind::Diagram),
+            ("nightly.wds", FileKind::Task),
             ("rows.csv", FileKind::Text),
             ("data.json", FileKind::Text),
             ("photo.JPG", FileKind::Picture),

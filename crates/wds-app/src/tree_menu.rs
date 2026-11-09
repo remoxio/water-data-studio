@@ -1218,11 +1218,6 @@ fn tools(
                     AppIcon::GitCompareArrows,
                     Box::new(crate::menus::SchemaCompare),
                 )
-                .menu_icon(
-                    "Database Synchronization",
-                    AppIcon::GitCompareArrows,
-                    Box::new(crate::menus::DatabaseSynchronization),
-                )
             })
             .when(compare, |menu| {
                 menu.menu_icon(

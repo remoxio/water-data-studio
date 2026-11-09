@@ -171,6 +171,21 @@ wds run 3f2a -d waterdata2 --transaction -f upgrade.sql
   is moved past the inserted rows; the script's header names Oracle's and
   Db2's, which stay.
 
+`wds task` runs a task file (`.wds`) the app saved: Tools › Schema Compare,
+Data Compare and SQL Script end in Save…, which keeps their steps' settings.
+
+```sh
+wds task nightly.wds -o upgrade.sql   # a schema or data compare's script
+wds task nightly.wds --list           # the differences only
+wds task report.wds --format csv      # a SQL task: run, result sets to standard output
+```
+
+A task names each connection by its ID and its name, never with a password;
+where the ID is not registered, as on another computer, the name finds it. A
+data compare task compares one table or query per side, as the app does, and
+a SQL task's script file is found from the task file's folder. `wds task`
+writes a compare's script and does not run it.
+
 ## Desktop app
 
 ```sh
@@ -318,6 +333,11 @@ only. An index's menu (under its schema, its table or a table's Referenced
 By) creates, alters (name, tablespace, comment), drops and shows indexes, and
 writes their CREATE, CREATE (Full) and DROP scripts. Tables, views and other
 objects listed as a table's dependencies expand and have their own menus.
+Tools › Schema Compare, Data Compare and SQL Script are steps: the
+databases, what is compared or run, and the options. Save… keeps them in a
+task file (`.wds`, JSON) that File › Open, Open Recent and the Files panel open
+again at the steps, and that `wds task` runs. SQL Script opens its script, a
+file or SQL of its own, in a Query Analyzer on the database chosen.
 Tools › Schema Script Generator scripts the objects of a database or schema
 chosen in a few steps, in an order that runs: what an object needs comes
 first, foreign keys follow the tables and triggers come last, and the DROPs,

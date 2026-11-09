@@ -1,9 +1,10 @@
-//! Tools › Compare Tools › Schema Compare and Database Synchronization: the
-//! schemas of a source and a target database, several at once, read and
-//! compared in a tab of their own, which also writes the script that makes
-//! the target like the source.
+//! Tools › Schema Compare: steps that choose a source and a target database,
+//! their schemas and kinds of objects, and what is compared; the compare
+//! runs in a tab of its own, which also writes the script that makes the
+//! target like the source. The steps save as a task file.
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -27,47 +28,41 @@ use crate::register_dialog::{field, section};
 use crate::schema_compare_view::{self, CompareView};
 use crate::servers::{ServerId, id_of, name_of};
 use crate::table_form::{Choice, choice, picked};
+use crate::task_file;
+use crate::wizard::{self, Card, Moves};
 
-const WIDTH: f32 = 1000.;
-const BODY_HEIGHT: f32 = 640.;
+pub const TITLE: &str = "Schema Compare";
 
-/// Which of the two tools: they compare alike; Synchronization starts with
-/// every difference chosen for the script.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tool {
-    Compare,
-    Synchronize,
-}
+const STEPS: [Card; 3] = [
+    Card {
+        title: "Databases",
+        purpose: "Choose the source and the target",
+        picture: AppIcon::Database,
+    },
+    Card {
+        title: "Objects",
+        purpose: "Choose the schemas and kinds",
+        picture: AppIcon::Layers,
+    },
+    Card {
+        title: "Options",
+        purpose: "Set what is compared",
+        picture: AppIcon::Settings,
+    },
+];
 
-impl Tool {
-    pub fn title(self) -> &'static str {
-        match self {
-            Tool::Compare => "Schema Compare",
-            Tool::Synchronize => "Database Synchronization",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Settings {
-    pub tool: Tool,
     pub source: Side,
     pub target: Side,
+    /// None: every kind.
     pub folders: Vec<Folder>,
     pub options: schema_sync::Options,
+    /// Every difference checked for the script when the results show.
+    pub check_all: bool,
 }
 
 impl Settings {
-    pub fn new(tool: Tool) -> Self {
-        Self {
-            tool,
-            source: Side::default(),
-            target: Side::default(),
-            folders: Vec::new(),
-            options: schema_sync::Options::default(),
-        }
-    }
-
     /// Each source schema with the target schema it is compared with.
     pub fn schema_map(&self, dialect: Dialect) -> Vec<(String, String)> {
         schema_compare::schema_map(dialect, &self.source, &self.target)
@@ -117,26 +112,18 @@ pub fn read(
     }
 }
 
-/// Opens the setup with `settings`; Compare shows the outcome in `into`, or
-/// in a new tab.
+/// Opens the steps with `settings`, saved in `file` when they came from
+/// one; Compare shows the outcome in `into`, or in a new tab.
 pub fn open(
     services: Services,
     settings: Settings,
     into: Option<WeakEntity<CompareView>>,
+    file: Option<PathBuf>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let title = settings.tool.title();
-    let view = cx.new(|cx| SetupDialog::new(services, settings, into, window, cx));
-    window.open_dialog(cx, move |dialog, window, _| {
-        let free = window.viewport_size().height - px(BODY_HEIGHT + 80.);
-        dialog
-            .title(title)
-            .width(px(WIDTH))
-            .margin_top((free / 2.).max(px(16.)))
-            .overlay_closable(false)
-            .child(view.clone())
-    });
+    let view = cx.new(|cx| SetupDialog::new(services, settings, into, file, window, cx));
+    wizard::open(TITLE, view, |_| false, window, cx);
 }
 
 struct SidePanel {
@@ -164,6 +151,9 @@ struct SetupDialog {
     /// The dialect's kinds, and whether each is compared.
     folders: Vec<(Folder, bool)>,
     into: Option<WeakEntity<CompareView>>,
+    /// The task file the steps came from or were saved in.
+    file: Option<PathBuf>,
+    moves: Moves,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -172,6 +162,7 @@ impl SetupDialog {
         services: Services,
         settings: Settings,
         into: Option<WeakEntity<CompareView>>,
+        file: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -226,6 +217,8 @@ impl SetupDialog {
             target,
             folders: Vec::new(),
             into,
+            file,
+            moves: Moves::default(),
             settings,
             _subscriptions: subscriptions,
         };
@@ -315,13 +308,12 @@ impl SetupDialog {
         else {
             return;
         };
-        let title = self.settings.tool.title();
         cx.spawn_in(window, async move |this, cx| {
             let result = done.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let databases = match result {
                     Ok(databases) => databases,
-                    Err(err) => return Message::error(title, err).show(window, cx),
+                    Err(err) => return Message::error(TITLE, err).show(window, cx),
                 };
                 let items: Vec<SharedString> = databases.into_iter().map(Into::into).collect();
                 let wanted = [current, default]
@@ -466,43 +458,84 @@ impl SetupDialog {
         }
     }
 
-    fn compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// What the steps before `step` still lack.
+    fn missing(&self, step: usize, settings: &Settings, cx: &App) -> Option<&'static str> {
+        if step > 0 {
+            if settings.source.database.is_empty() || settings.target.database.is_empty() {
+                return Some("Choose the source's and the target's database.");
+            }
+            let source = self.dialect(Which::Source, cx);
+            let Some(dialect) = source else {
+                return Some("The source's server cannot be compared yet.");
+            };
+            if self.dialect(Which::Target, cx) != Some(dialect) {
+                return Some("The source and the target must be servers of the same type.");
+            }
+        }
+        if step > 1 {
+            let has_schemas = self
+                .dialect(Which::Source, cx)
+                .is_some_and(|d| d.has_schemas());
+            if has_schemas && settings.source.schemas.is_empty() {
+                return Some("Check the source's schemas to compare.");
+            }
+            if settings.folders.is_empty() {
+                return Some("Check the kinds of objects to compare.");
+            }
+        }
+        None
+    }
+
+    fn go(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.read_settings(cx);
-        let title = settings.tool.title();
-        let warn = |text: &str, window: &mut Window, cx: &mut Context<Self>| {
-            Message::warning(title, text.to_owned()).show(window, cx)
-        };
-        if settings.source.database.is_empty() || settings.target.database.is_empty() {
-            return warn("Choose the source's and the target's database.", window, cx);
+        if let Some(text) = self.missing(step, &settings, cx) {
+            return Message::warning(TITLE, text).show(window, cx);
         }
-        let (source, target) = (
-            self.dialect(Which::Source, cx),
-            self.dialect(Which::Target, cx),
-        );
-        let Some(dialect) = source else {
-            return warn("The source's server cannot be compared yet.", window, cx);
-        };
-        if target != Some(dialect) {
-            return warn(
-                "The source and the target must be servers of the same type.",
-                window,
-                cx,
-            );
-        }
-        if dialect.has_schemas() && settings.source.schemas.is_empty() {
-            return warn("Check the source's schemas to compare.", window, cx);
-        }
-        if settings.folders.is_empty() {
-            return warn("Check the kinds of objects to compare.", window, cx);
+        self.moves.go(step);
+        cx.notify();
+    }
+
+    /// The settings, once every step has what it needs.
+    fn ready(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Settings> {
+        let settings = self.read_settings(cx);
+        if let Some(text) = self.missing(STEPS.len(), &settings, cx) {
+            Message::warning(TITLE, text).show(window, cx);
+            return None;
         }
         if settings.source == settings.target {
-            return warn("The source and the target are the same.", window, cx);
+            Message::warning(TITLE, "The source and the target are the same.").show(window, cx);
+            return None;
         }
+        Some(settings)
+    }
+
+    fn compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = self.ready(window, cx) else {
+            return;
+        };
         window.close_dialog(cx);
         schema_compare_view::start(
             self.services.clone(),
             settings,
             self.into.clone(),
+            window,
+            cx,
+        );
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = self.ready(window, cx) else {
+            return;
+        };
+        let task = task_file::schema_task(&settings, self.services.registry.read(cx));
+        task_file::save(
+            self.file.as_deref(),
+            TITLE,
+            move |_| task,
+            |this, path, _, cx| {
+                this.file = Some(path);
+                cx.notify();
+            },
             window,
             cx,
         );
@@ -515,95 +548,138 @@ impl SetupDialog {
         cx.notify();
     }
 
-    fn render_side(&self, which: Which, cx: &mut Context<Self>) -> impl IntoElement {
-        let side = self.side(which);
+    fn render_databases(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let side = |which: Which, title: &'static str| {
+            let side = self.side(which);
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_2()
+                .child(section(title, cx))
+                .child(field("Server:", Select::new(&side.server)))
+                .child(field("Database:", Select::new(&side.database)))
+        };
+        h_flex()
+            .items_start()
+            .gap_4()
+            .child(side(Which::Source, "Source"))
+            .child(
+                v_flex().pt(px(56.)).child(
+                    Button::new("swap")
+                        .outline()
+                        .icon(AppIcon::ArrowRightLeft)
+                        .tooltip("Swap Source and Target")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            std::mem::swap(&mut this.source, &mut this.target);
+                            std::mem::swap(&mut this.settings.source, &mut this.settings.target);
+                            for which in [Which::Source, Which::Target] {
+                                this.load_schemas(which, window, cx);
+                            }
+                            this.follow_dialect(cx);
+                        })),
+                ),
+            )
+            .child(side(Which::Target, "Target: what the script changes"))
+    }
+
+    fn render_objects(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let id = |name: &str| SharedString::from(format!("{name}-{}", which as u8));
-        let has_schemas = self.dialect(which, cx).is_some_and(|d| d.has_schemas());
-        let schemas = side.schemas.iter().enumerate().map(|(ix, (name, on))| {
-            Checkbox::new((id("schema"), ix))
-                .label(name.clone())
+        let (border, radius, muted) = (theme.border, theme.radius, theme.muted_foreground);
+        let has_schemas = self
+            .dialect(Which::Source, cx)
+            .is_some_and(|d| d.has_schemas());
+        let schemas = self
+            .source
+            .schemas
+            .iter()
+            .enumerate()
+            .map(|(ix, (name, on))| {
+                Checkbox::new(("schema", ix))
+                    .label(name.clone())
+                    .checked(*on)
+                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                        this.source.schemas[ix].1 = *checked;
+                        cx.notify();
+                    }))
+            });
+        let kinds = self.folders.iter().enumerate().map(|(ix, (folder, on))| {
+            Checkbox::new(("kind", ix))
+                .label(folder.label())
                 .checked(*on)
                 .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                    this.side_mut(which).schemas[ix].1 = *checked;
+                    this.folders[ix].1 = *checked;
                     cx.notify();
                 }))
         });
-        let single = self.single_schema();
-        v_flex()
+        let schemas = v_flex()
             .flex_1()
             .min_w_0()
+            .h_full()
             .gap_2()
-            .child(section(
-                match which {
-                    Which::Source => "Source",
-                    Which::Target => "Target: what the script changes",
-                },
-                cx,
-            ))
-            .child(field("Server:", Select::new(&side.server)))
-            .child(field("Database:", Select::new(&side.database)))
-            .when(has_schemas, |panel| match which {
-                Which::Source => panel.child(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .child(div().text_sm().child("Schemas:"))
-                                .child(div().flex_1())
-                                .child(
-                                    tool_button(id("all"), AppIcon::SelectAll, "All")
-                                        .ghost()
-                                        .small()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.check_schemas(which, true, cx)
-                                        })),
-                                )
-                                .child(
-                                    tool_button(id("none"), AppIcon::X, "None")
-                                        .ghost()
-                                        .small()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.check_schemas(which, false, cx)
-                                        })),
-                                ),
-                        )
-                        .child(
-                            v_flex()
-                                .id(id("schemas"))
-                                .h(px(150.))
-                                .p_2()
-                                .gap_1()
-                                .border_1()
-                                .border_color(theme.border)
-                                .rounded(theme.radius)
-                                .overflow_y_scrollbar()
-                                .children(schemas),
-                        ),
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(section("Source schemas", cx).flex_1())
+                    .child(
+                        tool_button("all", AppIcon::SelectAll, "All")
+                            .ghost()
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.check_schemas(Which::Source, true, cx)
+                            })),
+                    )
+                    .child(
+                        tool_button("none", AppIcon::X, "None")
+                            .ghost()
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.check_schemas(Which::Source, false, cx)
+                            })),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .id("schemas")
+                    .flex_1()
+                    .min_h_0()
+                    .p_2()
+                    .gap_1()
+                    .border_1()
+                    .border_color(border)
+                    .rounded(radius)
+                    .overflow_y_scrollbar()
+                    .children(schemas),
+            )
+            .child(match self.single_schema() {
+                Some(schema) => field(
+                    format!("Target for {schema}:"),
+                    Select::new(&self.target.schema),
                 ),
-                Which::Target => match single {
-                    Some(schema) => panel.child(field(
-                        format!("Schema for {schema}:"),
-                        Select::new(&side.schema),
-                    )),
-                    None => panel.child(field(
-                        "Schemas:",
-                        div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child("The source's, by their names; those it lacks are made."),
-                    )),
-                },
-            })
+                None => field(
+                    "Target schemas:",
+                    div()
+                        .text_sm()
+                        .text_color(muted)
+                        .child("The source's, by their names; those it lacks are made."),
+                ),
+            });
+        h_flex()
+            .size_full()
+            .items_start()
+            .gap_4()
+            .when(has_schemas, |page| page.child(schemas))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .child(section("Kinds of objects", cx))
+                    .child(h_flex().flex_wrap().gap_x_4().gap_y_2().children(kinds)),
+            )
     }
-}
 
-impl Render for SetupDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let border = cx.theme().border;
-        let source = self.render_side(Which::Source, cx).into_any_element();
-        let target = self.render_side(Which::Target, cx).into_any_element();
+    fn render_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
         let option = |id: &'static str,
                       label: &'static str,
                       on: bool,
@@ -617,119 +693,106 @@ impl Render for SetupDialog {
                 }))
         };
         let o = self.settings.options.clone();
-        let kinds = self.folders.iter().enumerate().map(|(ix, (folder, on))| {
-            Checkbox::new(("kind", ix))
-                .label(folder.label())
-                .checked(*on)
-                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                    this.folders[ix].1 = *checked;
-                    cx.notify();
-                }))
-        });
-        v_flex()
-            .w_full()
-            .h(px(BODY_HEIGHT))
-            .gap_3()
+        h_flex()
+            .items_start()
+            .gap_4()
             .child(
-                h_flex()
-                    .items_start()
-                    .gap_4()
-                    .child(source)
-                    .child(
-                        v_flex().pt(px(120.)).child(
-                            Button::new("swap")
-                                .outline()
-                                .icon(AppIcon::ArrowRightLeft)
-                                .tooltip("Swap Source and Target")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    std::mem::swap(&mut this.source, &mut this.target);
-                                    std::mem::swap(
-                                        &mut this.settings.source,
-                                        &mut this.settings.target,
-                                    );
-                                    for which in [Which::Source, Which::Target] {
-                                        this.load_schemas(which, window, cx);
-                                    }
-                                    this.follow_dialect(cx);
-                                })),
-                        ),
-                    )
-                    .child(target),
-            )
-            .child(
-                h_flex()
-                    .items_start()
-                    .gap_4()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .gap_2()
-                            .child(section("Objects", cx))
-                            .child(h_flex().flex_wrap().gap_x_4().gap_y_2().children(kinds)),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .gap_2()
-                            .child(section("Compared", cx))
-                            .child(option(
-                                "whitespace",
-                                "Ignore whitespace in definitions",
-                                o.ignore_whitespace,
-                                |o, on| o.ignore_whitespace = on,
-                            ))
-                            .child(option(
-                                "case",
-                                "Ignore letter case in definitions",
-                                o.ignore_case,
-                                |o, on| o.ignore_case = on,
-                            ))
-                            .child(option("comments", "Comments", o.comments, |o, on| {
-                                o.comments = on
-                            }))
-                            .child(option(
-                                "grants",
-                                "Permissions (GRANT)",
-                                o.grants,
-                                |o, on| o.grants = on,
-                            ))
-                            .child(option("owners", "Owners", o.owners, |o, on| o.owners = on))
-                            .child(option(
-                                "storage",
-                                "Storage: tablespaces, filegroups, parameters",
-                                o.storage,
-                                |o, on| o.storage = on,
-                            ))
-                            .child(option(
-                                "column-order",
-                                "The order of table columns",
-                                o.column_order,
-                                |o, on| o.column_order = on,
-                            )),
-                    ),
-            )
-            .child(div().flex_1())
-            .child(
-                h_flex()
+                v_flex()
+                    .flex_1()
                     .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(border)
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("compare")
-                            .primary()
-                            .label("Compare")
-                            .min_w(px(80.))
-                            .on_click(cx.listener(|this, _, window, cx| this.compare(window, cx))),
-                    )
-                    .child(
-                        Button::new("cancel")
-                            .outline()
-                            .label("Cancel")
-                            .min_w(px(80.))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    ),
+                    .child(section("Compared", cx))
+                    .child(option(
+                        "whitespace",
+                        "Ignore whitespace in definitions",
+                        o.ignore_whitespace,
+                        |o, on| o.ignore_whitespace = on,
+                    ))
+                    .child(option(
+                        "case",
+                        "Ignore letter case in definitions",
+                        o.ignore_case,
+                        |o, on| o.ignore_case = on,
+                    ))
+                    .child(option("comments", "Comments", o.comments, |o, on| {
+                        o.comments = on
+                    }))
+                    .child(option(
+                        "grants",
+                        "Permissions (GRANT)",
+                        o.grants,
+                        |o, on| o.grants = on,
+                    ))
+                    .child(option("owners", "Owners", o.owners, |o, on| o.owners = on))
+                    .child(option(
+                        "storage",
+                        "Storage: tablespaces, filegroups, parameters",
+                        o.storage,
+                        |o, on| o.storage = on,
+                    ))
+                    .child(option(
+                        "column-order",
+                        "The order of table columns",
+                        o.column_order,
+                        |o, on| o.column_order = on,
+                    )),
             )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .gap_2()
+                    .child(section("Results", cx))
+                    .child(
+                        Checkbox::new("check-all")
+                            .label("Check every difference for the script")
+                            .checked(self.settings.check_all)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.settings.check_all = *checked;
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().text_sm().text_color(muted).child(
+                        "Then Synchronize makes the script of them all at once; \
+                         else check those it makes.",
+                    )),
+            )
+    }
+}
+
+impl Render for SetupDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (border, muted) = (theme.border, theme.muted_foreground);
+        let page = match self.moves.current {
+            0 => self.render_databases(cx).into_any_element(),
+            1 => self.render_objects(cx).into_any_element(),
+            _ => self.render_options(cx).into_any_element(),
+        };
+        let go: wizard::Go<Self> = |this, step, window, cx| this.go(step, window, cx);
+        let header = wizard::header(&STEPS, self.moves, false, go, cx);
+        let [back, next] = wizard::back_next(self.moves, STEPS.len(), false, go, cx);
+        let status = div().text_sm().text_color(muted).truncate().children(
+            (self.file.as_ref())
+                .and_then(|file| file.file_name())
+                .map(|name| name.to_string_lossy().into_owned()),
+        );
+        let buttons = vec![
+            back.into_any_element(),
+            next.into_any_element(),
+            Button::new("save")
+                .outline()
+                .label("Save…")
+                .min_w(px(80.))
+                .tooltip("Save as a task, to open again or run with wds task")
+                .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))
+                .into_any_element(),
+            Button::new("compare")
+                .primary()
+                .label("Compare")
+                .min_w(px(80.))
+                .on_click(cx.listener(|this, _, window, cx| this.compare(window, cx)))
+                .into_any_element(),
+            wizard::cancel(false).into_any_element(),
+        ];
+        wizard::frame(header, page, self.moves, false, status, buttons, border)
     }
 }

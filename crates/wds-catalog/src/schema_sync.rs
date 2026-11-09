@@ -1,4 +1,4 @@
-//! Schema Compare and Database Synchronization: the objects of two
+//! Schema Compare and its Synchronize: the objects of two
 //! databases matched by kind, schema and name, their differences, and the
 //! script that makes the target like the source.
 //!

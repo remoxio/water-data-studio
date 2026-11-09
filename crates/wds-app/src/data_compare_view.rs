@@ -298,6 +298,7 @@ impl DataCompareView {
             self.services.clone(),
             settings,
             Some(cx.entity().downgrade()),
+            None,
             window,
             cx,
         );
@@ -347,32 +348,25 @@ impl DataCompareView {
         };
         let options = cx.global::<Options>();
         let quote = options.quote(dialect);
-        let separator = options.separator(dialect);
-        let statements = data_compare::script(
+        let side = |side: &setup::SideSettings| {
+            format!(
+                "{} › {}",
+                self.services.name(&side.server, cx),
+                side.label()
+            )
+        };
+        let text = wds_service::data_compare::pair_script(
             &outcome.comparison,
-            &outcome.source.side,
-            &outcome.target.side,
+            &outcome.source,
+            &outcome.target,
             direction,
             settings.statements,
             &dialect.qualified(schema, table, quote),
             dialect,
             quote,
+            &options.separator(dialect),
+            (&side(changed), &side(other)),
         );
-        let mut text = format!(
-            "-- Makes {} › {} like {} › {}\n",
-            self.services.name(&changed.server, cx),
-            changed.label(),
-            self.services.name(&other.server, cx),
-            other.label()
-        );
-        if outcome.source.truncated || outcome.target.truncated {
-            text.push_str("-- Only the first rows were compared: rows past them are not here.\n");
-        }
-        if statements.is_empty() {
-            text.push_str("-- Nothing to change.\n");
-        } else {
-            text.push_str(&wds_catalog::script(&statements, &separator));
-        }
         let (server, database) = (changed.server.clone(), changed.database.clone());
         let _ = self.services.workspace.update(cx, |workspace, cx| {
             workspace.open_query(&server, database, None, &text, window, cx)

@@ -4,14 +4,11 @@
 //! script, diagram or export opens in a tab of its own, which opens the
 //! steps again to change them and make it anew.
 
-use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::future::Future;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
 
-use gpui_kit::component::animation::ease_in_out_cubic;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -19,9 +16,8 @@ use gpui_kit::component::progress::Progress as Bar;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{Select, SelectEvent};
-use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, IndexPath, Sizable, StyledExt, WindowExt, h_flex, v_flex,
+    ActiveTheme, Disableable, IndexPath, Sizable, WindowExt, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -47,11 +43,8 @@ use crate::script_generator_view::ScriptView;
 use crate::server_tree::{Picked, ServerTree};
 use crate::servers::ServerId;
 use crate::table_form::{Choice, choice, input, picked};
+use crate::wizard::{self, Card, Moves};
 
-const WIDTH: f32 = 960.;
-const BODY_HEIGHT: f32 = 630.;
-/// How far a step's card points onwards.
-const ARROW: f32 = 18.;
 const ALL_SCHEMAS: &str = "All schemas";
 /// A session with no role.
 const NORMAL: &str = "Normal";
@@ -474,41 +467,6 @@ fn about(step: Step, generator: Generator) -> (&'static str, AppIcon) {
     }
 }
 
-/// A step's card behind its content: its right side an arrow, its left
-/// side `notched` to take the arrow of the card before.
-fn arrow_panel(notched: bool, fill: Option<Hsla>, edge: Option<Hsla>) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let (left, right) = (bounds.left(), bounds.right());
-            let (top, bottom, middle) = (bounds.top(), bounds.bottom(), bounds.center().y);
-            let arrow = px(ARROW);
-            let mut points = vec![
-                point(left, top),
-                point(right - arrow, top),
-                point(right, middle),
-                point(right - arrow, bottom),
-                point(left, bottom),
-            ];
-            if notched {
-                points.push(point(left + arrow, middle));
-            }
-            let paths = [
-                fill.map(|color| (PathBuilder::fill(), color)),
-                edge.map(|color| (PathBuilder::stroke(px(1.)), color)),
-            ];
-            for (mut path, color) in paths.into_iter().flatten() {
-                path.add_polygon(&points, true);
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
-                }
-            }
-        },
-    )
-    .absolute()
-    .inset_0()
-}
-
 pub(crate) fn key(object: &Scripted) -> Key {
     (
         object.folder.unwrap_or(Folder::Tables),
@@ -529,18 +487,7 @@ pub fn open(
 ) {
     let title = settings.title();
     let view = cx.new(|cx| GeneratorDialog::new(services, settings, chosen, into, window, cx));
-    window.open_dialog(cx, move |dialog, window, cx| {
-        let free = window.viewport_size().height - px(BODY_HEIGHT + 80.);
-        let busy = view.read(cx).progress.is_some();
-        dialog
-            .title(title)
-            .width(px(WIDTH))
-            .margin_top((free / 2.).max(px(16.)))
-            .overlay_closable(false)
-            .close_button(!busy)
-            .keyboard(!busy)
-            .child(view.clone())
-    });
+    wizard::open(title, view, |view| view.progress.is_some(), window, cx);
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1417,177 +1364,12 @@ impl GeneratorDialog {
         .detach();
     }
 
-    /// The steps across the top: a mark on a line, then a card with the
-    /// step's picture, title, purpose and state; the cards of the steps done
-    /// and the current one point onwards.
-    fn render_steps(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = STEPS.iter().position(|(s, _)| *s == self.step).unwrap_or(0);
-        let busy = self.progress.is_some();
-        let theme = cx.theme();
-        let (primary, on_primary) = (theme.primary, theme.primary_foreground);
-        let (secondary, border) = (theme.secondary, theme.border);
-        let (muted, radius) = (theme.muted_foreground, theme.radius_lg);
-        let bar = |color: Hsla| div().flex_1().h(px(3.)).bg(color);
-        // The current card's highlight, sliding from the step left.
-        let (from, to) = (step_index(self.moved_from) as f32, current as f32);
-        let share = 1. / STEPS.len() as f32;
-        let highlight = div()
-            .absolute()
-            .top(px(20.))
-            .h(px(100.))
-            .w(relative(share))
-            .left(relative(to * share))
-            .child(arrow_panel(
-                current > 0,
-                Some(primary.opacity(0.12)),
-                Some(primary.opacity(0.7)),
-            ))
-            .with_animation(
-                ("step-highlight", self.moves),
-                Animation::new(Duration::from_millis(250)).with_easing(ease_in_out_cubic),
-                move |highlight, delta| {
-                    highlight.left(relative((from + (to - from) * delta) * share))
-                },
-            );
-        let steps = h_flex()
-            .w_full()
-            .items_start()
-            .children(STEPS.iter().enumerate().map(|(ix, (step, title))| {
-                let state = ix.cmp(&current);
-                let (purpose, picture) = about(*step, self.settings.generator);
-                let step = *step;
-                let dot = div()
-                    .size_full()
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .font_semibold()
-                    .map(|dot| match state {
-                        Ordering::Less => dot
-                            .bg(primary)
-                            .text_color(on_primary)
-                            .child(Icon::new(AppIcon::Check).small()),
-                        Ordering::Equal => dot
-                            .bg(primary)
-                            .text_color(on_primary)
-                            .child((ix + 1).to_string()),
-                        Ordering::Greater => dot
-                            .bg(secondary)
-                            .border_1()
-                            .border_color(border)
-                            .text_color(muted)
-                            .child((ix + 1).to_string()),
-                    });
-                let mark = div()
-                    .size(px(40.))
-                    .flex_none()
-                    .p(px(4.))
-                    .rounded_full()
-                    .when(state == Ordering::Equal, |ring| {
-                        ring.bg(primary.opacity(0.25))
-                    })
-                    .child(dot);
-                // Lit as far as the card's top edge goes, over the steps done
-                // and the current one; the arrow's part leads on to the next.
-                let lit = state != Ordering::Greater;
-                let line = h_flex()
-                    .flex_1()
-                    .ml_2()
-                    .child(bar(if lit { primary } else { border }))
-                    .child(bar(border).flex_none().w(px(ARROW)));
-                let tag = match state {
-                    Ordering::Less => Tag::success().child("Done"),
-                    Ordering::Equal => Tag::primary().child("Current"),
-                    Ordering::Greater => Tag::secondary().child("Pending"),
-                };
-                let tile = div()
-                    .size(px(48.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(radius)
-                    .border_1()
-                    .border_color(border)
-                    .bg(match state {
-                        Ordering::Equal => primary.opacity(0.15),
-                        _ => secondary,
-                    })
-                    .child(Icon::new(picture).size(px(24.)).text_color(match state {
-                        Ordering::Greater => muted,
-                        _ => primary,
-                    }));
-                let (fill, edge) = match state {
-                    Ordering::Less => (Some(secondary.opacity(0.7)), None),
-                    // Drawn by the highlight.
-                    Ordering::Equal | Ordering::Greater => (None, None),
-                };
-                let card = div()
-                    .relative()
-                    .h(px(100.))
-                    .child(arrow_panel(ix > 0, fill, edge))
-                    .child(
-                        h_flex()
-                            .size_full()
-                            .items_start()
-                            .pt(px(18.))
-                            .gap_4()
-                            .pl(px(if ix == 0 { 16. } else { 16. + ARROW }))
-                            .pr(px(ARROW + 8.))
-                            .child(tile)
-                            .child(
-                                v_flex()
-                                    .min_w_0()
-                                    .items_start()
-                                    .child(
-                                        div().font_semibold().child(format!("{}. {title}", ix + 1)),
-                                    )
-                                    .child(div().text_sm().text_color(muted).child(purpose))
-                                    .child(div().pt_1p5().child(tag)),
-                            ),
-                    );
-                // The card starts at the line, so the marks sit on its edge.
-                div()
-                    .id(("step", ix))
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .pt(px(20.))
-                    .child(card)
-                    .child(
-                        h_flex()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .items_center()
-                            .child(mark)
-                            .child(line),
-                    )
-                    .when(!busy && state != Ordering::Equal, |column| {
-                        column.cursor_pointer().on_click(
-                            cx.listener(move |this, _, window, cx| this.go(step, window, cx)),
-                        )
-                    })
-            }));
-        div().relative().w_full().child(highlight).child(steps)
-    }
-
-    /// The step's page, coming in from the side it was moved to.
-    fn sliding(&self, page: AnyElement) -> impl IntoElement {
-        let forward = step_index(self.step) >= step_index(self.moved_from);
-        let side = if forward { 1. } else { -1. };
-        let moved = self.moves > 0;
-        div().relative().size_full().child(page).with_animation(
-            ("step-page", self.moves),
-            Animation::new(Duration::from_millis(220)).with_easing(ease_in_out_cubic),
-            move |page, delta| match moved {
-                true => page.opacity(delta).left(px(side * 32. * (1. - delta))),
-                false => page,
-            },
-        )
+    fn moves(&self) -> Moves {
+        Moves {
+            current: step_index(self.step),
+            from: step_index(self.moved_from),
+            count: self.moves,
+        }
     }
 
     fn render_server(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1979,7 +1761,6 @@ pub fn show(
 impl Render for GeneratorDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let border = cx.theme().border;
-        let ix = STEPS.iter().position(|(s, _)| *s == self.step).unwrap_or(0);
         let body = match self.step {
             Step::Server => self.render_server(cx).into_any_element(),
             Step::Objects => self.render_objects(cx).into_any_element(),
@@ -1987,75 +1768,42 @@ impl Render for GeneratorDialog {
         };
         let busy = self.progress.is_some();
         let muted = cx.theme().muted_foreground;
-        v_flex()
-            .w_full()
-            .h(px(BODY_HEIGHT))
-            .gap_4()
-            .child(self.render_steps(cx))
-            .child(
-                v_flex()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.sliding(body))
-                    // Nothing changes while the script is made.
-                    .when(busy, |body| {
-                        body.child(div().id("busy").absolute().inset_0().occlude())
-                    }),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(border)
-                    .child(v_flex().flex_1().min_w_0().gap_1().pr_4().when_some(
-                        self.progress.clone(),
-                        |status, progress| {
-                            status
-                                .child(div().text_sm().text_color(muted).child(progress.doing))
-                                .child(Bar::new("generating").small().value(progress.percent))
-                        },
-                    ))
-                    .child(
-                        Button::new("back")
-                            .outline()
-                            .label("Back")
-                            .min_w(px(80.))
-                            .disabled(busy || ix == 0)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.go(STEPS[ix.saturating_sub(1)].0, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("next")
-                            .outline()
-                            .label("Next")
-                            .min_w(px(80.))
-                            .disabled(busy || ix + 1 == STEPS.len())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.go(STEPS[(ix + 1).min(STEPS.len() - 1)].0, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("generate")
-                            .primary()
-                            .label(match self.settings.generator {
-                                Generator::Data => "Export",
-                                _ => "Generate",
-                            })
-                            .min_w(px(80.))
-                            .loading(busy)
-                            .on_click(cx.listener(|this, _, window, cx| this.generate(window, cx))),
-                    )
-                    .child(
-                        Button::new("cancel")
-                            .outline()
-                            .label("Cancel")
-                            .min_w(px(80.))
-                            .disabled(busy)
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    ),
-            )
+        let go: wizard::Go<Self> = |this, ix, window, cx| this.go(STEPS[ix].0, window, cx);
+        let cards: Vec<Card> = STEPS
+            .iter()
+            .map(|(step, title)| {
+                let (purpose, picture) = about(*step, self.settings.generator);
+                Card {
+                    title,
+                    purpose,
+                    picture,
+                }
+            })
+            .collect();
+        let header = wizard::header(&cards, self.moves(), busy, go, cx);
+        let [back, next] = wizard::back_next(self.moves(), STEPS.len(), busy, go, cx);
+        let status = v_flex()
+            .gap_1()
+            .when_some(self.progress.clone(), |status, progress| {
+                status
+                    .child(div().text_sm().text_color(muted).child(progress.doing))
+                    .child(Bar::new("generating").small().value(progress.percent))
+            });
+        let generate = Button::new("generate")
+            .primary()
+            .label(match self.settings.generator {
+                Generator::Data => "Export",
+                _ => "Generate",
+            })
+            .min_w(px(80.))
+            .loading(busy)
+            .on_click(cx.listener(|this, _, window, cx| this.generate(window, cx)));
+        let buttons = vec![
+            back.into_any_element(),
+            next.into_any_element(),
+            generate.into_any_element(),
+            wizard::cancel(busy).into_any_element(),
+        ];
+        wizard::frame(header, body, self.moves(), busy, status, buttons, border)
     }
 }

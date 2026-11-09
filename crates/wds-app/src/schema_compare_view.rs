@@ -1,6 +1,6 @@
-//! The tab of a Schema Compare or a Database Synchronization: the objects
-//! of both sides, grouped by how they differ, each checked for the script
-//! or not, and the selected one's definitions line by line.
+//! The tab of a Schema Compare: the objects of both sides, grouped by how
+//! they differ, each checked for the script or not, and the selected one's
+//! definitions line by line.
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -19,7 +19,7 @@ use wds_catalog::schema_sync::{self, Defined, Difference, Status};
 use crate::data_compare::Services;
 use crate::grid::{Cell, EditGrid, GridState, tool_button};
 use crate::icons::AppIcon;
-use crate::schema_compare::{self, Progress, Settings, Snapshot, Tool};
+use crate::schema_compare::{self, Progress, Settings, Snapshot, TITLE};
 use crate::servers::ServerId;
 use crate::work_area::{Document, DocumentEvent};
 
@@ -188,11 +188,11 @@ impl CompareView {
             )
         };
         differences.sort_by_key(|d| rank(d));
-        self.checked = match self.settings.tool {
-            Tool::Synchronize => (0..differences.len())
+        self.checked = match self.settings.check_all {
+            true => (0..differences.len())
                 .filter(|ix| differences[*ix].status != Status::Identical)
                 .collect(),
-            Tool::Compare => HashSet::new(),
+            false => HashSet::new(),
         };
         self.differences = differences;
         self.source = Rc::new(source);
@@ -226,6 +226,7 @@ impl CompareView {
             self.services.clone(),
             self.settings.clone(),
             Some(cx.entity().downgrade()),
+            None,
             window,
             cx,
         );
@@ -242,7 +243,7 @@ impl CompareView {
             .collect();
         if chosen.is_empty() {
             return crate::message::Message::warning(
-                self.settings.tool.title(),
+                TITLE,
                 "Check the differences the script takes care of.",
             )
             .show(window, cx);
@@ -498,7 +499,7 @@ impl Focusable for CompareView {
 impl Document for CompareView {
     fn title(&self, cx: &App) -> SharedString {
         let label = self.settings.label(&self.services, cx);
-        format!("{}: {}", self.settings.tool.title(), label).into()
+        format!("{TITLE}: {label}").into()
     }
 
     fn server(&self) -> Option<&ServerId> {

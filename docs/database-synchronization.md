@@ -1,32 +1,39 @@
-# Schema Compare and Database Synchronization
+# Schema Compare and Synchronize
 
-Two tools over the same engine. Schema Compare shows how the objects of two
-databases differ. Database Synchronization also writes the script that makes the
-target like the source. Both compare one or more schemas at once, on servers of
-the same type; the servers may be different hosts and versions.
+Schema Compare shows how the objects of two databases differ, and its
+Synchronize… writes the script that makes the target like the source. It
+compares one or more schemas at once, on servers of the same type; the servers
+may be different hosts and versions.
 
-## Where they start
+## Where it starts
 
-- **Tools › Compare Tools › Schema Compare / Database Synchronization**.
-- The same two items on a Database or Schema node of the server tree: that
-  database, or that schema alone, is the source.
+- **Tools › Schema Compare**.
+- The same item on a Database or Schema node of the server tree: that database,
+  or that schema alone, is the source.
+- A task file (`.wds`) saved from its steps, from File › Open, Open Recent or
+  the Files panel; `wds task` runs one on the command line.
 
-The setup dialog remembers the last comparison. Each side has a server, a
-database and a checklist of schemas (All, None). When one source schema is
-checked it maps to a target schema chosen from a list, so `hydro` can be
-compared with `hydro_test`; with several checked, each maps to the target schema
-of the same name. Below: the kinds of objects to compare and what to ignore
-(whitespace, letter case, grants, comments, owners, storage, column order). A
-button swaps the sides.
+Its three steps remember the last comparison:
+
+1. **Databases:** each side's server and database; a button swaps the sides.
+2. **Objects:** the source's schemas (All, None) and the kinds of objects. When
+   one source schema is checked it maps to a target schema chosen from a list,
+   so `hydro` can be compared with `hydro_test`; with several checked, each maps
+   to the target schema of the same name.
+3. **Options:** what to ignore (whitespace, letter case, grants, comments,
+   owners, storage, column order), and whether every difference starts checked
+   for the script.
+
+Save… keeps the steps in a task file.
 
 ## The comparison
 
 A document tab with a grid: a checkbox, the status (different, only in the
 source, only in the target; identical ones on request), the type and the names
 on both sides. Below it, the selected object's two definitions as a line diff.
-The toolbar has Change (the setup again), Compare Again, Synchronize…, Check All
-and Uncheck All. Database Synchronization checks every difference; Schema
-Compare starts with none checked.
+The toolbar has Change (the steps again), Compare Again, Synchronize…, Check All
+and Uncheck All. It starts with none checked, or every difference when the
+Options step says so.
 
 ## Reading a database
 

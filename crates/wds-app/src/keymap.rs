@@ -281,7 +281,6 @@ const ADS: &[(&str, &str)] = &[
     ("wds::ConvertToValueList", "secondary-alt-o"),
     ("wds::DataMasking", "secondary-alt-k"),
     ("wds::RandomDataGenerator", "secondary-shift-n"),
-    ("Tools › Manage Unit Tests", "secondary-alt-m"),
     ("Window › Show/Hide Editor Window", "secondary-alt-f6"),
     ("Window › Show/Hide Query Results", "secondary-alt-f11"),
     ("wds::ToggleAllPanels", "secondary-alt-f12"),
