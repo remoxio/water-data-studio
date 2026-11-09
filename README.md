@@ -179,7 +179,7 @@ cargo run -p wds-app
 
 The window follows Aqua Data Studio's layout: a menu bar (File, Edit,
 Server, Query, Code, Tools, Window, Help; Server › DBA Tools shows the tools
-of the server selected in the tree), the Servers / Files / Projects tabs on
+of the server selected in the tree), the Servers / Files tabs on
 the left, and the Register Server dialog (Server ›
 Register Server…, or Insert). WDS keeps its settings in `~/.waterdatastudio`
 on every system (override with `WDS_CONFIG_DIR`; the `~/.config` folder of

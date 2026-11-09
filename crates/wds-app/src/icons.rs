@@ -94,7 +94,6 @@ icons! {
     FolderPlus => "tabler/folder-plus.svg",
     Form => "tabler/forms.svg",
     FolderClosed => "tabler/folder.svg",
-    FolderKanban => "tabler/briefcase.svg",
     FolderOpen => "tabler/folder-open.svg",
     GitCompareArrows => "tabler/git-compare.svg",
     HardDrive => "mdi/harddisk.svg",

@@ -85,7 +85,6 @@ actions!(
         RefreshAutoSchema,
         ToggleServerPanel,
         ToggleFilePanel,
-        ToggleProjectPanel,
         ToggleAllPanels,
         ToggleAiPanel,
         RestorePanelLayout,
@@ -901,11 +900,6 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                     "Show/Hide File Panel",
                     "pc:alt-2 | mac:cmd-2",
                     ToggleFilePanel,
-                ),
-                b.action(
-                    "Show/Hide Project Panel",
-                    "pc:alt-3 | mac:cmd-3",
-                    ToggleProjectPanel,
                 ),
                 b.action(
                     "Show/Hide AI Assist Panel",

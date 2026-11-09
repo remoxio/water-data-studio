@@ -1,4 +1,4 @@
-//! The main window: menu bar, the Servers / Files / Projects side panels and
+//! The main window: menu bar, the Servers / Files side panels and
 //! the work areas side by side.
 
 use std::path::{Path, PathBuf};
@@ -51,7 +51,7 @@ use crate::menus::{
     ReconnectAllQueries, RegisterServer, RegisterServerClone, RestorePanelLayout, Save, SaveAs,
     SaveResults, SchemaCompare, SchemaScriptGenerator, ServerProperties, ServerScriptGenerator,
     ServerSupportInformation, ShowSettings, ToggleAiPanel, ToggleAllPanels, ToggleFilePanel,
-    ToggleProjectPanel, ToggleServerPanel, UnregisterServer,
+    ToggleServerPanel, UnregisterServer,
 };
 use crate::message::{Message, SQL_FAILED};
 use crate::name_dialog;
@@ -110,16 +110,14 @@ use wds_servers::registry::ServerRegistry;
 enum SidePanel {
     Servers,
     Files,
-    Projects,
     /// When Options put its tab on the left.
     Ai,
 }
 
 /// Each panel's tab and title.
-const SIDE_TABS: [(SidePanel, &str, AppIcon); 4] = [
+const SIDE_TABS: [(SidePanel, &str, AppIcon); 3] = [
     (SidePanel::Servers, "Servers", AppIcon::Server),
     (SidePanel::Files, "Files", AppIcon::Files),
-    (SidePanel::Projects, "Projects", AppIcon::FolderKanban),
     (SidePanel::Ai, "AI Assist", AppIcon::Sparkles),
 ];
 
@@ -129,7 +127,6 @@ fn panel_key(panel: SidePanel, cx: &App) -> Option<String> {
     let keys = match panel {
         SidePanel::Servers => keymap.keys_of(&ToggleServerPanel),
         SidePanel::Files => keymap.keys_of(&ToggleFilePanel),
-        SidePanel::Projects => keymap.keys_of(&ToggleProjectPanel),
         SidePanel::Ai => keymap.keys_of(&ToggleAiPanel),
     };
     keys.first().map(|keys| keys_text(keys))
@@ -1075,7 +1072,6 @@ impl Workspace {
         let content = match panel {
             SidePanel::Servers => self.server_tree.clone().into_any_element(),
             SidePanel::Files => self.files.clone().into_any_element(),
-            SidePanel::Projects => placeholder_panel("Projects are not available yet.", cx),
             SidePanel::Ai => self.ai.clone().into_any_element(),
         };
         let theme = cx.theme();
@@ -3114,15 +3110,6 @@ struct Place {
     schema: Option<String>,
 }
 
-fn placeholder_panel(text: &'static str, cx: &App) -> AnyElement {
-    div()
-        .p_3()
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
-        .child(text)
-        .into_any_element()
-}
-
 impl Focusable for Workspace {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -3353,9 +3340,6 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(Self::toggle_ai_panel))
             .on_action(cx.listener(Self::query_builder))
-            .on_action(cx.listener(|this, _: &ToggleProjectPanel, window, cx| {
-                this.toggle(SidePanel::Projects, window, cx)
-            }))
             .when(!cfg!(target_os = "macos"), |el| {
                 el.child(
                     div()
