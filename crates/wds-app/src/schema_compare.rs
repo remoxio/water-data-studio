@@ -11,7 +11,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{Select, SelectEvent};
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::schema_sync;
@@ -780,6 +780,7 @@ impl Render for SetupDialog {
             .text_color(muted)
             .truncate()
             .children(self.file.as_ref().map(|file| file.display().to_string()));
+        let last = self.moves.at_last(STEPS.len());
         let buttons = vec![
             back.into_any_element(),
             next.into_any_element(),
@@ -787,6 +788,7 @@ impl Render for SetupDialog {
                 .outline()
                 .label("Save…")
                 .min_w(px(80.))
+                .disabled(!last)
                 .tooltip("Save as a task, to open again or run with wds task")
                 .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))
                 .into_any_element(),
@@ -794,6 +796,7 @@ impl Render for SetupDialog {
                 .primary()
                 .label("Compare")
                 .min_w(px(80.))
+                .disabled(!last)
                 .on_click(cx.listener(|this, _, window, cx| this.compare(window, cx)))
                 .into_any_element(),
             wizard::cancel(false, cx).into_any_element(),

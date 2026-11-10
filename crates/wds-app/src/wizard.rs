@@ -48,6 +48,12 @@ impl Moves {
         }
         self.current = to;
     }
+
+    /// Whether it is at the last of `count` steps, where the wizard's work
+    /// is done once every step is filled in.
+    pub fn at_last(&self, count: usize) -> bool {
+        self.current + 1 == count
+    }
 }
 
 /// What a step's card, a Back or a Next does: moves to the step.

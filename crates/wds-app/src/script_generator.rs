@@ -1802,6 +1802,7 @@ impl Render for GeneratorDialog {
                 _ => "Generate",
             })
             .min_w(px(80.))
+            .disabled(!self.moves().at_last(STEPS.len()))
             .loading(busy)
             .on_click(cx.listener(|this, _, window, cx| this.generate(window, cx)));
         let buttons = vec![

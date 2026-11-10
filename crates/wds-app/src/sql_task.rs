@@ -8,7 +8,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::select::{Select, SelectEvent};
-use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_servers::registry::ServerRegistry;
@@ -480,6 +480,7 @@ impl Render for SqlDialog {
             .text_color(muted)
             .truncate()
             .children(self.file.as_ref().map(|file| file.display().to_string()));
+        let last = self.moves.at_last(STEPS.len());
         let buttons = vec![
             back.into_any_element(),
             next.into_any_element(),
@@ -487,6 +488,7 @@ impl Render for SqlDialog {
                 .outline()
                 .label("Save…")
                 .min_w(px(80.))
+                .disabled(!last)
                 .tooltip("Save as a task, to open again or run with wds task")
                 .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))
                 .into_any_element(),
@@ -494,6 +496,7 @@ impl Render for SqlDialog {
                 .primary()
                 .label("Open")
                 .min_w(px(80.))
+                .disabled(!last)
                 .tooltip("Open in a Query Analyzer on the database")
                 .on_click(cx.listener(|this, _, window, cx| this.open_query(window, cx)))
                 .into_any_element(),

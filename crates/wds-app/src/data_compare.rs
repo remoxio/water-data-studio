@@ -1153,6 +1153,7 @@ impl Render for DataCompareDialog {
             .text_color(muted)
             .truncate()
             .children(self.file.as_ref().map(|file| file.display().to_string()));
+        let last = self.moves.at_last(STEPS.len());
         let buttons = vec![
             back.into_any_element(),
             next.into_any_element(),
@@ -1160,7 +1161,7 @@ impl Render for DataCompareDialog {
                 .outline()
                 .label("Save…")
                 .min_w(px(80.))
-                .disabled(busy)
+                .disabled(busy || !last)
                 .tooltip("Save as a task, to open again or run with wds task")
                 .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))
                 .into_any_element(),
@@ -1168,6 +1169,7 @@ impl Render for DataCompareDialog {
                 .primary()
                 .label("Compare")
                 .min_w(px(80.))
+                .disabled(!last)
                 .loading(busy)
                 .on_click(cx.listener(|this, _, window, cx| this.compare(window, cx)))
                 .into_any_element(),
