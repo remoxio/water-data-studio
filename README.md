@@ -338,6 +338,9 @@ databases, what is compared or run, and the options. Save… keeps them in a
 task file (`.wds`, JSON) that File › Open, Open Recent and the Files panel open
 again at the steps, and that `wds task` runs. SQL Script opens its script, a
 file or SQL of its own, in a Query Analyzer on the database chosen.
+Every tool's steps open in a tab of the workspace, as tall as the tab; the tab
+closes once its work opens in a tab of its own, and asks first when it is
+closed while still working. A task file already open shows its tab.
 Tools › Schema Script Generator scripts the objects of a database or schema
 chosen in a few steps, in an order that runs: what an object needs comes
 first, foreign keys follow the tables and triggers come last, and the DROPs,

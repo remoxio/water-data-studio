@@ -1,8 +1,9 @@
-//! A wizard's steps: cards across the top, each with its picture, title,
-//! purpose and state, the current one lit; its page slides in from the side
-//! it was moved to, and Back and Next move between them.
+//! A wizard's steps, in a tab: cards across the top, each with its picture,
+//! title, purpose and state, the current one lit; its page slides in from
+//! the side it was moved to, and Back and Next move between them.
 
 use std::cmp::Ordering;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui_kit::component::animation::ease_in_out_cubic;
@@ -13,9 +14,14 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::icons::AppIcon;
+use crate::work_area::{self, Document, DocumentEvent};
+use crate::workspace::Workspace;
 
-pub const WIDTH: f32 = 960.;
-pub const BODY_HEIGHT: f32 = 630.;
+/// As wide as a wizard grows, so its fields stay near their labels and
+/// buttons on a wide screen.
+const MAX_WIDTH: f32 = 1400.;
+/// Why a wizard still working asks before its tab closes.
+pub const BUSY: &str = "It is not done yet; closing it now throws its work away.";
 /// How far a step's card points onwards.
 const ARROW: f32 = 18.;
 
@@ -289,20 +295,18 @@ pub fn back_next<V: 'static>(
     ]
 }
 
-pub fn cancel(busy: bool) -> Button {
+pub fn cancel<V: EventEmitter<DocumentEvent>>(busy: bool, cx: &mut Context<V>) -> Button {
     Button::new("cancel")
         .outline()
         .label("Cancel")
         .min_w(px(80.))
         .disabled(busy)
-        .on_click(|_, window, cx| {
-            use gpui_kit::component::WindowExt;
-            window.close_dialog(cx)
-        })
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(DocumentEvent::Close)))
 }
 
-/// A wizard's dialog: the steps, the page, and a bar with `status` on the
-/// left and `buttons` on the right.
+/// A wizard's tab: the steps, the page, and a bar with `status` on the left
+/// and `buttons` on the right.
+#[allow(clippy::too_many_arguments)]
 pub fn frame(
     header: impl IntoElement,
     page: AnyElement,
@@ -311,10 +315,13 @@ pub fn frame(
     status: impl IntoElement,
     buttons: Vec<AnyElement>,
     border: Hsla,
+    focus: &FocusHandle,
 ) -> impl IntoElement {
-    v_flex()
-        .w_full()
-        .h(px(BODY_HEIGHT))
+    let wizard = v_flex()
+        .size_full()
+        .max_w(px(MAX_WIDTH))
+        .min_w_0()
+        .p_4()
         .gap_4()
         .child(header)
         .child(
@@ -336,30 +343,54 @@ pub fn frame(
                 .border_color(border)
                 .child(v_flex().flex_1().min_w_0().gap_1().pr_4().child(status))
                 .children(buttons),
-        )
+        );
+    h_flex()
+        .size_full()
+        .justify_center()
+        .track_focus(focus)
+        .child(wizard)
 }
 
-/// Opens `view` as a wizard titled `title`; while `busy` it cannot be
-/// closed.
-pub fn open<V: Render>(
-    title: impl Into<SharedString>,
+/// Opens `view` in a tab of the workspace.
+pub fn open<V: Document>(
+    workspace: WeakEntity<Workspace>,
     view: Entity<V>,
-    busy: fn(&V) -> bool,
     window: &mut Window,
     cx: &mut App,
 ) {
-    use gpui_kit::component::WindowExt;
-    let title = title.into();
-    window.open_dialog(cx, move |dialog, window, cx| {
-        let free = window.viewport_size().height - px(BODY_HEIGHT + 80.);
-        let busy = busy(view.read(cx));
-        dialog
-            .title(title.clone())
-            .width(px(WIDTH))
-            .margin_top((free / 2.).max(px(16.)))
-            .overlay_closable(false)
-            .close_button(!busy)
-            .keyboard(!busy)
-            .child(view.clone())
+    // The workspace may be the one asking.
+    window.defer(cx, move |window, cx| {
+        let _ = workspace.update(cx, |workspace, cx| {
+            workspace.open_document(view, window, cx)
+        });
     });
+}
+
+/// The wizard is done: its tab closes, and the tab `into` is shown when its
+/// work went there.
+pub fn done<V: EventEmitter<DocumentEvent>>(
+    workspace: &WeakEntity<Workspace>,
+    into: Option<EntityId>,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) {
+    if let Some(id) = into {
+        let _ = workspace.update(cx, |workspace, cx| workspace.show_document(id, window, cx));
+    }
+    cx.emit(DocumentEvent::Done);
+}
+
+/// A tab's title: the tool's `name`, and the task file's when there is one.
+pub fn title(name: &str, file: Option<&Path>) -> SharedString {
+    match file.and_then(Path::file_name) {
+        Some(file) => format!("{name}: {}", file.to_string_lossy()).into(),
+        None => name.to_owned().into(),
+    }
+}
+
+/// The task `file` once `from` is renamed to `to`.
+pub fn file_moved(file: &mut Option<PathBuf>, from: &Path, to: &Path) {
+    if let Some(moved) = file.as_deref().and_then(|f| work_area::moved(f, from, to)) {
+        *file = Some(moved);
+    }
 }

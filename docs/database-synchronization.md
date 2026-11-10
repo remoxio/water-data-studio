@@ -13,7 +13,7 @@ may be different hosts and versions.
 - A task file (`.wds`) saved from its steps, from File › Open, Open Recent or
   the Files panel; `wds task` runs one on the command line.
 
-Its three steps remember the last comparison:
+Its three steps, in a tab of the workspace, remember the last comparison:
 
 1. **Databases:** each side's server and database; a button swaps the sides.
 2. **Objects:** the source's schemas (All, None) and the kinds of objects. When

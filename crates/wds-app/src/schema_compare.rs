@@ -4,14 +4,14 @@
 //! target like the source. The steps save as a task file.
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{Select, SelectEvent};
-use gpui_kit::component::{ActiveTheme, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::schema_sync;
@@ -30,6 +30,7 @@ use crate::servers::{ServerId, id_of, name_of};
 use crate::table_form::{Choice, choice, picked};
 use crate::task_file;
 use crate::wizard::{self, Card, Moves};
+use crate::work_area::{Document, DocumentEvent};
 
 pub const TITLE: &str = "Schema Compare";
 
@@ -122,8 +123,9 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let workspace = services.workspace.clone();
     let view = cx.new(|cx| SetupDialog::new(services, settings, into, file, window, cx));
-    wizard::open(TITLE, view, |_| false, window, cx);
+    wizard::open(workspace, view, window, cx);
 }
 
 struct SidePanel {
@@ -154,6 +156,7 @@ struct SetupDialog {
     /// The task file the steps came from or were saved in.
     file: Option<PathBuf>,
     moves: Moves,
+    focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -219,6 +222,7 @@ impl SetupDialog {
             into,
             file,
             moves: Moves::default(),
+            focus: cx.focus_handle(),
             settings,
             _subscriptions: subscriptions,
         };
@@ -513,7 +517,6 @@ impl SetupDialog {
         let Some(settings) = self.ready(window, cx) else {
             return;
         };
-        window.close_dialog(cx);
         schema_compare_view::start(
             self.services.clone(),
             settings,
@@ -521,6 +524,8 @@ impl SetupDialog {
             window,
             cx,
         );
+        let shown = self.into.as_ref().map(|view| view.entity_id());
+        wizard::done(&self.services.workspace, shown, window, cx);
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -770,11 +775,11 @@ impl Render for SetupDialog {
         let go: wizard::Go<Self> = |this, step, window, cx| this.go(step, window, cx);
         let header = wizard::header(&STEPS, self.moves, false, go, cx);
         let [back, next] = wizard::back_next(self.moves, STEPS.len(), false, go, cx);
-        let status = div().text_sm().text_color(muted).truncate().children(
-            (self.file.as_ref())
-                .and_then(|file| file.file_name())
-                .map(|name| name.to_string_lossy().into_owned()),
-        );
+        let status = div()
+            .text_sm()
+            .text_color(muted)
+            .truncate()
+            .children(self.file.as_ref().map(|file| file.display().to_string()));
         let buttons = vec![
             back.into_any_element(),
             next.into_any_element(),
@@ -791,8 +796,41 @@ impl Render for SetupDialog {
                 .min_w(px(80.))
                 .on_click(cx.listener(|this, _, window, cx| this.compare(window, cx)))
                 .into_any_element(),
-            wizard::cancel(false).into_any_element(),
+            wizard::cancel(false, cx).into_any_element(),
         ];
-        wizard::frame(header, page, self.moves, false, status, buttons, border)
+        let moves = self.moves;
+        wizard::frame(
+            header,
+            page,
+            moves,
+            false,
+            status,
+            buttons,
+            border,
+            &self.focus,
+        )
+    }
+}
+
+impl EventEmitter<DocumentEvent> for SetupDialog {}
+
+impl Focusable for SetupDialog {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Document for SetupDialog {
+    fn title(&self, _: &App) -> SharedString {
+        wizard::title(TITLE, self.file.as_deref())
+    }
+
+    fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
+    }
+
+    fn file_moved(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
+        wizard::file_moved(&mut self.file, from, to);
+        cx.notify();
     }
 }

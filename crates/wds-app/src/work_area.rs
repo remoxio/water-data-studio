@@ -417,7 +417,18 @@ impl WorkArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        match self.tabs.iter().position(|tab| tab.edits(path, cx)) {
+        let ix = self.tabs.iter().position(|tab| tab.edits(path, cx));
+        self.show_at(ix, window, cx)
+    }
+
+    /// Shows the tab of the document `id`; whether there is one.
+    pub fn show(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let ix = self.tabs.iter().position(|tab| tab.id() == id);
+        self.show_at(ix, window, cx)
+    }
+
+    fn show_at(&mut self, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match ix {
             Some(ix) => {
                 self.activate(ix, window, cx);
                 true

@@ -2075,6 +2075,24 @@ impl Workspace {
             .update(cx, |area, cx| area.open(document, window, cx));
     }
 
+    /// Shows the tab of the document `id`; whether there is one.
+    pub(crate) fn show_document(
+        &mut self,
+        id: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let areas: Vec<Entity<WorkArea>> =
+            self.areas.iter().map(|area| area.view.clone()).collect();
+        for area in areas {
+            if area.update(cx, |area, cx| area.show(id, window, cx)) {
+                self.active_area = area.entity_id();
+                return true;
+            }
+        }
+        false
+    }
+
     /// Opens with the last compare's settings, or with the table selected in
     /// the server tree as the source.
     fn data_compare(&mut self, _: &DataCompare, window: &mut Window, cx: &mut Context<Self>) {

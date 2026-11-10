@@ -8,7 +8,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::select::{Select, SelectEvent};
-use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_servers::registry::ServerRegistry;
@@ -24,6 +24,7 @@ use crate::table_form::{Choice, choice, picked};
 use crate::task_file;
 use crate::text_file::TextFile;
 use crate::wizard::{self, Card, Moves};
+use crate::work_area::{Document, DocumentEvent};
 
 pub const TITLE: &str = "SQL Script";
 
@@ -115,8 +116,9 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let workspace = services.workspace.clone();
     let view = cx.new(|cx| SqlDialog::new(services, settings, file, window, cx));
-    wizard::open(TITLE, view, |_| false, window, cx);
+    wizard::open(workspace, view, window, cx);
 }
 
 struct SqlDialog {
@@ -131,6 +133,7 @@ struct SqlDialog {
     /// The task file the steps came from or were saved in.
     file: Option<PathBuf>,
     moves: Moves,
+    focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -195,6 +198,7 @@ impl SqlDialog {
             separator,
             file,
             moves: Moves::default(),
+            focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
         if !settings.server.is_empty() {
@@ -342,7 +346,6 @@ impl SqlDialog {
             },
             None => (None, settings.sql.clone()),
         };
-        window.close_dialog(cx);
         let _ = self.services.workspace.update(cx, |workspace, cx| {
             let query = workspace.open_query(
                 &settings.server,
@@ -356,6 +359,7 @@ impl SqlDialog {
                 query.update(cx, |query, cx| query.set_file(file, cx));
             }
         });
+        wizard::done(&self.services.workspace, None, window, cx);
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -471,11 +475,11 @@ impl Render for SqlDialog {
         let go: wizard::Go<Self> = |this, step, window, cx| this.go(step, window, cx);
         let header = wizard::header(&STEPS, self.moves, false, go, cx);
         let [back, next] = wizard::back_next(self.moves, STEPS.len(), false, go, cx);
-        let status = div().text_sm().text_color(muted).truncate().children(
-            (self.file.as_ref())
-                .and_then(|file| file.file_name())
-                .map(|name| name.to_string_lossy().into_owned()),
-        );
+        let status = div()
+            .text_sm()
+            .text_color(muted)
+            .truncate()
+            .children(self.file.as_ref().map(|file| file.display().to_string()));
         let buttons = vec![
             back.into_any_element(),
             next.into_any_element(),
@@ -493,8 +497,41 @@ impl Render for SqlDialog {
                 .tooltip("Open in a Query Analyzer on the database")
                 .on_click(cx.listener(|this, _, window, cx| this.open_query(window, cx)))
                 .into_any_element(),
-            wizard::cancel(false).into_any_element(),
+            wizard::cancel(false, cx).into_any_element(),
         ];
-        wizard::frame(header, page, self.moves, false, status, buttons, border)
+        let moves = self.moves;
+        wizard::frame(
+            header,
+            page,
+            moves,
+            false,
+            status,
+            buttons,
+            border,
+            &self.focus,
+        )
+    }
+}
+
+impl EventEmitter<DocumentEvent> for SqlDialog {}
+
+impl Focusable for SqlDialog {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Document for SqlDialog {
+    fn title(&self, _: &App) -> SharedString {
+        wizard::title(TITLE, self.file.as_deref())
+    }
+
+    fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
+    }
+
+    fn file_moved(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
+        wizard::file_moved(&mut self.file, from, to);
+        cx.notify();
     }
 }

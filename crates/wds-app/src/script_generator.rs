@@ -16,9 +16,7 @@ use gpui_kit::component::progress::Progress as Bar;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{Select, SelectEvent};
-use gpui_kit::component::{
-    ActiveTheme, Disableable, IndexPath, Sizable, WindowExt, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme, Disableable, IndexPath, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::scripts::{Reads, Scripted};
@@ -44,6 +42,7 @@ use crate::server_tree::{Picked, ServerTree};
 use crate::servers::ServerId;
 use crate::table_form::{Choice, choice, input, picked};
 use crate::wizard::{self, Card, Moves};
+use crate::work_area::{Document, DocumentEvent};
 
 const ALL_SCHEMAS: &str = "All schemas";
 /// A session with no role.
@@ -485,9 +484,9 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let title = settings.title();
+    let workspace = services.workspace.clone();
     let view = cx.new(|cx| GeneratorDialog::new(services, settings, chosen, into, window, cx));
-    wizard::open(title, view, |view| view.progress.is_some(), window, cx);
+    wizard::open(workspace, view, window, cx);
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -546,6 +545,7 @@ struct GeneratorDialog {
     moved_from: Step,
     moves: usize,
     into: Option<Tab>,
+    focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -680,6 +680,7 @@ impl GeneratorDialog {
             moved_from: Step::Server,
             moves: 0,
             into,
+            focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
         this.folders = this.dialect_folders(cx);
@@ -1086,16 +1087,17 @@ impl GeneratorDialog {
                 cx.notify();
                 match result {
                     Ok(script) => {
-                        window.close_dialog(cx);
                         let last = settings.clone();
-                        let _ = services
-                            .workspace
-                            .update(cx, |workspace, _| workspace.remember_script(last));
+                        let workspace = services.workspace.clone();
+                        let _ =
+                            workspace.update(cx, |workspace, _| workspace.remember_script(last));
                         let into = match into {
                             Some(Tab::Script(view)) => Some(view),
                             _ => None,
                         };
+                        let shown = into.as_ref().map(|view| view.entity_id());
                         show(services, settings, script, into, window, cx);
+                        wizard::done(&workspace, shown, window, cx);
                     }
                     Err(err) => Message::error(this.settings.title(), err).show(window, cx),
                 }
@@ -1143,13 +1145,16 @@ impl GeneratorDialog {
             .filter(|path| path.exists())
             .collect();
         let (services, into) = (self.services.clone(), self.into.clone());
+        let this = cx.entity().downgrade();
         let start = move |window: &mut Window, cx: &mut App| {
-            window.close_dialog(cx);
             let into = match into {
                 Some(Tab::Export(view)) => Some(view),
                 _ => None,
             };
+            let shown = into.as_ref().map(|view| view.entity_id());
+            let workspace = services.workspace.clone();
             export_data::start(services, settings, objects, into, window, cx);
+            let _ = this.update(cx, |_, cx| wizard::done(&workspace, shown, window, cx));
         };
         match existing.as_slice() {
             [] => start(window, cx),
@@ -1346,16 +1351,17 @@ impl GeneratorDialog {
                 cx.notify();
                 match result {
                     Ok(diagram) => {
-                        window.close_dialog(cx);
                         let last = settings.clone();
-                        let _ = services
-                            .workspace
-                            .update(cx, |workspace, _| workspace.remember_script(last));
+                        let workspace = services.workspace.clone();
+                        let _ =
+                            workspace.update(cx, |workspace, _| workspace.remember_script(last));
                         let into = match into {
                             Some(Tab::Diagram(view)) => Some(view),
                             _ => None,
                         };
+                        let shown = into.as_ref().map(|view| view.entity_id());
                         er_view::show(services, settings, diagram, into, window, cx);
+                        wizard::done(&workspace, shown, window, cx);
                     }
                     Err(err) => Message::error(this.settings.title(), err).show(window, cx),
                 }
@@ -1802,8 +1808,48 @@ impl Render for GeneratorDialog {
             back.into_any_element(),
             next.into_any_element(),
             generate.into_any_element(),
-            wizard::cancel(busy).into_any_element(),
+            wizard::cancel(busy, cx).into_any_element(),
         ];
-        wizard::frame(header, body, self.moves(), busy, status, buttons, border)
+        let moves = self.moves();
+        wizard::frame(
+            header,
+            body,
+            moves,
+            busy,
+            status,
+            buttons,
+            border,
+            &self.focus,
+        )
+    }
+}
+
+impl EventEmitter<DocumentEvent> for GeneratorDialog {}
+
+impl Focusable for GeneratorDialog {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Document for GeneratorDialog {
+    fn title(&self, cx: &App) -> SharedString {
+        let title = self.settings.title();
+        match self.services.name(&self.server, cx) {
+            name if self.server.is_empty() || name.is_empty() => title.into(),
+            name => format!("{title}: {name}").into(),
+        }
+    }
+
+    fn server(&self) -> Option<&ServerId> {
+        Some(&self.server).filter(|server| !server.is_empty())
+    }
+
+    fn has_changes(&self, _: &App) -> bool {
+        self.progress.is_some()
+    }
+
+    fn discard_text(&self) -> &'static str {
+        wizard::BUSY
     }
 }
