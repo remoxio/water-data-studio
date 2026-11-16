@@ -324,7 +324,7 @@ Query windows complete the server's keywords, schemas, their
 objects after `schema.`, columns after a table or its alias and `.`, and the
 columns of the statement's tables on their own
 (Query › Auto Complete; Ctrl+Space shows the list); the lists are read as needed and kept
-until Query › Refresh Auto Schema. A schema's menu creates, drops and shows schemas, and writes their
+until Query › Refresh Auto Complete. A schema's menu creates, drops and shows schemas, and writes their
 CREATE and DROP scripts into a query window. A table's menu writes its
 SELECT, INSERT, UPDATE and DELETE templates, CREATE (Full adds storage,
 comments, indexes, triggers and grants), DROP, GRANT and REVOKE, following
@@ -346,7 +346,7 @@ chosen in a few steps, in an order that runs: what an object needs comes
 first, foreign keys follow the tables and triggers come last, and the DROPs,
 when asked for, go first in reverse. The script opens in a tab, which opens
 the steps again, generates again and saves to a file.
-File › New › ER Diagram (or Tools › ER Diagram Generator) draws a
+File › New › ER Diagram draws a
 database's or schema's tables and views with their foreign keys. Boxes drag
 into place; Save keeps the diagram in a `.wdsdiagram` file (JSON) with where
 its boxes are, which File › Open and Open Recent open again without the
@@ -452,7 +452,7 @@ the values of its parameters: `:name`, `${name}`, `?` (not on PostgreSQL,
 where it is a JSON operator) and, on Oracle, `&name`; values go into the SQL
 as written and are offered again next time. Settings › General › Query
 Execution turns either question off; Query › Ask for Parameters (the
-toolbar's `(x)`) is the same switch. Query › Disconnect closes a window's
+toolbar's `(x)`) is the same switch. Query › Connection › Disconnect closes a window's
 connection, which the next run opens again, Reconnect opens a new one at
 once, and Change Server moves the window, its script kept, to another
 server, its results gone; Reconnect All Windows and Disconnect All Windows

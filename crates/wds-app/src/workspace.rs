@@ -762,7 +762,7 @@ impl Workspace {
         }
     }
 
-    /// Query › Reconnect All Windows and Disconnect All Windows: every Query
+    /// Query › Connection › Reconnect All Windows and Disconnect All Windows: every Query
     /// Analyzer of this window.
     fn disconnect_queries(&mut self, reconnect: bool, window: &mut Window, cx: &mut Context<Self>) {
         let queries: Vec<Entity<QueryWindow>> = self
@@ -2397,7 +2397,7 @@ impl Workspace {
         window.push_notification(Notification::info(text), cx);
     }
 
-    /// File › New › ER Diagram and Tools › ER Diagram Generator, at the
+    /// File › New › ER Diagram and the tree's ER Diagram Generator, at the
     /// tables of the database, schema or folder chosen in the tree, else as
     /// it was last.
     fn er_diagram_generator(

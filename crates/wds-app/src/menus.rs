@@ -1,7 +1,6 @@
-//! The main menu bar. Structure and order follow Aqua Data Studio's menus
-//! as seen in the running application; the keys are Water Data Studio's,
-//! which [`keymap`]'s profiles change. Items without an implementation
-//! dispatch [`Pending`], which says so.
+//! The main menu bar: what works, and the few items worth building, which
+//! dispatch [`Pending`]. The keys are Water Data Studio's, which
+//! [`keymap`]'s profiles change.
 //!
 //! On macOS the menu bar starts with the application menu, as macOS apps'
 //! does: About, Settings, Services, Hide and Quit. Elsewhere Settings and
@@ -20,6 +19,7 @@ use serde_json::Value;
 
 use crate::keymap::{self, Command, Place};
 use crate::options::{self, Options};
+use crate::tree_menu::NewServerGroup;
 
 actions!(
     wds,
@@ -419,11 +419,6 @@ impl Builder {
         self.bind(label, keys, action, Place::Documents)
     }
 
-    /// Keys of an editor's own, which the panels' keys leave to it.
-    fn editor_pending(&mut self, label: &'static str, keys: &str) -> MenuItem {
-        self.pending_in(label, keys, Place::Editor)
-    }
-
     /// A command on the server tree's selection. Its keys (Delete, Insert, …)
     /// also edit text, so they work only while the tree has focus.
     fn tree_action<A: Action + Clone>(
@@ -433,10 +428,6 @@ impl Builder {
         action: A,
     ) -> MenuItem {
         self.bind(label, keys, action, Place::ServerTree)
-    }
-
-    fn tree_pending(&mut self, label: &'static str, keys: &str) -> MenuItem {
-        self.pending_in(label, keys, Place::ServerTree)
     }
 
     fn submenu(
@@ -492,7 +483,7 @@ impl Builder {
                 items.extend(b.grouped(POSTGRES_DBA_TOOLS));
             }
             if items.is_empty() {
-                items.push(b.pending("Not available yet", ""));
+                items.push(MenuItem::action("None for this server", About).disabled(true));
             }
             items
         })
@@ -559,10 +550,7 @@ fn menu(
 
 /// Server › DBA Tools of PostgreSQL, in groups. The server tree's menus
 /// offer the same.
-pub const POSTGRES_DBA_TOOLS: &[&[&str]] = &[
-    &["Instance Manager"],
-    &["Storage Manager", "Security Manager", "Session Manager"],
-];
+pub const POSTGRES_DBA_TOOLS: &[&[&str]] = &[&["Session Manager"]];
 
 /// The application menu, which macOS titles with the app's name.
 fn app_menu(b: &mut Builder) -> Menu {
@@ -595,29 +583,17 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 b.submenu("New", |b| {
                     vec![
                         b.action("Query Analyzer", "secondary-n", QueryAnalyzer),
-                        b.pending("Query Analyzer Clone", ""),
-                        b.pending("Query Analyzer Clone with Content", ""),
-                        MenuItem::separator(),
                         b.action("Query Builder", "secondary-k b", QueryBuilder),
                         b.action("ER Diagram", "", ErDiagramGenerator),
-                        b.pending("Project", ""),
                     ]
                 }),
-                b.action("Open...", "", Open),
+                b.action("Open...", "secondary-o", Open),
                 b.open_recent(),
-                sep(),
-                b.pending("New in Current Window", ""),
-                b.pending("Open in Current Window", "secondary-o"),
                 sep(),
                 b.action("Save", "secondary-s", Save),
                 b.action("Save As...", "secondary-shift-s", SaveAs),
                 b.pending("Save All", ""),
                 b.action("Save Results", "secondary-r", SaveResults),
-                sep(),
-                b.pending("Print", "secondary-p"),
-                sep(),
-                b.pending("Mount Directory", ""),
-                b.pending("Unmount Directory", ""),
                 sep(),
             ]
             .into_iter()
@@ -632,12 +608,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                     .into_iter()
                     .flatten(),
             )
-            .chain([
-                b.action("New Window", "secondary-shift-n", NewWindow),
-                b.pending("Set Window Title", ""),
-                sep(),
-                b.pending("Proxy Settings", ""),
-            ])
+            .chain([b.action("New Window", "secondary-shift-n", NewWindow)])
             .chain((!mac).then(|| b.action("Settings", "secondary-,", ShowSettings)))
             .chain([
                 sep(),
@@ -648,14 +619,12 @@ fn build(b: &mut Builder) -> Vec<Menu> {
         }),
         menu(b, "Edit", |b| {
             vec![
-                b.action("Cut", "", Cut),
-                b.action("Copy", "", Copy),
-                b.action("Paste", "", Paste),
-                b.pending("Paste ...", "secondary-shift-v"),
-                sep(),
                 b.action("Undo", "", Undo),
                 b.action("Redo", "secondary-shift-z | pc:ctrl-y", Redo),
                 sep(),
+                b.action("Cut", "", Cut),
+                b.action("Copy", "", Copy),
+                b.action("Paste", "", Paste),
                 b.action("Select All", "", SelectAll),
                 sep(),
                 b.action("Find", "secondary-f", Search),
@@ -665,20 +634,156 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                     "pc:shift-f3 | mac:cmd-shift-g",
                     FindPrevious,
                 ),
-                b.action("Replace", "pc:secondary-h | mac:cmd-alt-f", Replace),
                 b.document_action(
                     "Find Word at Caret",
                     "pc:secondary-f3 | mac:cmd-e",
                     FindWordAtCaret,
                 ),
+                b.action("Replace", "pc:secondary-h | mac:cmd-alt-f", Replace),
+                sep(),
                 b.pending("Go to Line...", "pc:secondary-g | mac:ctrl-g"),
+            ]
+        }),
+        menu(b, "Server", |b| {
+            vec![
+                b.tree_action("Register Server", "pc:insert", RegisterServer),
+                b.tree_action(
+                    "Register Server Clone",
+                    "pc:shift-insert",
+                    RegisterServerClone,
+                ),
+                b.tree_action(
+                    "Unregister Server",
+                    "pc:delete | mac:cmd-backspace",
+                    UnregisterServer,
+                ),
+                b.action("New Server Group...", "", NewServerGroup),
                 sep(),
-                b.pending("Toggle Bookmark", "secondary-k secondary-k"),
-                b.pending("Previous Bookmark", "secondary-k secondary-p"),
-                b.pending("Next Bookmark", "secondary-k secondary-n"),
+                b.tree_action("Connect", "pc:secondary-insert | mac:cmd-down", Connect),
+                b.tree_action("Disconnect", "secondary-delete", Disconnect),
+                b.action("Reconnect", "", Reconnect),
                 sep(),
-                b.query_action("Text to Lower Case", "secondary-l", ToLowerCase),
-                b.query_action("Text to Upper Case", "secondary-u", ToUpperCase),
+                b.action("Server Properties", "secondary-shift-p", ServerProperties),
+                b.action("Support Information", "", ServerSupportInformation),
+                sep(),
+                b.dba_tools(),
+            ]
+        }),
+        menu(b, "Query", |b| {
+            vec![
+                b.action("Execute", "mac:cmd-enter | f5 | pc:secondary-e", Execute),
+                b.query_action(
+                    "Execute Current",
+                    "pc:secondary-enter | mac:ctrl-enter",
+                    ExecuteCurrent,
+                ),
+                b.query_action("Execute Explain", "secondary-shift-enter", ExecuteExplain),
+                b.query_action("Execute Explain Analyze", "", ExecuteExplainAnalyze),
+                b.query_action("Stop", "mac:cmd-. | shift-f5", StopQuery),
+                sep(),
+                b.submenu("Results", |b| {
+                    vec![
+                        b.query_action("Show or Hide", "secondary-shift-h", ResultsToggle),
+                        MenuItem::separator(),
+                        b.query_action("Grid", "pc:secondary-shift-g | mac:cmd-alt-g", ResultsGrid),
+                        b.query_action("Form", "secondary-shift-f", ResultsForm),
+                        b.query_action("Text", "secondary-shift-t", ResultsText),
+                    ]
+                }),
+                b.query_action("Show DBMS_OUTPUT", "alt-f9", ToggleServerOutput)
+                    .checked(b.query.server_output == Some(true))
+                    .disabled(b.query.server_output.is_none()),
+                b.query_action("Describe", "secondary-d", Describe),
+                sep(),
+                b.query_action("Auto Commit", "secondary-shift-a", ToggleAutoCommit)
+                    .checked(b.query.auto_commit),
+                b.query_action("Commit", "secondary-shift-c", CommitTransaction),
+                b.query_action("Rollback", "secondary-shift-r", RollbackTransaction),
+                sep(),
+                b.submenu("Connection", |b| {
+                    vec![
+                        b.query_action("Reconnect", "pc:secondary-shift-insert", ReconnectQuery),
+                        b.query_action("Disconnect", "", DisconnectQuery),
+                        b.query_action("Change Server...", "", ChangeServer),
+                        MenuItem::separator(),
+                        b.action("Reconnect All Windows", "", ReconnectAllQueries),
+                        b.action("Disconnect All Windows", "", DisconnectAllQueries),
+                    ]
+                }),
+                sep(),
+                b.action("Ask for Parameters", "", ToggleParameters)
+                    .checked(b.parameters),
+                b.action("Auto Complete", "", ToggleAutoComplete)
+                    .checked(b.auto_complete),
+                b.action(
+                    "Refresh Auto Complete",
+                    "secondary-shift-e",
+                    RefreshAutoSchema,
+                ),
+                sep(),
+                b.pending("SQL History", "secondary-k h"),
+            ]
+        }),
+        menu(b, "Code", |b| {
+            vec![
+                b.submenu("New Statement", |b| {
+                    vec![
+                        b.query_action("SELECT", "secondary-k s", NewSelect),
+                        b.query_action("INSERT", "secondary-k i", NewInsert),
+                        b.query_action("UPDATE", "secondary-k u", NewUpdate),
+                        b.query_action("DELETE", "secondary-k d", NewDelete),
+                    ]
+                }),
+                b.query_action("Fill In Columns", "secondary-k c", FillInColumns),
+                b.query_action(
+                    "Fill In Columns with Aliases",
+                    "secondary-k x",
+                    FillInAliasedColumns,
+                ),
+                b.query_action("Fill In Value Placeholders", "secondary-k v", FillInValues),
+                sep(),
+                b.query_action("Toggle Line Comment", "secondary-/", ToggleLineComment),
+                b.query_action(
+                    "Toggle Block Comment",
+                    "pc:secondary-shift-/ | mac:shift-alt-a",
+                    ToggleBlockComment,
+                ),
+                b.query_action(
+                    "Toggle Statement Comment",
+                    "secondary-alt-/",
+                    ToggleStatementComment,
+                ),
+                sep(),
+                b.submenu("Change Case", |b| {
+                    vec![
+                        b.query_action("Text to Upper Case", "secondary-u", ToUpperCase),
+                        b.query_action("Text to Lower Case", "secondary-l", ToLowerCase),
+                        MenuItem::separator(),
+                        b.query_action(
+                            "Keywords and Names to Upper Case",
+                            "secondary-k secondary-u",
+                            SqlToUpperCase,
+                        ),
+                        b.query_action(
+                            "Keywords and Names to Lower Case",
+                            "secondary-k secondary-l",
+                            SqlToLowerCase,
+                        ),
+                        b.query_action(
+                            "Keywords Upper, Names Lower",
+                            "",
+                            KeywordsUpperNamesLower,
+                        ),
+                    ]
+                }),
+                b.query_action(
+                    "Convert to Value List...",
+                    "secondary-k o",
+                    ConvertToValueList,
+                ),
+                sep(),
+                b.query_action("Format Statement", "secondary-b", FormatStatement),
+                b.query_action("Format Script", "secondary-shift-b", FormatScript),
                 sep(),
                 b.submenu("Code Folding", |b| {
                     vec![
@@ -700,151 +805,6 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                         ),
                     ]
                 }),
-                sep(),
-                b.editor_pending("Next Highlighted Error", "f8"),
-                b.pending("Previous Highlighted Error", "shift-f8"),
-                sep(),
-                b.pending("Next Change", "alt-f5"),
-                b.pending("Previous Change", "shift-alt-f5"),
-            ]
-        }),
-        menu(b, "Server", |b| {
-            vec![
-                b.pending("New Server Group", ""),
-                b.tree_pending("Delete Server Group", "pc:delete | mac:cmd-backspace"),
-                sep(),
-                b.tree_action("Register Server", "pc:insert", RegisterServer),
-                b.tree_action(
-                    "Register Server Clone",
-                    "pc:shift-insert",
-                    RegisterServerClone,
-                ),
-                b.tree_action(
-                    "Unregister Server",
-                    "pc:delete | mac:cmd-backspace",
-                    UnregisterServer,
-                ),
-                sep(),
-                b.tree_action("Connect", "pc:secondary-insert | mac:cmd-down", Connect),
-                b.tree_action("Disconnect", "secondary-delete", Disconnect),
-                b.action("Reconnect", "", Reconnect),
-                sep(),
-                b.action("Server Properties", "secondary-shift-p", ServerProperties),
-                b.action("Support Information", "", ServerSupportInformation),
-                sep(),
-                b.dba_tools(),
-            ]
-        }),
-        menu(b, "Query", |b| {
-            vec![
-                b.pending("Parse", "pc:secondary-f5"),
-                b.action("Execute", "mac:cmd-enter | f5 | pc:secondary-e", Execute),
-                b.submenu("Results", |b| {
-                    vec![
-                        b.query_action("Show or Hide", "secondary-shift-h", ResultsToggle),
-                        MenuItem::separator(),
-                        b.query_action("Grid", "pc:secondary-shift-g | mac:cmd-alt-g", ResultsGrid),
-                        b.query_action("Form", "secondary-shift-f", ResultsForm),
-                        b.query_action("Text", "secondary-shift-t", ResultsText),
-                    ]
-                }),
-                b.query_action(
-                    "Execute Current",
-                    "pc:secondary-enter | mac:ctrl-enter",
-                    ExecuteCurrent,
-                ),
-                b.query_action("Execute Explain", "secondary-shift-enter", ExecuteExplain),
-                b.query_action("Execute Explain Analyze", "", ExecuteExplainAnalyze),
-                b.query_action("Stop", "mac:cmd-. | shift-f5", StopQuery),
-                sep(),
-                b.query_action("Describe", "secondary-d", Describe),
-                b.action("Ask for Parameters", "", ToggleParameters)
-                    .checked(b.parameters),
-                sep(),
-                b.query_action("Auto Commit", "secondary-shift-a", ToggleAutoCommit)
-                    .checked(b.query.auto_commit),
-                b.query_action("Commit", "secondary-shift-c", CommitTransaction),
-                b.query_action("Rollback", "secondary-shift-r", RollbackTransaction),
-                sep(),
-                b.query_action("Reconnect", "pc:secondary-shift-insert", ReconnectQuery),
-                b.query_action("Disconnect", "", DisconnectQuery),
-                b.query_action("Change Server...", "", ChangeServer),
-                b.action("Reconnect All Windows", "", ReconnectAllQueries),
-                b.action("Disconnect All Windows", "", DisconnectAllQueries),
-                sep(),
-                b.action("Auto Complete", "", ToggleAutoComplete)
-                    .checked(b.auto_complete),
-                b.pending("Auto On All Schemas", "secondary-shift-o"),
-                b.action(
-                    "Refresh Auto Schema",
-                    "secondary-shift-e",
-                    RefreshAutoSchema,
-                ),
-                sep(),
-                b.pending("SQL History", "secondary-k h"),
-                sep(),
-                b.pending("Show Text", "secondary-shift-f7"),
-                b.pending("Show Text History", "secondary-shift-f8"),
-                b.query_action("Show DBMS_OUTPUT", "alt-f9", ToggleServerOutput)
-                    .checked(b.query.server_output == Some(true))
-                    .disabled(b.query.server_output.is_none()),
-                b.pending("Show Grid", "secondary-shift-f10"),
-                b.pending("Show Pivot Grid", ""),
-                b.pending("Show Form", ""),
-                b.pending("Show Execution Plan", "alt-f11"),
-                b.pending("Show Client Statistics", "alt-f12"),
-            ]
-        }),
-        menu(b, "Code", |b| {
-            vec![
-                b.submenu("New Statement", |b| {
-                    vec![
-                        b.query_action("SELECT", "secondary-k s", NewSelect),
-                        b.query_action("INSERT", "secondary-k i", NewInsert),
-                        b.query_action("UPDATE", "secondary-k u", NewUpdate),
-                        b.query_action("DELETE", "secondary-k d", NewDelete),
-                    ]
-                }),
-                sep(),
-                b.query_action("Fill In Columns", "secondary-k c", FillInColumns),
-                b.query_action(
-                    "Fill In Columns with Aliases",
-                    "secondary-k x",
-                    FillInAliasedColumns,
-                ),
-                b.query_action("Fill In Value Placeholders", "secondary-k v", FillInValues),
-                sep(),
-                b.query_action("Toggle Line Comment", "secondary-/", ToggleLineComment),
-                b.query_action(
-                    "Toggle Block Comment",
-                    "pc:secondary-shift-/ | mac:shift-alt-a",
-                    ToggleBlockComment,
-                ),
-                b.query_action(
-                    "Toggle Statement Comment",
-                    "secondary-alt-/",
-                    ToggleStatementComment,
-                ),
-                sep(),
-                b.query_action(
-                    "Keywords and Names to Upper Case",
-                    "secondary-k secondary-u",
-                    SqlToUpperCase,
-                ),
-                b.query_action(
-                    "Keywords and Names to Lower Case",
-                    "secondary-k secondary-l",
-                    SqlToLowerCase,
-                ),
-                b.query_action("Keywords Upper, Names Lower", "", KeywordsUpperNamesLower),
-                b.query_action(
-                    "Convert to Value List...",
-                    "secondary-k o",
-                    ConvertToValueList,
-                ),
-                sep(),
-                b.query_action("Format Statement", "secondary-b", FormatStatement),
-                b.query_action("Format Script", "secondary-shift-b", FormatScript),
             ]
         }),
         menu(b, "Tools", |b| {
@@ -858,7 +818,6 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                 sep(),
                 b.action("Schema Script Generator", "", SchemaScriptGenerator),
                 b.action("Server Script Generator", "", ServerScriptGenerator),
-                b.action("ER Diagram Generator", "", ErDiagramGenerator),
                 b.action("Random Table and Data Generator", "", RandomDataGenerator),
                 sep(),
                 b.action("Data Masking", "secondary-k m", DataMasking),
@@ -866,14 +825,6 @@ fn build(b: &mut Builder) -> Vec<Menu> {
         }),
         menu(b, "Window", |b| {
             vec![
-                b.pending("Show/Hide Editor Window", ""),
-                b.pending("Show/Hide Query Results", ""),
-                sep(),
-                b.action(
-                    "Restore/Hide All Panels",
-                    "secondary-shift-f12",
-                    ToggleAllPanels,
-                ),
                 b.action(
                     "Show/Hide Server Panel",
                     "pc:alt-1 | mac:cmd-1",
@@ -889,36 +840,29 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                     "pc:alt-3 | mac:cmd-3",
                     ToggleAiPanel,
                 ),
-                b.pending("Show/Hide Detail Panel", ""),
+                b.action(
+                    "Restore/Hide All Panels",
+                    "secondary-shift-f12",
+                    ToggleAllPanels,
+                ),
                 b.action("Restore Default Panel Layout", "", RestorePanelLayout),
                 sep(),
                 b.action("Next Tab", "ctrl-tab", NextTab),
                 b.action("Previous Tab", "ctrl-shift-tab", PreviousTab),
-                b.pending("Last Tab", "secondary-9"),
-                b.pending("Next Inner Tab", "pc:secondary-1"),
-                sep(),
-                b.pending("Rename Current Tab", ""),
                 sep(),
                 b.action(
                     "Close Current Tab",
                     "secondary-w | pc:secondary-f4",
                     CloseTab,
                 ),
-                b.pending("Close All But Current Tab", ""),
+                b.pending("Close Other Tabs", ""),
                 b.pending("Close All Tabs", "secondary-k secondary-w"),
-                sep(),
-                b.pending("Focus Top/Bottom inside Tab", "pc:secondary-2"),
-                b.pending("Focus Tree/Document", "pc:secondary-3"),
             ]
         }),
         menu(b, "Help", |b| {
             vec![
                 b.action("Keyboard shortcuts", "secondary-shift-l", KeyboardShortcuts),
-                sep(),
                 b.action("Online Documentation", "shift-f1", OnlineDocumentation),
-                sep(),
-                b.pending("SQL Log", ""),
-                b.pending("View Log", ""),
             ]
             .into_iter()
             .chain((!mac).then(sep))

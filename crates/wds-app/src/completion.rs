@@ -1,7 +1,7 @@
 //! Auto completion in query windows: the server's SQL keywords, schemas,
 //! their tables, views, functions and types, and the columns of tables. The
 //! lists are read when first needed and kept until the database changes or
-//! Refresh Auto Schema.
+//! Refresh Auto Complete.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
