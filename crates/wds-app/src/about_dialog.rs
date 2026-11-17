@@ -11,7 +11,7 @@ use gpui_kit::component::{ActiveTheme, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::*;
 
 /// Where the project lives; Help › Online Documentation opens it too.
-pub const HOME: &str = "https://github.com/remoxio/water-data-studio";
+pub const HOME: &str = "https://github.com/remoxio/waterdatastudio";
 
 const WIDTH: f32 = 600.;
 const PAGE_HEIGHT: f32 = 340.;
