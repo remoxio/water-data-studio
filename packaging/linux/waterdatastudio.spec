@@ -9,7 +9,7 @@ Version:        %{wds_version}
 Release:        1
 Summary:        Query, browse and manage databases
 License:        MIT OR Apache-2.0
-URL:            https://github.com/remoxio/waterdatastudio
+URL:            https://github.com/remoxio/water-data-studio
 ExclusiveArch:  x86_64
 AutoReqProv:    no
 Requires:       libxkbcommon, libxkbcommon-x11, libxcb, vulkan-loader, fontconfig, freetype

@@ -62,7 +62,7 @@ Depends: libc6 (>= $glibc), libxkbcommon0, libxkbcommon-x11-0, libxcb1, libvulka
 Recommends: libwayland-client0
 Section: devel
 Priority: optional
-Homepage: https://github.com/remoxio/waterdatastudio
+Homepage: https://github.com/remoxio/water-data-studio
 Description: Query, browse and manage databases
  Water Data Studio is a database query and administration tool. It connects
  through the databases' official JDBC drivers and bundles the Java runtime
