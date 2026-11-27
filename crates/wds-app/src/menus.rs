@@ -769,11 +769,7 @@ fn build(b: &mut Builder) -> Vec<Menu> {
                             "secondary-k secondary-l",
                             SqlToLowerCase,
                         ),
-                        b.query_action(
-                            "Keywords Upper, Names Lower",
-                            "",
-                            KeywordsUpperNamesLower,
-                        ),
+                        b.query_action("Keywords Upper, Names Lower", "", KeywordsUpperNamesLower),
                     ]
                 }),
                 b.query_action(
