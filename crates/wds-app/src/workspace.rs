@@ -2,6 +2,7 @@
 //! the work areas side by side.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::AppMenuBar;
@@ -103,6 +104,7 @@ use crate::tree_menu::{
 use crate::trigger_form::{self, TriggerTarget};
 use crate::value_viewer;
 use crate::view_form::{self, SelectedView};
+use crate::window_place;
 use crate::work_area::{self, Document, WorkArea};
 use wds_servers::registry::ServerRegistry;
 
@@ -225,6 +227,9 @@ pub struct Workspace {
     _options: Subscription,
     _server_type: Subscription,
     _auto_commit: Subscription,
+    _bounds: Subscription,
+    /// Each move or resize of the window; the last one is kept.
+    placed: usize,
 }
 
 struct Area {
@@ -240,8 +245,12 @@ pub fn open(
     restore: bool,
     cx: &mut App,
 ) {
+    // A window opened later leaves the first one's place to it.
+    let place = restore.then(|| window_place::load(cx)).flatten();
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(size(px(1400.), px(900.)), cx)),
+        window_bounds: Some(
+            place.unwrap_or_else(|| WindowBounds::centered(size(px(1400.), px(900.)), cx)),
+        ),
         titlebar: Some(TitlebarOptions {
             title: Some("Water Data Studio".into()),
             ..Default::default()
@@ -316,6 +325,8 @@ impl Workspace {
             this.menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx))
         });
         let area = Self::new_area(&registry, cx);
+        let bounds =
+            cx.observe_window_bounds(window, |this, window, cx| this.keep_place(window, cx));
         let side_split = cx.new(|_| ResizableState::default());
         let side_resized = cx.subscribe(&side_split, |this, _, _: &ResizablePanelEvent, cx| {
             this.keep_side_width(cx)
@@ -368,7 +379,27 @@ impl Workspace {
             _options: options,
             _server_type: server_type,
             _auto_commit: auto_commit,
+            _bounds: bounds,
+            placed: 0,
         }
+    }
+
+    /// Keeps the window's size and place for the next start, once it has
+    /// stopped moving.
+    fn keep_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        const SETTLE: Duration = Duration::from_millis(500);
+        self.placed += 1;
+        let placed = self.placed;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(SETTLE).await;
+            let _ = this.update_in(cx, |this, window, _| {
+                if this.placed == placed {
+                    // Not worth a message: the next start opens centered.
+                    let _ = window_place::save(window.window_bounds());
+                }
+            });
+        })
+        .detach();
     }
 
     /// Once laid out or dragged, the splitter scales every panel with the
@@ -3123,7 +3154,7 @@ impl Workspace {
                     window,
                     cx,
                 );
-                query.restored(id, file, kept.edited, cx);
+                query.restored(id, file, kept.edited, kept.output, kept.shown, cx);
                 query.load_databases(false, None, window, cx);
                 query
             });

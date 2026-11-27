@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use wds_servers::registry::config_dir;
 use wds_servers::{Registration, ServerId};
 
+use crate::query_window::Output;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Kept {
     /// What it runs on; files from before IDs have only the name.
@@ -26,6 +28,11 @@ pub struct Kept {
     /// The workspace it is in, from the left.
     #[serde(default)]
     pub area: usize,
+    /// How its results show, and showed before hidden.
+    #[serde(default)]
+    pub output: Output,
+    #[serde(default)]
+    pub shown: Output,
 }
 
 impl Kept {
@@ -110,6 +117,8 @@ mod tests {
             edited: false,
             text: "select 1".into(),
             area: 1,
+            output: Output::Text,
+            shown: Output::Text,
         };
         servers[0].name = "Production (old)".into();
         assert_eq!(kept.server_in(&servers).unwrap().name, "Production (old)");
@@ -120,6 +129,7 @@ mod tests {
         .unwrap();
         assert_eq!(old.server_id, None);
         assert_eq!(old.area, 0);
+        assert_eq!(old.output, Output::Grid);
         assert_eq!(old.server_in(&servers).unwrap().id, servers[1].id);
         servers[1].name = "Renamed".into();
         assert!(old.server_in(&servers).is_none());

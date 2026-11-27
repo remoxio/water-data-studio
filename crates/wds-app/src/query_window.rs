@@ -98,9 +98,10 @@ const KEEP_AFTER: Duration = Duration::from_millis(500);
 type Change = Rc<dyn Fn(&mut result_chart::Chart)>;
 
 /// How results show: not at all, as grids, a record at a time, or as text.
-#[derive(Clone, Copy, PartialEq)]
-enum Output {
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Output {
     Hidden,
+    #[default]
     Grid,
     Form,
     Text,
@@ -436,6 +437,8 @@ impl QueryWindow {
             edited: self.edited,
             text,
             area: self.area,
+            output: self.output,
+            shown: self.shown,
         })
     }
 
@@ -487,12 +490,17 @@ impl QueryWindow {
         id: String,
         file: Option<TextFile>,
         edited: bool,
+        output: Output,
+        shown: Output,
         cx: &mut Context<Self>,
     ) {
         crate::history::remove(&self.history);
         self.history = id;
         self.file = file;
         self.edited = edited;
+        self.output = output;
+        self.shown = shown;
+        self.results_gone = output == Output::Hidden;
         cx.notify();
     }
 
@@ -1468,6 +1476,7 @@ impl QueryWindow {
             self.shown = output;
         }
         self.output = output;
+        self.keep(cx);
         if self.text_stale {
             self.refresh_text(window, cx);
         }

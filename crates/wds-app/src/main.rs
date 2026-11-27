@@ -109,6 +109,7 @@ mod value_format;
 mod value_list_dialog;
 mod value_viewer;
 mod view_form;
+mod window_place;
 mod wizard;
 mod work_area;
 mod workspace;
