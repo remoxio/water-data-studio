@@ -128,7 +128,12 @@ mod tests {
             assert!(download.jar.ends_with(".jar"), "{}", download.jar);
             assert!(download.url.starts_with("https://"), "{}", download.url);
             assert_eq!(download.sha256.len(), 64, "{}", download.jar);
-            assert!(download.sha256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+            assert!(
+                download
+                    .sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            );
         }
     }
 
@@ -147,7 +152,10 @@ mod tests {
     fn hashes_what_it_copies() {
         let mut copy = Vec::new();
         let sum = sha256(&b"abc"[..], &mut copy).unwrap();
-        assert_eq!(sum, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(
+            sum,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
         assert_eq!(copy, b"abc");
     }
 }
