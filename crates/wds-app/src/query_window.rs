@@ -241,6 +241,8 @@ pub struct QueryWindow {
     find_bar: Entity<FindBar>,
     /// Its name in the history, and a save of it there waits.
     history: String,
+    /// The workspace it is in, from the left.
+    area: usize,
     keeping: bool,
     /// Its tab was closed: it is out of the history.
     closed: bool,
@@ -382,6 +384,7 @@ impl QueryWindow {
             minimap,
             find_bar,
             history: crate::history::new_id(),
+            area: 0,
             keeping: false,
             closed: false,
             _subscriptions: [changes, picked, options, found, focused, quit],
@@ -432,7 +435,16 @@ impl QueryWindow {
             file: self.file.as_ref().map(|file| file.path.clone()),
             edited: self.edited,
             text,
+            area: self.area,
         })
+    }
+
+    /// Now in the workspace `area`, it opens there at the next start.
+    pub fn set_area(&mut self, area: usize, cx: &mut Context<Self>) {
+        if self.area != area {
+            self.area = area;
+            self.keep_now(cx);
+        }
     }
 
     /// Keeps the window in the history shortly, once more has changed.

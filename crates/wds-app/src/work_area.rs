@@ -222,6 +222,11 @@ pub struct Activated;
 
 impl EventEmitter<Activated> for WorkArea {}
 
+/// A document opened in the area, or came over from another.
+pub struct Opened;
+
+impl EventEmitter<Opened> for WorkArea {}
+
 /// A tab being dragged to another place, in its area or another.
 #[derive(Clone)]
 struct DraggedTab {
@@ -396,6 +401,7 @@ impl WorkArea {
         let at = at.min(self.tabs.len());
         self.tabs.insert(at, tab);
         self.activate(at, window, cx);
+        cx.emit(Opened);
     }
 
     /// Its documents of type `T`.

@@ -1,6 +1,6 @@
-//! The Query Analyzers' history: each window's script, and where it runs,
-//! kept in a file of WDS's folder as it changes. The windows open again at
-//! the next start; closing one deletes its file.
+//! The Query Analyzers' history: each window's script, where it runs and
+//! the workspace it is in, kept in a file of WDS's folder as it changes. The
+//! windows open again at the next start; closing one deletes its file.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -23,6 +23,9 @@ pub struct Kept {
     pub file: Option<PathBuf>,
     pub edited: bool,
     pub text: String,
+    /// The workspace it is in, from the left.
+    #[serde(default)]
+    pub area: usize,
 }
 
 impl Kept {
@@ -106,6 +109,7 @@ mod tests {
             file: None,
             edited: false,
             text: "select 1".into(),
+            area: 1,
         };
         servers[0].name = "Production (old)".into();
         assert_eq!(kept.server_in(&servers).unwrap().name, "Production (old)");
@@ -115,6 +119,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(old.server_id, None);
+        assert_eq!(old.area, 0);
         assert_eq!(old.server_in(&servers).unwrap().id, servers[1].id);
         servers[1].name = "Renamed".into();
         assert!(old.server_in(&servers).is_none());

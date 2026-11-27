@@ -230,6 +230,7 @@ pub struct Workspace {
 struct Area {
     view: Entity<WorkArea>,
     _activated: Subscription,
+    _opened: Subscription,
 }
 
 /// With `restore`, the Query Analyzers kept at the last quit open again in it.
@@ -395,7 +396,23 @@ impl Workspace {
         let _activated = cx.subscribe(&view, |this, area, _: &work_area::Activated, cx| {
             this.activate_area(area.entity_id(), cx)
         });
-        Area { view, _activated }
+        let _opened = cx.subscribe(&view, |this, _, _: &work_area::Opened, cx| {
+            this.number_queries(cx)
+        });
+        Area {
+            view,
+            _activated,
+            _opened,
+        }
+    }
+
+    /// Each Query Analyzer keeps the workspace it is in, to open there again.
+    fn number_queries(&self, cx: &mut Context<Self>) {
+        for (ix, area) in self.areas.iter().enumerate() {
+            for query in area.view.read(cx).all::<QueryWindow>() {
+                query.update(cx, |query, cx| query.set_area(ix, cx));
+            }
+        }
     }
 
     /// The area new documents open in.
@@ -421,6 +438,7 @@ impl Workspace {
         self.active_area = area.view.entity_id();
         self.areas.insert(ix + 1, area);
         self.area_split = cx.new(|_| ResizableState::default());
+        self.number_queries(cx);
         cx.notify();
     }
 
@@ -456,6 +474,7 @@ impl Workspace {
             self.active_area = self.areas[ix - 1].view.entity_id();
         }
         self.area_split = cx.new(|_| ResizableState::default());
+        self.number_queries(cx);
         self.work_area()
             .update(cx, |area, cx| area.focus(window, cx));
         cx.notify();
@@ -3066,11 +3085,17 @@ impl Workspace {
         .detach();
     }
 
-    /// Opens the Query Analyzers the history kept, as they were; those of
-    /// servers no longer registered stay kept. A server is found by its ID,
-    /// or, kept before IDs, by its name.
+    /// Opens the Query Analyzers the history kept, as they were, in their
+    /// workspaces; those of servers no longer registered stay kept. A server
+    /// is found by its ID, or, kept before IDs, by its name.
     fn restore_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for (id, kept) in crate::history::all() {
+        let all = crate::history::all();
+        // Workspaces left empty are not opened again.
+        let mut areas: Vec<usize> = all.iter().map(|(_, kept)| kept.area).collect();
+        areas.sort_unstable();
+        areas.dedup();
+        for (id, kept) in all {
+            let ix = areas.binary_search(&kept.area).unwrap_or(0);
             let registry = self.registry.read(cx);
             let Some(server) = kept.server_in(registry.servers()).map(|reg| reg.id.clone()) else {
                 continue;
@@ -3102,9 +3127,14 @@ impl Workspace {
                 query.load_databases(false, None, window, cx);
                 query
             });
-            self.work_area()
+            while self.areas.len() <= ix {
+                self.add_area(self.areas.len() - 1, cx);
+            }
+            self.areas[ix]
+                .view
                 .update(cx, |area, cx| area.open(query, window, cx));
         }
+        self.active_area = self.areas[0].view.entity_id();
     }
 
     /// (title, login)
