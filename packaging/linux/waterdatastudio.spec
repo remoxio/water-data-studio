@@ -16,8 +16,8 @@ Requires:       libxkbcommon, libxkbcommon-x11, libxcb, vulkan-loader, fontconfi
 
 %description
 Water Data Studio is a database query and administration tool. It connects
-through the databases' official JDBC drivers and bundles the Java runtime
-they need.
+through the databases' official JDBC drivers, downloaded the first time
+each is needed, and bundles the Java runtime they need.
 
 %install
 cp -a %{wds_root}/. %{buildroot}/

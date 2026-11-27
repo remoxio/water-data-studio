@@ -8587,9 +8587,12 @@ dependencies = [
 name = "wds-jdbc"
 version = "0.1.0"
 dependencies = [
+ "dirs 6.0.0",
  "java-locator",
  "jni",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
+ "ureq",
 ]
 
 [[package]]

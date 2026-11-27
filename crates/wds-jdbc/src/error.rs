@@ -15,6 +15,13 @@ pub enum Error {
     #[error("driver jar not found: {}", .0.display())]
     DriverJarMissing(PathBuf),
 
+    #[error("could not download the driver {jar} from {url}: {reason}")]
+    DriverDownload {
+        jar: String,
+        url: String,
+        reason: String,
+    },
+
     #[error("no built-in driver matches the URL `{0}`; pass the driver class and jar explicitly")]
     UnknownDriver(String),
 

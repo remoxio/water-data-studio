@@ -425,6 +425,14 @@ fn resolve_driver(opts: &ConnectOptions) -> Result<(String, Vec<PathBuf>)> {
     } else {
         opts.jars.clone()
     };
+    for jar in &jars {
+        // A bare name is in the drivers folder, which downloads it if needed.
+        if jar.components().count() == 1
+            && let Some(name) = jar.to_str()
+        {
+            crate::download::ensure(&opts.drivers_dir, name)?;
+        }
+    }
     // `join` keeps absolute paths as they are.
     let jars: Vec<PathBuf> = jars
         .into_iter()

@@ -38,7 +38,7 @@ struct Args {
     #[arg(short = 'P', long = "property", value_parser = parse_property)]
     properties: Vec<(String, String)>,
 
-    /// Directory holding the driver jars [default: ./drivers next to the executable]
+    /// Directory holding the driver jars, where they download on first use [default: ~/.waterdatastudio/drivers]
     #[arg(long, env = "WDS_DRIVERS_DIR")]
     drivers_dir: Option<PathBuf>,
 

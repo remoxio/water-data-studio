@@ -42,20 +42,25 @@ Java exceptions come back as `Error::Java`, carrying the cause chain and SQLStat
 
 ## Running
 
-The drivers directory comes from `--drivers-dir`, then `WDS_DRIVERS_DIR`, then
-`./drivers` next to the executable (`Contents/Resources/drivers` in the macOS
-app). In development `.cargo/config.toml`
-points `WDS_DRIVERS_DIR` at the project's `drivers/`, which you fill once with:
+The installers carry no drivers: the first connection that needs one
+downloads it from its vendor's official channel (Maven Central, or GitHub
+releases for Cassandra's) and checks it against the SHA-256 pinned in
+`crates/wds-jdbc/src/downloads.txt`; a jar that is there and matches is used
+as it is, and one that differs, as after an update that pins a newer driver,
+is downloaded again. No account is needed. The drivers directory comes from
+`--drivers-dir`, then `WDS_DRIVERS_DIR`, then `drivers` in the settings folder
+(`~/.waterdatastudio/drivers`). In development `.cargo/config.toml` points
+`WDS_DRIVERS_DIR` at the project's `drivers/`, which you can fill at once
+with:
 
 ```sh
 drivers/fetch.sh
 ```
 
-It downloads each driver's current release from its vendor's official channel
-(Maven Central, GitHub releases) and checks the pinned SHA-256 sums. SAP
-jConnect (Sybase ASE) has no public download: set `SYBASE` to an SAP ASE or SAP
-ASE SDK installation and the script copies the jar from there. Every database
-is reached through a JDBC jar.
+It downloads the same list. SAP jConnect (Sybase ASE) has no public download:
+copy `jconn4.jar` from an SAP ASE or SAP ASE SDK installation into the drivers
+directory, or set `SYBASE` to one and the script copies the jar from there.
+Every database is reached through a JDBC jar.
 
 ## Databases
 

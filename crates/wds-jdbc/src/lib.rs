@@ -16,6 +16,7 @@
 //! # Ok::<(), wds_jdbc::Error>(())
 //! ```
 
+pub mod download;
 pub mod drivers;
 mod error;
 mod java;

@@ -188,7 +188,7 @@ const DRIVERS: &[Part] = &[
     ),
     part(
         "SAP jConnect",
-        "Sybase ASE; not included, taken from an SAP installation",
+        "Sybase ASE; not downloaded, copied from an SAP installation",
         "SAP's license terms",
         "https://www.sap.com",
     ),

@@ -6,9 +6,10 @@
 #   Windows  WaterDataStudioUserSetup-x64-<version>.exe (Inno Setup 6)
 #   macOS    Water Data Studio.app, zipped
 #
-# Each holds the app, the wds command line tool, the trimmed Java runtime
-# (runtime.sh) and the drivers drivers/fetch.sh downloads. Needs Rust and a
-# JDK 21 for the platform.
+# Each holds the app, the wds command line tool and the trimmed Java runtime
+# (runtime.sh, checked against the drivers drivers/fetch.sh downloads); the
+# app downloads the drivers on first use. Needs Rust and a JDK 21 for the
+# platform.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -21,15 +22,11 @@ mkdir -p "$dist" "$stage"
 cargo build --release --locked -p wds-app -p wds-cli
 drivers/fetch.sh
 packaging/runtime.sh "$stage/jre"
-# Only what fetch.sh downloads may be shipped: not a vendor's own copy.
-# shellcheck disable=SC2207 # jar names have no spaces
-jars=($(sed -n 's/^ *"\([^|]*\.jar\)|[^|]*|[0-9a-f]*"$/drivers\/\1/p' drivers/fetch.sh))
-
-# <dir> <exe suffix>: the app as installed, runtime and drivers beside it.
+# <dir> <exe suffix>: the app as installed, with the runtime beside it.
+# Drivers are not shipped: the app downloads each on first use.
 stage_app() {
-  mkdir -p "$1/drivers"
+  mkdir -p "$1"
   cp "target/release/waterdatastudio$2" "target/release/wds$2" "$1/"
-  cp "${jars[@]}" "$1/drivers/"
   cp -R "$stage/jre" "$1/jre"
 }
 
@@ -65,8 +62,8 @@ Priority: optional
 Homepage: https://github.com/remoxio/water-data-studio
 Description: Query, browse and manage databases
  Water Data Studio is a database query and administration tool. It connects
- through the databases' official JDBC drivers and bundles the Java runtime
- they need.
+ through the databases' official JDBC drivers, downloaded the first time
+ each is needed, and bundles the Java runtime they need.
 EOF
   # xz: older dpkg cannot read the zstd newer ones default to.
   dpkg-deb -Zxz --root-owner-group --build "$deb" "$dist/waterdatastudio_${version}_amd64.deb"
@@ -96,10 +93,9 @@ macos() {
   arch=$(uname -m)
   [[ $arch == x86_64 ]] && arch=x64
   local contents=$bundle/Contents
-  mkdir -p "$contents/MacOS" "$contents/PlugIns" "$contents/Resources/drivers"
+  mkdir -p "$contents/MacOS" "$contents/PlugIns" "$contents/Resources"
   cp target/release/waterdatastudio target/release/wds "$contents/MacOS/"
   cp -R "$stage/jre" "$contents/PlugIns/jre"
-  cp "${jars[@]}" "$contents/Resources/drivers/"
   cp packaging/icons/waterdatastudio.icns "$contents/Resources/"
   sed "s/@VERSION@/$version/g" packaging/macos/Info.plist >"$contents/Info.plist"
   # Ad hoc: Apple silicon runs nothing unsigned.

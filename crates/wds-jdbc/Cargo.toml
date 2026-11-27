@@ -9,3 +9,7 @@ license.workspace = true
 jni.workspace = true
 java-locator.workspace = true
 thiserror.workspace = true
+# Drivers download on first use (download.rs); the app builds all three already.
+dirs = "6"
+sha2 = "0.10"
+ureq = "3.5"

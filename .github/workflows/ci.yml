@@ -43,7 +43,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: drivers/*.jar
-          key: drivers-${{ hashFiles('drivers/fetch.sh') }}
+          key: drivers-${{ hashFiles('drivers/fetch.sh', 'crates/wds-jdbc/src/downloads.txt') }}
       - name: Drivers
         run: drivers/fetch.sh
       - name: Formatting

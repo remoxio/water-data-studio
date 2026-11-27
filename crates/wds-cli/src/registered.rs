@@ -26,7 +26,7 @@ pub struct Access {
     /// Read the password from standard input's first line [default: the remembered one, WDS_PASSWORD, or asked]
     #[arg(long)]
     pub password_stdin: bool,
-    /// Directory holding the driver jars [default: ./drivers next to the executable]
+    /// Directory holding the driver jars, where they download on first use [default: ~/.waterdatastudio/drivers]
     #[arg(long, env = "WDS_DRIVERS_DIR")]
     pub drivers_dir: Option<PathBuf>,
     /// Java installation to host the JVM [default: WDS_JAVA_HOME, ./jre, JAVA_HOME, java on PATH]

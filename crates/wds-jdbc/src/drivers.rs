@@ -1,7 +1,7 @@
 //! Built-in catalog of JDBC drivers, matched by JDBC URL prefix.
 
 use std::env;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy)]
 pub struct DriverSpec {
@@ -133,22 +133,19 @@ pub fn for_url(url: &str) -> Option<&'static DriverSpec> {
     BUILTIN.iter().find(|d| url.starts_with(d.url_prefix))
 }
 
-/// The drivers directory: `WDS_DRIVERS_DIR` if set, otherwise `drivers`
-/// next to the executable, or in the macOS app bundle's `Contents/Resources`.
+/// The drivers directory, where drivers download on first use:
+/// `WDS_DRIVERS_DIR` if set, otherwise `drivers` in the settings folder
+/// (`WDS_CONFIG_DIR`, else `~/.waterdatastudio`, as wds-servers has it).
 pub fn default_drivers_dir() -> PathBuf {
     if let Some(dir) = env::var_os("WDS_DRIVERS_DIR") {
         return dir.into();
     }
-    let Some(dir) = env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf))
-    else {
-        return PathBuf::from("drivers");
-    };
-    let bundle = dir.join("../Resources/drivers");
-    if bundle.is_dir() {
-        bundle
-    } else {
-        dir.join("drivers")
-    }
+    env::var_os("WDS_CONFIG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            dirs::home_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join(".waterdatastudio")
+        })
+        .join("drivers")
 }
