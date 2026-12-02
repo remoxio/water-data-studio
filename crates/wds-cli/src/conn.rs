@@ -342,6 +342,7 @@ fn show(reg: &Registration) {
     if has_login(reg) {
         rows.push(("Login", reg.login.clone()));
         let remembered = match ServerRegistry::password(reg) {
+            Some(p) if p.is_empty() => "remembered, blank",
             Some(_) => "remembered",
             None => "not remembered",
         };

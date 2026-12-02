@@ -234,10 +234,7 @@ impl Connections {
                 password: String::new(),
             });
         }
-        let password = reg
-            .remember_password
-            .then(|| ServerRegistry::password(reg))
-            .flatten()?;
+        let password = ServerRegistry::password(reg)?;
         let credentials = Credentials {
             login: reg.login.clone(),
             password,

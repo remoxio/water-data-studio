@@ -452,9 +452,9 @@ impl ServerRegistry {
         Ok(())
     }
 
-    /// The remembered password of `reg`, if any.
+    /// The remembered password of `reg`, if any; a blank one too.
     pub fn password(reg: &Registration) -> Option<String> {
-        Some(reg.password.clone()).filter(|p| reg.remember_password && !p.is_empty())
+        Some(reg.password.clone()).filter(|_| reg.remember_password)
     }
 
     fn write(&self, reg: &Registration) -> Result<(), String> {
@@ -691,6 +691,23 @@ mod tests {
         let again = ServerRegistry::load_from(&config).unwrap();
         let names: Vec<&str> = again.servers().iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["Moved"]);
+        fs::remove_dir_all(&config).unwrap();
+    }
+
+    #[test]
+    fn a_remembered_blank_password_is_not_asked_for() {
+        let config = scratch("blank");
+        let mut registry = ServerRegistry::load_from(&config).unwrap();
+        let blank = Registration {
+            remember_password: true,
+            ..server("Blank", "")
+        };
+        registry.save(None, blank).unwrap();
+        registry.save(None, server("Asked", "")).unwrap();
+        let loaded = ServerRegistry::load_from(&config).unwrap();
+        let password = |name| ServerRegistry::password(loaded.find(name).unwrap());
+        assert_eq!(password("Blank").as_deref(), Some(""));
+        assert_eq!(password("Asked"), None);
         fs::remove_dir_all(&config).unwrap();
     }
 

@@ -135,8 +135,12 @@ impl ImportDialog {
             // As ADS has it: a saved password is remembered, else asked for.
             let password = row.connection.password.clone().unwrap_or_default();
             let saved = self.registry.update(cx, |registry, cx| {
-                let (previous, reg) =
-                    ads_import::registration(&row.connection, &password, true, registry);
+                let (previous, reg) = ads_import::registration(
+                    &row.connection,
+                    &password,
+                    row.connection.password.is_some(),
+                    registry,
+                );
                 let saved = registry.save(previous.as_deref(), reg);
                 cx.notify();
                 saved

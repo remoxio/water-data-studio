@@ -84,16 +84,16 @@ pub fn read_folder(folder: &Path) -> io::Result<Vec<AdsConnection>> {
     let mut connections = Vec::new();
     read_into(folder, "", &mut connections)?;
     // The key is in ADS's folder, beside the connections.
-    if let Some(key) = folder
+    let key = folder
         .parent()
-        .and_then(|ads| fs::read(ads.join("pfile.properties")).ok())
-    {
-        for connection in &mut connections {
-            connection.password = connection
-                .password
-                .take()
-                .and_then(|saved| password(&saved, &key));
-        }
+        .and_then(|ads| fs::read(ads.join("pfile.properties")).ok());
+    for connection in &mut connections {
+        connection.password = connection.password.take().and_then(|saved| match &key {
+            // ADS saves a blank password as nothing.
+            _ if saved.is_empty() => Some(saved),
+            Some(key) => password(&saved, key),
+            None => None,
+        });
     }
     connections.sort_by_key(|c| (c.group.to_lowercase(), c.name.to_lowercase()));
     Ok(connections)
@@ -156,7 +156,7 @@ fn connection(
     let server_type = server_type(&rdbms);
     // Still as saved: read with the key afterwards.
     let saved = get("connection.password");
-    let password = (get("connection.savepassword") == "true" && !saved.is_empty()).then_some(saved);
+    let password = (get("connection.savepassword") == "true").then_some(saved);
     AdsConnection {
         path: if group.is_empty() {
             format!("{name}.conn")
@@ -384,8 +384,7 @@ pub fn registration(
         tab_title_format: connection.tab_title_format.clone(),
         login: connection.login.clone(),
         password: password.to_owned(),
-        // Without a password there is nothing to remember: it is asked for.
-        remember_password: remember && !password.is_empty(),
+        remember_password: remember,
         host: connection.host.clone(),
         port: connection.port,
         database: connection.database.clone(),
