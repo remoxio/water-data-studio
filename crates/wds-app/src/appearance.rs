@@ -41,6 +41,9 @@ pub fn apply(window: &mut Window, cx: &mut App) {
         kit.table_active = selected;
         kit.tab_active = selected;
         kit.accent = selected;
+        // gpui-look leaves the table's header to the schema: dim text on the stock fill.
+        kit.table_head = kit.list_head;
+        kit.table_head_foreground = kit.foreground;
         kit.highlight_theme = crate::editor_colors::theme(dark);
     });
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
