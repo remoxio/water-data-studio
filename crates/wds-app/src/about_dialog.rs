@@ -7,8 +7,10 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::link::Link;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::*;
+use gpui_look::dialogs::footer;
+use gpui_look::dialogs::window as dialog_window;
 
 /// Where the project lives; Help › Online Documentation opens it too.
 pub const HOME: &str = "https://github.com/remoxio/water-data-studio";
@@ -201,15 +203,18 @@ const DRIVERS: &[Part] = &[
 ];
 
 pub fn open(window: &mut Window, cx: &mut App) {
-    let view = cx.new(|_| AboutDialog { page: 0 });
-    window.open_dialog(cx, move |dialog, window, _| {
-        let free = window.viewport_size().height - px(PAGE_HEIGHT + 220.);
-        dialog
-            .title("About Water Data Studio")
-            .width(px(WIDTH))
-            .margin_top((free / 2.).max(px(16.)))
-            .child(view.clone())
-    });
+    let (title, size) = (
+        "About Water Data Studio".to_owned(),
+        size(px(WIDTH), px(PAGE_HEIGHT + 160.)),
+    );
+    // Its own window headed by the logo and name, as Spark Commander's.
+    if dialog_window::separate() {
+        return dialog_window::open_headed(title, size, window, cx, |_, _, cx| {
+            (cx.new(|_| AboutDialog { page: 0 }), None)
+        });
+    }
+    let build = |_, _: &mut Window, cx: &mut App| cx.new(|_| AboutDialog { page: 0 });
+    dialog_window::show(title, size, window, cx, build, |_, _, _| false);
 }
 
 struct AboutDialog {
@@ -309,12 +314,12 @@ impl Render for AboutDialog {
                     ),
             )
             .child(
-                h_flex().justify_end().child(
+                footer(cx).child(
                     Button::new("about-close")
                         .outline()
                         .label("Close")
                         .min_w(px(80.))
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                        .on_click(|_, window, cx| dialog_window::close(window, cx)),
                 ),
             )
     }

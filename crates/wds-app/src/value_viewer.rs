@@ -19,6 +19,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use gpui_look::dialogs::window as dialog_window;
 use wds_jdbc::{Value, ValueData};
 
 use crate::message::Message;
@@ -59,8 +60,9 @@ pub fn open_picture(title: String, bytes: Vec<u8>, window: &mut Window, cx: &mut
         return false;
     };
     let height = (window.viewport_size().height - px(200.)).min(px(BODY));
-    let view = cx.new(|_| PictureViewer::new(format, bytes, height));
-    show(title, view, window, cx);
+    show(title, window, cx, move |_, cx| {
+        cx.new(|_| PictureViewer::new(format, bytes, height))
+    });
     true
 }
 
@@ -153,15 +155,14 @@ fn held(type_name: &str, value: &str) -> Held {
 pub fn open(title: String, type_name: &str, value: String, window: &mut Window, cx: &mut App) {
     let height = (window.viewport_size().height - px(200.)).min(px(BODY));
     match held(type_name, &value) {
-        Held::Picture(format, bytes) => {
-            let view = cx.new(|_| PictureViewer::new(format, bytes, height));
-            show(title, view, window, cx);
-        }
+        Held::Picture(format, bytes) => show(title, window, cx, move |_, cx| {
+            cx.new(|_| PictureViewer::new(format, bytes, height))
+        }),
         Held::Text(format) => {
             let about = format!("{}, {}", kind(format), characters(value.chars().count()));
-            let view = cx
-                .new(|cx| TextViewer::new(value, format, about, Saved::Shown, height, window, cx));
-            show(title, view, window, cx);
+            show(title, window, cx, move |window, cx| {
+                cx.new(|cx| TextViewer::new(value, format, about, Saved::Shown, height, window, cx))
+            });
         }
     }
 }
@@ -181,12 +182,11 @@ pub fn open_read(
     let size = value.size.max(0) as usize;
     match value.data {
         ValueData::Bytes(bytes) => match picture(&bytes) {
-            Some(format) if whole => {
-                let view = cx.new(|_| PictureViewer::new(format, bytes, height));
-                show(title, view, window, cx);
-            }
+            Some(format) if whole => show(title, window, cx, move |_, cx| {
+                cx.new(|_| PictureViewer::new(format, bytes, height))
+            }),
             Some(format) => {
-                let view = cx.new(|_| Unshown {
+                let unshown = Unshown {
                     about: format!(
                         "The {} image is {}: too large to show here.",
                         extension(format).to_uppercase(),
@@ -195,8 +195,8 @@ pub fn open_read(
                     name: format!("picture.{}", extension(format)),
                     save,
                     height,
-                });
-                show(title, view, window, cx);
+                };
+                show(title, window, cx, move |_, cx| cx.new(|_| unshown));
             }
             None => {
                 let about = match whole {
@@ -212,12 +212,14 @@ pub fn open_read(
                     false => Saved::Whole(save),
                 };
                 let dump = hex_dump(&bytes);
-                let view = cx.new(|cx| {
-                    let mut viewer = TextViewer::new(dump, None, about, saved, height, window, cx);
-                    viewer.extension = "bin";
-                    viewer
+                show(title, window, cx, move |window, cx| {
+                    cx.new(|cx| {
+                        let mut viewer =
+                            TextViewer::new(dump, None, about, saved, height, window, cx);
+                        viewer.extension = "bin";
+                        viewer
+                    })
                 });
-                show(title, view, window, cx);
             }
         },
         ValueData::Text(text) => {
@@ -235,8 +237,9 @@ pub fn open_read(
                 true => Saved::Shown,
                 false => Saved::Whole(save),
             };
-            let view = cx.new(|cx| TextViewer::new(text, format, about, saved, height, window, cx));
-            show(title, view, window, cx);
+            show(title, window, cx, move |window, cx| {
+                cx.new(|cx| TextViewer::new(text, format, about, saved, height, window, cx))
+            });
         }
     }
 }
@@ -282,15 +285,21 @@ fn hex_dump(bytes: &[u8]) -> String {
     out
 }
 
-fn show<V: Render>(title: String, view: Entity<V>, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, window, _| {
-        let free = window.viewport_size().height - px(BODY + 140.);
-        dialog
-            .title(title.clone())
-            .width(px(WIDTH))
-            .margin_top((free / 2.).max(px(16.)))
-            .child(view.clone())
-    });
+fn show<V: Render>(
+    title: String,
+    window: &mut Window,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) {
+    let build = move |_, window: &mut Window, cx: &mut App| build(window, cx);
+    dialog_window::show(
+        title,
+        size(px(WIDTH), px(BODY + 80.)),
+        window,
+        cx,
+        build,
+        |_, _, _| false,
+    );
 }
 
 /// Saves `bytes`, or the value read again whole, where the user picks,
@@ -338,7 +347,7 @@ fn close_button() -> Button {
         .outline()
         .label("Close")
         .min_w(px(80.))
-        .on_click(|_, window, cx| window.close_dialog(cx))
+        .on_click(|_, window, cx| dialog_window::close(window, cx))
 }
 
 struct TextViewer {

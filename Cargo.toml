@@ -18,15 +18,15 @@ java-locator = "0.1.9"
 thiserror = "2.0.21"
 clap = { version = "4", features = ["derive", "env"] }
 # The desktop's look, shared with Spark Commander: github.com/remoxio/gpui-helper.
-desktop-look = { git = "https://github.com/remoxio/gpui-helper", rev = "1cb1264f2fd166ff4e06ff95b991278253e1df58" }
-gpui-look = { git = "https://github.com/remoxio/gpui-helper", rev = "1cb1264f2fd166ff4e06ff95b991278253e1df58" }
+desktop-look = { git = "https://github.com/remoxio/gpui-helper", rev = "010456e7066f06f24dac44d3f052e2313033872c" }
+gpui-look = { git = "https://github.com/remoxio/gpui-helper", rev = "010456e7066f06f24dac44d3f052e2313033872c" }
 
 # GPUI Kit and GPUI's Linux backend, patched, from gpui-helper (its README lists the patches).
 # .cargo/local.toml, not committed, can point them at a checkout beside this one.
 [patch.crates-io]
-gpui-component = { git = "https://github.com/remoxio/gpui-helper", rev = "1cb1264f2fd166ff4e06ff95b991278253e1df58" }
-gpui-base = { git = "https://github.com/remoxio/gpui-helper", rev = "1cb1264f2fd166ff4e06ff95b991278253e1df58" }
-gpui-pre-linux = { git = "https://github.com/remoxio/gpui-helper", rev = "1cb1264f2fd166ff4e06ff95b991278253e1df58" }
+gpui-component = { git = "https://github.com/remoxio/gpui-helper", rev = "010456e7066f06f24dac44d3f052e2313033872c" }
+gpui-base = { git = "https://github.com/remoxio/gpui-helper", rev = "010456e7066f06f24dac44d3f052e2313033872c" }
+gpui-pre-linux = { git = "https://github.com/remoxio/gpui-helper", rev = "010456e7066f06f24dac44d3f052e2313033872c" }
 
 # Smaller downloads: release binaries carry no symbol tables.
 [profile.release]

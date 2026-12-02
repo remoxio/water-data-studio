@@ -58,7 +58,6 @@ icons! {
     ChevronsUp => "tabler/chevrons-up.svg",
     CircleCheck => "tabler/circle-check.svg",
     CircleMinus => "tabler/circle-x.svg",
-    CircleQuestionMark => "tabler/help-circle.svg",
     ClipboardText => "tabler/clipboard-text.svg",
     Columns3 => "tabler/table-column.svg",
     Container => "tabler/container.svg",

@@ -9,9 +9,11 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{SearchableVec, Select, SelectState};
 use gpui_kit::component::tree::{Tree, TreeItem, TreeState};
-use gpui_kit::component::{ActiveTheme, IndexPath, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, IndexPath, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use gpui_look::dialogs::window as dialog_window;
+use gpui_look::dialogs::{footer, line_over, ok_cancel};
 use serde_json::Value;
 use wds_catalog::admin::Client;
 
@@ -29,18 +31,14 @@ type Choice = Entity<SelectState<SearchableVec<&'static str>>>;
 
 /// Opens the dialog on page `page` of [`PAGES`].
 pub fn open(page: usize, window: &mut Window, cx: &mut App) {
-    let view = cx.new(|cx| OptionsDialog::new(page, window, cx));
-    window.open_dialog(cx, move |dialog, window, _| {
-        let ok = view.clone();
-        let free = window.viewport_size().height - px(BODY_HEIGHT + 80.);
-        dialog
-            .title("Settings")
-            .width(px(WIDTH))
-            .margin_top((free / 2.).max(px(16.)))
-            .overlay_closable(false)
-            .child(view.clone())
-            .on_ok(move |_, window, cx| ok.update(cx, |this, cx| this.try_save(window, cx)))
-    });
+    let build = move |_, window: &mut Window, cx: &mut App| {
+        cx.new(|cx| OptionsDialog::new(page, window, cx))
+    };
+    let ok = |view: &Entity<OptionsDialog>, window: &mut Window, cx: &mut App| {
+        view.update(cx, |this, cx| this.try_save(window, cx))
+    };
+    let size = size(px(WIDTH), px(BODY_HEIGHT + 60.));
+    dialog_window::show("Settings".into(), size, window, cx, build, ok);
 }
 
 /// A client's tools, as their folder setting finds them.
@@ -570,30 +568,22 @@ impl Render for OptionsDialog {
                     .child(self.render_grid(cx).h_full()),
             )
             .child(
-                h_flex()
-                    .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("options-ok")
-                            .primary()
-                            .label("OK")
-                            .min_w(px(80.))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if this.try_save(window, cx) {
-                                    window.close_dialog(cx);
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new("options-cancel")
-                            .outline()
-                            .label("Cancel")
-                            .min_w(px(80.))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    ),
+                line_over(footer(cx), px(12.), cx).children(ok_cancel(
+                    Button::new("options-ok")
+                        .primary()
+                        .label("OK")
+                        .min_w(px(80.))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.try_save(window, cx) {
+                                dialog_window::close(window, cx);
+                            }
+                        })),
+                    Button::new("options-cancel")
+                        .outline()
+                        .label("Cancel")
+                        .min_w(px(80.))
+                        .on_click(|_, window, cx| dialog_window::close(window, cx)),
+                )),
             )
     }
 }

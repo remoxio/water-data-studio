@@ -8,6 +8,8 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, WindowExt, h_flex, v_flex};
 use gpui_kit::*;
+use gpui_look::dialogs::window::{self as dialog_window, Main};
+use gpui_look::dialogs::{footer, line_over, ok_cancel};
 
 use crate::ads_import::{self, AdsConnection, Status};
 use crate::grid::{Cell, EditGrid, GridState};
@@ -22,19 +24,14 @@ const BODY_HEIGHT: f32 = 520.;
 const HIDDEN: &str = "••••••••••";
 
 pub fn open(registry: Entity<ServerRegistry>, window: &mut Window, cx: &mut App) {
-    if window.has_active_dialog(cx) {
+    if window.has_active_dialog(cx) || dialog_window::any_open(cx) {
         return;
     }
-    let view = cx.new(|cx| ImportDialog::new(registry, window, cx));
-    window.open_dialog(cx, move |dialog, window, _| {
-        let free = window.viewport_size().height - px(BODY_HEIGHT + 80.);
-        dialog
-            .title(TITLE)
-            .width(px(WIDTH))
-            .margin_top((free / 2.).max(px(16.)))
-            .overlay_closable(false)
-            .child(view.clone())
-    });
+    let build = move |main, window: &mut Window, cx: &mut App| {
+        cx.new(|cx| ImportDialog::new(registry, main, window, cx))
+    };
+    let size = size(px(WIDTH), px(BODY_HEIGHT + 60.));
+    dialog_window::show(TITLE.into(), size, window, cx, build, |_, _, _| false);
 }
 
 struct Row {
@@ -51,11 +48,18 @@ struct ImportDialog {
     /// Why the folder could not be read.
     error: Option<String>,
     grid: Entity<GridState>,
+    main: Option<Main>,
 }
 
 impl ImportDialog {
-    fn new(registry: Entity<ServerRegistry>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        registry: Entity<ServerRegistry>,
+        main: Option<Main>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut this = Self {
+            main,
             registry,
             folder: ads_import::default_folder(),
             folder_field: cx.new(|cx| InputState::new(window, cx)),
@@ -142,18 +146,19 @@ impl ImportDialog {
                 Err(err) => failed.push(format!("{}: {err}", row.connection.name)),
             }
         }
-        window.close_dialog(cx);
+        dialog_window::close(window, cx);
         let mut text = match imported {
             1 => "1 server was imported.".to_owned(),
             n => format!("{n} servers were imported."),
         };
-        if failed.is_empty() {
-            Message::information(TITLE, text).show(window, cx);
+        let message = if failed.is_empty() {
+            Message::information(TITLE, text)
         } else {
             text.push_str("\n\nNot imported:\n");
             text.push_str(&failed.join("\n"));
-            Message::error(TITLE, text).show(window, cx);
-        }
+            Message::error(TITLE, text)
+        };
+        dialog_window::answer(self.main, window, cx, |window, cx| message.show(window, cx));
     }
 }
 
@@ -257,11 +262,7 @@ impl Render for ImportDialog {
                     .flex_1(),
             )
             .child(
-                h_flex()
-                    .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(theme.border)
+                line_over(footer(cx), px(12.), cx)
                     .child(
                         div()
                             .text_sm()
@@ -269,21 +270,19 @@ impl Render for ImportDialog {
                             .child("Imported as ADS has them, passwords too; change them in Server Properties. Run this again from File."),
                     )
                     .child(div().flex_1())
-                    .child(
+                    .children(ok_cancel(
                         Button::new("import")
                             .primary()
                             .label("Import")
                             .min_w(px(80.))
                             .disabled(checked == 0)
                             .on_click(cx.listener(|this, _, window, cx| this.import(window, cx))),
-                    )
-                    .child(
                         Button::new("cancel")
                             .outline()
                             .label("Cancel")
                             .min_w(px(80.))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    ),
+                            .on_click(|_, window, cx| dialog_window::close(window, cx)),
+                    )),
             )
     }
 }

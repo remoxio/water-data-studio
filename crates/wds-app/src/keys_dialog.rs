@@ -2,9 +2,11 @@
 //! which takes them before any command does.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use gpui_look::dialogs::window as dialog_window;
+use gpui_look::dialogs::{footer, line_over, ok_cancel};
 
 use crate::icons::AppIcon;
 use crate::keymap::{self, Keymap, Os, Place};
@@ -13,24 +15,25 @@ use crate::shortcuts::keys_text;
 const WIDTH: f32 = 560.;
 
 pub fn open(ix: usize, window: &mut Window, cx: &mut App) {
-    let view = cx.new(|cx| KeysDialog::new(ix, cx));
-    let focus = view.read(cx).press.clone();
-    window.open_dialog(cx, move |dialog, window, _| {
-        let free = window.viewport_size().height - px(360.);
-        let save = view.clone();
-        dialog
-            .title("Keyboard Shortcut")
-            .width(px(WIDTH))
-            .margin_top((free / 2.).max(px(16.)))
-            .overlay_closable(false)
-            .child(view.clone())
-            .on_ok(move |_, _, cx| {
-                save.update(cx, |this, cx| this.save(cx));
-                true
-            })
-    });
-    // After the dialog takes the focus.
-    window.defer(cx, move |window, cx| window.focus(&focus, cx));
+    let build = move |_, window: &mut Window, cx: &mut App| {
+        let view = cx.new(|cx| KeysDialog::new(ix, cx));
+        let focus = view.read(cx).press.clone();
+        // After a dialog in the window takes the focus.
+        window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        view
+    };
+    let ok = |view: &Entity<KeysDialog>, _: &mut Window, cx: &mut App| {
+        view.update(cx, |this, cx| this.save(cx));
+        true
+    };
+    dialog_window::show(
+        "Keyboard Shortcut".into(),
+        size(px(WIDTH), px(300.)),
+        window,
+        cx,
+        build,
+        ok,
+    );
 }
 
 struct KeysDialog {
@@ -332,11 +335,7 @@ impl Render for KeysDialog {
                 })))
             })
             .child(
-                h_flex()
-                    .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(theme.border)
+                line_over(footer(cx), px(12.), cx)
                     .child(
                         Button::new("profile-keys")
                             .outline()
@@ -349,23 +348,21 @@ impl Render for KeysDialog {
                             })),
                     )
                     .child(div().flex_1())
-                    .child(
+                    .children(ok_cancel(
                         Button::new("keys-ok")
                             .primary()
                             .label("OK")
                             .min_w(px(80.))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.save(cx);
-                                window.close_dialog(cx);
+                                dialog_window::close(window, cx);
                             })),
-                    )
-                    .child(
                         Button::new("keys-cancel")
                             .outline()
                             .label("Cancel")
                             .min_w(px(80.))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    ),
+                            .on_click(|_, window, cx| dialog_window::close(window, cx)),
+                    )),
             )
     }
 }

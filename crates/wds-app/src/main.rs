@@ -160,6 +160,12 @@ fn main() {
                     .to_vec(),
             ))),
         ));
+        // Dialog windows: the app's own, Enter and Escape in them.
+        cx.set_global(gpui_look::frame::AppWindow {
+            app_id: desktop_entry::APP_ID.into(),
+            icon: desktop_entry::window_icon(),
+        });
+        gpui_look::dialogs::window::bind_keys(cx);
         // KDE and Windows put a dialog's OK before Cancel.
         if desktop_look::theme::button_order() != desktop_look::theme::ButtonOrder::MainLast {
             cx.set_global(gpui_kit::component::dialog::MainButtonFirst);

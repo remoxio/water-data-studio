@@ -11,11 +11,11 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::{
-    ActiveTheme, Disableable, IndexPath, Sizable, WindowExt, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme, Disableable, IndexPath, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use gpui_look::dialogs::window as dialog_window;
+use gpui_look::dialogs::{line_over, ok_cancel};
 use serde_json::Value;
 use wds_catalog::admin::Client;
 use wds_catalog::forms::NewDatabase;
@@ -47,8 +47,9 @@ pub fn backup(place: Place, client: Client, window: &mut Window, cx: &mut App) {
         cx,
         move |place, session, found, window, cx| {
             let title = format!("Back Up {}", place.database);
-            let view = cx.new(|cx| DumpDialog::new(place, session, client, found, window, cx));
-            db_admin::show(title, view, window, cx);
+            db_admin::show(title, window, cx, move |window, cx| {
+                cx.new(|cx| DumpDialog::new(place, session, client, found, window, cx))
+            });
         },
     );
 }
@@ -66,8 +67,9 @@ pub fn restore(place: Place, client: Client, window: &mut Window, cx: &mut App) 
                 "" => "Restore Database".to_owned(),
                 database => format!("Restore {database}"),
             };
-            let view = cx.new(|cx| LoadDialog::new(place, session, client, found, window, cx));
-            db_admin::show(title, view, window, cx);
+            db_admin::show(title, window, cx, move |window, cx| {
+                cx.new(|cx| LoadDialog::new(place, session, client, found, window, cx))
+            });
         },
     );
 }
@@ -183,15 +185,15 @@ fn runs(program: &Path, found: &Found) -> String {
 
 /// The command a task runs, to copy and run in a terminal.
 fn show_command(command: String, window: &mut Window, cx: &mut App) {
-    let view = cx.new(|_| CommandView { command });
-    window.open_dialog(cx, move |dialog, window, _| {
-        let free = window.viewport_size().height - px(300.);
-        dialog
-            .title("Command")
-            .width(px(640.))
-            .margin_top((free / 2.).max(px(16.)))
-            .child(view.clone())
-    });
+    let build = move |_, _: &mut Window, cx: &mut App| cx.new(|_| CommandView { command });
+    dialog_window::show(
+        "Command".into(),
+        size(px(640.), px(200.)),
+        window,
+        cx,
+        build,
+        |_, _, _| false,
+    );
 }
 
 struct CommandView {
@@ -220,29 +222,21 @@ impl Render for CommandView {
                     .child(self.command.clone()),
             )
             .child(
-                h_flex()
-                    .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("command-copy")
-                            .primary()
-                            .label("Copy")
-                            .min_w(px(80.))
-                            .on_click(move |_, window, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
-                                window.close_dialog(cx);
-                            }),
-                    )
-                    .child(
-                        Button::new("command-close")
-                            .outline()
-                            .label("Close")
-                            .min_w(px(80.))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    ),
+                line_over(gpui_look::dialogs::footer(cx), px(12.), cx).children(ok_cancel(
+                    Button::new("command-copy")
+                        .primary()
+                        .label("Copy")
+                        .min_w(px(80.))
+                        .on_click(move |_, window, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
+                            dialog_window::close(window, cx);
+                        }),
+                    Button::new("command-close")
+                        .outline()
+                        .label("Close")
+                        .min_w(px(80.))
+                        .on_click(|_, window, cx| dialog_window::close(window, cx)),
+                )),
             )
     }
 }

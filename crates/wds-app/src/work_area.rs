@@ -1,6 +1,6 @@
 //! The work area: documents in tabs.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -209,8 +209,6 @@ pub struct WorkArea {
     /// with its close button, which the whole title would cover.
     hovered_tab: Option<EntityId>,
     near_close: bool,
-    /// Where the area was drawn, for its messages to show over.
-    bounds: Rc<Cell<Bounds<Pixels>>>,
     registry: Entity<ServerRegistry>,
     _options: Subscription,
     _registry: Subscription,
@@ -303,7 +301,6 @@ impl WorkArea {
             titles: Rc::default(),
             hovered_tab: None,
             near_close: false,
-            bounds: Rc::default(),
             _options: cx.observe_global::<Options>(|_, cx| cx.notify()),
             _registry: cx.observe(&registry, |_, _, cx| cx.notify()),
             registry,
@@ -493,7 +490,6 @@ impl WorkArea {
         self.activate(ix, window, cx);
         let this = cx.entity().downgrade();
         Message::warning(title, text)
-            .over(self.message_place())
             .buttons(&["Discard", "Cancel"], 1)
             .ask(window, cx, move |answer, window, cx| {
                 if answer == Some(0) {
@@ -515,7 +511,6 @@ impl WorkArea {
             self.activate(0, window, cx);
             let this = cx.entity().downgrade();
             return Message::warning(title, text)
-                .over(self.message_place())
                 .buttons(&["Discard", "Cancel"], 1)
                 .ask(window, cx, move |answer, window, cx| {
                     if answer == Some(0) {
@@ -570,10 +565,6 @@ impl WorkArea {
         servers::tab_color(&self.registry.read(cx).get(&server)?.tab_color)
     }
 
-    fn message_place(&self) -> Option<Bounds<Pixels>> {
-        Some(self.bounds.get()).filter(|bounds| !bounds.size.is_zero())
-    }
-
     /// Focuses the active tab.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         if let Some(tab) = self.tabs.get(self.active) {
@@ -604,13 +595,7 @@ impl Render for WorkArea {
             .bg(cx.theme().background)
             .on_drop(cx.listener(move |this, drag: &DraggedTab, window, cx| {
                 this.drop_tab(drag, count, window, cx)
-            }))
-            .child({
-                let place = self.bounds.clone();
-                canvas(move |bounds, _, _| place.set(bounds), |_, _, _, _| {})
-                    .absolute()
-                    .size_full()
-            });
+            }));
         if self.tabs.is_empty() {
             return root
                 .drag_over::<DraggedTab>(|style, _, _, cx| style.bg(cx.theme().drop_target));

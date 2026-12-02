@@ -9,9 +9,11 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, WindowExt, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use gpui_look::dialogs::window::{self as dialog_window, Main};
+use gpui_look::dialogs::{Role, responses};
 
 use crate::connections::Connections;
 use crate::register_dialog::field;
@@ -94,42 +96,44 @@ fn show(
     done: impl FnOnce(Option<Login>, &mut Window, &mut App) + 'static,
 ) {
     let done: Rc<RefCell<Option<Done>>> = Rc::new(RefCell::new(Some(Box::new(done))));
-    let view = cx.new(|cx| LoginDialog::new(reg, error, authenticate, done.clone(), window, cx));
-    let first = if authenticate && reg.login.is_empty() {
-        view.read(cx).login.clone()
-    } else {
-        view.read(cx).password.clone()
-    };
-    window.open_dialog(cx, move |dialog, window, _| {
-        let done = done.clone();
-        let confirm = view.clone();
-        let free = window.viewport_size().height - px(HEIGHT);
-        dialog
-            .title(if authenticate {
-                "Authenticate"
-            } else {
-                "Login"
-            })
-            .width(px(WIDTH))
-            .margin_top((free / 2.).max(px(16.)))
-            .overlay_closable(false)
-            .child(view.clone())
-            // Enter connects; the dialog then closes itself.
-            .on_ok(move |_, window, cx| {
-                confirm.update(cx, |this, cx| this.submit(true, window, cx));
-                true
-            })
+    let reg = reg.clone();
+    // The caller's window takes the answer, after this dialog closed.
+    let main = Main::of(window);
+    let build = move |_, window: &mut Window, cx: &mut App| {
+        let view = cx.new(|cx| {
             // Esc and the close button cancel.
-            .on_close(move |_, window, cx| {
-                if let Some(done) = done.borrow_mut().take() {
-                    done(None, window, cx);
-                }
-            })
-    });
-    // The dialog takes focus when it opens; hand it to the first empty field.
-    window.defer(cx, move |window, cx| {
-        first.update(cx, |input, cx| input.focus(window, cx));
-    });
+            cx.on_release(|this: &mut LoginDialog, cx| this.answer(None, cx))
+                .detach();
+            LoginDialog::new(&reg, error, authenticate, done, main, window, cx)
+        });
+        let first = match authenticate && reg.login.is_empty() {
+            true => view.read(cx).login.clone(),
+            false => view.read(cx).password.clone(),
+        };
+        // After a dialog in the window takes the focus.
+        window.defer(cx, move |window, cx| {
+            first.update(cx, |input, cx| input.focus(window, cx))
+        });
+        view
+    };
+    // Enter connects; the dialog then closes itself.
+    let ok = |view: &Entity<LoginDialog>, window: &mut Window, cx: &mut App| {
+        view.update(cx, |this, cx| this.submit(true, window, cx));
+        true
+    };
+    let title = if authenticate {
+        "Authenticate"
+    } else {
+        "Login"
+    };
+    dialog_window::show(
+        title.into(),
+        size(px(WIDTH), px(HEIGHT)),
+        window,
+        cx,
+        build,
+        ok,
+    );
 }
 
 struct LoginDialog {
@@ -142,6 +146,7 @@ struct LoginDialog {
     /// Another login than the registered one.
     authenticate: bool,
     done: Rc<RefCell<Option<Done>>>,
+    main: Main,
 }
 
 impl LoginDialog {
@@ -150,6 +155,7 @@ impl LoginDialog {
         error: Option<String>,
         authenticate: bool,
         done: Rc<RefCell<Option<Done>>>,
+        main: Main,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -169,26 +175,30 @@ impl LoginDialog {
             remember: reg.remember_password && !authenticate,
             authenticate,
             done,
+            main,
         }
     }
 
     /// Hands the result to the caller, once. It runs after this dialog has
     /// closed, so a prompt it opens (after a wrong password) stays open.
-    fn submit(&mut self, connect: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(done) = self.done.borrow_mut().take() else {
-            return;
-        };
+    fn submit(&mut self, connect: bool, _: &mut Window, cx: &mut Context<Self>) {
         let login = connect.then(|| Login {
             login: self.login.read(cx).value().trim().to_owned(),
             password: self.password.read(cx).value().to_string(),
             remember: self.remember,
         });
-        window.defer(cx, move |window, cx| done(login, window, cx));
+        self.answer(login, cx);
+    }
+
+    fn answer(&self, login: Option<Login>, cx: &mut App) {
+        if let Some(done) = self.done.borrow_mut().take() {
+            self.main.run(cx, move |window, cx| done(login, window, cx));
+        }
     }
 
     fn close(&mut self, connect: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.submit(connect, window, cx);
-        window.close_dialog(cx);
+        dialog_window::close(window, cx);
     }
 }
 
@@ -230,20 +240,20 @@ impl Render for LoginDialog {
                         })),
                 ))
             })
-            .child(
-                h_flex()
-                    .gap_2()
-                    .pt_2()
-                    .child(div().flex_1())
-                    .child(
+            .child(responses(
+                cx,
+                [
+                    (
+                        Role::Main,
                         Button::new("login-connect")
                             .primary()
                             .label(if self.authenticate { "OK" } else { "Connect" })
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.close(true, window, cx)),
                             ),
-                    )
-                    .child(
+                    ),
+                    (
+                        Role::Dismiss,
                         Button::new("login-cancel")
                             .outline()
                             .label("Cancel")
@@ -251,6 +261,7 @@ impl Render for LoginDialog {
                                 cx.listener(|this, _, window, cx| this.close(false, window, cx)),
                             ),
                     ),
-            )
+                ],
+            ))
     }
 }

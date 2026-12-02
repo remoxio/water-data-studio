@@ -5,8 +5,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Disableable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, v_flex};
 use gpui_kit::*;
+use gpui_look::dialogs::window::{self as dialog_window, Main};
+use gpui_look::dialogs::{Role, responses};
 use wds_servers::registry::ServerRegistry;
 
 use crate::server_tree::{Chosen, Picked, ServerTree};
@@ -33,48 +35,47 @@ pub fn open(
     done: impl FnOnce(Choice, &mut Window, &mut App) + 'static,
 ) {
     let known = registry.read(cx).get(selected).is_some();
-    let servers = cx.new(|cx| ServerTree::new(registry, |_| true, selected, cx));
+    let selected = selected.clone();
     let done: Done = Rc::new(RefCell::new(Some(Box::new(done))));
-    let view = cx.new(|cx| {
-        let subscriptions = [
-            cx.subscribe(
-                &servers,
-                |this: &mut SqlOpenDialog, _, picked: &Picked, cx| {
-                    this.server = Some(picked.0.clone());
-                    cx.notify();
-                },
-            ),
-            cx.subscribe_in(
-                &servers,
-                window,
-                |this: &mut SqlOpenDialog, _, chosen: &Chosen, window, cx| {
-                    this.server = Some(chosen.0.clone());
-                    this.choose_query(window, cx);
-                },
-            ),
-        ];
-        SqlOpenDialog {
-            file: file.clone(),
-            servers,
-            server: known.then(|| selected.clone()),
-            done,
-            _subscriptions: subscriptions,
-        }
-    });
     let title = format!("Open {file}");
-    window.open_dialog(cx, move |dialog, window, _| {
-        let free = window.viewport_size().height - px(TREE_HEIGHT + 200.);
-        let confirm = view.clone();
-        dialog
-            .title(title.clone())
-            .width(px(WIDTH))
-            .margin_top((free / 2.).max(px(16.)))
-            .child(view.clone())
-            .on_ok(move |_, window, cx| {
-                confirm.update(cx, |this, cx| this.choose_query(window, cx));
-                true
-            })
-    });
+    // The caller's window takes the choice, after this dialog closed.
+    let main = Main::of(window);
+    let build = move |_, window: &mut Window, cx: &mut App| {
+        let servers = cx.new(|cx| ServerTree::new(registry, |_| true, &selected, cx));
+        cx.new(|cx| {
+            let subscriptions = [
+                cx.subscribe(
+                    &servers,
+                    |this: &mut SqlOpenDialog, _, picked: &Picked, cx| {
+                        this.server = Some(picked.0.clone());
+                        cx.notify();
+                    },
+                ),
+                cx.subscribe_in(
+                    &servers,
+                    window,
+                    |this: &mut SqlOpenDialog, _, chosen: &Chosen, window, cx| {
+                        this.server = Some(chosen.0.clone());
+                        this.choose_query(window, cx);
+                    },
+                ),
+            ];
+            SqlOpenDialog {
+                file,
+                servers,
+                server: known.then_some(selected),
+                done,
+                main,
+                _subscriptions: subscriptions,
+            }
+        })
+    };
+    let ok = |view: &Entity<SqlOpenDialog>, window: &mut Window, cx: &mut App| {
+        view.update(cx, |this, cx| this.choose_query(window, cx));
+        true
+    };
+    let size = size(px(WIDTH), px(TREE_HEIGHT + 120.));
+    dialog_window::show(title, size, window, cx, build, ok);
 }
 
 struct SqlOpenDialog {
@@ -82,14 +83,16 @@ struct SqlOpenDialog {
     servers: Entity<ServerTree>,
     server: Option<ServerId>,
     done: Done,
+    main: Main,
     _subscriptions: [Subscription; 2],
 }
 
 impl SqlOpenDialog {
     fn finish(&mut self, choice: Choice, window: &mut Window, cx: &mut App) {
         if let Some(done) = self.done.borrow_mut().take() {
-            window.close_dialog(cx);
-            window.defer(cx, move |window, cx| done(choice, window, cx));
+            dialog_window::close(window, cx);
+            self.main
+                .run(cx, move |window, cx| done(choice, window, cx));
         }
     }
 
@@ -120,12 +123,11 @@ impl Render for SqlOpenDialog {
                     .rounded(theme.radius)
                     .child(self.servers.clone()),
             )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .pt_2()
-                    .child(div().flex_1())
-                    .child(
+            .child(responses(
+                cx,
+                [
+                    (
+                        Role::Main,
                         Button::new("sql-open-query")
                             .primary()
                             .label("Open in Query Analyzer")
@@ -133,22 +135,25 @@ impl Render for SqlOpenDialog {
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.choose_query(window, cx)),
                             ),
-                    )
-                    .child(
+                    ),
+                    (
+                        Role::Other,
                         Button::new("sql-open-text")
                             .outline()
                             .label("Open in Text Editor")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.finish(Choice::Text, window, cx)
                             })),
-                    )
-                    .child(
+                    ),
+                    (
+                        Role::Dismiss,
                         Button::new("sql-open-cancel")
                             .outline()
                             .label("Cancel")
                             .min_w(px(80.))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                            .on_click(|_, window, cx| dialog_window::close(window, cx)),
                     ),
-            )
+                ],
+            ))
     }
 }

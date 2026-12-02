@@ -4,8 +4,10 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
+use gpui_kit::component::v_flex;
 use gpui_kit::*;
+use gpui_look::dialogs::window as dialog_window;
+use gpui_look::dialogs::{Role, responses};
 
 use crate::message::Message;
 use crate::register_dialog::field;
@@ -24,25 +26,28 @@ pub fn open(
     done: impl Fn(String, &mut Window, &mut App) -> Result<(), String> + 'static,
 ) {
     let value = value.to_owned();
-    let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
-    let view = cx.new(|_| NameDialog {
-        title,
-        label,
-        input: input.clone(),
-        done: Rc::new(done),
-    });
-    window.open_dialog(cx, move |dialog, window, _| {
-        let free = window.viewport_size().height - px(200.);
-        let confirm = view.clone();
-        dialog
-            .title(title)
-            .width(px(WIDTH))
-            .margin_top((free / 2.).max(px(16.)))
-            .overlay_closable(false)
-            .child(view.clone())
-            .on_ok(move |_, window, cx| confirm.update(cx, |this, cx| this.finish(window, cx)))
-    });
-    input.update(cx, |input, cx| input.focus(window, cx));
+    let done: Done = Rc::new(done);
+    let build = move |_, window: &mut Window, cx: &mut App| {
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
+        input.update(cx, |input, cx| input.focus(window, cx));
+        cx.new(|_| NameDialog {
+            title,
+            label,
+            input,
+            done,
+        })
+    };
+    let ok = |view: &Entity<NameDialog>, window: &mut Window, cx: &mut App| {
+        view.update(cx, |this, cx| this.finish(window, cx))
+    };
+    dialog_window::show(
+        title.into(),
+        size(px(WIDTH), px(130.)),
+        window,
+        cx,
+        build,
+        ok,
+    );
 }
 
 struct NameDialog {
@@ -74,31 +79,30 @@ impl Render for NameDialog {
             .pt_1()
             .gap_3()
             .child(field(self.label, Input::new(&self.input)))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(div().flex_1())
-                    .child(
+            .child(responses(
+                cx,
+                [
+                    (
+                        Role::Main,
                         Button::new("name-ok")
                             .primary()
                             .label("OK")
                             .min_w(px(80.))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if this.finish(window, cx) {
-                                    window.close_dialog(cx);
+                                    dialog_window::close(window, cx);
                                 }
                             })),
-                    )
-                    .child(
+                    ),
+                    (
+                        Role::Dismiss,
                         Button::new("name-cancel")
                             .outline()
                             .label("Cancel")
                             .min_w(px(80.))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                            .on_click(|_, window, cx| dialog_window::close(window, cx)),
                     ),
-            )
+                ],
+            ))
     }
 }

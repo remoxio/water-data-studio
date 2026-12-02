@@ -13,6 +13,8 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use gpui_look::dialogs::window::{self as dialog_window, Main};
+use gpui_look::dialogs::{Role, footer, line_over, ordered};
 use wds_catalog::Dialect;
 use wds_catalog::schema_sync::{self, Dependent, Difference, Fill, Level, NotNull, Warning};
 use wds_service::schema_compare::{self, Heading};
@@ -44,20 +46,17 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let view = cx.new(|cx| {
-        SyncDialog::new(
-            services, settings, dialect, source, target, chosen, window, cx,
-        )
-    });
-    window.open_dialog(cx, move |dialog, window, _| {
-        let free = window.viewport_size().height - px(BODY_HEIGHT + 80.);
-        dialog
-            .title(TITLE)
-            .width(px(WIDTH))
-            .margin_top((free / 2.).max(px(16.)))
-            .overlay_closable(false)
-            .child(view.clone())
-    });
+    let build = move |main, window: &mut Window, cx: &mut App| {
+        cx.new(|cx| {
+            let mut sync = SyncDialog::new(
+                services, settings, dialect, source, target, chosen, window, cx,
+            );
+            sync.main = main;
+            sync
+        })
+    };
+    let size = size(px(WIDTH), px(BODY_HEIGHT + 60.));
+    dialog_window::show(TITLE.into(), size, window, cx, build, |_, _, _| false);
 }
 
 struct Issue {
@@ -83,6 +82,7 @@ struct SyncDialog {
     warnings: Vec<Warning>,
     dependents_grid: Entity<GridState>,
     issues_grid: Entity<GridState>,
+    main: Option<Main>,
 }
 
 impl SyncDialog {
@@ -130,6 +130,7 @@ impl SyncDialog {
             warnings: Vec::new(),
             dependents_grid: cx.new(GridState::new),
             issues_grid: cx.new(GridState::new),
+            main: None,
             services,
             settings,
             dialect,
@@ -223,16 +224,19 @@ impl SyncDialog {
             [(_, one)] => Some(one.clone()),
             _ => None,
         };
-        window.close_dialog(cx);
-        let _ = self.services.workspace.update(cx, |workspace, cx| {
-            workspace.open_query(
-                &target.server,
-                target.database.clone(),
-                schema,
-                &text,
-                window,
-                cx,
-            )
+        dialog_window::close(window, cx);
+        let workspace = self.services.workspace.clone();
+        dialog_window::answer(self.main, window, cx, move |window, cx| {
+            let _ = workspace.update(cx, |workspace, cx| {
+                workspace.open_query(
+                    &target.server,
+                    target.database.clone(),
+                    schema,
+                    &text,
+                    window,
+                    cx,
+                )
+            });
         });
     }
 
@@ -417,7 +421,6 @@ impl SyncDialog {
 
 impl Render for SyncDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let border = cx.theme().border;
         let page = match self.tab {
             0 => self.render_dependents(cx),
             1 => self.render_issues(cx),
@@ -446,38 +449,38 @@ impl Render for SyncDialog {
             )
             .child(v_flex().flex_1().min_h_0().child(page))
             .child(
-                h_flex()
-                    .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(border)
-                    .child(div().flex_1())
-                    .child(
+                line_over(footer(cx), px(12.), cx).children(ordered([
+                    (
+                        Role::Main,
                         Button::new("open-query")
                             .primary()
                             .label("Open in Query Analyzer")
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_query(window, cx)),
                             ),
-                    )
-                    .child(
+                    ),
+                    (
+                        Role::Other,
                         Button::new("save")
                             .outline()
                             .label("Save As…")
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-                    )
-                    .child(
+                    ),
+                    (
+                        Role::Other,
                         Button::new("copy")
                             .outline()
                             .label("Copy")
                             .on_click(cx.listener(|this, _, window, cx| this.copy(window, cx))),
-                    )
-                    .child(
+                    ),
+                    (
+                        Role::Dismiss,
                         Button::new("close")
                             .outline()
                             .label("Close")
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                            .on_click(|_, window, cx| dialog_window::close(window, cx)),
                     ),
+                ])),
             )
     }
 }

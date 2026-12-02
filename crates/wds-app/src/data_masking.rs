@@ -9,9 +9,11 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::select::{Select, SelectEvent};
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use gpui_look::dialogs::window::{self as dialog_window, Main};
+use gpui_look::dialogs::{footer, line_over, ok_cancel};
 use wds_catalog::scripts::Scripted;
 use wds_catalog::tree::Layout;
 use wds_catalog::{Dialect, Folder};
@@ -68,16 +70,11 @@ pub fn open(
         Some(server) => (server, near),
         None => (first, None),
     };
-    let view = cx.new(|cx| MaskingDialog::new(services, &servers, server, near, window, cx));
-    window.open_dialog(cx, move |dialog, window, _| {
-        let free = window.viewport_size().height - px(BODY_HEIGHT + 80.);
-        dialog
-            .title(TITLE)
-            .width(px(WIDTH))
-            .margin_top((free / 2.).max(px(16.)))
-            .overlay_closable(false)
-            .child(view.clone())
-    });
+    let build = move |_, window: &mut Window, cx: &mut App| {
+        cx.new(|cx| MaskingDialog::new(services, &servers, server, near, window, cx))
+    };
+    let size = size(px(WIDTH), px(BODY_HEIGHT + 60.));
+    dialog_window::show(TITLE.into(), size, window, cx, build, |_, _, _| false);
 }
 
 struct MaskingDialog {
@@ -234,7 +231,7 @@ impl MaskingDialog {
             Ok::<(), String>(())
         });
         match saved {
-            Ok(()) => window.close_dialog(cx),
+            Ok(()) => dialog_window::close(window, cx),
             Err(err) => Message::error(TITLE, err).show(window, cx),
         }
     }
@@ -333,7 +330,6 @@ impl Render for MaskingDialog {
                         cx.notify();
                     }))
             };
-        let border = cx.theme().border;
         v_flex()
             .w_full()
             .h(px(BODY_HEIGHT))
@@ -359,11 +355,7 @@ impl Render for MaskingDialog {
             .child(section("Rules", cx))
             .child(grid.flex_1())
             .child(
-                h_flex()
-                    .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(border)
+                line_over(footer(cx), px(12.), cx)
                     .child(
                         div()
                             .flex_1()
@@ -371,20 +363,18 @@ impl Render for MaskingDialog {
                             .text_color(cx.theme().muted_foreground)
                             .child("An empty Mask With shows NULL."),
                     )
-                    .child(
+                    .children(ok_cancel(
                         Button::new("save")
                             .primary()
                             .label("Save")
                             .min_w(px(80.))
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-                    )
-                    .child(
                         Button::new("cancel")
                             .outline()
                             .label("Cancel")
                             .min_w(px(80.))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    ),
+                            .on_click(|_, window, cx| dialog_window::close(window, cx)),
+                    )),
             )
     }
 }
@@ -402,16 +392,17 @@ fn open_add(
     let Some(dialect) = services.dialect(&server, cx) else {
         return;
     };
-    let view = cx.new(|cx| AddRules::new(services, server, dialect, near, done, window, cx));
-    window.open_dialog(cx, move |dialog, window, _| {
-        let free = window.viewport_size().height - px(ADD_HEIGHT + 80.);
-        dialog
-            .title(ADD_TITLE)
-            .width(px(ADD_WIDTH))
-            .margin_top((free / 2.).max(px(16.)))
-            .overlay_closable(false)
-            .child(view.clone())
+    // The rules dialog takes them, after this one closed.
+    let main = Main::of(window);
+    let done: Added = Rc::new(move |rules, _, cx| {
+        let done = done.clone();
+        main.run(cx, move |window, cx| done(rules, window, cx))
     });
+    let build = move |_, window: &mut Window, cx: &mut App| {
+        cx.new(|cx| AddRules::new(services, server, dialect, near, done, window, cx))
+    };
+    let size = size(px(ADD_WIDTH), px(ADD_HEIGHT + 60.));
+    dialog_window::show(ADD_TITLE.into(), size, window, cx, build, |_, _, _| false);
 }
 
 struct ColumnRow {
@@ -722,7 +713,7 @@ impl AddRules {
         if rules.is_empty() {
             return Message::warning(ADD_TITLE, "Tick the columns to mask first.").show(window, cx);
         }
-        window.close_dialog(cx);
+        dialog_window::close(window, cx);
         (self.done)(rules, window, cx);
     }
 }
@@ -788,7 +779,7 @@ impl Render for AddRules {
         };
         let chosen = self.columns.iter().filter(|c| c.checked).count();
         let theme = cx.theme();
-        let (border, muted) = (theme.border, theme.muted_foreground);
+        let muted = theme.muted_foreground;
         v_flex()
             .w_full()
             .h(px(ADD_HEIGHT))
@@ -815,11 +806,7 @@ impl Render for AddRules {
             .child(section("Columns", cx))
             .child(grid.flex_1())
             .child(
-                h_flex()
-                    .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(border)
+                line_over(footer(cx), px(12.), cx)
                     .child(div().flex_1().text_sm().text_color(muted).child(
                         match (self.reading, chosen) {
                             (true, _) => "Reading…".to_owned(),
@@ -827,21 +814,19 @@ impl Render for AddRules {
                             (false, n) => format!("{n} columns to mask"),
                         },
                     ))
-                    .child(
+                    .children(ok_cancel(
                         Button::new("add")
                             .primary()
                             .label("Add")
                             .min_w(px(80.))
                             .disabled(chosen == 0)
                             .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
-                    )
-                    .child(
                         Button::new("cancel")
                             .outline()
                             .label("Cancel")
                             .min_w(px(80.))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    ),
+                            .on_click(|_, window, cx| dialog_window::close(window, cx)),
+                    )),
             )
     }
 }

@@ -53,16 +53,17 @@ pub fn detach(place: Place, window: &mut Window, cx: &mut App) {
                 .collect();
             let _ = cx.update(|window, cx| {
                 let title = format!("Detach {}", place.database);
-                let view = cx.new(|_| DetachDialog {
-                    place,
-                    session,
-                    others,
-                    files,
-                    close: false,
-                    statistics: false,
-                    run: Run::default(),
+                crate::db_admin::show(title, window, cx, move |_, cx| {
+                    cx.new(|_| DetachDialog {
+                        place,
+                        session,
+                        others,
+                        files,
+                        close: false,
+                        statistics: false,
+                        run: Run::default(),
+                    })
                 });
-                crate::db_admin::show(title, view, window, cx);
             });
         })
         .detach();
@@ -224,35 +225,37 @@ pub fn attach(place: Place, window: &mut Window, cx: &mut App) {
                 Err(_) => return,
             };
             let _ = cx.update(|window, cx| {
-                let source =
-                    cx.new(|cx| InputState::new(window, cx).default_value(admin::join(&data, "")));
-                let name = cx.new(|cx| InputState::new(window, cx));
-                let view = cx.new(|cx| {
-                    let entered = cx.subscribe_in(
-                        &source,
-                        window,
-                        |this: &mut AttachDialog, _, event, window, cx| {
-                            if let InputEvent::PressEnter { .. } = event {
-                                this.read_files(window, cx);
-                            }
-                        },
-                    );
-                    AttachDialog {
-                        place: Place {
-                            database: String::new(),
-                            ..place
-                        },
-                        session,
-                        source,
-                        name,
-                        files: Vec::new(),
-                        rebuild_log: false,
-                        reading: false,
-                        run: Run::default(),
-                        _entered: entered,
-                    }
+                crate::db_admin::show("Attach Database".into(), window, cx, move |window, cx| {
+                    let source = cx.new(|cx| {
+                        InputState::new(window, cx).default_value(admin::join(&data, ""))
+                    });
+                    let name = cx.new(|cx| InputState::new(window, cx));
+                    cx.new(|cx| {
+                        let entered = cx.subscribe_in(
+                            &source,
+                            window,
+                            |this: &mut AttachDialog, _, event, window, cx| {
+                                if let InputEvent::PressEnter { .. } = event {
+                                    this.read_files(window, cx);
+                                }
+                            },
+                        );
+                        AttachDialog {
+                            place: Place {
+                                database: String::new(),
+                                ..place
+                            },
+                            session,
+                            source,
+                            name,
+                            files: Vec::new(),
+                            rebuild_log: false,
+                            reading: false,
+                            run: Run::default(),
+                            _entered: entered,
+                        }
+                    })
                 });
-                crate::db_admin::show("Attach Database".into(), view, window, cx);
             });
         })
         .detach();

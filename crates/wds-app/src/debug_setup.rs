@@ -5,9 +5,11 @@
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use gpui_look::dialogs::window::{self as dialog_window, Main};
+use gpui_look::dialogs::{Role, footer, ordered};
 use wds_catalog::debugger::Requirement;
 
 use crate::connections::Connections;
@@ -28,24 +30,27 @@ pub fn show(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let view = cx.new(|_| Setup {
-        requirements,
-        server,
-        database,
-        servers,
-        again,
-        busy: false,
-        error: None,
-    });
-    window.open_dialog(cx, move |dialog, window, _| {
-        let free = window.viewport_size().height - px(420.);
-        dialog
-            .title("Set Up Debugging")
-            .width(px(WIDTH))
-            .margin_top((free / 2.).max(px(16.)))
-            .overlay_closable(false)
-            .child(view.clone())
-    });
+    let build = move |main, _: &mut Window, cx: &mut App| {
+        cx.new(|_| Setup {
+            requirements,
+            server,
+            database,
+            servers,
+            again,
+            busy: false,
+            error: None,
+            main,
+        })
+    };
+    let size = size(px(WIDTH), px(360.));
+    dialog_window::show(
+        "Set Up Debugging".into(),
+        size,
+        window,
+        cx,
+        build,
+        |_, _, _| false,
+    );
 }
 
 struct Setup {
@@ -57,13 +62,17 @@ struct Setup {
     /// Enable is running.
     busy: bool,
     error: Option<String>,
+    main: Option<Main>,
 }
 
 impl Setup {
     fn check_again(&self, window: &mut Window, cx: &mut App) {
-        window.close_dialog(cx);
+        dialog_window::close(window, cx);
         let again = self.again.clone();
-        window.defer(cx, move |window, cx| again(window, cx));
+        match self.main {
+            Some(main) => main.run(cx, move |window, cx| again(window, cx)),
+            None => window.defer(cx, move |window, cx| again(window, cx)),
+        }
     }
 
     fn enable(&mut self, sql: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -189,10 +198,9 @@ impl Render for Setup {
                 this.child(div().text_sm().text_color(theme.danger).child(error))
             })
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().flex_1())
-                    .child(
+                footer(cx).children(ordered([
+                    (
+                        Role::Main,
                         Button::new("setup-check")
                             .primary()
                             .label("Check Again")
@@ -201,14 +209,16 @@ impl Render for Setup {
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.check_again(window, cx)),
                             ),
-                    )
-                    .child(
+                    ),
+                    (
+                        Role::Dismiss,
                         Button::new("setup-close")
                             .outline()
                             .label("Close")
                             .min_w(px(80.))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                            .on_click(|_, window, cx| dialog_window::close(window, cx)),
                     ),
+                ])),
             )
     }
 }

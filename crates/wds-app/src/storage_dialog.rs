@@ -6,8 +6,10 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::select::{Select, SelectState};
-use gpui_kit::component::{ActiveTheme, IndexPath, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{IndexPath, Sizable, v_flex};
 use gpui_kit::*;
+use gpui_look::dialogs::window::{self as dialog_window, Main};
+use gpui_look::dialogs::{footer, line_over, ok_cancel};
 
 use crate::property_grid::{Property, PropertyGrid, PropertyGridState};
 
@@ -237,16 +239,19 @@ pub fn open(
     done: impl FnOnce(String, &mut Window, &mut App) + 'static,
 ) {
     let done: Rc<RefCell<Option<Done>>> = Rc::new(RefCell::new(Some(Box::new(done))));
-    let view = cx.new(|cx| StorageDialog::new(parameters, done, window, cx));
-    window.open_dialog(cx, move |dialog, window, _| {
-        let free = window.viewport_size().height - px(BODY_HEIGHT + 80.);
-        dialog
-            .title("Storage Parameters")
-            .width(px(WIDTH))
-            .margin_top((free / 2.).max(px(16.)))
-            .overlay_closable(false)
-            .child(view.clone())
-    });
+    let parameters = parameters.to_owned();
+    let build = move |main, window: &mut Window, cx: &mut App| {
+        cx.new(|cx| StorageDialog::new(&parameters, done, main, window, cx))
+    };
+    let size = size(px(WIDTH), px(BODY_HEIGHT + 60.));
+    dialog_window::show(
+        "Storage Parameters".into(),
+        size,
+        window,
+        cx,
+        build,
+        |_, _, _| false,
+    );
 }
 
 struct StorageDialog {
@@ -255,12 +260,14 @@ struct StorageDialog {
     others: Vec<(String, String)>,
     grid: Entity<PropertyGridState>,
     done: Rc<RefCell<Option<Done>>>,
+    main: Option<Main>,
 }
 
 impl StorageDialog {
     fn new(
         parameters: &str,
         done: Rc<RefCell<Option<Done>>>,
+        main: Option<Main>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -301,6 +308,7 @@ impl StorageDialog {
             others: values,
             grid: cx.new(|_| PropertyGridState::new(true)),
             done,
+            main,
         }
     }
 
@@ -329,9 +337,11 @@ impl StorageDialog {
 
     fn ok(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.text(cx);
-        window.close_dialog(cx);
+        dialog_window::close(window, cx);
         if let Some(done) = self.done.borrow_mut().take() {
-            done(text, window, cx);
+            dialog_window::answer(self.main, window, cx, move |window, cx| {
+                done(text, window, cx)
+            });
         }
     }
 }
@@ -375,26 +385,18 @@ impl Render for StorageDialog {
             .gap_3()
             .child(grid.flex_1())
             .child(
-                h_flex()
-                    .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("storage-ok")
-                            .primary()
-                            .label("OK")
-                            .min_w(px(80.))
-                            .on_click(cx.listener(|this, _, window, cx| this.ok(window, cx))),
-                    )
-                    .child(
-                        Button::new("storage-cancel")
-                            .outline()
-                            .label("Cancel")
-                            .min_w(px(80.))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    ),
+                line_over(footer(cx), px(12.), cx).children(ok_cancel(
+                    Button::new("storage-ok")
+                        .primary()
+                        .label("OK")
+                        .min_w(px(80.))
+                        .on_click(cx.listener(|this, _, window, cx| this.ok(window, cx))),
+                    Button::new("storage-cancel")
+                        .outline()
+                        .label("Cancel")
+                        .min_w(px(80.))
+                        .on_click(|_, window, cx| dialog_window::close(window, cx)),
+                )),
             )
     }
 }

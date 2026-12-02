@@ -12,6 +12,8 @@ use gpui_kit::component::table::TableState;
 use gpui_kit::component::{ActiveTheme, IndexPath, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use gpui_look::dialogs::window::{self as dialog_window, Main};
+use gpui_look::dialogs::{footer, line_over, ok_cancel};
 
 use crate::export::{self, Format, Settings};
 use crate::format_options::{self, FormatOptions};
@@ -40,15 +42,12 @@ pub struct Saved {
 
 /// Opens with the choices last saved with.
 pub fn open(saved: Saved, window: &mut Window, cx: &mut App) {
-    let view = cx.new(|cx| SaveResults::new(saved, window, cx));
-    window.open_dialog(cx, move |dialog, window, _| {
-        let free = window.viewport_size().height - px(BODY_HEIGHT + 80.);
-        dialog
-            .title("Save Results")
-            .width(px(WIDTH))
-            .margin_top((free / 2.).max(px(16.)))
-            .overlay_closable(false)
-            .child(view.clone())
+    let build = move |main, window: &mut Window, cx: &mut App| {
+        cx.new(|cx| SaveResults::new(saved, main, window, cx))
+    };
+    let size = size(px(WIDTH), px(BODY_HEIGHT + 60.));
+    dialog_window::show("Save Results".into(), size, window, cx, build, |_, _, _| {
+        false
     });
 }
 
@@ -65,6 +64,7 @@ struct SaveResults {
     /// How many of the rows the preview shows, when not all.
     preview_note: Option<String>,
     _subscriptions: Vec<Subscription>,
+    main: Option<Main>,
 }
 
 fn default_name(saved: &Saved, format: Format) -> String {
@@ -97,7 +97,7 @@ fn keep(settings: &Settings, cx: &mut App) {
 }
 
 impl SaveResults {
-    fn new(saved: Saved, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(saved: Saved, main: Option<Main>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings: Settings = cx
             .global::<Options>()
             .kept(KEPT)
@@ -132,6 +132,7 @@ impl SaveResults {
             }),
             preview_note: None,
             _subscriptions: subscriptions,
+            main,
         }
     }
 
@@ -261,16 +262,20 @@ impl SaveResults {
             Ok(lost) => {
                 settings.folder = path.parent().map(Path::to_path_buf);
                 keep(&settings, cx);
-                window.close_dialog(cx);
+                dialog_window::close(window, cx);
                 let text = format!("Saved to {}", path.display());
-                window.push_notification(Notification::info(text), cx);
-                if lost {
-                    let text = format!(
+                let lost = lost.then(|| {
+                    format!(
                         "Some characters have no place in {}; they were saved as ?.",
                         settings.encoding
-                    );
-                    window.push_notification(Notification::warning(text), cx);
-                }
+                    )
+                });
+                dialog_window::answer(self.main, window, cx, move |window, cx| {
+                    window.push_notification(Notification::info(text), cx);
+                    if let Some(text) = lost {
+                        window.push_notification(Notification::warning(text), cx);
+                    }
+                });
             }
             Err(err) => {
                 let text = format!("{} could not be saved: {err}", path.display());
@@ -365,7 +370,6 @@ impl Render for SaveResults {
                 .child(Editor::new(&self.preview).readonly(true).flex_1())
                 .into_any_element(),
         };
-        let border = cx.theme().border;
         v_flex()
             .w_full()
             .h(px(BODY_HEIGHT))
@@ -382,24 +386,16 @@ impl Render for SaveResults {
             .child(page)
             .when(self.tab == 0, |body| body.child(div().flex_1()))
             .child(
-                h_flex()
-                    .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(border)
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("save")
-                            .primary()
-                            .label("Save to File")
-                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-                    )
-                    .child(
-                        Button::new("cancel")
-                            .outline()
-                            .label("Cancel")
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    ),
+                line_over(footer(cx), px(12.), cx).children(ok_cancel(
+                    Button::new("save")
+                        .primary()
+                        .label("Save to File")
+                        .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                    Button::new("cancel")
+                        .outline()
+                        .label("Cancel")
+                        .on_click(|_, window, cx| dialog_window::close(window, cx)),
+                )),
             )
     }
 }

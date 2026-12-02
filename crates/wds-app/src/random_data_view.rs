@@ -10,9 +10,11 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{Select, SelectEvent};
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use gpui_look::dialogs::window as dialog_window;
+use gpui_look::dialogs::{footer, line_over, ok_cancel};
 use wds_catalog::random_data::{self, Rng, UserType};
 use wds_catalog::scripts::Scripted;
 use wds_catalog::table::TableDef;
@@ -371,23 +373,22 @@ impl RandomDataView {
             })
             .collect();
         let this = cx.entity().downgrade();
-        let picker = cx.new(|cx| TablePicker {
-            tables,
-            chosen,
-            grid: cx.new(GridState::new),
-            done: Box::new(move |tables, cx| {
-                let _ = this.update(cx, |this, cx| {
-                    this.tables = tables;
-                    cx.notify();
-                });
-            }),
-        });
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title("Add Tables")
-                .width(px(520.))
-                .overlay_closable(false)
-                .child(picker.clone())
+        let build = move |_, _: &mut Window, cx: &mut App| {
+            cx.new(|cx| TablePicker {
+                tables,
+                chosen,
+                grid: cx.new(GridState::new),
+                done: Box::new(move |tables, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.tables = tables;
+                        cx.notify();
+                    });
+                }),
+            })
+        };
+        let size = size(px(520.), px(480.));
+        dialog_window::show("Add Tables".into(), size, window, cx, build, |_, _, _| {
+            false
         });
     }
 
@@ -807,36 +808,28 @@ impl Render for TablePicker {
             .gap_2()
             .child(grid.flex_1())
             .child(
-                h_flex()
-                    .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("pick-ok")
-                            .primary()
-                            .label("OK")
-                            .min_w(px(80.))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let tables = this
-                                    .tables
-                                    .iter()
-                                    .zip(&this.chosen)
-                                    .filter(|(_, on)| **on)
-                                    .map(|(t, _)| t.clone())
-                                    .collect();
-                                window.close_dialog(cx);
-                                (this.done)(tables, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("pick-cancel")
-                            .outline()
-                            .label("Cancel")
-                            .min_w(px(80.))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    ),
+                line_over(footer(cx), px(8.), cx).children(ok_cancel(
+                    Button::new("pick-ok")
+                        .primary()
+                        .label("OK")
+                        .min_w(px(80.))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let tables = this
+                                .tables
+                                .iter()
+                                .zip(&this.chosen)
+                                .filter(|(_, on)| **on)
+                                .map(|(t, _)| t.clone())
+                                .collect();
+                            dialog_window::close(window, cx);
+                            (this.done)(tables, cx);
+                        })),
+                    Button::new("pick-cancel")
+                        .outline()
+                        .label("Cancel")
+                        .min_w(px(80.))
+                        .on_click(|_, window, cx| dialog_window::close(window, cx)),
+                )),
             )
     }
 }

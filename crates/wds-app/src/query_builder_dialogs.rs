@@ -6,9 +6,11 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::select::{Select, SelectEvent};
-use gpui_kit::component::{ActiveTheme, Disableable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use gpui_look::dialogs::window::{self as dialog_window, Main};
+use gpui_look::dialogs::{footer, line_over, ok_cancel};
 use wds_catalog::query_builder::{CondOp, Condition, Expr, Func, Join, JoinOp};
 
 use crate::register_dialog::field;
@@ -17,6 +19,18 @@ use crate::table_form::{Choice, choice, input, picked};
 const NO_FUNCTION: &str = "None";
 
 type Done<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
+
+/// `done` on the opener's window, after the dialog closed.
+fn on_opener<T: 'static>(
+    window: &Window,
+    done: impl Fn(T, &mut Window, &mut App) + 'static,
+) -> Done<T> {
+    let (main, done) = (Main::of(window), Rc::new(done));
+    Rc::new(move |value, _, cx| {
+        let done = done.clone();
+        main.run(cx, move |window, cx| done(value, window, cx))
+    })
+}
 
 /// Opens the editor of `condition`; HAVING's takes a function.
 pub fn condition(
@@ -30,14 +44,18 @@ pub fn condition(
         true => "Having",
         false => "Where",
     };
-    let view = cx.new(|cx| ConditionDialog::new(condition, having, Rc::new(done), window, cx));
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
-            .title(title)
-            .width(px(520.))
-            .overlay_closable(false)
-            .child(view.clone())
-    });
+    let done = on_opener(window, done);
+    let build = move |_, window: &mut Window, cx: &mut App| {
+        cx.new(|cx| ConditionDialog::new(condition, having, done, window, cx))
+    };
+    dialog_window::show(
+        title.into(),
+        size(px(520.), px(320.)),
+        window,
+        cx,
+        build,
+        |_, _, _| false,
+    );
 }
 
 struct ConditionDialog {
@@ -170,28 +188,20 @@ impl Render for ConditionDialog {
                     .child(edited.label()),
             ))
             .child(
-                h_flex()
-                    .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("condition-save")
-                            .primary()
-                            .label("Save")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let condition = this.edited(cx);
-                                window.close_dialog(cx);
-                                (this.done)(condition, window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("condition-cancel")
-                            .outline()
-                            .label("Cancel")
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    ),
+                line_over(footer(cx), px(12.), cx).children(ok_cancel(
+                    Button::new("condition-save")
+                        .primary()
+                        .label("Save")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let condition = this.edited(cx);
+                            dialog_window::close(window, cx);
+                            (this.done)(condition, window, cx);
+                        })),
+                    Button::new("condition-cancel")
+                        .outline()
+                        .label("Cancel")
+                        .on_click(|_, window, cx| dialog_window::close(window, cx)),
+                )),
             )
     }
 }
@@ -204,14 +214,18 @@ pub fn join(
     cx: &mut App,
     done: impl Fn(Option<Join>, &mut Window, &mut App) + 'static,
 ) {
-    let view = cx.new(|cx| JoinDialog::new(join, Rc::new(done), window, cx));
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
-            .title("Join")
-            .width(px(480.))
-            .overlay_closable(false)
-            .child(view.clone())
-    });
+    let done = on_opener(window, done);
+    let build = move |_, window: &mut Window, cx: &mut App| {
+        cx.new(|cx| JoinDialog::new(join, done, window, cx))
+    };
+    dialog_window::show(
+        "Join".into(),
+        size(px(480.), px(280.)),
+        window,
+        cx,
+        build,
+        |_, _, _| false,
+    );
 }
 
 struct JoinDialog {
@@ -251,7 +265,6 @@ impl JoinDialog {
 
 impl Render for JoinDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let side = |c: &wds_catalog::query_builder::ColumnRef| format!("{}.{}", c.table, c.column);
         let (left, right) = (self.join.left.table.clone(), self.join.right.table.clone());
         v_flex()
@@ -284,37 +297,31 @@ impl Render for JoinDialog {
             ))
             .child(field("Join:", div().text_sm().child(self.join.kind())))
             .child(
-                h_flex()
-                    .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(theme.border)
+                line_over(footer(cx), px(12.), cx)
                     .child(
                         Button::new("join-remove")
                             .outline()
                             .label("Remove Join")
                             .on_click(cx.listener(|this, _, window, cx| {
-                                window.close_dialog(cx);
+                                dialog_window::close(window, cx);
                                 (this.done)(None, window, cx);
                             })),
                     )
                     .child(div().flex_1())
-                    .child(
+                    .children(ok_cancel(
                         Button::new("join-ok")
                             .primary()
                             .label("OK")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let join = this.join.clone();
-                                window.close_dialog(cx);
+                                dialog_window::close(window, cx);
                                 (this.done)(Some(join), window, cx);
                             })),
-                    )
-                    .child(
                         Button::new("join-cancel")
                             .outline()
                             .label("Cancel")
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    ),
+                            .on_click(|_, window, cx| dialog_window::close(window, cx)),
+                    )),
             )
     }
 }

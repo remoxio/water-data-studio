@@ -45,8 +45,9 @@ pub fn backup(place: Place, window: &mut Window, cx: &mut App) {
         cx,
         |place, session, directories, window, cx| {
             let title = format!("Back Up {}", place.database);
-            let view = cx.new(|cx| ExportDialog::new(place, session, directories, window, cx));
-            db_admin::show(title, view, window, cx);
+            db_admin::show(title, window, cx, move |window, cx| {
+                cx.new(|cx| ExportDialog::new(place, session, directories, window, cx))
+            });
         },
     );
 }
@@ -62,8 +63,9 @@ pub fn restore(place: Place, window: &mut Window, cx: &mut App) {
                 "" => "Restore Schema".to_owned(),
                 schema => format!("Restore {schema}"),
             };
-            let view = cx.new(|cx| ImportDialog::new(place, session, directories, window, cx));
-            db_admin::show(title, view, window, cx);
+            db_admin::show(title, window, cx, move |window, cx| {
+                cx.new(|cx| ImportDialog::new(place, session, directories, window, cx))
+            });
         },
     );
 }

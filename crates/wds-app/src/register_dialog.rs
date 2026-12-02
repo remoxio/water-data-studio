@@ -16,6 +16,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use gpui_look::dialogs::window::{self as dialog_window, Ok};
+use gpui_look::dialogs::{Role, footer, line_over, ordered};
 use wds_jdbc::{JvmOptions, drivers, jvm};
 
 use crate::data_masking::Masking;
@@ -74,8 +76,27 @@ pub enum Opening {
 
 /// Opens the dialog as a modal child of `window`, centred on it.
 pub fn open(registry: Entity<ServerRegistry>, opening: Opening, window: &mut Window, cx: &mut App) {
-    if window.has_active_dialog(cx) {
+    if window.has_active_dialog(cx) || dialog_window::any_open(cx) {
         return;
+    }
+    // Its own window, the title (following the server type) heading the page.
+    if dialog_window::separate() {
+        let size = size(px(DIALOG_WIDTH), px(BODY_HEIGHT + 60.));
+        return dialog_window::open_headed(
+            "Register Server".into(),
+            size,
+            window,
+            cx,
+            |_, window, cx| {
+                let view = cx.new(|cx| RegisterDialog::new(registry, opening, window, cx));
+                let save = view.clone();
+                // Enter saves, like the Save button; an invalid form stays open.
+                let ok = Ok::enter(move |window, cx| {
+                    save.update(cx, |this, cx| this.try_save(window, cx))
+                });
+                (view, Some(ok))
+            },
+        );
     }
     let view = cx.new(|cx| RegisterDialog::new(registry, opening, window, cx));
     // Rebuilt on every frame, so the dialog stays centred while the window
@@ -1624,11 +1645,18 @@ impl Render for RegisterDialog {
                 ))
                 .into_any_element(),
         };
-        let theme = cx.theme();
+        // In a window of its own the title heads the page (`open`).
+        let heading = dialog_window::separate().then(|| {
+            div()
+                .text_xl()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(self.title())
+        });
         v_flex()
             .w_full()
             .h(px(BODY_HEIGHT))
             .gap_3()
+            .children(heading)
             .child(
                 TabBar::new("register-tabs")
                     .underline()
@@ -1641,29 +1669,27 @@ impl Render for RegisterDialog {
             )
             .child(page)
             .child(
-                h_flex()
-                    .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(div().flex_1())
-                    .child(
+                line_over(footer(cx), px(12.), cx).children(ordered([
+                    (
+                        Role::Main,
                         Button::new("save")
                             .primary()
                             .label("Save")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if this.try_save(window, cx) {
-                                    window.close_dialog(cx);
+                                    dialog_window::close(window, cx);
                                 }
                             })),
-                    )
-                    .child(
+                    ),
+                    (
+                        Role::Dismiss,
                         Button::new("cancel")
                             .outline()
                             .label("Cancel")
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
+                            .on_click(|_, window, cx| dialog_window::close(window, cx)),
+                    ),
+                    (
+                        Role::Other,
                         Button::new("test-connection")
                             .outline()
                             .label("Test Connection")
@@ -1673,6 +1699,7 @@ impl Render for RegisterDialog {
                                 cx.listener(|this, _, window, cx| this.test_connection(window, cx)),
                             ),
                     ),
+                ])),
             )
     }
 }

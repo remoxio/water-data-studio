@@ -26,6 +26,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use gpui_look::dialogs::window::{self as dialog_window, Main};
+use gpui_look::dialogs::{line_over, ok_cancel};
 use wds_catalog::admin::{
     self, Admin, Backup, BackupFile, BackupKind, BackupSet, DatabaseFile, FileShrink, Files,
     Restore,
@@ -64,6 +66,8 @@ pub struct Place {
     pub own: Registration,
     pub workspace: WeakEntity<Workspace>,
     pub servers: WeakEntity<Connections>,
+    /// The window the task was started from, which its outcome goes to.
+    pub main: Main,
 }
 
 impl Place {
@@ -82,9 +86,12 @@ impl Place {
         let separator = cx.global::<Options>().separator_for(Some(self.dialect));
         let sql = wds_catalog::script(statements, &separator);
         let (server, database) = (self.server.clone(), self.reg.database.clone());
-        window.close_dialog(cx);
-        let _ = self.workspace.update(cx, |workspace, cx| {
-            workspace.open_query(&server, database, None, &sql, window, cx);
+        dialog_window::close(window, cx);
+        let workspace = self.workspace.clone();
+        self.main.run(cx, move |window, cx| {
+            let _ = workspace.update(cx, |workspace, cx| {
+                workspace.open_query(&server, database, None, &sql, window, cx);
+            });
         });
     }
 
@@ -291,9 +298,12 @@ pub(crate) fn launch<T: Task>(
         });
         let _ = cx.update(|window, cx| match result {
             Ok(()) => {
-                window.close_dialog(cx);
-                window.push_notification(Notification::success(told), cx);
-                after(&place, window, cx);
+                dialog_window::close(window, cx);
+                let main = place.main;
+                main.run(cx, move |window, cx| {
+                    window.push_notification(Notification::success(told), cx);
+                    after(&place, window, cx);
+                });
             }
             Err(_) if stopped => {
                 window.push_notification(Notification::info("Stopped."), cx);
@@ -304,16 +314,16 @@ pub(crate) fn launch<T: Task>(
     .detach();
 }
 
-pub(crate) fn show<V: Render>(title: String, view: Entity<V>, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, window, _| {
-        let free = window.viewport_size().height - px(560.);
-        dialog
-            .title(title.clone())
-            .width(px(WIDTH))
-            .margin_top((free / 2.).max(px(16.)))
-            .overlay_closable(false)
-            .child(view.clone())
-    });
+/// `build`'s task view in a dialog, its own window where dialogs are.
+pub(crate) fn show<V: Render>(
+    title: String,
+    window: &mut Window,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) {
+    let build = move |_, window: &mut Window, cx: &mut App| build(window, cx);
+    let size = size(px(WIDTH), px(440.));
+    dialog_window::show(title, size, window, cx, build, |_, _, _| false);
 }
 
 /// Progress, or what a running task said last.
@@ -347,11 +357,7 @@ pub(crate) fn footer<T: Task>(
     cx: &mut Context<T>,
 ) -> impl IntoElement {
     let running = this.run().running;
-    h_flex()
-        .gap_2()
-        .pt_2()
-        .border_t_1()
-        .border_color(cx.theme().border)
+    line_over(gpui_look::dialogs::footer(cx), px(12.), cx)
         .child(
             Button::new("task-script")
                 .outline()
@@ -360,28 +366,28 @@ pub(crate) fn footer<T: Task>(
                 .on_click(cx.listener(move |this, _, window, cx| script(this, window, cx))),
         )
         .child(div().flex_1())
-        .child(
+        .children(ok_cancel(
             Button::new("task-ok")
                 .primary()
                 .label(ok)
                 .disabled(running || !ok_enabled)
                 .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx))),
-        )
-        .child(match running {
-            true => Button::new("task-stop")
-                .outline()
-                .label("Stop")
-                .min_w(px(80.))
-                .on_click(cx.listener(|this: &mut T, _, _, cx| {
-                    this.run().stop.store(true, Ordering::Release);
-                    cx.notify();
-                })),
-            false => Button::new("task-cancel")
-                .outline()
-                .label("Cancel")
-                .min_w(px(80.))
-                .on_click(|_, window, cx| window.close_dialog(cx)),
-        })
+            match running {
+                true => Button::new("task-stop")
+                    .outline()
+                    .label("Stop")
+                    .min_w(px(80.))
+                    .on_click(cx.listener(|this: &mut T, _, _, cx| {
+                        this.run().stop.store(true, Ordering::Release);
+                        cx.notify();
+                    })),
+                false => Button::new("task-cancel")
+                    .outline()
+                    .label("Cancel")
+                    .min_w(px(80.))
+                    .on_click(|_, window, cx| dialog_window::close(window, cx)),
+            },
+        ))
 }
 
 pub(crate) fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
@@ -422,14 +428,15 @@ pub fn take_offline(place: Place, window: &mut Window, cx: &mut App) {
             };
             let _ = cx.update(|window, cx| {
                 let title = format!("Take {} Offline", place.database);
-                let view = cx.new(|_| OfflineDialog {
-                    place,
-                    session,
-                    others,
-                    close: false,
-                    run: Run::default(),
+                show(title, window, cx, move |_, cx| {
+                    cx.new(|_| OfflineDialog {
+                        place,
+                        session,
+                        others,
+                        close: false,
+                        run: Run::default(),
+                    })
                 });
-                show(title, view, window, cx);
             });
         })
         .detach();
@@ -582,21 +589,22 @@ pub fn shrink_database(place: Place, window: &mut Window, cx: &mut App) {
                 None => None,
             };
             let _ = cx.update(|window, cx| {
-                let free = cx.new(|cx| InputState::new(window, cx).default_value("0"));
-                let place = Place {
-                    reg: place.own.clone(),
-                    ..place
-                };
                 let title = format!("Shrink Database {}", place.database);
-                let view = cx.new(|_| ShrinkDialog {
-                    place,
-                    session,
-                    files,
-                    reorganize: false,
-                    free,
-                    run: Run::default(),
+                show(title, window, cx, move |window, cx| {
+                    let free = cx.new(|cx| InputState::new(window, cx).default_value("0"));
+                    let place = Place {
+                        reg: place.own.clone(),
+                        ..place
+                    };
+                    cx.new(|_| ShrinkDialog {
+                        place,
+                        session,
+                        files,
+                        reorganize: false,
+                        free,
+                        run: Run::default(),
+                    })
                 });
-                show(title, view, window, cx);
             });
         })
         .detach();
@@ -752,47 +760,48 @@ pub fn shrink_files(place: Place, window: &mut Window, cx: &mut App) {
                 Err(_) => return,
             };
             let _ = cx.update(|window, cx| {
-                let names: Vec<SharedString> =
-                    files.iter().map(|f| f.name.clone().into()).collect();
-                let file =
-                    cx.new(|cx| SelectState::new(names, Some(IndexPath::new(0)), window, cx));
-                let target = cx.new(|cx| InputState::new(window, cx));
-                let place = Place {
-                    reg: place.own.clone(),
-                    ..place
-                };
                 let title = format!("Shrink File of {}", place.database);
-                let view = cx.new(|cx| {
-                    let picked = cx.subscribe_in(
-                        &file,
-                        window,
-                        |this: &mut ShrinkFileDialog, _, event, window, cx| {
-                            if let SelectEvent::Confirm(Some(name)) = event {
-                                this.pick(name, window, cx);
-                            }
-                        },
-                    );
-                    let mut dialog = ShrinkFileDialog {
-                        place,
-                        session,
-                        files,
-                        file,
-                        chosen: 0,
-                        how: 0,
-                        target,
-                        run: Run::default(),
-                        _picked: picked,
+                show(title, window, cx, move |window, cx| {
+                    let names: Vec<SharedString> =
+                        files.iter().map(|f| f.name.clone().into()).collect();
+                    let file =
+                        cx.new(|cx| SelectState::new(names, Some(IndexPath::new(0)), window, cx));
+                    let target = cx.new(|cx| InputState::new(window, cx));
+                    let place = Place {
+                        reg: place.own.clone(),
+                        ..place
                     };
-                    let first = dialog
-                        .files
-                        .first()
-                        .map(|f| SharedString::from(f.name.clone()));
-                    if let Some(first) = first {
-                        dialog.pick(&first, window, cx);
-                    }
-                    dialog
+                    cx.new(|cx| {
+                        let picked = cx.subscribe_in(
+                            &file,
+                            window,
+                            |this: &mut ShrinkFileDialog, _, event, window, cx| {
+                                if let SelectEvent::Confirm(Some(name)) = event {
+                                    this.pick(name, window, cx);
+                                }
+                            },
+                        );
+                        let mut dialog = ShrinkFileDialog {
+                            place,
+                            session,
+                            files,
+                            file,
+                            chosen: 0,
+                            how: 0,
+                            target,
+                            run: Run::default(),
+                            _picked: picked,
+                        };
+                        let first = dialog
+                            .files
+                            .first()
+                            .map(|f| SharedString::from(f.name.clone()));
+                        if let Some(first) = first {
+                            dialog.pick(&first, window, cx);
+                        }
+                        dialog
+                    })
                 });
-                show(title, view, window, cx);
             });
         })
         .detach();
@@ -997,43 +1006,44 @@ pub fn backup(place: Place, window: &mut Window, cx: &mut App) {
             };
             let logs = !local && !text(1, 0).eq_ignore_ascii_case("SIMPLE") && rows.len() > 1;
             let _ = cx.update(|window, cx| {
-                let name = match local {
-                    true => {
-                        let stem = PathBuf::from(&place.own.database)
-                            .file_stem()
-                            .map(|s| s.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| place.database.clone());
-                        let day = chrono::Local::now().format("%Y%m%d");
-                        format!("{stem}-backup-{day}.db")
-                    }
-                    false => format!("{}.bak", place.database),
-                };
-                let path = admin::join(&folder, &name);
-                let path = cx.new(|cx| InputState::new(window, cx).default_value(path));
-                let mut kinds: Vec<SharedString> = vec!["Full".into()];
-                if !local {
-                    kinds.push("Differential".into());
-                    if logs {
-                        kinds.push("Transaction Log".into());
-                    }
-                }
-                let kind =
-                    cx.new(|cx| SelectState::new(kinds, Some(IndexPath::new(0)), window, cx));
                 let title = format!("Back Up {}", place.database);
-                let view = cx.new(|_| BackupDialog {
-                    place,
-                    session,
-                    local,
-                    kind,
-                    path,
-                    copy_only: false,
-                    overwrite: false,
-                    verify: true,
-                    checksum: false,
-                    compress: false,
-                    run: Run::default(),
+                show(title, window, cx, move |window, cx| {
+                    let name = match local {
+                        true => {
+                            let stem = PathBuf::from(&place.own.database)
+                                .file_stem()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| place.database.clone());
+                            let day = chrono::Local::now().format("%Y%m%d");
+                            format!("{stem}-backup-{day}.db")
+                        }
+                        false => format!("{}.bak", place.database),
+                    };
+                    let path = admin::join(&folder, &name);
+                    let path = cx.new(|cx| InputState::new(window, cx).default_value(path));
+                    let mut kinds: Vec<SharedString> = vec!["Full".into()];
+                    if !local {
+                        kinds.push("Differential".into());
+                        if logs {
+                            kinds.push("Transaction Log".into());
+                        }
+                    }
+                    let kind =
+                        cx.new(|cx| SelectState::new(kinds, Some(IndexPath::new(0)), window, cx));
+                    cx.new(|_| BackupDialog {
+                        place,
+                        session,
+                        local,
+                        kind,
+                        path,
+                        copy_only: false,
+                        overwrite: false,
+                        verify: true,
+                        checksum: false,
+                        compress: false,
+                        run: Run::default(),
+                    })
                 });
-                show(title, view, window, cx);
             });
         })
         .detach();
@@ -1308,48 +1318,52 @@ pub fn restore(place: Place, window: &mut Window, cx: &mut App) {
             };
             let folders = [folder(0), folder(1), folder(2)];
             let _ = cx.update(|window, cx| {
-                let source = match (local, place.database.is_empty()) {
-                    (true, _) => String::new(),
-                    (false, true) => admin::join(&folders[0], ""),
-                    (false, false) => admin::join(&folders[0], &format!("{}.bak", place.database)),
-                };
-                let source = cx.new(|cx| InputState::new(window, cx).default_value(source));
-                let target =
-                    cx.new(|cx| InputState::new(window, cx).default_value(place.database.clone()));
                 let title = match place.database.as_str() {
                     "" => "Restore Database".to_owned(),
                     database => format!("Restore {database}"),
                 };
-                let view = cx.new(|cx| {
-                    let renamed = cx.subscribe_in(
-                        &target,
-                        window,
-                        |this: &mut RestoreDialog, _, event, window, cx| {
-                            if let InputEvent::Change = event {
-                                this.relocate(window, cx);
-                            }
-                        },
-                    );
-                    RestoreDialog {
-                        place,
-                        session,
-                        local,
-                        folders,
-                        source,
-                        target,
-                        sets: Vec::new(),
-                        set: None,
-                        files: Vec::new(),
-                        moves: Vec::new(),
-                        replace: false,
-                        close: true,
-                        recovery: true,
-                        reading: false,
-                        run: Run::default(),
-                        _renamed: renamed,
-                    }
+                show(title, window, cx, move |window, cx| {
+                    let source = match (local, place.database.is_empty()) {
+                        (true, _) => String::new(),
+                        (false, true) => admin::join(&folders[0], ""),
+                        (false, false) => {
+                            admin::join(&folders[0], &format!("{}.bak", place.database))
+                        }
+                    };
+                    let source = cx.new(|cx| InputState::new(window, cx).default_value(source));
+                    let target = cx.new(|cx| {
+                        InputState::new(window, cx).default_value(place.database.clone())
+                    });
+                    cx.new(|cx| {
+                        let renamed = cx.subscribe_in(
+                            &target,
+                            window,
+                            |this: &mut RestoreDialog, _, event, window, cx| {
+                                if let InputEvent::Change = event {
+                                    this.relocate(window, cx);
+                                }
+                            },
+                        );
+                        RestoreDialog {
+                            place,
+                            session,
+                            local,
+                            folders,
+                            source,
+                            target,
+                            sets: Vec::new(),
+                            set: None,
+                            files: Vec::new(),
+                            moves: Vec::new(),
+                            replace: false,
+                            close: true,
+                            recovery: true,
+                            reading: false,
+                            run: Run::default(),
+                            _renamed: renamed,
+                        }
+                    })
                 });
-                show(title, view, window, cx);
             });
         })
         .detach();
@@ -1796,29 +1810,31 @@ impl ServerFiles {
                 (folder, name)
             }
         };
-        let folder_input = cx.new(|cx| InputState::new(window, cx).default_value(folder));
-        let name_input = cx.new(|cx| InputState::new(window, cx).default_value(name));
-        let view = cx.new(|cx| {
-            let mut files = ServerFiles {
-                place,
-                session,
-                folder: folder_input,
-                name: name_input,
-                entries: Vec::new(),
-                saving,
-                error: None,
-                picked: Some(Box::new(picked)),
-            };
-            files.list(window, cx);
-            files
-        });
-        window.open_dialog(cx, move |dialog, window, _| {
-            let free = window.viewport_size().height - px(520.);
-            dialog
-                .title("Server Files")
-                .width(px(WIDTH))
-                .margin_top((free / 2.).max(px(16.)))
-                .child(view.clone())
+        // The opener's window takes the path, after this dialog closed.
+        let main = Main::of(window);
+        let picked: Picked =
+            Box::new(move |path, _, cx| main.run(cx, move |window, cx| picked(path, window, cx)));
+        let build = move |_, window: &mut Window, cx: &mut App| {
+            let folder_input = cx.new(|cx| InputState::new(window, cx).default_value(folder));
+            let name_input = cx.new(|cx| InputState::new(window, cx).default_value(name));
+            cx.new(|cx| {
+                let mut files = ServerFiles {
+                    place,
+                    session,
+                    folder: folder_input,
+                    name: name_input,
+                    entries: Vec::new(),
+                    saving,
+                    error: None,
+                    picked: Some(picked),
+                };
+                files.list(window, cx);
+                files
+            })
+        };
+        let size = size(px(WIDTH), px(460.));
+        dialog_window::show("Server Files".into(), size, window, cx, build, |_, _, _| {
+            false
         });
     }
 
@@ -1867,8 +1883,8 @@ impl ServerFiles {
         }
         let path = admin::join(&folder, &name);
         if let Some(picked) = self.picked.take() {
-            window.close_dialog(cx);
-            window.defer(cx, move |window, cx| picked(path, window, cx));
+            dialog_window::close(window, cx);
+            picked(path, window, cx);
         }
     }
 }
@@ -1960,26 +1976,18 @@ impl Render for ServerFiles {
             )
             .child(field("File name", Input::new(&self.name).small()))
             .child(
-                h_flex()
-                    .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("server-files-ok")
-                            .primary()
-                            .label(if self.saving { "Save Here" } else { "Open" })
-                            .min_w(px(80.))
-                            .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx))),
-                    )
-                    .child(
-                        Button::new("server-files-cancel")
-                            .outline()
-                            .label("Cancel")
-                            .min_w(px(80.))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    ),
+                line_over(gpui_look::dialogs::footer(cx), px(12.), cx).children(ok_cancel(
+                    Button::new("server-files-ok")
+                        .primary()
+                        .label(if self.saving { "Save Here" } else { "Open" })
+                        .min_w(px(80.))
+                        .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx))),
+                    Button::new("server-files-cancel")
+                        .outline()
+                        .label("Cancel")
+                        .min_w(px(80.))
+                        .on_click(|_, window, cx| dialog_window::close(window, cx)),
+                )),
             )
     }
 }
@@ -2056,6 +2064,7 @@ pub fn run_task(
         own,
         workspace,
         servers: servers.downgrade(),
+        main: Main::of(window),
     };
     task(place, window, cx);
 }

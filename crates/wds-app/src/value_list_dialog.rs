@@ -7,8 +7,10 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{Select, SelectEvent};
-use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::*;
+use gpui_look::dialogs::window::{self as dialog_window, Main};
+use gpui_look::dialogs::{footer, line_over, ok_cancel};
 use wds_catalog::sql_edit::{ValueList, value_list};
 
 use crate::register_dialog::field;
@@ -37,18 +39,15 @@ pub fn open(
     let settings = cx
         .try_global::<Last>()
         .map_or_else(ValueList::default, |l| l.0.clone());
-    let view = cx.new(|cx| ValueListDialog::new(source, settings, Rc::new(done), window, cx));
-    window.open_dialog(cx, move |dialog, window, _| {
-        let free = window.viewport_size().height - px(560.);
-        let confirm = view.clone();
-        dialog
-            .title("Convert to Value List")
-            .width(px(WIDTH))
-            .margin_top((free / 2.).max(px(16.)))
-            .overlay_closable(false)
-            .child(view.clone())
-            .on_ok(move |_, window, cx| confirm.update(cx, |this, cx| this.finish(window, cx)))
-    });
+    let done: Done = Rc::new(done);
+    let build = move |main, window: &mut Window, cx: &mut App| {
+        cx.new(|cx| ValueListDialog::new(source, settings, done, main, window, cx))
+    };
+    let ok = |view: &Entity<ValueListDialog>, window: &mut Window, cx: &mut App| {
+        view.update(cx, |this, cx| this.finish(window, cx))
+    };
+    let size = size(px(WIDTH), px(480.));
+    dialog_window::show("Convert to Value List".into(), size, window, cx, build, ok);
 }
 
 struct ValueListDialog {
@@ -61,6 +60,7 @@ struct ValueListDialog {
     after: Entity<InputState>,
     wrap: Entity<InputState>,
     done: Done,
+    main: Option<Main>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -69,6 +69,7 @@ impl ValueListDialog {
         source: String,
         settings: ValueList,
         done: Done,
+        main: Option<Main>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -100,6 +101,7 @@ impl ValueListDialog {
             after,
             wrap,
             done,
+            main,
             _subscriptions: subscriptions,
         }
     }
@@ -127,7 +129,10 @@ impl ValueListDialog {
         let settings = self.read(cx);
         let list = value_list(&self.source, &settings);
         cx.set_global(Last(settings));
-        (self.done)(list, window, cx);
+        let done = self.done.clone();
+        dialog_window::answer(self.main, window, cx, move |window, cx| {
+            done(list, window, cx)
+        });
         true
     }
 
@@ -245,30 +250,22 @@ impl Render for ValueListDialog {
                 .items_start(),
             )
             .child(
-                h_flex()
-                    .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("value-list-ok")
-                            .primary()
-                            .label("OK")
-                            .min_w(px(80.))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if this.finish(window, cx) {
-                                    window.close_dialog(cx);
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new("value-list-cancel")
-                            .outline()
-                            .label("Cancel")
-                            .min_w(px(80.))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    ),
+                line_over(footer(cx), px(12.), cx).children(ok_cancel(
+                    Button::new("value-list-ok")
+                        .primary()
+                        .label("OK")
+                        .min_w(px(80.))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.finish(window, cx) {
+                                dialog_window::close(window, cx);
+                            }
+                        })),
+                    Button::new("value-list-cancel")
+                        .outline()
+                        .label("Cancel")
+                        .min_w(px(80.))
+                        .on_click(|_, window, cx| dialog_window::close(window, cx)),
+                )),
             )
     }
 }

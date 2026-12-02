@@ -7,8 +7,10 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::*;
+use gpui_look::dialogs::window::{self as dialog_window, Main};
+use gpui_look::dialogs::{Role, responses};
 
 const WIDTH: f32 = 520.;
 const LIST_HEIGHT: f32 = 360.;
@@ -29,43 +31,33 @@ pub fn open(
     done: impl Fn(HashMap<String, String>, &mut Window, &mut App) + 'static,
 ) {
     let given = cx.default_global::<Given>().0.clone();
-    let inputs: Vec<(String, Entity<InputState>)> = names
-        .into_iter()
-        .map(|name| {
-            let value = given.get(&name).cloned().unwrap_or_default();
-            let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
-            (name, input)
-        })
-        .collect();
-    let first = inputs.first().map(|(_, input)| input.clone());
-    let view = cx.new(|_| ParametersDialog {
-        inputs,
-        done: Rc::new(done),
-    });
-    window.open_dialog(cx, move |dialog, window, _| {
-        let free = window.viewport_size().height - px(LIST_HEIGHT + 160.);
-        let confirm = view.clone();
-        dialog
-            .title("Parameters")
-            .width(px(WIDTH))
-            .margin_top((free / 2.).max(px(16.)))
-            .overlay_closable(false)
-            .child(view.clone())
-            .on_ok(move |_, window, cx| {
-                confirm.update(cx, |this, cx| this.finish(window, cx));
-                true
+    let done: Done = Rc::new(done);
+    let build = move |main, window: &mut Window, cx: &mut App| {
+        let inputs: Vec<(String, Entity<InputState>)> = names
+            .into_iter()
+            .map(|name| {
+                let value = given.get(&name).cloned().unwrap_or_default();
+                let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
+                (name, input)
             })
-    });
-    if let Some(first) = first {
-        window.defer(cx, move |window, cx| {
-            first.update(cx, |input, cx| input.focus(window, cx))
-        });
-    }
+            .collect();
+        if let Some((_, first)) = inputs.first() {
+            first.update(cx, |input, cx| input.focus(window, cx));
+        }
+        cx.new(|_| ParametersDialog { inputs, done, main })
+    };
+    let ok = |view: &Entity<ParametersDialog>, window: &mut Window, cx: &mut App| {
+        view.update(cx, |this, cx| this.finish(window, cx));
+        true
+    };
+    let size = size(px(WIDTH), px(LIST_HEIGHT + 120.));
+    dialog_window::show("Parameters".into(), size, window, cx, build, ok);
 }
 
 struct ParametersDialog {
     inputs: Vec<(String, Entity<InputState>)>,
     done: Done,
+    main: Option<Main>,
 }
 
 impl ParametersDialog {
@@ -76,7 +68,10 @@ impl ParametersDialog {
             .map(|(name, input)| (name.clone(), input.read(cx).value().to_string()))
             .collect();
         cx.default_global::<Given>().0.extend(values.clone());
-        (self.done)(values, window, cx);
+        let done = self.done.clone();
+        dialog_window::answer(self.main, window, cx, move |window, cx| {
+            done(values, window, cx)
+        });
     }
 }
 
@@ -117,30 +112,29 @@ impl Render for ParametersDialog {
                         .children(rows),
                 ),
             )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(div().flex_1())
-                    .child(
+            .child(responses(
+                cx,
+                [
+                    (
+                        Role::Main,
                         Button::new("parameters-execute")
                             .primary()
                             .label("Execute")
                             .min_w(px(80.))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                window.close_dialog(cx);
+                                dialog_window::close(window, cx);
                                 this.finish(window, cx);
                             })),
-                    )
-                    .child(
+                    ),
+                    (
+                        Role::Dismiss,
                         Button::new("parameters-cancel")
                             .outline()
                             .label("Cancel")
                             .min_w(px(80.))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                            .on_click(|_, window, cx| dialog_window::close(window, cx)),
                     ),
-            )
+                ],
+            ))
     }
 }

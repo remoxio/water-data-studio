@@ -3,26 +3,29 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, WindowExt, v_flex};
 use gpui_kit::*;
+use gpui_look::dialogs::window as dialog_window;
+use gpui_look::dialogs::{Role, footer, ordered};
 
 const WIDTH: f32 = 740.;
 const HEIGHT: f32 = 520.;
 
 /// Opens the (label, value) lines in a modal dialog.
 pub fn open(lines: Vec<(&'static str, String)>, window: &mut Window, cx: &mut App) {
-    if window.has_active_dialog(cx) {
+    if window.has_active_dialog(cx) || dialog_window::any_open(cx) {
         return;
     }
-    let view = cx.new(|_| ServerInfo { lines });
-    window.open_dialog(cx, move |dialog, window, _| {
-        let free = window.viewport_size().height - px(HEIGHT);
-        dialog
-            .title("Server Information")
-            .width(px(WIDTH))
-            .margin_top((free / 2.).max(px(16.)))
-            .child(view.clone())
-    });
+    let build = |_, _: &mut Window, cx: &mut App| cx.new(|_| ServerInfo { lines });
+    let size = size(px(WIDTH), px(HEIGHT));
+    dialog_window::show(
+        "Server Information".into(),
+        size,
+        window,
+        cx,
+        build,
+        |_, _, _| false,
+    );
 }
 
 struct ServerInfo {
@@ -65,24 +68,25 @@ impl Render for ServerInfo {
                     })),
             )
             .child(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
+                footer(cx).children(ordered([
+                    (
+                        Role::Other,
                         Button::new("copy")
                             .outline()
                             .label("Copy to Clipboard")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(this.text()))
                             })),
-                    )
-                    .child(
+                    ),
+                    (
+                        Role::Dismiss,
                         Button::new("close")
                             .primary()
                             .label("Close")
                             .min_w(px(80.))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                            .on_click(|_, window, cx| dialog_window::close(window, cx)),
                     ),
+                ])),
             )
     }
 }
