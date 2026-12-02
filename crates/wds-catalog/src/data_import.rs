@@ -261,6 +261,7 @@ pub fn column_def(name: &str, kind: Kind, dialect: Dialect) -> ColumnDef {
         Kind::Decimal { precision, scale } => {
             let most = match dialect {
                 MySql | MariaDb => 65,
+                MySql4 => 64,
                 Db2 => 31,
                 _ => 38,
             };
@@ -286,7 +287,7 @@ pub fn column_def(name: &str, kind: Kind, dialect: Dialect) -> ColumnDef {
                 match dialect {
                     Postgres => "double precision",
                     SqlServer => "float",
-                    MySql | MariaDb => "double",
+                    MySql | MariaDb | MySql4 => "double",
                     Oracle => "BINARY_DOUBLE",
                     Sqlite => "REAL",
                     Db2 => "DOUBLE",
@@ -298,6 +299,8 @@ pub fn column_def(name: &str, kind: Kind, dialect: Dialect) -> ColumnDef {
                 Postgres => plain(name, "boolean"),
                 SqlServer => plain(name, "bit"),
                 MySql | MariaDb => plain(name, "boolean"),
+                // BOOLEAN came with 4.1.
+                MySql4 => sized(name, "tinyint", "1"),
                 Oracle => ColumnDef {
                     precision: "1".into(),
                     ..plain(name, "NUMBER")
@@ -322,7 +325,7 @@ pub fn column_def(name: &str, kind: Kind, dialect: Dialect) -> ColumnDef {
                 match dialect {
                     Postgres => "timestamp",
                     SqlServer => "datetime2",
-                    MySql | MariaDb => "datetime",
+                    MySql | MariaDb | MySql4 => "datetime",
                     Oracle | Db2 => "TIMESTAMP",
                     Sqlite => "TEXT",
                 },
@@ -336,9 +339,11 @@ pub fn column_def(name: &str, kind: Kind, dialect: Dialect) -> ColumnDef {
                 Sqlite => plain(name, "TEXT"),
                 SqlServer if room > 4000 => sized(name, "nvarchar", "max"),
                 SqlServer => sized(name, "nvarchar", &room.to_string()),
-                MySql | MariaDb if room > 16000 => plain(name, "longtext"),
+                MySql | MariaDb | MySql4 if room > 16000 => plain(name, "longtext"),
                 MySql | MariaDb if room > 1000 => plain(name, "text"),
-                MySql | MariaDb => sized(name, "varchar", &room.to_string()),
+                // 4.x's VARCHAR holds 255 at most.
+                MySql4 if room > 250 => plain(name, "text"),
+                MySql | MariaDb | MySql4 => sized(name, "varchar", &room.to_string()),
                 Oracle if room > 4000 => plain(name, "CLOB"),
                 Oracle => sized(name, "VARCHAR2", &format!("{room} CHAR")),
                 Db2 if room > 8000 => plain(name, "CLOB"),

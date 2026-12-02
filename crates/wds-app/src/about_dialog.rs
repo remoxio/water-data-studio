@@ -127,6 +127,12 @@ const DRIVERS: &[Part] = &[
         "https://dev.mysql.com/downloads/connector/j/",
     ),
     part(
+        "MySQL Connector/J 5.1",
+        "MySQL 4.x",
+        "GPL-2.0 with the FOSS License Exception",
+        "https://dev.mysql.com/downloads/connector/j/",
+    ),
+    part(
         "MariaDB Connector/J",
         "MariaDB",
         "LGPL-2.1-or-later",

@@ -297,9 +297,11 @@ impl Value {
                 let text = if *on { "true" } else { "false" };
                 match dialect {
                     // TINYINT(1), NUMBER(1), INTEGER.
-                    Dialect::MySql | Dialect::MariaDb | Dialect::Oracle | Dialect::Sqlite => {
-                        (if *on { "1" } else { "0" }).into()
-                    }
+                    Dialect::MySql
+                    | Dialect::MariaDb
+                    | Dialect::MySql4
+                    | Dialect::Oracle
+                    | Dialect::Sqlite => (if *on { "1" } else { "0" }).into(),
                     _ => data_compare::literal(Some(text), ValueKind::Boolean, dialect),
                 }
             }

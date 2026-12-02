@@ -75,7 +75,7 @@ pub fn script_keys(dialect: Dialect) -> ScriptKeys {
             completion_case: "sqlserver.completion_case",
             completion_schema: Some("sqlserver.completion_schema"),
         },
-        Dialect::MySql => ScriptKeys {
+        Dialect::MySql | Dialect::MySql4 => ScriptKeys {
             page: SCRIPTS_MYSQL,
             quote: "mysql.quote_identifier",
             qualify: "mysql.qualify_with_database",
@@ -779,6 +779,7 @@ mod tests {
             Dialect::SqlServer,
             Dialect::MySql,
             Dialect::MariaDb,
+            Dialect::MySql4,
             Dialect::Oracle,
             Dialect::Sqlite,
             Dialect::Db2,

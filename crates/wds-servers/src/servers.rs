@@ -40,11 +40,21 @@ pub struct ServerType {
     pub naming: Option<Naming>,
     /// Names the type had before, which registrations may still have.
     pub formerly: &'static [&'static str],
+    /// The built-in driver it connects with, by id, where its URL's would be
+    /// another.
+    pub driver: Option<&'static str>,
 }
 
 impl ServerType {
     const fn with_properties(self, properties: &'static [(&'static str, &'static str)]) -> Self {
         Self { properties, ..self }
+    }
+
+    const fn with_driver(self, driver: &'static str) -> Self {
+        Self {
+            driver: Some(driver),
+            ..self
+        }
     }
 
     /// The way to log in called `label`, else the default.
@@ -126,6 +136,7 @@ const fn network(
         properties: &[],
         naming: None,
         formerly: &[],
+        driver: None,
     }
 }
 
@@ -136,6 +147,7 @@ pub fn dialect(server_type: &str) -> Option<Dialect> {
         "PostgreSQL" | "Apache Cloudberry" => Some(Dialect::Postgres),
         "MS SQL Server" => Some(Dialect::SqlServer),
         "MySQL" => Some(Dialect::MySql),
+        "MySQL 4.x" => Some(Dialect::MySql4),
         "MariaDB 10.x" => Some(Dialect::MariaDb),
         "Oracle" => Some(Dialect::Oracle),
         "SQLite" => Some(Dialect::Sqlite),
@@ -180,6 +192,7 @@ pub const SERVER_TYPES: &[ServerType] = &[
         properties: &[],
         naming: None,
         formerly: &[],
+        driver: None,
     },
     network(
         "Apache Hive",
@@ -204,6 +217,7 @@ pub const SERVER_TYPES: &[ServerType] = &[
         properties: &[],
         naming: None,
         formerly: &[],
+        driver: None,
     },
     network(
         "Informix",
@@ -259,6 +273,17 @@ pub const SERVER_TYPES: &[ServerType] = &[
         3306,
         auth!("MySQL Authentication"),
     ),
+    network(
+        "MySQL 4.x",
+        "MySQL 4.0/4.1",
+        "jdbc:mysql://{host}:{port}/{database}",
+        3306,
+        auth!("MySQL Authentication"),
+    )
+    .with_driver("mysql-5.1")
+    // Values as the server sends them: else a zero date fails the result
+    // and DATETIMEs gain Java's ".0".
+    .with_properties(&[("noDatetimeStringSync", "true")]),
     ServerType {
         naming: Some(Naming {
             sid_url: "jdbc:oracle:thin:@{host}:{port}:{database}",
@@ -276,6 +301,7 @@ pub const SERVER_TYPES: &[ServerType] = &[
             role_property: "internal_logon",
         }),
         formerly: &["Oracle 9i/10g/11g/12c/18c/19c/21c"],
+        driver: None,
         ..network(
             "Oracle",
             "Oracle Database",
@@ -300,6 +326,7 @@ pub const SERVER_TYPES: &[ServerType] = &[
         properties: &[],
         naming: None,
         formerly: &[],
+        driver: None,
     },
     network(
         "Sybase ASE 11/12/15/16",
@@ -415,7 +442,7 @@ pub const DEFAULT_TITLE_FORMAT: &str = "{0}@{1}";
 pub fn suggested_tab_color(server_type: &str) -> &'static str {
     match server_type {
         "Oracle" | "MS SQL Server" => "Red",
-        "MySQL" | "Apache Cloudberry" => "Orange",
+        "MySQL" | "MySQL 4.x" | "Apache Cloudberry" => "Orange",
         "Apache Hive" => "Yellow",
         "MongoDB" => "Green",
         "SQLite" | "Apache Cassandra" => "Teal",
@@ -832,19 +859,28 @@ impl Registration {
 
     pub fn connect_options(&self, drivers_dir: PathBuf) -> Option<ConnectOptions> {
         let non_empty = |s: &str| (!s.is_empty()).then(|| s.to_owned());
+        let mut jars: Vec<PathBuf> = self
+            .driver_jars
+            .iter()
+            .map(|jar| jar.trim())
+            .filter(|jar| !jar.is_empty())
+            .map(PathBuf::from)
+            .collect();
+        let mut driver_class = non_empty(self.driver_class.trim());
+        let spec = by_name(&self.server_type)
+            .and_then(|ty| ty.driver)
+            .and_then(wds_jdbc::drivers::by_id);
+        if let Some(spec) = spec.filter(|_| driver_class.is_none() && jars.is_empty()) {
+            driver_class = Some(spec.class.to_owned());
+            jars = spec.jars.iter().map(PathBuf::from).collect();
+        }
         Some(ConnectOptions {
             url: self.jdbc_url()?,
             user: non_empty(self.login.trim()),
             password: non_empty(&self.password),
             properties: self.login_properties(),
-            driver_class: non_empty(self.driver_class.trim()),
-            jars: self
-                .driver_jars
-                .iter()
-                .map(|jar| jar.trim())
-                .filter(|jar| !jar.is_empty())
-                .map(PathBuf::from)
-                .collect(),
+            driver_class,
+            jars,
             drivers_dir,
         })
     }

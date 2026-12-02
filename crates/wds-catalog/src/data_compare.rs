@@ -536,9 +536,11 @@ pub fn renumber(dialect: Dialect, table: &str, column: &str, quote: Quote) -> Re
             dialect.name(column, quote)
         )),
         Dialect::Oracle | Dialect::Db2 => Renumber::Stays,
-        Dialect::SqlServer | Dialect::MySql | Dialect::MariaDb | Dialect::Sqlite => {
-            Renumber::Itself
-        }
+        Dialect::SqlServer
+        | Dialect::MySql
+        | Dialect::MariaDb
+        | Dialect::MySql4
+        | Dialect::Sqlite => Renumber::Itself,
     }
 }
 
@@ -554,16 +556,21 @@ pub fn literal(value: Option<&str>, kind: ValueKind, dialect: Dialect) -> String
                 value.to_ascii_lowercase().as_str(),
                 "t" | "true" | "1" | "y" | "yes"
             );
+            // 4.x has no TRUE and FALSE.
             match (dialect, truth) {
-                (Dialect::SqlServer, true) => "1".into(),
-                (Dialect::SqlServer, false) => "0".into(),
+                (Dialect::SqlServer | Dialect::MySql4, true) => "1".into(),
+                (Dialect::SqlServer | Dialect::MySql4, false) => "0".into(),
                 (_, true) => "TRUE".into(),
                 (_, false) => "FALSE".into(),
             }
         }
         ValueKind::Binary if value.chars().all(|c| c.is_ascii_hexdigit()) => match dialect {
             Dialect::SqlServer => format!("0x{value}"),
-            Dialect::MySql | Dialect::MariaDb | Dialect::Sqlite | Dialect::Db2 => {
+            Dialect::MySql
+            | Dialect::MariaDb
+            | Dialect::MySql4
+            | Dialect::Sqlite
+            | Dialect::Db2 => {
                 format!("X'{value}'")
             }
             Dialect::Postgres => format!("'\\x{value}'"),
@@ -571,7 +578,7 @@ pub fn literal(value: Option<&str>, kind: ValueKind, dialect: Dialect) -> String
         },
         _ => {
             let mut text = value.replace('\'', "''");
-            if matches!(dialect, Dialect::MySql | Dialect::MariaDb) {
+            if matches!(dialect, Dialect::MySql | Dialect::MariaDb | Dialect::MySql4) {
                 text = text.replace('\\', "\\\\");
             }
             match dialect {

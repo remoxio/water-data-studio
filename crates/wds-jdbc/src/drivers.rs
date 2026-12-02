@@ -36,6 +36,14 @@ pub const BUILTIN: &[DriverSpec] = &[
         jars: &["mysql-connector-j.jar"],
         example_url: "jdbc:mysql://localhost:3306/mysql",
     },
+    // MySQL 4.x's, picked by its server type: the URL is the one above's.
+    DriverSpec {
+        id: "mysql-5.1",
+        url_prefix: "jdbc:mysql:",
+        class: "com.mysql.jdbc.Driver",
+        jars: &["mysql-connector-java-5.1.jar"],
+        example_url: "jdbc:mysql://localhost:3306/mysql",
+    },
     DriverSpec {
         id: "mariadb",
         url_prefix: "jdbc:mariadb:",
@@ -131,6 +139,10 @@ pub const BUILTIN: &[DriverSpec] = &[
 
 pub fn for_url(url: &str) -> Option<&'static DriverSpec> {
     BUILTIN.iter().find(|d| url.starts_with(d.url_prefix))
+}
+
+pub fn by_id(id: &str) -> Option<&'static DriverSpec> {
+    BUILTIN.iter().find(|d| d.id == id)
 }
 
 /// The drivers directory, where drivers download on first use:

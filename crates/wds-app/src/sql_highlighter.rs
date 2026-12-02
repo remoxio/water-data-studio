@@ -120,7 +120,9 @@ impl Folds {
 fn reserved(dialect: Option<Dialect>) -> &'static [&'static str] {
     match dialect {
         Some(Dialect::SqlServer) => wds_catalog::mssql::ddl::RESERVED,
-        Some(Dialect::MySql | Dialect::MariaDb) => wds_catalog::mysql::ddl::RESERVED,
+        Some(Dialect::MySql | Dialect::MariaDb | Dialect::MySql4) => {
+            wds_catalog::mysql::ddl::RESERVED
+        }
         Some(Dialect::Oracle) => wds_catalog::oracle::ddl::RESERVED,
         Some(Dialect::Sqlite) => wds_catalog::sqlite::ddl::RESERVED,
         Some(Dialect::Db2) => wds_catalog::db2::ddl::RESERVED,

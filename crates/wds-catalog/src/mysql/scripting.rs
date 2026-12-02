@@ -1,7 +1,7 @@
 //! Script Object for MySQL and MariaDB.
 
 use super::script::{self, ViewSource};
-use super::{MySql, ddl, event, routine, sequence, table, trigger};
+use super::{MySql, ddl, event, legacy, routine, sequence, table, trigger};
 use crate::Folder;
 use crate::Row;
 use crate::scripts::{ColumnPrivilege, Reads, ScriptOptions, Scripted, Scripts, Verb};
@@ -14,10 +14,19 @@ const TABLE_TYPE: &str =
     "select table_type from information_schema.tables where table_schema = ? and table_name = ?";
 
 const DATA: &[Verb] = &[SelectAll, Select, Insert, Update, Delete];
+const LEGACY_TABLE: &[Verb] = &[SelectAll, Select, Insert, Update, Delete, Create, Drop];
 const PRIVILEGES: &[Verb] = &[Grant, Revoke];
 
 impl Scripts for MySql {
     fn menu(&self, folder: Option<Folder>) -> &'static [&'static [Verb]] {
+        if self.legacy {
+            return match folder {
+                None => &[&[Create, Drop]],
+                Some(Folder::Tables) => &[DATA, &[Create, Drop]],
+                Some(Folder::Processes) => &[&[Drop]],
+                _ => &[],
+            };
+        }
         match folder {
             None => &[&[Create, Drop]],
             Some(Folder::Tables) => &[DATA, &[Create, CreateFull, Alter, Drop], PRIVILEGES],
@@ -43,6 +52,14 @@ impl Scripts for MySql {
     }
 
     fn scripted(&self, folder: Option<Folder>) -> &'static [Verb] {
+        if self.legacy {
+            return match folder {
+                None => &[Create, Drop],
+                Some(Folder::Tables) => LEGACY_TABLE,
+                Some(Folder::Processes) => &[Drop],
+                _ => &[],
+            };
+        }
         match folder {
             Some(Folder::Triggers) if self.maria => &[Create, CreateOrReplace, Drop],
             None | Some(Folder::Constraints | Folder::Tablespaces | Folder::Triggers) => {
@@ -224,7 +241,9 @@ impl Scripts for MySql {
     }
 
     fn server_kinds(&self) -> &'static [ServerKind] {
-        if self.maria {
+        if self.legacy {
+            &[]
+        } else if self.maria {
             super::MARIADB_SERVER_KINDS
         } else {
             super::MYSQL_SERVER_KINDS
@@ -232,6 +251,9 @@ impl Scripts for MySql {
     }
 
     fn dependency_reads(&self, database: &str, schema: Option<&str>) -> Reads {
+        if self.legacy {
+            return Vec::new();
+        }
         let database = schema.unwrap_or(database).to_owned();
         let sql = if self.maria {
             MARIADB_DEPENDENCIES
@@ -309,11 +331,15 @@ enum Read {
     Triggers,
     View,
     Privileges,
+    /// MySQL 4.x's CREATE TABLE.
+    Shown,
 }
 
 impl MySql {
     pub(super) fn table(&self) -> &'static str {
-        if self.maria {
+        if self.legacy {
+            legacy::TABLE
+        } else if self.maria {
             table::MARIADB_TABLE
         } else {
             table::MYSQL_TABLE
@@ -321,7 +347,9 @@ impl MySql {
     }
 
     pub(super) fn columns(&self) -> &'static str {
-        if self.maria {
+        if self.legacy {
+            legacy::COLUMNS
+        } else if self.maria {
             table::MARIADB_COLUMNS
         } else {
             table::MYSQL_COLUMNS
@@ -329,7 +357,9 @@ impl MySql {
     }
 
     pub(super) fn constraints(&self) -> &'static str {
-        if self.maria {
+        if self.legacy {
+            legacy::CONSTRAINTS
+        } else if self.maria {
             table::MARIADB_CONSTRAINTS
         } else {
             table::MYSQL_CONSTRAINTS
@@ -337,7 +367,9 @@ impl MySql {
     }
 
     pub(super) fn grants(&self) -> &'static str {
-        if self.maria {
+        if self.legacy {
+            legacy::NONE
+        } else if self.maria {
             table::MARIADB_GRANTS
         } else {
             table::GRANTS
@@ -345,7 +377,9 @@ impl MySql {
     }
 
     fn column_grants(&self) -> &'static str {
-        if self.maria {
+        if self.legacy {
+            legacy::NONE
+        } else if self.maria {
             table::MARIADB_COLUMN_GRANTS
         } else {
             table::COLUMN_GRANTS
@@ -353,7 +387,9 @@ impl MySql {
     }
 
     pub(super) fn indexes(&self) -> &'static str {
-        if self.maria {
+        if self.legacy {
+            legacy::INDEXES
+        } else if self.maria {
             table::MARIADB_INDEXES
         } else {
             table::MYSQL_INDEXES
@@ -368,6 +404,17 @@ impl MySql {
     ) -> Vec<(&'static str, Read)> {
         let view = folder == Folder::Views;
         let creates = matches!(verb, Create | CreateFull | CreateOrReplace | Alter);
+        if self.legacy {
+            let mut reads = vec![
+                (self.table(), Read::Table),
+                (self.columns(), Read::Columns),
+                (self.constraints(), Read::Constraints),
+            ];
+            if creates {
+                reads.push((legacy::CREATE, Read::Shown));
+            }
+            return reads;
+        }
         let mut reads = vec![
             (self.table(), Read::Table),
             (self.columns(), Read::Columns),
@@ -431,6 +478,11 @@ impl MySql {
             .iter()
             .filter_map(ColumnPrivilege::from_row)
             .collect();
+        if self.legacy && matches!(verb, Create | CreateFull) {
+            let shown = rows_of(Read::Shown).first().map(|row| text(row, 1));
+            let shown = shown.ok_or_else(|| format!("{schema}.{name} no longer exists."))?;
+            return Ok(script::create_as_shown(&def, o, &shown));
+        }
         let indexes = table::indexes(schema, name, rows_of(Read::Indexes));
         let view = folder == Folder::Views;
         Ok(match verb {

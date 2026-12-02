@@ -185,7 +185,7 @@ pub(super) fn writable(
             .map(|column| {
                 let source = &column.source;
                 let schema = match dialect {
-                    Dialect::MySql | Dialect::MariaDb => source.catalog.trim(),
+                    Dialect::MySql | Dialect::MariaDb | Dialect::MySql4 => source.catalog.trim(),
                     Dialect::Sqlite if source.schema.trim().is_empty() => "main",
                     _ => source.schema.trim(),
                 };

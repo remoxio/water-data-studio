@@ -116,6 +116,11 @@ where p.db = ? and p.table_name = ?
 order by c.ordinal_position";
 
 impl Forms for MySql {
+    /// MySQL 4.x's objects are scripted, not edited in forms.
+    fn has_form(&self, _kind: Folder) -> bool {
+        !self.legacy
+    }
+
     fn prelude(&self, _: &str) -> Option<String> {
         None
     }

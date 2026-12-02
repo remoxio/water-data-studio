@@ -282,6 +282,7 @@ pub fn connect(opts: &ConnectOptions) -> Result<Connection> {
             auto_commit: Cell::new(true),
             uncertain: Cell::new(false),
             canceller: RefCell::default(),
+            reader: Cell::new(None),
         })
     })
 }
@@ -561,7 +562,12 @@ pub struct Connection {
     /// A commit or rollback failed: what its transaction did is not known.
     uncertain: Cell<bool>,
     canceller: RefCell<Option<Canceller>>,
+    reader: Cell<Option<Reader>>,
 }
+
+/// Answers some of [`Connection::query`]'s statements itself, `None` for the
+/// others: a server's catalog read another way.
+pub type Reader = fn(&Connection, &str, &[&str]) -> Option<Result<ResultTable>>;
 
 /// Cancels the statement a connection runs, from another thread.
 #[derive(Clone, Default)]
@@ -1189,10 +1195,21 @@ impl Connection {
         })
     }
 
+    pub fn read_with(&self, reader: Reader) {
+        self.reader.set(Some(reader));
+    }
+
     /// Runs one query whose `?` placeholders are bound, in order, to
     /// `params` as strings, and returns all its rows. Use this whenever
     /// values come from outside the SQL text.
     pub fn query(&self, sql: &str, params: &[&str]) -> Result<ResultTable> {
+        if let Some(read) = self
+            .reader
+            .get()
+            .and_then(|reader| reader(self, sql, params))
+        {
+            return read;
+        }
         with_env(|env| {
             use_loader(env, &self.loader)?;
             let sql = env.new_string(sql)?;

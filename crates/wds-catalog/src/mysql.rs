@@ -16,6 +16,7 @@ pub mod ddl;
 mod debug;
 mod event;
 mod forms;
+pub mod legacy;
 pub(crate) mod plan;
 mod routine;
 pub mod script;
@@ -27,10 +28,28 @@ mod trigger;
 
 pub struct MySql {
     pub(crate) maria: bool,
+    /// MySQL 4.x: no information_schema, its catalog read through [`legacy`].
+    pub(crate) legacy: bool,
 }
 
-pub static MYSQL: MySql = MySql { maria: false };
-pub static MARIADB: MySql = MySql { maria: true };
+pub static MYSQL: MySql = MySql {
+    maria: false,
+    legacy: false,
+};
+pub static MARIADB: MySql = MySql {
+    maria: true,
+    legacy: false,
+};
+pub static MYSQL4: MySql = MySql {
+    maria: false,
+    legacy: true,
+};
+
+const LEGACY_PARTS: [TablePart; 3] = [
+    TablePart::Columns,
+    TablePart::Constraints,
+    TablePart::Indexes,
+];
 
 const MYSQL_FOLDERS: [Folder; 8] = [
     Folder::Tables,
@@ -77,7 +96,7 @@ const DEPENDENCY_VIEW_PARTS: [TablePart; 1] = [TablePart::Columns];
 
 impl Catalog for MySql {
     fn server_nodes(&self) -> Vec<Node> {
-        if self.maria {
+        if self.maria || self.legacy {
             vec![Node::Databases, Node::Management, Node::Security]
         } else {
             vec![
@@ -90,7 +109,11 @@ impl Catalog for MySql {
     }
 
     fn databases(&self) -> &'static str {
-        DATABASES
+        if self.legacy {
+            legacy::DATABASES
+        } else {
+            DATABASES
+        }
     }
 
     fn layout(&self) -> Layout {
@@ -98,10 +121,13 @@ impl Catalog for MySql {
     }
 
     fn schemas(&self) -> &'static str {
-        NONE
+        self.none()
     }
 
     fn roles(&self, _in_database: bool, logins: bool) -> &'static str {
+        if self.legacy {
+            return if logins { LEGACY_USERS } else { legacy::NONE };
+        }
         match (self.maria, logins) {
             (false, true) => MYSQL_USERS,
             (false, false) => MYSQL_ROLES,
@@ -111,10 +137,17 @@ impl Catalog for MySql {
     }
 
     fn tablespaces(&self) -> &'static str {
-        if self.maria { NONE } else { TABLESPACES }
+        if self.maria || self.legacy {
+            self.none()
+        } else {
+            TABLESPACES
+        }
     }
 
     fn role_members(&self, roles: bool) -> Option<&'static str> {
+        if self.legacy {
+            return None;
+        }
         Some(match (self.maria, roles) {
             (false, true) => MYSQL_ROLE_MEMBERS,
             (false, false) => MYSQL_USER_MEMBERS,
@@ -124,15 +157,30 @@ impl Catalog for MySql {
     }
 
     fn processes(&self) -> &'static str {
-        if self.maria {
+        if self.legacy {
+            legacy::PROCESSES
+        } else if self.maria {
             MARIADB_PROCESSES
         } else {
             MYSQL_PROCESSES
         }
     }
 
+    fn security_nodes(&self) -> Vec<Node> {
+        let logins: &[bool] = if self.legacy { &[true] } else { &[false, true] };
+        logins
+            .iter()
+            .map(|logins| Node::Roles {
+                db: None,
+                logins: *logins,
+            })
+            .collect()
+    }
+
     fn folders(&self) -> &'static [Folder] {
-        if self.maria {
+        if self.legacy {
+            &[Folder::Tables]
+        } else if self.maria {
             &MARIADB_FOLDERS
         } else {
             &MYSQL_FOLDERS
@@ -140,6 +188,12 @@ impl Catalog for MySql {
     }
 
     fn folder_query(&self, folder: Folder) -> (&'static str, bool) {
+        if self.legacy {
+            return match folder {
+                Folder::Tables => (legacy::TABLES, true),
+                _ => (legacy::NONE, false),
+            };
+        }
         match folder {
             Folder::Tables => (TABLES, true),
             Folder::Views => (VIEWS, true),
@@ -156,6 +210,9 @@ impl Catalog for MySql {
     }
 
     fn parts(&self, of: Parts) -> &'static [TablePart] {
+        if self.legacy {
+            return &LEGACY_PARTS;
+        }
         match of {
             Parts::Table => &TABLE_PARTS,
             Parts::DependencyTable => &DEPENDENCY_PARTS,
@@ -165,6 +222,15 @@ impl Catalog for MySql {
     }
 
     fn part_query(&self, part: TablePart) -> Option<&'static str> {
+        if self.legacy {
+            return match part {
+                TablePart::Columns => Some(legacy::TABLE_COLUMNS),
+                TablePart::Constraints => Some(legacy::TABLE_CONSTRAINTS),
+                TablePart::Indexes => Some(legacy::TABLE_INDEXES),
+                TablePart::Dependencies => None,
+                _ => Some(legacy::NONE),
+            };
+        }
         match part {
             TablePart::Columns => Some(TABLE_COLUMNS),
             TablePart::Constraints => Some(TABLE_CONSTRAINTS),
@@ -176,7 +242,9 @@ impl Catalog for MySql {
     }
 
     fn depends_on(&self) -> &'static str {
-        if self.maria {
+        if self.legacy {
+            legacy::NONE
+        } else if self.maria {
             MARIADB_DEPENDS_ON
         } else {
             MYSQL_DEPENDS_ON
@@ -184,7 +252,9 @@ impl Catalog for MySql {
     }
 
     fn referenced_by(&self) -> &'static str {
-        if self.maria {
+        if self.legacy {
+            legacy::NONE
+        } else if self.maria {
             MARIADB_REFERENCED_BY
         } else {
             MYSQL_REFERENCED_BY
@@ -192,7 +262,9 @@ impl Catalog for MySql {
     }
 
     fn index_columns(&self) -> &'static str {
-        if self.maria {
+        if self.legacy {
+            legacy::INDEX_COLUMNS
+        } else if self.maria {
             MARIADB_INDEX_COLUMNS
         } else {
             MYSQL_INDEX_COLUMNS
@@ -200,7 +272,17 @@ impl Catalog for MySql {
     }
 
     fn constraint_columns(&self) -> &'static str {
-        CONSTRAINT_COLUMNS
+        if self.legacy {
+            legacy::CONSTRAINT_COLUMNS
+        } else {
+            CONSTRAINT_COLUMNS
+        }
+    }
+}
+
+impl MySql {
+    fn none(&self) -> &'static str {
+        if self.legacy { legacy::NONE } else { NONE }
     }
 }
 
@@ -235,6 +317,8 @@ const NONE: &str = "select '' as s, '' as n from dual where 1 = 0";
 const DATABASES: &str = "\
 select schema_name, '1' from information_schema.schemata
 order by schema_name";
+
+const LEGACY_USERS: &str = "select concat(User, '@', Host) from mysql.user order by User, Host";
 
 /// MySQL marks a role by locking it with an expired, empty password; one
 /// granted to someone is a role in any case.

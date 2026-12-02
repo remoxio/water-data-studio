@@ -21,7 +21,9 @@ pub fn transaction(dialect: Dialect) -> (Option<&'static str>, &'static str) {
     match dialect {
         Dialect::Postgres | Dialect::Sqlite => (Some("BEGIN"), "COMMIT"),
         Dialect::SqlServer => (Some("BEGIN TRANSACTION"), "COMMIT TRANSACTION"),
-        Dialect::MySql | Dialect::MariaDb => (Some("START TRANSACTION"), "COMMIT"),
+        Dialect::MySql | Dialect::MariaDb | Dialect::MySql4 => {
+            (Some("START TRANSACTION"), "COMMIT")
+        }
         Dialect::Oracle | Dialect::Db2 => (None, "COMMIT"),
     }
 }

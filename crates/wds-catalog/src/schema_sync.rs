@@ -89,7 +89,7 @@ pub struct Difference {
 fn folds(dialect: Dialect) -> bool {
     matches!(
         dialect,
-        Dialect::SqlServer | Dialect::MySql | Dialect::MariaDb
+        Dialect::SqlServer | Dialect::MySql | Dialect::MariaDb | Dialect::MySql4
     )
 }
 

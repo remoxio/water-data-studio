@@ -5,6 +5,8 @@
 postgresql.jar|org/postgresql/postgresql/42.7.14/postgresql-42.7.14.jar|73914527305a40cce504b0d3d90b23caf565136912d607ae8ae7c5895512332c
 mssql-jdbc.jar|com/microsoft/sqlserver/mssql-jdbc/13.6.1.jre11/mssql-jdbc-13.6.1.jre11.jar|4f470d23dfdf187ece2d1f9feb33d9dbd2230051b9c9676456727692a1b97d5e
 mysql-connector-j.jar|com/mysql/mysql-connector-j/26.7.0/mysql-connector-j-26.7.0.jar|69084713593a4aa8d07c383619b9639276f08bccf8faf1c562178147d389b1e1
+# Connector/J 5.1, the last that talks to MySQL 4.x servers.
+mysql-connector-java-5.1.jar|mysql/mysql-connector-java/5.1.49/mysql-connector-java-5.1.49.jar|5bba9ff50e5e637a0996a730619dee19ccae274883a4d28c890d945252bb0e12
 mariadb-java-client.jar|org/mariadb/jdbc/mariadb-java-client/3.5.10/mariadb-java-client-3.5.10.jar|919b8c1c771d9ee3465811462f242c9543ab401e140c64988ddbf1d8abcb18b2
 # Oracle: the driver, national character sets, and XMLType support.
 ojdbc17.jar|com/oracle/database/jdbc/ojdbc17/23.26.3.0.0/ojdbc17-23.26.3.0.0.jar|17ad1c2d5242432cc4db9e2a7f67762bc8a4086cbcb3cd81f6ffaa2a510c41d8

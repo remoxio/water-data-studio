@@ -15,7 +15,10 @@ pub struct Syntax {
 
 impl Syntax {
     pub fn of(dialect: Option<Dialect>) -> Self {
-        let mysql = matches!(dialect, Some(Dialect::MySql | Dialect::MariaDb));
+        let mysql = matches!(
+            dialect,
+            Some(Dialect::MySql | Dialect::MariaDb | Dialect::MySql4)
+        );
         Self {
             backslash_escapes: mysql,
             hash_comments: mysql,

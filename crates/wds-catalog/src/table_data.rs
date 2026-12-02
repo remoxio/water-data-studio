@@ -151,7 +151,11 @@ impl Dialect {
                     _ => format!("OFFSET {offset} ROWS FETCH NEXT {rows} ROWS ONLY"),
                 });
             }
-            Dialect::Postgres | Dialect::MySql | Dialect::MariaDb | Dialect::Sqlite => {
+            Dialect::Postgres
+            | Dialect::MySql
+            | Dialect::MariaDb
+            | Dialect::MySql4
+            | Dialect::Sqlite => {
                 if !order.is_empty() {
                     sql.push_str(&format!("ORDER BY {order}\n"));
                 }
@@ -167,15 +171,23 @@ impl Dialect {
     /// How many rows the filter lets through.
     pub fn table_count(self, schema: &str, table: &str, filter: &str, quote: Quote) -> String {
         let rows = self.table_rows(schema, table, filter, quote);
-        format!("SELECT COUNT(*) FROM ({rows}) counted")
+        // 4.x has no subqueries.
+        match self {
+            Dialect::MySql4 => rows.replacen("SELECT *", "SELECT COUNT(*)", 1),
+            _ => format!("SELECT COUNT(*) FROM ({rows}) counted"),
+        }
     }
 
     /// Counts the rows `query` gives, `columns` to a row: in front of
     /// the count stays its WITH, and SQL Server's subquery loses an ORDER
     /// BY it does not allow there. Its columns are named again, as a
     /// subquery's must be unique and named; Oracle and SQLite need not.
-    /// `None` for a query with no SELECT.
+    /// `None` for a query with no SELECT, and on MySQL 4.x, which has no
+    /// subqueries.
     pub fn query_count(self, query: &str, columns: usize) -> Option<String> {
+        if self == Dialect::MySql4 {
+            return None;
+        }
         let syntax = Syntax::of(Some(self));
         let query = statements(query, syntax).into_iter().next()?;
         let top = top_level(&query, syntax);
@@ -385,6 +397,11 @@ mod tests {
         );
         assert_eq!(Dialect::Postgres.value_literal("it's", 12), "'it''s'");
         assert_eq!(Dialect::MySql.value_literal("12.5", 3), "12.5");
+        assert_eq!(Dialect::MySql4.value_literal("1", -7), "1");
+        assert_eq!(
+            Dialect::MySql4.table_count("db", "t", "a > 1", Quote::Needed),
+            "SELECT COUNT(*) FROM db.t\nWHERE a > 1\n"
+        );
         assert_eq!(
             Dialect::Sqlite.table_count("main", "t", " a > 2 ", q),
             "SELECT COUNT(*) FROM (SELECT * FROM main.t\nWHERE a > 2\n) counted"

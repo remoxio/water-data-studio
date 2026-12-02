@@ -5,7 +5,8 @@ use std::sync::mpsc;
 use std::thread;
 
 use futures::channel::oneshot;
-use wds_jdbc::{Connection, JvmOptions, drivers, jvm};
+use wds_catalog::Dialect;
+use wds_jdbc::{Connection, JvmOptions, ResultTable, drivers, jvm};
 use wds_servers::Registration;
 
 use crate::error_text;
@@ -20,9 +21,38 @@ pub fn connect(conn: &mut Option<Connection>, reg: &Registration) -> wds_jdbc::R
         let options = reg
             .open_options(drivers::default_drivers_dir())
             .map_err(|err| wds_jdbc::Error::Io(std::io::Error::other(err)))?;
-        *conn = Some(wds_jdbc::connect(&options)?);
+        let opened = wds_jdbc::connect(&options)?;
+        if wds_servers::dialect(&reg.server_type) == Some(Dialect::MySql4) {
+            opened.read_with(legacy_catalog);
+        }
+        *conn = Some(opened);
     }
     Ok(())
+}
+
+/// MySQL 4.x's catalog, read with SHOW statements.
+fn legacy_catalog(
+    conn: &Connection,
+    sql: &str,
+    params: &[&str],
+) -> Option<wds_jdbc::Result<ResultTable>> {
+    let mut run = |sql: &str| {
+        let shown = conn.query(sql, &[]).map_err(|err| err.to_string())?;
+        let columns = shown.columns.into_iter().map(|c| c.name).collect();
+        Ok((columns, shown.rows))
+    };
+    let rows = wds_catalog::mysql::legacy::read(sql, params, &mut run)?;
+    Some(
+        rows.map(|rows| ResultTable {
+            columns: Vec::new(),
+            rows,
+            truncated: false,
+        })
+        .map_err(|message| wds_jdbc::Error::Java {
+            message,
+            sql_state: None,
+        }),
+    )
 }
 
 /// A connection whose commit or rollback failed is closed, not used on:

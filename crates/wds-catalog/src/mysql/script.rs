@@ -342,6 +342,21 @@ fn drop_object(kind: &str, def: &TableDef, o: &ScriptOptions) -> String {
     format!("DROP {kind} {exists}{}", Script::new(def, o).table)
 }
 
+/// MySQL 4.x's CREATE TABLE as the server shows it, named as the options
+/// say.
+pub fn create_as_shown(def: &TableDef, o: &ScriptOptions, shown: &str) -> Vec<String> {
+    let mut statements = Vec::new();
+    if o.drop_first {
+        statements.push(drop(def, o));
+    }
+    let head = format!("CREATE TABLE `{}`", def.name.replace('`', "``"));
+    statements.push(match shown.strip_prefix(&head) {
+        Some(rest) => format!("CREATE TABLE {}{rest}", Script::new(def, o).table),
+        None => shown.to_owned(),
+    });
+    statements
+}
+
 /// CREATE TABLE with its primary key and options, then its unique keys and
 /// checks, the other indexes (`full`), the foreign keys, the triggers
 /// (`full`) and the GRANTs (`full`, or when the options ask). Indexes come

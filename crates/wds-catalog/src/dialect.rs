@@ -21,6 +21,8 @@ pub enum Dialect {
     SqlServer,
     MySql,
     MariaDb,
+    /// MySQL 4.x, which has no information_schema.
+    MySql4,
     Oracle,
     Sqlite,
     Db2,
@@ -33,6 +35,7 @@ impl Dialect {
             Dialect::SqlServer => &mssql::SqlServer,
             Dialect::MySql => &mysql::MYSQL,
             Dialect::MariaDb => &mysql::MARIADB,
+            Dialect::MySql4 => &mysql::MYSQL4,
             Dialect::Oracle => &oracle::Oracle,
             Dialect::Sqlite => &sqlite::Sqlite,
             Dialect::Db2 => &db2::Db2,
@@ -45,6 +48,7 @@ impl Dialect {
             Dialect::SqlServer => &mssql::SqlServer,
             Dialect::MySql => &mysql::MYSQL,
             Dialect::MariaDb => &mysql::MARIADB,
+            Dialect::MySql4 => &mysql::MYSQL4,
             Dialect::Oracle => &oracle::Oracle,
             Dialect::Sqlite => &sqlite::Sqlite,
             Dialect::Db2 => &db2::Db2,
@@ -57,6 +61,7 @@ impl Dialect {
             Dialect::SqlServer => &mssql::SqlServer,
             Dialect::MySql => &mysql::MYSQL,
             Dialect::MariaDb => &mysql::MARIADB,
+            Dialect::MySql4 => &mysql::MYSQL4,
             Dialect::Oracle => &oracle::Oracle,
             Dialect::Sqlite => &sqlite::Sqlite,
             Dialect::Db2 => &db2::Db2,
@@ -71,7 +76,7 @@ impl Dialect {
             Dialect::MySql => Some(&mysql::MYSQL),
             Dialect::MariaDb => Some(&mysql::MARIADB),
             Dialect::Oracle => Some(&oracle::Oracle),
-            Dialect::Sqlite | Dialect::Db2 => None,
+            Dialect::Sqlite | Dialect::Db2 | Dialect::MySql4 => None,
         }
     }
 
@@ -90,7 +95,7 @@ impl Dialect {
             (Dialect::Oracle, true) => Some(&oracle::plan::ANALYZE),
             (Dialect::Sqlite, false) => Some(&sqlite::plan::EXPLAIN),
             (Dialect::Db2, false) => Some(&db2::plan::EXPLAIN),
-            (Dialect::Sqlite | Dialect::Db2, true) => None,
+            (Dialect::Sqlite | Dialect::Db2, true) | (Dialect::MySql4, _) => None,
         }
     }
 
@@ -103,7 +108,7 @@ impl Dialect {
             Dialect::Postgres => Some(&postgres::Postgres),
             Dialect::SqlServer => Some(&mssql::SqlServer),
             Dialect::Db2 => Some(&db2::Db2),
-            Dialect::Sqlite => None,
+            Dialect::Sqlite | Dialect::MySql4 => None,
         }
     }
 
@@ -133,6 +138,7 @@ impl Dialect {
             Dialect::Postgres => postgres::completion::QUERIES,
             Dialect::SqlServer => mssql::completion::queries(),
             Dialect::MySql | Dialect::MariaDb => mysql::completion::queries(),
+            Dialect::MySql4 => mysql::completion::legacy_queries(),
             Dialect::Oracle => oracle::completion::QUERIES,
             Dialect::Sqlite => sqlite::completion::queries(),
             Dialect::Db2 => db2::completion::queries(),
@@ -153,7 +159,7 @@ impl Dialect {
         match self {
             Dialect::Postgres => postgres::ddl::name(name, quote),
             Dialect::SqlServer => mssql::ddl::name(name, quote),
-            Dialect::MySql | Dialect::MariaDb => mysql::ddl::name(name, quote),
+            Dialect::MySql | Dialect::MariaDb | Dialect::MySql4 => mysql::ddl::name(name, quote),
             Dialect::Oracle => oracle::ddl::name(name, quote),
             Dialect::Sqlite => sqlite::ddl::name(name, quote),
             Dialect::Db2 => db2::ddl::name(name, quote),
@@ -163,7 +169,7 @@ impl Dialect {
     /// A login or role as SQL writes it.
     pub fn account(self, name: &str, quote: Quote) -> String {
         match self {
-            Dialect::MySql | Dialect::MariaDb => mysql::ddl::account(name),
+            Dialect::MySql | Dialect::MariaDb | Dialect::MySql4 => mysql::ddl::account(name),
             _ => self.name(name, quote),
         }
     }
@@ -199,7 +205,7 @@ impl Dialect {
         match self {
             Dialect::Postgres => postgres::VERSION,
             Dialect::SqlServer => mssql::VERSION,
-            Dialect::MySql | Dialect::MariaDb => mysql::VERSION,
+            Dialect::MySql | Dialect::MariaDb | Dialect::MySql4 => mysql::VERSION,
             Dialect::Oracle => oracle::VERSION,
             Dialect::Sqlite => sqlite::VERSION,
             Dialect::Db2 => db2::VERSION,
@@ -212,6 +218,7 @@ impl Dialect {
             Dialect::Postgres => postgres::DATA_TABLES,
             Dialect::SqlServer => mssql::DATA_TABLES,
             Dialect::MySql | Dialect::MariaDb => mysql::DATA_TABLES,
+            Dialect::MySql4 => mysql::legacy::DATA_TABLES,
             Dialect::Oracle => oracle::DATA_TABLES,
             Dialect::Sqlite => sqlite::DATA_TABLES,
             Dialect::Db2 => db2::DATA_TABLES,
@@ -226,6 +233,7 @@ impl Dialect {
             Dialect::Postgres => postgres::DATA_COLUMNS,
             Dialect::SqlServer => mssql::DATA_COLUMNS,
             Dialect::MySql | Dialect::MariaDb => mysql::DATA_COLUMNS,
+            Dialect::MySql4 => mysql::legacy::DATA_COLUMNS,
             Dialect::Oracle => oracle::DATA_COLUMNS,
             Dialect::Sqlite => sqlite::DATA_COLUMNS,
             Dialect::Db2 => db2::DATA_COLUMNS,
@@ -260,7 +268,9 @@ impl Dialect {
         match self {
             Dialect::Postgres => postgres::ddl::create_schema(schema, quote),
             Dialect::SqlServer => mssql::ddl::create_schema(schema, quote),
-            Dialect::MySql | Dialect::MariaDb => mysql::ddl::create_database(schema, quote),
+            Dialect::MySql | Dialect::MariaDb | Dialect::MySql4 => {
+                mysql::ddl::create_database(schema, quote)
+            }
             Dialect::Oracle => oracle::ddl::create_schema(schema, quote),
             Dialect::Sqlite => sqlite::ddl::create_schema(schema, quote),
             Dialect::Db2 => db2::ddl::create_schema(schema, quote),
@@ -271,7 +281,9 @@ impl Dialect {
         match self {
             Dialect::Postgres => postgres::ddl::drop_schema(schema, quote),
             Dialect::SqlServer => mssql::ddl::drop_schema(schema, quote),
-            Dialect::MySql | Dialect::MariaDb => mysql::ddl::drop_database(schema, quote),
+            Dialect::MySql | Dialect::MariaDb | Dialect::MySql4 => {
+                mysql::ddl::drop_database(schema, quote)
+            }
             Dialect::Oracle => oracle::ddl::drop_schema(schema, quote),
             Dialect::Sqlite => sqlite::ddl::drop_schema(schema, quote),
             Dialect::Db2 => db2::ddl::drop_schema(schema, quote),
@@ -282,7 +294,9 @@ impl Dialect {
         match self {
             Dialect::Postgres => postgres::ddl::drop_database(database, quote),
             Dialect::SqlServer => mssql::ddl::drop_database(database, quote),
-            Dialect::MySql | Dialect::MariaDb => mysql::ddl::drop_database(database, quote),
+            Dialect::MySql | Dialect::MariaDb | Dialect::MySql4 => {
+                mysql::ddl::drop_database(database, quote)
+            }
             Dialect::Oracle => oracle::ddl::drop_database(database, quote),
             Dialect::Sqlite => sqlite::ddl::drop_schema(database, quote),
             Dialect::Db2 => db2::ddl::drop_database(database, quote),
@@ -306,19 +320,22 @@ impl Dialect {
     pub fn current_database(self) -> Option<&'static str> {
         match self {
             Dialect::SqlServer => Some("SELECT DB_NAME()"),
-            Dialect::MySql | Dialect::MariaDb => Some("SELECT DATABASE()"),
+            Dialect::MySql | Dialect::MariaDb | Dialect::MySql4 => Some("SELECT DATABASE()"),
             _ => None,
         }
     }
 
     /// The statements of a batch, each run on its own: Oracle and Db2 run
-    /// one at a time, SQL without its `;`, and SQLite's driver only the
-    /// first.
+    /// one at a time, SQL without its `;`, and SQLite's driver and MySQL 4.x
+    /// only the first.
     pub fn statements(self, batch: &str) -> Vec<String> {
         match self {
             Dialect::Oracle => oracle::ddl::statements(batch),
             Dialect::Db2 => db2::ddl::statements(batch),
             Dialect::Sqlite => sqlite::ddl::statements(batch),
+            Dialect::MySql4 => {
+                crate::sql_edit::statements(batch, crate::sql_edit::Syntax::of(Some(self)))
+            }
             _ => vec![batch.to_owned()],
         }
     }

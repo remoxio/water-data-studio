@@ -1262,7 +1262,9 @@ fn recased(word: &str, dialect: Option<Dialect>) -> bool {
     match dialect {
         Some(Dialect::Postgres | Dialect::Oracle | Dialect::Db2 | Dialect::Sqlite) => true,
         Some(Dialect::SqlServer) => crate::mssql::ddl::RESERVED.contains(&word),
-        Some(Dialect::MySql | Dialect::MariaDb) => crate::mysql::ddl::RESERVED.contains(&word),
+        Some(Dialect::MySql | Dialect::MariaDb | Dialect::MySql4) => {
+            crate::mysql::ddl::RESERVED.contains(&word)
+        }
         _ => RESERVED_EVERYWHERE.contains(&word),
     }
 }
