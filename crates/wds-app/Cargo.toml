@@ -39,7 +39,8 @@ tree-sitter = "0.26"
 tree-sitter-sequel = "0.3"
 wds-catalog.workspace = true
 wds-ai.workspace = true
-wds-desktop.workspace = true
+desktop-look.workspace = true
+gpui-look.workspace = true
 wds-jdbc.workspace = true
 wds-servers = { workspace = true, features = ["keychain"] }
 wds-service.workspace = true

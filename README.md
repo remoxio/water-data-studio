@@ -37,7 +37,6 @@ Java exceptions come back as `Error::Java`, carrying the cause chain and SQLStat
 | `crates/wds-servers` | Registered servers: the server types, the connection files and the passwords sealed in them; UI-free |
 | `crates/wds-service` | The work on registered servers that the app and `wds` share: sessions, logins, the tree's reads, checked runs, scripts, schema and data compares, data masking, the settings; UI-free |
 | `crates/wds-catalog` | The server tree, scripts and object forms for each SQL dialect (PostgreSQL, SQL Server, MySQL, MariaDB, Oracle, SQLite); UI-free |
-| `crates/wds-desktop` | Reads the desktop's fonts, accent colour and palette (KDE, GNOME, Windows, macOS); UI-free |
 | `crates/wds-app` | `waterdatastudio`, the desktop app ([GPUI Kit](https://github.com/longbridge/gpui-kit)) |
 
 ## Running
@@ -531,15 +530,23 @@ it needs `WDS_DRIVERS_DIR` or a `drivers` folder next to it. On macOS
 `cargo run` starts it from `target/debug/Water Data Studio.app`
 (`packaging/macos/run.sh`), as the Dock names a bare executable after its file.
 
-The app follows the operating system's look: light or dark mode (switching
-live), the desktop's UI and fixed-width fonts at their sizes, its accent
-colour, and its palette: KDE's own colour scheme, or Adwaita-, Windows 11- or
-macOS-like colours elsewhere. `cargo run -p wds-desktop --example detect`
-prints what the desktop publishes.
+The app looks like the desktop it runs on, as Spark Commander does: both
+take GPUI Kit, patched, and the desktop's look from
+[gpui-helper](https://github.com/remoxio/gpui-helper), pinned to one commit
+in `Cargo.toml` (its README lists the patches). Light or dark mode (switching
+live, unless Settings picks one), the desktop's fonts and colours, and its
+controls: KDE's Breeze, GNOME's libadwaita, Windows 11's, macOS's. On Linux,
+`desktop-look-qt`, `-gtk` and `-adw` are built beside the app where Qt 6's,
+GTK 3's or libadwaita's development files are there; through them the
+desktop's own style draws buttons and check boxes, and the packages ship them.
+To work on gpui-helper at the same time, an uncommitted `.cargo/local.toml`
+points at a checkout beside this one (gpui-helper's README shows it); take it
+away before committing `Cargo.lock`.
 
 Linux build dependencies (Fedora names):
 `fontconfig-devel freetype-devel libxkbcommon-devel libxkbcommon-x11-devel
-wayland-devel libxcb-devel vulkan-loader-devel libzstd-devel`.
+wayland-devel libxcb-devel vulkan-loader-devel libzstd-devel`; optionally
+`qt6-qtbase-devel gtk3-devel libadwaita-devel` for the helpers.
 
 ## Tests
 
@@ -591,5 +598,5 @@ builds, and the installers are the run's artifacts.
 
 Water Data Studio is licensed under either of the [Apache License, Version
 2.0](LICENSE-APACHE) or the [MIT license](LICENSE-MIT), at your option.
-`vendor/` holds Longbridge's GPUI Component, under the Apache License 2.0 (its
-own `LICENSE-APACHE`).
+GPUI Kit, patched in gpui-helper, is under the Apache License 2.0;
+gpui-helper's own crates are under MIT or Apache-2.0.

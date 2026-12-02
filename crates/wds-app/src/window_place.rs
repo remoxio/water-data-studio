@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::{fs, io};
 
-use gpui_kit::{App, Bounds, Pixels, WindowBounds};
+use gpui_kit::{App, Bounds, DisplayId, Pixels, WindowBounds};
 use serde::{Deserialize, Serialize};
 use wds_servers::registry::config_dir;
 
@@ -30,22 +30,25 @@ pub fn save(bounds: WindowBounds) -> io::Result<()> {
     wds_servers::files::write_atomic(&path(), &json)
 }
 
-/// As kept; off every display, as on one since removed, the same size
-/// centered on the main display.
-pub fn load(cx: &App) -> Option<WindowBounds> {
+/// As kept, and the display it is on, where X11 then opens it exactly;
+/// off every display, as on one since removed, the same size centered on
+/// the main display.
+pub fn load(cx: &App) -> Option<(WindowBounds, Option<DisplayId>)> {
     let kept: Kept = serde_json::from_slice(&fs::read(path()).ok()?).ok()?;
     let (Kept::Windowed(bounds) | Kept::Maximized(bounds) | Kept::Fullscreen(bounds)) = kept;
-    let bounds = match cx
+    let display = cx
         .displays()
-        .iter()
-        .any(|display| display.bounds().intersects(&bounds))
-    {
-        true => bounds,
-        false => Bounds::centered(None, bounds.size, cx),
+        .into_iter()
+        .find(|display| display.bounds().intersects(&bounds))
+        .map(|display| display.id());
+    let bounds = match display {
+        Some(_) => bounds,
+        None => Bounds::centered(None, bounds.size, cx),
     };
-    Some(match kept {
+    let bounds = match kept {
         Kept::Windowed(_) => WindowBounds::Windowed(bounds),
         Kept::Maximized(_) => WindowBounds::Maximized(bounds),
         Kept::Fullscreen(_) => WindowBounds::Fullscreen(bounds),
-    })
+    };
+    Some((bounds, display))
 }

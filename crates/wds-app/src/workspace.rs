@@ -246,11 +246,13 @@ pub fn open(
     cx: &mut App,
 ) {
     // A window opened later leaves the first one's place to it.
-    let place = restore.then(|| window_place::load(cx)).flatten();
+    let (bounds, display_id) = restore
+        .then(|| window_place::load(cx))
+        .flatten()
+        .unwrap_or_else(|| (WindowBounds::centered(size(px(1400.), px(900.)), cx), None));
     let options = WindowOptions {
-        window_bounds: Some(
-            place.unwrap_or_else(|| WindowBounds::centered(size(px(1400.), px(900.)), cx)),
-        ),
+        window_bounds: Some(bounds),
+        display_id,
         titlebar: Some(TitlebarOptions {
             title: Some("Water Data Studio".into()),
             ..Default::default()

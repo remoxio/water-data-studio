@@ -1,3 +1,7 @@
+# Working on gpui-helper too: .cargo/local.toml (not committed) points its crates at a checkout
+# beside this one, as gpui-helper's README shows; take it away for a release (--locked).
+include = [{ path = "local.toml", optional = true }]
+
 # Development defaults for `cargo run`/`cargo test` (fill drivers/ with drivers/fetch.sh).
 # Release builds look for ./drivers next to the executable.
 [env]

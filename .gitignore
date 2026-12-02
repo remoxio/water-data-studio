@@ -1,4 +1,6 @@
 /target
+# gpui-helper from a checkout beside this one (.cargo/config.toml).
+/.cargo/local.toml
 /drivers/*.jar
 # Written by the embedded Derby driver.
 derby.log

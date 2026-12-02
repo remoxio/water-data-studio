@@ -7,8 +7,9 @@
 #   macOS    Water Data Studio.app, zipped
 #
 # Each holds the app, the wds command line tool and the trimmed Java runtime
-# (runtime.sh, checked against the drivers drivers/fetch.sh downloads); the
-# app downloads the drivers on first use. Needs Rust and a JDK 21 for the
+# (runtime.sh, checked against the drivers drivers/fetch.sh downloads), on
+# Linux the desktop-look helpers built beside them; the app downloads the
+# drivers on first use. Needs Rust and a JDK 21 for the
 # platform.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -28,6 +29,10 @@ stage_app() {
   mkdir -p "$1"
   cp "target/release/waterdatastudio$2" "target/release/wds$2" "$1/"
   cp -R "$stage/jre" "$1/jre"
+  # Linux: the desktop's Qt style, GTK 3 theme or libadwaita draw controls
+  # through these (gpui-helper's desktop-look), where their development files
+  # were there to build them; without them the app draws its own.
+  cp target/release/desktop-look-* "$1/" 2>/dev/null || true
 }
 
 linux() {

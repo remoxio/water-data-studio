@@ -1694,6 +1694,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "desktop-look"
+version = "0.1.0"
+source = "git+https://github.com/remoxio/gpui-helper?rev=1cb1264f2fd166ff4e06ff95b991278253e1df58#1cb1264f2fd166ff4e06ff95b991278253e1df58"
+dependencies = [
+ "dirs 6.0.0",
+ "flate2",
+ "roxmltree 0.21.1",
+ "serde",
+ "wayland-client",
+ "wayland-protocols",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2654,6 +2668,7 @@ dependencies = [
 [[package]]
 name = "gpui-base"
 version = "0.7.3"
+source = "git+https://github.com/remoxio/gpui-helper?rev=1cb1264f2fd166ff4e06ff95b991278253e1df58#1cb1264f2fd166ff4e06ff95b991278253e1df58"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -2693,6 +2708,7 @@ dependencies = [
 [[package]]
 name = "gpui-component"
 version = "0.7.3"
+source = "git+https://github.com/remoxio/gpui-helper?rev=1cb1264f2fd166ff4e06ff95b991278253e1df58#1cb1264f2fd166ff4e06ff95b991278253e1df58"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2778,6 +2794,21 @@ dependencies = [
  "rust-embed",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+]
+
+[[package]]
+name = "gpui-look"
+version = "0.1.0"
+source = "git+https://github.com/remoxio/gpui-helper?rev=1cb1264f2fd166ff4e06ff95b991278253e1df58#1cb1264f2fd166ff4e06ff95b991278253e1df58"
+dependencies = [
+ "block2 0.6.2",
+ "desktop-look",
+ "gpui-kit",
+ "image",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
 ]
 
 [[package]]
@@ -2931,8 +2962,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-linux"
 version = "0.3.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e28213c3fde6f13e91ba0b74b90cbaadec9373e36a031eda98561d31059870f3"
+source = "git+https://github.com/remoxio/gpui-helper?rev=1cb1264f2fd166ff4e06ff95b991278253e1df58#1cb1264f2fd166ff4e06ff95b991278253e1df58"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -8520,10 +8550,12 @@ dependencies = [
  "calamine",
  "chrono",
  "des 0.8.1",
+ "desktop-look",
  "dirs 6.0.0",
  "encoding_rs",
  "futures",
  "gpui-kit",
+ "gpui-look",
  "image",
  "libc",
  "lsp-types",
@@ -8541,7 +8573,6 @@ dependencies = [
  "tree-sitter-sequel",
  "wds-ai",
  "wds-catalog",
- "wds-desktop",
  "wds-jdbc",
  "wds-servers",
  "wds-service",
@@ -8571,16 +8602,6 @@ dependencies = [
  "wds-jdbc",
  "wds-servers",
  "wds-service",
-]
-
-[[package]]
-name = "wds-desktop"
-version = "0.1.0"
-dependencies = [
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "windows-sys 0.61.2",
- "zbus",
 ]
 
 [[package]]

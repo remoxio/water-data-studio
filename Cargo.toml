@@ -1,8 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/wds-jdbc", "crates/wds-cli", "crates/wds-app", "crates/wds-catalog", "crates/wds-desktop", "crates/wds-ai", "crates/wds-servers", "crates/wds-service"]
-# Patched third-party crates are not workspace members (no tests or lints run).
-exclude = ["vendor"]
+members = ["crates/wds-jdbc", "crates/wds-cli", "crates/wds-app", "crates/wds-catalog", "crates/wds-ai", "crates/wds-servers", "crates/wds-service"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,7 +10,6 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 wds-jdbc = { path = "crates/wds-jdbc" }
 wds-catalog = { path = "crates/wds-catalog" }
-wds-desktop = { path = "crates/wds-desktop" }
 wds-ai = { path = "crates/wds-ai" }
 wds-servers = { path = "crates/wds-servers" }
 wds-service = { path = "crates/wds-service" }
@@ -20,11 +17,16 @@ jni = { version = "0.22.4", features = ["invocation"] }
 java-locator = "0.1.9"
 thiserror = "2.0.21"
 clap = { version = "4", features = ["derive", "env"] }
+# The desktop's look, shared with Spark Commander: github.com/remoxio/gpui-helper.
+desktop-look = { git = "https://github.com/remoxio/gpui-helper", rev = "1cb1264f2fd166ff4e06ff95b991278253e1df58" }
+gpui-look = { git = "https://github.com/remoxio/gpui-helper", rev = "1cb1264f2fd166ff4e06ff95b991278253e1df58" }
 
-# GPUI Kit's component crate with WDS's menu-bar changes; see vendor/README.md.
+# GPUI Kit and GPUI's Linux backend, patched, from gpui-helper (its README lists the patches).
+# .cargo/local.toml, not committed, can point them at a checkout beside this one.
 [patch.crates-io]
-gpui-component = { path = "vendor/gpui-component" }
-gpui-base = { path = "vendor/gpui-base" }
+gpui-component = { git = "https://github.com/remoxio/gpui-helper", rev = "1cb1264f2fd166ff4e06ff95b991278253e1df58" }
+gpui-base = { git = "https://github.com/remoxio/gpui-helper", rev = "1cb1264f2fd166ff4e06ff95b991278253e1df58" }
+gpui-pre-linux = { git = "https://github.com/remoxio/gpui-helper", rev = "1cb1264f2fd166ff4e06ff95b991278253e1df58" }
 
 # Smaller downloads: release binaries carry no symbol tables.
 [profile.release]

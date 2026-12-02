@@ -152,6 +152,18 @@ fn main() {
     app.on_reopen(|cx| cx.dispatch_action(&menus::NewWindow));
     app.run(|cx| {
         gpui_kit::init(cx);
+        // KDE: the app's icon at the left of a dialog's title bar, as KWin draws it.
+        cx.set_global(gpui_kit::component::AlertIcon(
+            gpui_kit::ImageSource::Image(std::sync::Arc::new(gpui_kit::Image::from_bytes(
+                gpui_kit::ImageFormat::Png,
+                include_bytes!("../../../packaging/icons/hicolor/32x32/apps/waterdatastudio.png")
+                    .to_vec(),
+            ))),
+        ));
+        // KDE and Windows put a dialog's OK before Cancel.
+        if desktop_look::theme::button_order() != desktop_look::theme::ButtonOrder::MainLast {
+            cx.set_global(gpui_kit::component::dialog::MainButtonFirst);
+        }
         #[cfg(target_os = "macos")]
         desktop_entry::set_dock_icon();
         let (options, options_error) = options::Options::load();
