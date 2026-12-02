@@ -71,6 +71,12 @@ Apache Derby (network and embedded), Apache Hive, Apache Cassandra, MongoDB
 Any other database runs queries through its own JDBC driver: the Generic JDBC
 server type takes a URL, the driver's class and its jars (tested with H2).
 
+MySQL 4.0 and 4.1, which have no information_schema, are the MySQL 4.x type:
+Connector/J 5.1.49, the last that talks to them, connects, and the server
+tree, Script Object, Edit Table Data and completion read the catalog with SHOW
+statements; there are no forms. Tested against a MySQL 4.0.27 server, which the
+test VM does not have.
+
 Postponed, to be decided later, because no local test server is available:
 
 | Database | Why |
