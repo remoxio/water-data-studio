@@ -199,7 +199,7 @@ writes a compare's script and does not run it.
 ## Desktop app
 
 ```sh
-cargo run -p wds-app
+cargo run
 ```
 
 The window follows Aqua Data Studio's layout: a menu bar (File, Edit,
@@ -557,7 +557,7 @@ wayland-devel libxcb-devel vulkan-loader-devel libzstd-devel`; optionally
 ## Tests
 
 ```sh
-cargo test   # end-to-end through the JVM with the SQLite driver; needs a JRE
+cargo test --workspace   # end-to-end through the JVM with the SQLite driver; needs a JRE
 
 # every database server in the test VM (see testenv/README.md)
 cargo test -p wds-jdbc --test servers -- --ignored --nocapture

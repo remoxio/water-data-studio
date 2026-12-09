@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/wds-jdbc", "crates/wds-cli", "crates/wds-app", "crates/wds-catalog", "crates/wds-ai", "crates/wds-servers", "crates/wds-service"]
+# `cargo run` starts the app; --workspace (or -p) for the rest.
+default-members = ["crates/wds-app"]
 
 [workspace.package]
 version = "0.1.0"
