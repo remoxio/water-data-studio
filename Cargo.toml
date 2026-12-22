@@ -7,7 +7,7 @@ default-members = ["crates/wds-app"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "MIT OR Apache-2.0"
+license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 wds-jdbc = { path = "crates/wds-jdbc" }

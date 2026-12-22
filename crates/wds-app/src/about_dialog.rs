@@ -263,7 +263,7 @@ impl Render for AboutDialog {
             .child("A database manager: browse, query, script and compare the databases of many servers, through their own JDBC drivers.")
             .child("© 2026 The Water Data Studio contributors")
             .child(div().child(link("home", HOME, HOME)))
-            .child("Free and open source, under the MIT or the Apache-2.0 license, at your choice. Its components keep their own licenses: see Components and Drivers.");
+            .child("Free software under the GNU General Public License, version 3 or later. Its components keep their own licenses: see Components and Drivers.");
         let page = match self.page {
             0 => about.into_any_element(),
             1 => parts("components", COMPONENTS, cx).into_any_element(),

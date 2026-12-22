@@ -8,7 +8,7 @@ Name:           waterdatastudio
 Version:        %{wds_version}
 Release:        1
 Summary:        Query, browse and manage databases
-License:        MIT OR Apache-2.0
+License:        GPL-3.0-or-later
 URL:            https://github.com/remoxio/water-data-studio
 ExclusiveArch:  x86_64
 AutoReqProv:    no

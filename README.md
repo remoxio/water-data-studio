@@ -602,7 +602,10 @@ builds, and the installers are the run's artifacts.
 
 ## License
 
-Water Data Studio is licensed under either of the [Apache License, Version
-2.0](LICENSE-APACHE) or the [MIT license](LICENSE-MIT), at your option.
-GPUI Kit, patched in gpui-helper, is under the Apache License 2.0;
-gpui-helper's own crates are under MIT or Apache-2.0.
+Water Data Studio is free software: you can redistribute it and/or modify it
+under the terms of the [GNU General Public License](LICENSE), version 3 or
+(at your option) any later version.
+
+The libraries and drivers that come with it keep their own licenses: Help ›
+About lists them. GPUI Kit, patched in gpui-helper, is under the Apache License
+2.0; gpui-helper's own crates are under MIT or Apache-2.0.
