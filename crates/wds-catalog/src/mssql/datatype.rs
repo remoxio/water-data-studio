@@ -237,12 +237,8 @@ pub fn alter(old: &TypeDef, new: &TypeDef, quote: Quote) -> Vec<String> {
     }
     let mut statements = Vec::new();
     if old.name != new.name {
-        let from = format!("{}.{}", old.schema, old.name);
-        statements.push(format!(
-            "EXEC sp_rename N'{}', N'{}', N'USERDATATYPE'",
-            from.replace('\'', "''"),
-            new.name.replace('\'', "''")
-        ));
+        let from = super::alter::path(&[&old.schema, &old.name]);
+        statements.push(super::alter::rename(&from, &new.name, Some("USERDATATYPE")));
     }
     statements.extend(alter_grants(
         &object(&old.schema, &new.name, quote),
@@ -307,7 +303,7 @@ mod tests {
         };
         assert_eq!(
             alter(&alias, &renamed, Quote::Needed),
-            ["EXEC sp_rename N'hydro.station_code', N'code', N'USERDATATYPE'"]
+            ["EXEC sp_rename N'[hydro].[station_code]', N'code', N'USERDATATYPE'"]
         );
         let widened = TypeDef {
             subtype: "char(8)".into(),

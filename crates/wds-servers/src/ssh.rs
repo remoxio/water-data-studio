@@ -257,7 +257,10 @@ async fn open(tunnel: &SshTunnel, target_host: String, target_port: u16) -> Resu
         }
         Err(_) => return Err(format!("SSH server {host}:{port} did not answer.")),
     };
-    authenticate(&mut session, tunnel).await?;
+    // A server that stalls after the handshake must not hang every tunnel.
+    tokio::time::timeout(Duration::from_secs(30), authenticate(&mut session, tunnel))
+        .await
+        .map_err(|_| format!("SSH server {host}:{port} did not finish the login."))??;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .map_err(|err| err.to_string())?;
@@ -314,9 +317,16 @@ async fn authenticate(session: &mut Handle<Client>, tunnel: &SshTunnel) -> Resul
                 .await
                 .map_err(failed)?
                 .flatten();
+            let mut unreadable = None;
             for file in files {
-                let key = russh::keys::load_secret_key(&file, passphrase)
-                    .map_err(|err| format!("{}: {err}", file.display()))?;
+                let key = match russh::keys::load_secret_key(&file, passphrase) {
+                    Ok(key) => key,
+                    // The default keys are tried on past one that does not load.
+                    Err(err) => {
+                        unreadable = Some(format!("{}: {err}", file.display()));
+                        continue;
+                    }
+                };
                 let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
                 if session
                     .authenticate_publickey(user, key)
@@ -327,7 +337,7 @@ async fn authenticate(session: &mut Handle<Client>, tunnel: &SshTunnel) -> Resul
                     return Ok(());
                 }
             }
-            Err(refused())
+            Err(unreadable.unwrap_or_else(refused))
         }
         AGENT => {
             let mut agent = agent().await?;

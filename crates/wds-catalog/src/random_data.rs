@@ -293,18 +293,11 @@ impl Value {
         match self {
             Value::Null => "NULL".into(),
             Value::Number(n) => data_compare::literal(Some(n), ValueKind::Number, dialect),
-            Value::Boolean(on) => {
-                let text = if *on { "true" } else { "false" };
-                match dialect {
-                    // TINYINT(1), NUMBER(1), INTEGER.
-                    Dialect::MySql
-                    | Dialect::MariaDb
-                    | Dialect::MySql4
-                    | Dialect::Oracle
-                    | Dialect::Sqlite => (if *on { "1" } else { "0" }).into(),
-                    _ => data_compare::literal(Some(text), ValueKind::Boolean, dialect),
-                }
-            }
+            Value::Boolean(on) => data_compare::literal(
+                Some(if *on { "1" } else { "0" }),
+                ValueKind::Boolean,
+                dialect,
+            ),
             Value::Text(text) => quoted(text),
             Value::Binary(hex) => data_compare::literal(Some(hex), ValueKind::Binary, dialect),
             // Oracle reads dates as its NLS settings say, unless typed.

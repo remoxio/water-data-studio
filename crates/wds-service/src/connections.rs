@@ -637,23 +637,21 @@ pub fn catalog_for(reg: &Registration) -> Option<Dialect> {
 }
 
 fn same_connection(a: &Registration, b: &Registration) -> bool {
-    (
-        &a.server_type,
-        &a.host,
-        a.port,
-        &a.database,
-        &a.login,
-        &a.ssh,
-        &a.ssl,
-    ) == (
-        &b.server_type,
-        &b.host,
-        b.port,
-        &b.database,
-        &b.login,
-        &b.ssh,
-        &b.ssl,
-    )
+    // Everything but what does not make the connection: names, looks, the tree's filter.
+    *a == Registration {
+        name: a.name.clone(),
+        environment: a.environment.clone(),
+        tab_color: a.tab_color.clone(),
+        tab_title_format: a.tab_title_format.clone(),
+        remember_password: a.remember_password,
+        scripts_folder: a.scripts_folder.clone(),
+        group: a.group.clone(),
+        imported_from: a.imported_from.clone(),
+        imported_modified: a.imported_modified,
+        masking: a.masking.clone(),
+        filter: a.filter.clone(),
+        ..b.clone()
+    }
 }
 
 /// SQLState class 28 is "invalid authorization"; PostgreSQL reports a
@@ -790,7 +788,32 @@ fn connect(conn: &mut Option<Connection>, reg: Registration) -> Result<(), LoadE
 
 #[cfg(test)]
 mod tests {
+    use super::{Registration, same_connection};
     use crate::readable;
+
+    #[test]
+    fn a_changed_url_or_property_is_a_new_connection() {
+        let reg = Registration {
+            host: "db".into(),
+            ..Default::default()
+        };
+        let renamed = Registration {
+            name: "Other".into(),
+            tab_color: "red".into(),
+            ..reg.clone()
+        };
+        assert!(same_connection(&reg, &renamed));
+        let url = Registration {
+            url: "jdbc:postgresql://db/x".into(),
+            ..reg.clone()
+        };
+        assert!(!same_connection(&reg, &url));
+        let password = Registration {
+            password: "new".into(),
+            ..reg.clone()
+        };
+        assert!(!same_connection(&reg, &password));
+    }
 
     #[test]
     fn errors_drop_the_exception_class() {

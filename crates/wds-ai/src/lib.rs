@@ -204,6 +204,8 @@ fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(30)))
+        // A stalled stream would never see Stop; the APIs ping well within this.
+        .timeout_per_read(Some(Duration::from_secs(120)))
         .build()
         .into()
 }

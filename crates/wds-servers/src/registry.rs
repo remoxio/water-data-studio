@@ -454,7 +454,7 @@ impl ServerRegistry {
 
     /// The remembered password of `reg`, if any; a blank one too.
     pub fn password(reg: &Registration) -> Option<String> {
-        Some(reg.password.clone()).filter(|_| reg.remember_password)
+        reg.remember_password.then(|| reg.password.clone())
     }
 
     fn write(&self, reg: &Registration) -> Result<(), String> {

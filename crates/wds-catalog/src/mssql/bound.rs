@@ -77,7 +77,7 @@ pub fn reads(folder: Folder, schema: &str, name: &str) -> Reads {
 
 /// What follows the AS of `definition`.
 fn source(definition: &str) -> String {
-    let lower = definition.to_lowercase();
+    let lower = definition.to_ascii_lowercase();
     let mut from = 0;
     while let Some(at) = lower[from..].find("as") {
         let at = from + at;

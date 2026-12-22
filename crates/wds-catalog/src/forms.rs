@@ -1188,6 +1188,41 @@ pub trait Forms: Sync {
     }
 }
 
+/// `statement` with the name after its first `word` (VIEW, TRIGGER) as
+/// `name`.
+pub(crate) fn named_after(statement: &str, word: &str, name: &str) -> String {
+    match name_after(statement, word) {
+        Some((start, end)) => format!("{}{name}{}", &statement[..start], &statement[end..]),
+        None => statement.to_owned(),
+    }
+}
+
+/// Where the name after the first `word` of `statement` is.
+pub(crate) fn name_after(statement: &str, word: &str) -> Option<(usize, usize)> {
+    let upper = statement.to_ascii_uppercase();
+    let at = upper
+        .match_indices(word)
+        .find(|(at, _)| {
+            let before = upper[..*at].chars().next_back();
+            let after = upper[at + word.len()..].chars().next();
+            before.is_none_or(char::is_whitespace) && after.is_some_and(char::is_whitespace)
+        })?
+        .0;
+    let start = at + word.len();
+    let start = start + statement[start..].len() - statement[start..].trim_start().len();
+    let mut end = start;
+    let mut quoted = false;
+    for (ix, c) in statement[start..].char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            c if !quoted && (c.is_whitespace() || c == '(') => break,
+            _ => {}
+        }
+        end = start + ix + c.len_utf8();
+    }
+    Some((start, end))
+}
+
 #[cfg(test)]
 mod tests {
     use super::TypeModifiers;
@@ -1206,5 +1241,20 @@ mod tests {
         assert!(of("time").precision);
         assert_eq!(of("timestamp"), TypeModifiers::default());
         assert_eq!(of("hydro.level_cm"), TypeModifiers::default());
+    }
+}
+
+#[cfg(test)]
+mod named_after_tests {
+    #[test]
+    fn a_quoted_name_is_replaced_whole() {
+        assert_eq!(
+            super::named_after(
+                r#"CREATE OR REPLACE VIEW "HYDRO"."My View" AS SELECT 1"#,
+                "VIEW",
+                "HYDRO.B"
+            ),
+            "CREATE OR REPLACE VIEW HYDRO.B AS SELECT 1"
+        );
     }
 }

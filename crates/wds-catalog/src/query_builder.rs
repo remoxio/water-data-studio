@@ -230,20 +230,25 @@ impl Condition {
             None => self.expr.label(),
         };
         match self.op.takes_value() {
-            true => format!("{expr} {} {}", self.op.sql(), self.values()),
+            true => format!("{expr} {} {}", self.op.sql(), self.values(None)),
             false => format!("{expr} {}", self.op.sql()),
         }
     }
 
-    /// The value as it goes in SQL.
-    fn values(&self) -> String {
-        let one = |value: &str| match self.quote {
-            true => format!("'{}'", value.trim().replace('\'', "''")),
-            false => value.trim().to_owned(),
+    /// The value as it goes in SQL; as `dialect` quotes text, if given.
+    fn values(&self, dialect: Option<Dialect>) -> String {
+        let one = |value: &str| match (self.quote, dialect) {
+            (true, Some(dialect)) => crate::data_compare::literal(
+                Some(value.trim()),
+                crate::data_compare::ValueKind::Text,
+                dialect,
+            ),
+            (true, None) => format!("'{}'", value.trim().replace('\'', "''")),
+            (false, _) => value.trim().to_owned(),
         };
         match self.op {
             CondOp::Between | CondOp::NotBetween => {
-                let lower = self.value.to_lowercase();
+                let lower = self.value.to_ascii_lowercase();
                 match lower.find(" and ") {
                     Some(at) => format!(
                         "{} AND {}",
@@ -348,7 +353,12 @@ impl Query {
             None => expr(e),
         };
         let condition = |c: &Condition| match c.op.takes_value() {
-            true => format!("{} {} {}", with(c.func, &c.expr), c.op.sql(), c.values()),
+            true => format!(
+                "{} {} {}",
+                with(c.func, &c.expr),
+                c.op.sql(),
+                c.values(Some(dialect))
+            ),
             false => format!("{} {}", with(c.func, &c.expr), c.op.sql()),
         };
         let list = |items: Vec<String>| items.join(",\n    ");

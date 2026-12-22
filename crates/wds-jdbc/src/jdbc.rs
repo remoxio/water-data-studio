@@ -571,12 +571,13 @@ pub type Reader = fn(&Connection, &str, &[&str]) -> Option<Result<ResultTable>>;
 
 /// Cancels the statement a connection runs, from another thread.
 #[derive(Clone, Default)]
-pub struct Canceller(Arc<Mutex<Option<Global<JObject<'static>>>>>);
+pub struct Canceller(Arc<Mutex<Option<Global<JObject<'static>>>>>, Arc<AtomicBool>);
 
 impl Canceller {
     /// Asks the server to stop the statement running now, if one is; it
     /// then fails with the server's message. Waits while the driver asks.
     pub fn cancel(&self) {
+        self.1.store(true, Ordering::Release);
         let running = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(stmt) = running.as_ref() {
             let _ = with_env(|env| {
@@ -592,6 +593,9 @@ impl Canceller {
     }
 
     fn set(&self, stmt: Option<Global<JObject<'static>>>) {
+        if stmt.is_some() {
+            self.1.store(false, Ordering::Release);
+        }
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = stmt;
     }
 }
@@ -881,9 +885,15 @@ impl Connection {
                     run_statement(env, &stmt, sql, max_rows, multiple, values, Some(page))
                 })
                 .map_err(|err| take_exception(env, err));
+            let stopped = self
+                .canceller
+                .borrow()
+                .as_ref()
+                .is_some_and(|c| c.1.load(Ordering::Acquire));
             let (results, open) = match ran {
                 Ok(ran) => ran,
-                Err(_) if server_cursor => {
+                // Tried again without a server cursor, unless stopped.
+                Err(_) if server_cursor && !stopped => {
                     close_quietly(env, &stmt);
                     return Ok(None);
                 }
@@ -1513,7 +1523,8 @@ fn watch(
                     env.exception_clear();
                 }
             }
-            let messages = warnings(env, stmt)?;
+            // A frame per poll, or every warning's references live as long as the statement.
+            let messages = env.with_local_frame(16, |env| warnings(env, stmt))?;
             for message in messages.iter().skip(seen) {
                 heard(message.clone());
             }

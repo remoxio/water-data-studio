@@ -212,27 +212,28 @@ pub fn by_column(privileges: &[ColumnPrivilege]) -> Vec<(&str, &str, BTreeMap<Pr
 /// `definition` with its leading CREATE keyword replaced, skipping
 /// comments before it.
 pub fn replace_create(definition: &str, with: &str) -> String {
-    let mut rest = definition;
-    let mut skipped = 0;
-    loop {
-        let trimmed = rest.trim_start();
-        skipped += rest.len() - trimmed.len();
-        rest = trimmed;
-        if let Some(line) = rest.strip_prefix("--") {
-            let end = line.find('\n').map_or(line.len(), |at| at + 1);
-            skipped += 2 + end;
-            rest = &line[end..];
-        } else if let Some(block) = rest.strip_prefix("/*") {
-            let end = block.find("*/").map_or(block.len(), |at| at + 2);
-            skipped += 2 + end;
-            rest = &block[end..];
-        } else {
-            break;
-        }
+    let rest = crate::schema_script::leading(definition);
+    let skipped = definition.len() - rest.len();
+    match rest
+        .get(..6)
+        .is_some_and(|word| word.eq_ignore_ascii_case("create"))
+    {
+        true => format!("{}{with}{}", &definition[..skipped], &rest[6..]),
+        false => definition.to_owned(),
     }
-    if rest.len() >= 6 && rest[..6].eq_ignore_ascii_case("create") {
-        format!("{}{with}{}", &definition[..skipped], &rest[6..])
-    } else {
-        definition.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::replace_create;
+
+    #[test]
+    fn replaces_the_create_after_comments() {
+        assert_eq!(
+            replace_create("-- v\n/* x */ CREATE VIEW v AS SELECT 1", "ALTER"),
+            "-- v\n/* x */ ALTER VIEW v AS SELECT 1"
+        );
+        // Byte 6 inside a character: no panic, nothing to replace.
+        assert_eq!(replace_create("xПривет", "ALTER"), "xПривет");
     }
 }

@@ -361,7 +361,7 @@ struct Key {
 fn keys(schema: &str, create: &str) -> Vec<Key> {
     let mut keys = Vec::new();
     for line in create.lines().map(|line| line.trim().trim_end_matches(',')) {
-        let upper = line.to_uppercase();
+        let upper = line.to_ascii_uppercase();
         if upper.starts_with("PRIMARY KEY") {
             keys.push(Key {
                 name: "PRIMARY".into(),
@@ -392,9 +392,9 @@ fn keys(schema: &str, create: &str) -> Vec<Key> {
             let ref_table = table.pop().unwrap_or_default();
             let rule = |verb: &str| {
                 let after = &refs[close..];
-                let at = after.to_uppercase().find(verb)?;
+                let at = after.to_ascii_uppercase().find(verb)?;
                 let rest = after[at + verb.len()..].trim_start();
-                let end = rest.to_uppercase().find(" ON ").unwrap_or(rest.len());
+                let end = rest.to_ascii_uppercase().find(" ON ").unwrap_or(rest.len());
                 Some(rest[..end].trim().to_uppercase())
             };
             keys.push(Key {

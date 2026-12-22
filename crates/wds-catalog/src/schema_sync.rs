@@ -225,13 +225,28 @@ fn renamed(sql: &str, from: &str, to: &str) -> String {
         return sql.to_owned();
     }
     let mut out = sql.to_owned();
-    for (open, close) in [("\"", "\""), ("[", "]"), ("`", "`"), ("", "")] {
+    for (open, close) in [("\"", "\""), ("[", "]"), ("`", "`")] {
         out = out.replace(
             &format!("{open}{from}{close}."),
             &format!("{open}{to}{close}."),
         );
     }
-    out
+    // Bare, only where a name starts: not the end of metadata.t for data.
+    let bare = format!("{from}.");
+    let mut renamed = String::with_capacity(out.len());
+    let mut last = 0;
+    for (at, _) in out.match_indices(&bare) {
+        let before = out[..at].chars().next_back();
+        if before.is_some_and(|c| c.is_alphanumeric() || "_$#@\"]`".contains(c)) {
+            continue;
+        }
+        renamed.push_str(&out[last..at]);
+        renamed.push_str(to);
+        renamed.push('.');
+        last = at + bare.len();
+    }
+    renamed.push_str(&out[last..]);
+    renamed
 }
 
 /// A table as compared: in the target's schema, without what the options
@@ -1284,6 +1299,18 @@ pub fn without_parts<T: Clone>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renames_only_the_schema_itself() {
+        assert_eq!(
+            super::renamed(
+                "SELECT * FROM data.t, metadata.t, \"data\".u",
+                "data",
+                "data_test"
+            ),
+            "SELECT * FROM data_test.t, metadata.t, \"data_test\".u"
+        );
+    }
 
     fn column(name: &str, data_type: &str, nullable: bool) -> ColumnDef {
         ColumnDef {

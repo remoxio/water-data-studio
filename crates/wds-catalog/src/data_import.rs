@@ -432,12 +432,8 @@ pub fn literal(
         }
         Target::Boolean => {
             let on = truth(value).ok_or_else(|| format!("'{value}' is not true or false"))?;
-            match (dialect, on) {
-                (Dialect::SqlServer | Dialect::Oracle | Dialect::Sqlite, true) => "1".into(),
-                (Dialect::SqlServer | Dialect::Oracle | Dialect::Sqlite, false) => "0".into(),
-                (_, true) => "TRUE".into(),
-                (_, false) => "FALSE".into(),
-            }
+            let on = if on { "1" } else { "0" };
+            crate::data_compare::literal(Some(on), crate::data_compare::ValueKind::Boolean, dialect)
         }
         Target::Binary => {
             let hex = value.trim().trim_start_matches("0x");

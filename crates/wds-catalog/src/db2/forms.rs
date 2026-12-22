@@ -3,6 +3,7 @@
 //! and runs it as CREATE OR REPLACE, which keeps grants. An index is
 //! renamed or commented; its columns are its making's.
 
+pub(super) use crate::forms::{name_after, named_after};
 use std::collections::BTreeMap;
 
 use super::{Db2, ddl, table};
@@ -408,41 +409,6 @@ fn index_clauses(options: &BTreeMap<String, String>) -> String {
         clauses.push_str(" COLLECT STATISTICS");
     }
     clauses
-}
-
-/// `statement` with the name after its first `word` (VIEW, TRIGGER) as
-/// `name`.
-pub(super) fn named_after(statement: &str, word: &str, name: &str) -> String {
-    match name_after(statement, word) {
-        Some((start, end)) => format!("{}{name}{}", &statement[..start], &statement[end..]),
-        None => statement.to_owned(),
-    }
-}
-
-/// Where the name after the first `word` of `statement` is.
-fn name_after(statement: &str, word: &str) -> Option<(usize, usize)> {
-    let upper = statement.to_ascii_uppercase();
-    let at = upper
-        .match_indices(word)
-        .find(|(at, _)| {
-            let before = upper[..*at].chars().next_back();
-            let after = upper[at + word.len()..].chars().next();
-            before.is_none_or(char::is_whitespace) && after.is_some_and(char::is_whitespace)
-        })?
-        .0;
-    let start = at + word.len();
-    let start = start + statement[start..].len() - statement[start..].trim_start().len();
-    let mut end = start;
-    let mut quoted = false;
-    for (ix, c) in statement[start..].char_indices() {
-        match c {
-            '"' => quoted = !quoted,
-            c if !quoted && (c.is_whitespace() || c == '(') => break,
-            _ => {}
-        }
-        end = start + ix + c.len_utf8();
-    }
-    Some((start, end))
 }
 
 /// A routine as SQL names it: a function with its parameters' types, any

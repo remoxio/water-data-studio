@@ -4,6 +4,7 @@
 //! forms are still to come, so [`Forms::has_form`] keeps them from opening.
 
 use super::{Oracle, ddl, fields, routine, sequence, synonym, table};
+use crate::forms::named_after;
 use crate::forms::{
     DatabaseFeatures, DatabaseReads, Forms, IndexFeatures, NewDatabase, RoutineDef, SampleType,
     SequenceDef, SequenceFeatures, SynonymDef, TABLE_PLACEHOLDER, TableFeatures, TriggerDef,
@@ -138,23 +139,6 @@ order by c.column_position";
 const TRIGGER: &str = "\
 select description, when_clause, trigger_body from all_triggers
 where owner = ? and trigger_name = ?";
-
-/// `statement` with what follows its first `word` (VIEW), the name it
-/// makes, as `name`.
-fn named_after(statement: &str, word: &str, name: &str) -> String {
-    let upper = statement.to_ascii_uppercase();
-    let Some(at) = upper.find(&format!(" {word} ")) else {
-        return statement.to_owned();
-    };
-    let start = at + word.len() + 2;
-    let rest = &statement[start..];
-    let skipped = rest.len() - rest.trim_start().len();
-    let start = start + skipped;
-    let end = statement[start..]
-        .find(|c: char| c.is_whitespace() || c == '(')
-        .map_or(statement.len(), |n| start + n);
-    format!("{}{name}{}", &statement[..start], &statement[end..])
-}
 
 /// GRANTs and REVOKEs that turn `old` into `new` on `object`. A grant
 /// option taken away goes with its privilege, which is granted again.

@@ -550,16 +550,24 @@ pub fn literal(value: Option<&str>, kind: ValueKind, dialect: Dialect) -> String
         return "NULL".into();
     };
     match kind {
-        ValueKind::Number if value.parse::<f64>().is_ok() => value.to_owned(),
+        // NaN and Infinity are words to SQL: quoted, as text.
+        ValueKind::Number if value.parse::<f64>().is_ok_and(f64::is_finite) => value.to_owned(),
         ValueKind::Boolean => {
             let truth = matches!(
                 value.to_ascii_lowercase().as_str(),
                 "t" | "true" | "1" | "y" | "yes"
             );
-            // 4.x has no TRUE and FALSE.
+            // Their booleans are numbers; MySQL 4.x has no TRUE and FALSE.
             match (dialect, truth) {
-                (Dialect::SqlServer | Dialect::MySql4, true) => "1".into(),
-                (Dialect::SqlServer | Dialect::MySql4, false) => "0".into(),
+                (
+                    Dialect::SqlServer
+                    | Dialect::MySql
+                    | Dialect::MariaDb
+                    | Dialect::MySql4
+                    | Dialect::Oracle
+                    | Dialect::Sqlite,
+                    on,
+                ) => (if on { "1" } else { "0" }).into(),
                 (_, true) => "TRUE".into(),
                 (_, false) => "FALSE".into(),
             }
