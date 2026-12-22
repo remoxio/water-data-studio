@@ -9,225 +9,21 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Icon, Sizable, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use wds_catalog::forms::BoundDef;
-use wds_catalog::{Dialect, Folder, Node};
+use wds_catalog::forms::{BoundDef, Forms};
+use wds_catalog::scripts::Reads;
+use wds_catalog::{Folder, Row};
 
 use crate::connections::Connections;
 use crate::grid::{Cell, EditGrid, GridState};
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
+use crate::object_form::{self, ObjectForm, ObjectTarget};
 use crate::options::Options;
 use crate::register_dialog::field;
 use crate::servers::ServerId;
 use crate::table_form::{Choice, choice, input, picked};
-use crate::tree_menu::Target;
 use crate::view_form::sql_editor;
-use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
-
-/// A default or rule, or the folder that lists them.
-pub struct BoundTarget {
-    pub server: ServerId,
-    pub dialect: Dialect,
-    pub db: String,
-    /// Defaults or Rules.
-    pub folder: Folder,
-    pub schema: String,
-    pub name: Option<String>,
-}
-
-impl BoundTarget {
-    pub fn of(target: Target) -> Option<Self> {
-        let dialect = target.dialect().filter(|d| d.forms().has_bound())?;
-        let (db, schema, folder, name) = match target.node {
-            Node::Object {
-                db,
-                schema,
-                folder: folder @ (Folder::Defaults | Folder::Rules),
-                name,
-                ..
-            } => (db, schema, folder, Some(name)),
-            Node::Folder {
-                db,
-                schema,
-                folder: folder @ (Folder::Defaults | Folder::Rules),
-            } => (db, schema, folder, None),
-            _ => return None,
-        };
-        Some(Self {
-            server: target.server,
-            dialect,
-            db,
-            folder,
-            schema,
-            name,
-        })
-    }
-
-    /// "Default" or "Rule".
-    fn noun(&self) -> &'static str {
-        self.folder.singular()
-    }
-}
-
-fn reload(target: &BoundTarget, servers: &WeakEntity<Connections>, cx: &mut App) {
-    let (db, folder) = (target.db.clone(), target.folder);
-    let _ = servers.update(cx, |servers, cx| {
-        servers.reload_matching(
-            &target.server,
-            move |node| matches!(node, Node::Folder { db: d, folder: f, .. } if *d == db && *f == folder),
-            cx,
-        )
-    });
-}
-
-/// Reads the schemas, then opens the form.
-pub fn create(
-    target: BoundTarget,
-    servers: Entity<Connections>,
-    work_area: &Entity<WorkArea>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let queries = target.dialect.forms().table_lists(&target.schema)[..1].to_vec();
-    let done = servers.update(cx, |servers, _| {
-        servers.query_all(&target.server, &target.db, queries)
-    });
-    let servers = servers.downgrade();
-    let work_area = work_area.downgrade();
-    window
-        .spawn(cx, async move |cx| {
-            let result = done.await;
-            let _ = cx.update(|window, cx| {
-                let rows = match result {
-                    Ok(rows) => rows,
-                    Err(err) => {
-                        let title = format!("Create {}", target.noun());
-                        return Message::error(title, err).show(window, cx);
-                    }
-                };
-                let schemas = rows[0]
-                    .iter()
-                    .map(|row| row.first().cloned().flatten().unwrap_or_default().into())
-                    .collect();
-                let form = cx.new(|cx| BoundForm::new(target, None, schemas, servers, window, cx));
-                let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
-            });
-        })
-        .detach();
-}
-
-pub fn alter(
-    target: BoundTarget,
-    servers: Entity<Connections>,
-    work_area: &Entity<WorkArea>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    open(target, servers, work_area, false, window, cx);
-}
-
-/// As Alter shows it, read only.
-pub fn properties(
-    target: BoundTarget,
-    servers: Entity<Connections>,
-    work_area: &Entity<WorkArea>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    open(target, servers, work_area, true, window, cx);
-}
-
-fn open(
-    target: BoundTarget,
-    servers: Entity<Connections>,
-    work_area: &Entity<WorkArea>,
-    read_only: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let Some(name) = target.name.clone() else {
-        return;
-    };
-    let forms = target.dialect.forms();
-    let queries = forms.bound_reads(target.folder, &target.schema, &name);
-    let done = servers.update(cx, |servers, _| {
-        servers.query_all(&target.server, &target.db, queries)
-    });
-    let servers = servers.downgrade();
-    let work_area = work_area.downgrade();
-    window
-        .spawn(cx, async move |cx| {
-            let result = done.await;
-            let _ = cx.update(|window, cx| {
-                let noun = target.noun();
-                let title = if read_only {
-                    format!("{noun} Properties")
-                } else {
-                    format!("Alter {noun}")
-                };
-                let rows = match result {
-                    Ok(rows) => rows,
-                    Err(err) => return Message::error(title, err).show(window, cx),
-                };
-                let Some(def) = forms.bound_def(target.folder, &target.schema, &name, &rows) else {
-                    let text = format!(
-                        "The {} {}.{name} no longer exists.",
-                        noun.to_lowercase(),
-                        target.schema
-                    );
-                    return Message::error(title, text).show(window, cx);
-                };
-                let schemas = vec![target.schema.clone().into()];
-                let form = cx.new(|cx| {
-                    let form = BoundForm::new(target, Some(def), schemas, servers, window, cx);
-                    if read_only { form.shown_only() } else { form }
-                });
-                let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
-            });
-        })
-        .detach();
-}
-
-pub fn drop(
-    target: BoundTarget,
-    servers: WeakEntity<Connections>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let Some(name) = target.name.clone() else {
-        return;
-    };
-    let noun = target.noun();
-    let question = format!(
-        "Are you sure you want to DROP the {} {}.{name}?",
-        noun.to_lowercase(),
-        target.schema
-    );
-    let title = format!("Drop {noun}");
-    Message::question(title, question).ask(window, cx, move |answer, window, cx| {
-        if answer != Some(0) {
-            return;
-        }
-        let quote = cx.global::<Options>().quote(target.dialect);
-        let sql = target
-            .dialect
-            .forms()
-            .drop_bound(target.folder, &target.schema, &name, quote);
-        let (server, db) = (target.server.clone(), target.db.clone());
-        let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql)) else {
-            return;
-        };
-        window
-            .spawn(cx, async move |cx| {
-                let result = done.await;
-                let _ = cx.update(|window, cx| match result {
-                    Ok(()) => reload(&target, &servers, cx),
-                    Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
-                });
-            })
-            .detach();
-    });
-}
+use crate::work_area::{Document, DocumentEvent, button_bar};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -255,7 +51,7 @@ impl Page {
 
 pub struct BoundForm {
     servers: WeakEntity<Connections>,
-    target: BoundTarget,
+    target: ObjectTarget,
     /// The loaded default or rule, for Alter.
     original: Option<BoundDef>,
     database_field: Entity<InputState>,
@@ -270,11 +66,48 @@ pub struct BoundForm {
     running: bool,
 }
 
-impl BoundForm {
+impl ObjectForm for BoundForm {
+    type Def = BoundDef;
+    const FOLDERS: &'static [Folder] = &[Folder::Defaults, Folder::Rules];
+    const ROLES: bool = false;
+
+    fn has(forms: &dyn Forms) -> bool {
+        forms.has_bound()
+    }
+
+    fn reads(target: &ObjectTarget, name: &str) -> Reads {
+        target
+            .dialect
+            .forms()
+            .bound_reads(target.folder, &target.schema, name)
+    }
+
+    fn def(target: &ObjectTarget, name: &str, rows: &[Vec<Row>]) -> Option<BoundDef> {
+        target
+            .dialect
+            .forms()
+            .bound_def(target.folder, &target.schema, name, rows)
+    }
+
+    fn drop(target: ObjectTarget, servers: Entity<Connections>, window: &mut Window, cx: &mut App) {
+        object_form::drop(
+            target,
+            servers.downgrade(),
+            |t, name, quote| {
+                t.dialect
+                    .forms()
+                    .drop_bound(t.folder, &t.schema, name, quote)
+            },
+            window,
+            cx,
+        );
+    }
+
     fn new(
-        target: BoundTarget,
+        target: ObjectTarget,
         original: Option<BoundDef>,
         schemas: Vec<SharedString>,
+        _roles: Vec<(SharedString, bool)>,
         servers: WeakEntity<Connections>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -313,11 +146,13 @@ impl BoundForm {
         }
     }
 
-    fn shown_only(mut self) -> Self {
+    fn shown_only(mut self, _: &mut Context<Self>) -> Self {
         self.read_only = true;
         self
     }
+}
 
+impl BoundForm {
     fn pages(&self) -> Vec<Page> {
         let mut pages = vec![Page::General];
         if self.original.is_some() {
@@ -419,7 +254,7 @@ impl BoundForm {
                 cx.notify();
                 match result {
                     Ok(()) => {
-                        reload(&this.target, &this.servers, cx);
+                        object_form::reload(&this.target, &this.servers, cx);
                         cx.emit(DocumentEvent::Done);
                     }
                     Err(err) => Message::error(SQL_FAILED, err).show(window, cx),

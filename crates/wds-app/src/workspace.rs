@@ -22,23 +22,23 @@ use wds_catalog::{Dialect, Folder, Kind, Node};
 use crate::account_form::{self, Place as AccountPlace, account_of};
 use crate::ads_import;
 use crate::ads_import_dialog;
-use crate::aggregate_form::{self, AggregateTarget};
+use crate::aggregate_form::AggregateForm;
 use crate::ai_panel::{self, AiPanel};
 use crate::alter_database_form;
 use crate::appearance;
-use crate::bound_form::{self, BoundTarget};
+use crate::bound_form::BoundForm;
 use crate::connections::{Connections, error_text};
 use crate::data_compare;
 use crate::database_form;
 use crate::database_properties;
-use crate::datatype_form::{self, DatatypeTarget};
+use crate::datatype_form::DatatypeForm;
 use crate::db_admin;
 use crate::desktop_entry;
 use crate::detach_dialog;
-use crate::domain_form::{self, DomainTarget};
+use crate::domain_form::DomainForm;
 use crate::er_view;
-use crate::event_form::{self, EventTarget};
-use crate::fields_form::{self, FieldsTarget};
+use crate::event_form::EventForm;
+use crate::fields_form;
 use crate::files_panel::{self, FileKind, FilesEvent, FilesPanel};
 use crate::icons::AppIcon;
 use crate::index_form::{self, IndexTarget};
@@ -56,7 +56,8 @@ use crate::menus::{
 };
 use crate::message::{Message, SQL_FAILED};
 use crate::name_dialog;
-use crate::operator_form::{self, OperatorTarget};
+use crate::object_form::{self, ObjectForm, ObjectTarget};
+use crate::operator_form::OperatorForm;
 use crate::options::{self, Options};
 use crate::options_dialog;
 use crate::pick_dialog::{self, Pick};
@@ -65,7 +66,7 @@ use crate::register_dialog::{self, Opening};
 use crate::routine_form::{self, RoutineTarget};
 use crate::schema_forms;
 use crate::script_generator;
-use crate::sequence_form::{self, SequenceTarget};
+use crate::sequence_form::SequenceForm;
 use crate::server_info;
 use crate::servers::ServerId;
 use crate::servers::{Registration, name_of};
@@ -73,7 +74,7 @@ use crate::servers_panel::ServersPanel;
 use crate::session::{self, Session};
 use crate::shortcuts::keys_text;
 use crate::sql_open_dialog::{self, Choice};
-use crate::synonym_form::{self, SynonymTarget};
+use crate::synonym_form::SynonymForm;
 use crate::table_data::{TableAt, TableData};
 use crate::table_form;
 use crate::tablespace_form::{self, TablespaceTarget};
@@ -1280,114 +1281,6 @@ impl Workspace {
         }
     }
 
-    fn selected_datatype(&self, cx: &App) -> Option<DatatypeTarget> {
-        DatatypeTarget::of(self.server_tree.read(cx).selected_target(cx)?)
-    }
-
-    fn create_datatype(&mut self, _: &CreateDatatype, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_datatype(cx) {
-            let servers = self.servers.clone();
-            datatype_form::create(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn alter_datatype(&mut self, _: &AlterDatatype, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_datatype(cx) {
-            let servers = self.servers.clone();
-            datatype_form::alter(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn datatype_properties(
-        &mut self,
-        _: &DatatypeProperties,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(target) = self.selected_datatype(cx) {
-            let servers = self.servers.clone();
-            datatype_form::properties(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn drop_datatype(&mut self, _: &DropDatatype, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_datatype(cx) {
-            datatype_form::drop(target, self.servers.downgrade(), window, cx);
-        }
-    }
-
-    fn selected_domain(&self, cx: &App) -> Option<DomainTarget> {
-        DomainTarget::of(self.server_tree.read(cx).selected_target(cx)?)
-    }
-
-    fn create_domain(&mut self, _: &CreateDomain, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_domain(cx) {
-            let servers = self.servers.clone();
-            domain_form::create(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn alter_domain(&mut self, _: &AlterDomain, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_domain(cx) {
-            let servers = self.servers.clone();
-            domain_form::alter(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn domain_properties(
-        &mut self,
-        _: &DomainProperties,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(target) = self.selected_domain(cx) {
-            let servers = self.servers.clone();
-            domain_form::properties(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn drop_domain(&mut self, _: &DropDomain, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_domain(cx) {
-            domain_form::drop(target, self.servers.downgrade(), window, cx);
-        }
-    }
-
-    fn selected_sequence(&self, cx: &App) -> Option<SequenceTarget> {
-        SequenceTarget::of(self.server_tree.read(cx).selected_target(cx)?)
-    }
-
-    fn create_sequence(&mut self, _: &CreateSequence, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_sequence(cx) {
-            let servers = self.servers.clone();
-            sequence_form::create(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn alter_sequence(&mut self, _: &AlterSequence, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_sequence(cx) {
-            let servers = self.servers.clone();
-            sequence_form::alter(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn sequence_properties(
-        &mut self,
-        _: &SequenceProperties,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(target) = self.selected_sequence(cx) {
-            let servers = self.servers.clone();
-            sequence_form::properties(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn drop_sequence(&mut self, _: &DropSequence, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_sequence(cx) {
-            sequence_form::drop(target, self.servers.downgrade(), window, cx);
-        }
-    }
-
     /// The selected tablespace or Tablespaces folder, worked on in the
     /// registered database.
     fn selected_tablespace(&self, cx: &App) -> Option<TablespaceTarget> {
@@ -1454,45 +1347,9 @@ impl Workspace {
         }
     }
 
-    fn selected_bound(&self, cx: &App) -> Option<BoundTarget> {
-        BoundTarget::of(self.server_tree.read(cx).selected_target(cx)?)
-    }
-
-    fn create_bound(&mut self, _: &CreateBound, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_bound(cx) {
-            let servers = self.servers.clone();
-            bound_form::create(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn alter_bound(&mut self, _: &AlterBound, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_bound(cx) {
-            let servers = self.servers.clone();
-            bound_form::alter(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn bound_properties(
-        &mut self,
-        _: &BoundProperties,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(target) = self.selected_bound(cx) {
-            let servers = self.servers.clone();
-            bound_form::properties(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn drop_bound(&mut self, _: &DropBound, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_bound(cx) {
-            bound_form::drop(target, self.servers.downgrade(), window, cx);
-        }
-    }
-
     /// The selected object, or folder, that a form of fields makes; a
     /// server's folders work in the registered database.
-    fn selected_fields(&self, cx: &App) -> Option<FieldsTarget> {
+    fn selected_fields(&self, cx: &App) -> Option<ObjectTarget> {
         let target = self.server_tree.read(cx).selected_target(cx)?;
         let dialect = target.dialect()?;
         let (db, schema, folder, name) = match target.node {
@@ -1521,7 +1378,7 @@ impl Workspace {
         } else {
             db
         };
-        Some(FieldsTarget {
+        Some(ObjectTarget {
             server: target.server,
             dialect,
             db,
@@ -1549,7 +1406,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(target) = self.selected_fields(cx) {
-            let target = FieldsTarget {
+            let target = ObjectTarget {
                 name: None,
                 ..target
             };
@@ -1582,182 +1439,16 @@ impl Workspace {
         }
     }
 
-    fn selected_event(&self, cx: &App) -> Option<EventTarget> {
-        EventTarget::of(self.server_tree.read(cx).selected_target(cx)?)
-    }
-
-    fn create_event(&mut self, _: &CreateEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_event(cx) {
-            let servers = self.servers.clone();
-            event_form::create(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn alter_event(&mut self, _: &AlterEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_event(cx) {
-            let servers = self.servers.clone();
-            event_form::alter(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn event_properties(
+    /// Hands the selected object that `of` takes to `run`.
+    fn on_selected<T>(
         &mut self,
-        _: &EventProperties,
+        of: impl FnOnce(Target) -> Option<T>,
+        run: impl FnOnce(T, Entity<Connections>, &Entity<WorkArea>, &mut Window, &mut App),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(target) = self.selected_event(cx) {
-            let servers = self.servers.clone();
-            event_form::properties(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn drop_event(&mut self, _: &DropEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_event(cx) {
-            event_form::drop(target, self.servers.downgrade(), window, cx);
-        }
-    }
-
-    fn selected_synonym(&self, cx: &App) -> Option<SynonymTarget> {
-        SynonymTarget::of(self.server_tree.read(cx).selected_target(cx)?)
-    }
-
-    fn create_synonym(&mut self, _: &CreateSynonym, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_synonym(cx) {
-            let servers = self.servers.clone();
-            synonym_form::create(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn alter_synonym(&mut self, _: &AlterSynonym, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_synonym(cx) {
-            let servers = self.servers.clone();
-            synonym_form::alter(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn synonym_properties(
-        &mut self,
-        _: &SynonymProperties,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(target) = self.selected_synonym(cx) {
-            let servers = self.servers.clone();
-            synonym_form::properties(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn drop_synonym(&mut self, _: &DropSynonym, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_synonym(cx) {
-            synonym_form::drop(target, self.servers.downgrade(), window, cx);
-        }
-    }
-
-    fn selected_operator(&self, cx: &App) -> Option<OperatorTarget> {
-        OperatorTarget::of(self.server_tree.read(cx).selected_target(cx)?)
-    }
-
-    fn create_operator(&mut self, _: &CreateOperator, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_operator(cx) {
-            let servers = self.servers.clone();
-            operator_form::create(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn alter_operator(&mut self, _: &AlterOperator, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_operator(cx) {
-            let servers = self.servers.clone();
-            operator_form::alter(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn operator_properties(
-        &mut self,
-        _: &OperatorProperties,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(target) = self.selected_operator(cx) {
-            let servers = self.servers.clone();
-            operator_form::properties(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn drop_operator(&mut self, _: &DropOperator, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_operator(cx) {
-            operator_form::drop(target, self.servers.clone(), window, cx);
-        }
-    }
-
-    fn selected_aggregate(&self, cx: &App) -> Option<AggregateTarget> {
-        AggregateTarget::of(self.server_tree.read(cx).selected_target(cx)?)
-    }
-
-    fn create_aggregate(
-        &mut self,
-        _: &CreateAggregate,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(target) = self.selected_aggregate(cx) {
-            let servers = self.servers.clone();
-            aggregate_form::create(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn alter_aggregate(&mut self, _: &AlterAggregate, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_aggregate(cx) {
-            let servers = self.servers.clone();
-            aggregate_form::alter(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn aggregate_properties(
-        &mut self,
-        _: &AggregateProperties,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(target) = self.selected_aggregate(cx) {
-            let servers = self.servers.clone();
-            aggregate_form::properties(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn drop_aggregate(&mut self, _: &DropAggregate, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_aggregate(cx) {
-            aggregate_form::drop(target, self.servers.clone(), window, cx);
-        }
-    }
-
-    fn selected_routine(&self, cx: &App) -> Option<RoutineTarget> {
-        RoutineTarget::of(self.server_tree.read(cx).selected_target(cx)?)
-    }
-
-    fn create_routine(&mut self, _: &CreateRoutine, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_routine(cx) {
-            let servers = self.servers.clone();
-            routine_form::create(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn alter_routine(&mut self, _: &AlterRoutine, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_routine(cx) {
-            let servers = self.servers.clone();
-            routine_form::alter(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn routine_properties(
-        &mut self,
-        _: &RoutineProperties,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(target) = self.selected_routine(cx) {
-            let servers = self.servers.clone();
-            routine_form::properties(target, servers, &self.work_area(), window, cx);
+        if let Some(target) = self.server_tree.read(cx).selected_target(cx).and_then(of) {
+            run(target, self.servers.clone(), &self.work_area(), window, cx);
         }
     }
 
@@ -1766,12 +1457,6 @@ impl Workspace {
         if let Some(target) = selected.and_then(crate::debugger_window::DebugTarget::of) {
             let servers = self.servers.clone();
             crate::debugger_window::open(target, servers, &self.work_area(), window, cx);
-        }
-    }
-
-    fn drop_routine(&mut self, _: &DropRoutine, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.selected_routine(cx) {
-            routine_form::drop(target, self.servers.downgrade(), window, cx);
         }
     }
 
@@ -3192,6 +2877,42 @@ impl Focusable for Workspace {
     }
 }
 
+/// Create, Alter, Properties and Drop of the objects each form makes.
+macro_rules! object_actions {
+    ($el:expr, $cx:expr, $($form:ty: $create:ty, $alter:ty, $properties:ty, $drop:ty;)*) => {
+        $el$(
+            .on_action($cx.listener(|this, _: &$create, window, cx| {
+                let create = object_form::create::<$form>;
+                this.on_selected(ObjectTarget::of::<$form>, create, window, cx)
+            }))
+            .on_action($cx.listener(|this, _: &$alter, window, cx| {
+                this.on_selected(
+                    ObjectTarget::of::<$form>,
+                    |t, s, w, window, cx| object_form::open::<$form>(t, s, w, false, window, cx),
+                    window,
+                    cx,
+                )
+            }))
+            .on_action($cx.listener(|this, _: &$properties, window, cx| {
+                this.on_selected(
+                    ObjectTarget::of::<$form>,
+                    |t, s, w, window, cx| object_form::open::<$form>(t, s, w, true, window, cx),
+                    window,
+                    cx,
+                )
+            }))
+            .on_action($cx.listener(|this, _: &$drop, window, cx| {
+                this.on_selected(
+                    ObjectTarget::of::<$form>,
+                    |t, s, _, window, cx| <$form as ObjectForm>::drop(t, s, window, cx),
+                    window,
+                    cx,
+                )
+            }))
+        )*
+    };
+}
+
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.side.is_some() != self.side_shown {
@@ -3315,16 +3036,39 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &RuleProperties, window, cx| {
                 this.trigger_properties(Kind::Rule, window, cx)
             }))
-            .on_action(cx.listener(Self::routine_properties))
             .on_action(cx.listener(Self::debug_procedure))
-            .on_action(cx.listener(Self::operator_properties))
-            .on_action(cx.listener(Self::sequence_properties))
-            .on_action(cx.listener(Self::domain_properties))
-            .on_action(cx.listener(Self::datatype_properties))
-            .on_action(cx.listener(Self::create_routine))
-            .on_action(cx.listener(Self::create_datatype))
-            .on_action(cx.listener(Self::alter_datatype))
-            .on_action(cx.listener(Self::drop_datatype))
+            .on_action(cx.listener(|this, _: &CreateRoutine, window, cx| {
+                this.on_selected(RoutineTarget::of, routine_form::create, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AlterRoutine, window, cx| {
+                this.on_selected(RoutineTarget::of, routine_form::alter, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RoutineProperties, window, cx| {
+                this.on_selected(RoutineTarget::of, routine_form::properties, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DropRoutine, window, cx| {
+                this.on_selected(
+                    RoutineTarget::of,
+                    |target, servers, _, window, cx| {
+                        routine_form::drop(target, servers.downgrade(), window, cx)
+                    },
+                    window,
+                    cx,
+                )
+            }))
+            .map(|el| {
+                object_actions!(el, cx,
+                    DatatypeForm: CreateDatatype, AlterDatatype, DatatypeProperties, DropDatatype;
+                    DomainForm: CreateDomain, AlterDomain, DomainProperties, DropDomain;
+                    SequenceForm: CreateSequence, AlterSequence, SequenceProperties, DropSequence;
+                    BoundForm: CreateBound, AlterBound, BoundProperties, DropBound;
+                    EventForm: CreateEvent, AlterEvent, EventProperties, DropEvent;
+                    SynonymForm: CreateSynonym, AlterSynonym, SynonymProperties, DropSynonym;
+                    OperatorForm: CreateOperator, AlterOperator, OperatorProperties, DropOperator;
+                    AggregateForm:
+                        CreateAggregate, AlterAggregate, AggregateProperties, DropAggregate;
+                )
+            })
             .on_action(cx.listener(|this, _: &ImportFromAds, window, cx| {
                 ads_import_dialog::open(this.registry.clone(), window, cx)
             }))
@@ -3332,42 +3076,15 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::rename_server_group))
             .on_action(cx.listener(Self::delete_server_group))
             .on_action(cx.listener(Self::move_to_server_group))
-            .on_action(cx.listener(Self::create_domain))
-            .on_action(cx.listener(Self::alter_domain))
-            .on_action(cx.listener(Self::drop_domain))
-            .on_action(cx.listener(Self::create_sequence))
             .on_action(cx.listener(Self::alter_database))
             .on_action(cx.listener(Self::create_tablespace))
             .on_action(cx.listener(Self::alter_tablespace))
             .on_action(cx.listener(Self::tablespace_properties))
             .on_action(cx.listener(Self::drop_tablespace))
-            .on_action(cx.listener(Self::create_bound))
-            .on_action(cx.listener(Self::alter_bound))
-            .on_action(cx.listener(Self::bound_properties))
-            .on_action(cx.listener(Self::drop_bound))
             .on_action(cx.listener(Self::create_with_fields))
             .on_action(cx.listener(Self::drop_with_fields))
             .on_action(cx.listener(Self::alter_with_fields))
             .on_action(cx.listener(Self::fields_properties))
-            .on_action(cx.listener(Self::create_event))
-            .on_action(cx.listener(Self::alter_event))
-            .on_action(cx.listener(Self::event_properties))
-            .on_action(cx.listener(Self::drop_event))
-            .on_action(cx.listener(Self::create_synonym))
-            .on_action(cx.listener(Self::alter_synonym))
-            .on_action(cx.listener(Self::synonym_properties))
-            .on_action(cx.listener(Self::drop_synonym))
-            .on_action(cx.listener(Self::alter_sequence))
-            .on_action(cx.listener(Self::drop_sequence))
-            .on_action(cx.listener(Self::create_operator))
-            .on_action(cx.listener(Self::alter_operator))
-            .on_action(cx.listener(Self::drop_operator))
-            .on_action(cx.listener(Self::create_aggregate))
-            .on_action(cx.listener(Self::alter_aggregate))
-            .on_action(cx.listener(Self::drop_aggregate))
-            .on_action(cx.listener(Self::aggregate_properties))
-            .on_action(cx.listener(Self::alter_routine))
-            .on_action(cx.listener(Self::drop_routine))
             .on_action(cx.listener(Self::create_role))
             .on_action(cx.listener(Self::create_user))
             .on_action(cx.listener(Self::alter_account))

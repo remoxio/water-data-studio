@@ -11,221 +11,25 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable, Icon, Sizable, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use wds_catalog::forms::{SequenceDef, SequenceFeatures};
-use wds_catalog::{Dialect, Folder, Node};
+use wds_catalog::forms::{Forms, SequenceDef, SequenceFeatures};
+use wds_catalog::scripts::Reads;
+use wds_catalog::{Folder, Row};
 
 use crate::connections::Connections;
 use crate::grid::{Cell, EditGrid, GridState};
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
+use crate::object_form::{self, ObjectForm, ObjectTarget};
 use crate::options::Options;
 use crate::permissions::GrantsEditor;
 use crate::register_dialog::field;
 use crate::servers::ServerId;
 use crate::table_form::{Choice, choice, input, picked};
-use crate::tree_menu::Target;
 use crate::view_form::{property_row, sql_editor};
-use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
+use crate::work_area::{Document, DocumentEvent, button_bar};
 
 /// A new sequence's type.
 const NEW_TYPE: &str = "bigint";
-
-/// A sequence, or the folder that lists them.
-pub struct SequenceTarget {
-    pub server: ServerId,
-    pub dialect: Dialect,
-    pub db: String,
-    pub schema: String,
-    pub name: Option<String>,
-}
-
-impl SequenceTarget {
-    pub fn of(target: Target) -> Option<Self> {
-        let dialect = target.dialect().filter(|d| d.forms().has_sequences())?;
-        let (db, schema, name) = match target.node {
-            Node::Object {
-                db,
-                schema,
-                folder: Folder::Sequences,
-                name,
-                ..
-            } => (db, schema, Some(name)),
-            Node::Folder {
-                db,
-                schema,
-                folder: Folder::Sequences,
-            } => (db, schema, None),
-            _ => return None,
-        };
-        Some(Self {
-            server: target.server,
-            dialect,
-            db,
-            schema,
-            name,
-        })
-    }
-}
-
-fn reload(target: &SequenceTarget, servers: &WeakEntity<Connections>, cx: &mut App) {
-    let db = target.db.clone();
-    let _ = servers.update(cx, |servers, cx| {
-        servers.reload_matching(
-            &target.server,
-            move |node| matches!(node, Node::Folder { db: d, folder: Folder::Sequences, .. } if *d == db),
-            cx,
-        )
-    });
-}
-
-/// Reads the schemas, then opens the form.
-pub fn create(
-    target: SequenceTarget,
-    servers: Entity<Connections>,
-    work_area: &Entity<WorkArea>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let queries = target.dialect.forms().table_lists(&target.schema)[..1].to_vec();
-    let done = servers.update(cx, |servers, _| {
-        servers.query_all(&target.server, &target.db, queries)
-    });
-    let servers = servers.downgrade();
-    let work_area = work_area.downgrade();
-    window
-        .spawn(cx, async move |cx| {
-            let result = done.await;
-            let _ = cx.update(|window, cx| {
-                let rows = match result {
-                    Ok(rows) => rows,
-                    Err(err) => return Message::error("Create Sequence", err).show(window, cx),
-                };
-                let schemas = rows[0]
-                    .iter()
-                    .map(|row| row.first().cloned().flatten().unwrap_or_default().into())
-                    .collect();
-                let form = cx.new(|cx| {
-                    SequenceForm::new(target, None, schemas, Vec::new(), servers, window, cx)
-                });
-                let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
-            });
-        })
-        .detach();
-}
-
-/// Reads the sequence, its grants and the roles, then opens the form.
-pub fn alter(
-    target: SequenceTarget,
-    servers: Entity<Connections>,
-    work_area: &Entity<WorkArea>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    open(target, servers, work_area, false, window, cx);
-}
-
-/// The sequence as Alter shows it, read only.
-pub fn properties(
-    target: SequenceTarget,
-    servers: Entity<Connections>,
-    work_area: &Entity<WorkArea>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    open(target, servers, work_area, true, window, cx);
-}
-
-fn open(
-    target: SequenceTarget,
-    servers: Entity<Connections>,
-    work_area: &Entity<WorkArea>,
-    read_only: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let Some(name) = target.name.clone() else {
-        return;
-    };
-    let forms = target.dialect.forms();
-    let mut queries = forms.sequence_reads(&target.schema, &name);
-    let reads = queries.len();
-    queries.push(forms.table_lists(&target.schema).swap_remove(2));
-    let done = servers.update(cx, |servers, _| {
-        servers.query_all(&target.server, &target.db, queries)
-    });
-    let servers = servers.downgrade();
-    let work_area = work_area.downgrade();
-    window
-        .spawn(cx, async move |cx| {
-            let result = done.await;
-            let _ = cx.update(|window, cx| {
-                let title = if read_only {
-                    "Sequence Properties"
-                } else {
-                    "Alter Sequence"
-                };
-                let rows = match result {
-                    Ok(rows) => rows,
-                    Err(err) => return Message::error(title, err).show(window, cx),
-                };
-                let Some(def) = forms.sequence_def(&target.schema, &name, &rows[..reads]) else {
-                    let text = format!("The sequence {}.{name} no longer exists.", target.schema);
-                    return Message::error(title, text).show(window, cx);
-                };
-                let text = wds_catalog::tree::text;
-                let roles = rows[reads]
-                    .iter()
-                    .map(|row| (text(row, 0).into(), text(row, 1) == "1"))
-                    .collect();
-                let schemas = vec![target.schema.clone().into()];
-                let form = cx.new(|cx| {
-                    let form =
-                        SequenceForm::new(target, Some(def), schemas, roles, servers, window, cx);
-                    if read_only { form.shown_only(cx) } else { form }
-                });
-                let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
-            });
-        })
-        .detach();
-}
-
-pub fn drop(
-    target: SequenceTarget,
-    servers: WeakEntity<Connections>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let Some(name) = target.name.clone() else {
-        return;
-    };
-    let question = format!(
-        "Are you sure you want to DROP the sequence {}.{name}?",
-        target.schema
-    );
-    Message::question("Drop Sequence", question).ask(window, cx, move |answer, window, cx| {
-        if answer != Some(0) {
-            return;
-        }
-        let quote = cx.global::<Options>().quote(target.dialect);
-        let sql = target
-            .dialect
-            .forms()
-            .drop_sequence(&target.schema, &name, quote);
-        let (server, db) = (target.server.clone(), target.db.clone());
-        let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql)) else {
-            return;
-        };
-        window
-            .spawn(cx, async move |cx| {
-                let result = done.await;
-                let _ = cx.update(|window, cx| match result {
-                    Ok(()) => reload(&target, &servers, cx),
-                    Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
-                });
-            })
-            .detach();
-    });
-}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -260,7 +64,7 @@ impl Page {
 
 pub struct SequenceForm {
     servers: WeakEntity<Connections>,
-    target: SequenceTarget,
+    target: ObjectTarget,
     features: SequenceFeatures,
     /// The loaded sequence, for Alter.
     original: Option<SequenceDef>,
@@ -290,10 +94,39 @@ pub struct SequenceForm {
     running: bool,
 }
 
-impl SequenceForm {
+impl ObjectForm for SequenceForm {
+    type Def = SequenceDef;
+    const FOLDERS: &'static [Folder] = &[Folder::Sequences];
+    const ROLES: bool = true;
+
+    fn has(forms: &dyn Forms) -> bool {
+        forms.has_sequences()
+    }
+
+    fn reads(target: &ObjectTarget, name: &str) -> Reads {
+        target.dialect.forms().sequence_reads(&target.schema, name)
+    }
+
+    fn def(target: &ObjectTarget, name: &str, rows: &[Vec<Row>]) -> Option<SequenceDef> {
+        target
+            .dialect
+            .forms()
+            .sequence_def(&target.schema, name, rows)
+    }
+
+    fn drop(target: ObjectTarget, servers: Entity<Connections>, window: &mut Window, cx: &mut App) {
+        object_form::drop(
+            target,
+            servers.downgrade(),
+            |t, name, quote| t.dialect.forms().drop_sequence(&t.schema, name, quote),
+            window,
+            cx,
+        );
+    }
+
     /// `roles` are names with whether they log in, for Alter's permissions.
     fn new(
-        target: SequenceTarget,
+        target: ObjectTarget,
         original: Option<SequenceDef>,
         schemas: Vec<SharedString>,
         roles: Vec<(SharedString, bool)>,
@@ -377,20 +210,22 @@ impl SequenceForm {
         }
     }
 
-    fn extended_properties(&self) -> bool {
-        self.target
-            .dialect
-            .forms()
-            .table_features()
-            .extended_properties
-    }
-
     fn shown_only(mut self, cx: &mut Context<Self>) -> Self {
         self.read_only = true;
         if let Some(permissions) = &self.permissions {
             permissions.update(cx, |permissions, _| permissions.set_read_only());
         }
         self
+    }
+}
+
+impl SequenceForm {
+    fn extended_properties(&self) -> bool {
+        self.target
+            .dialect
+            .forms()
+            .table_features()
+            .extended_properties
     }
 
     fn pages(&self) -> Vec<Page> {
@@ -511,7 +346,7 @@ impl SequenceForm {
                 cx.notify();
                 match result {
                     Ok(()) => {
-                        reload(&this.target, &this.servers, cx);
+                        object_form::reload(&this.target, &this.servers, cx);
                         cx.emit(DocumentEvent::Done);
                     }
                     Err(err) => Message::error(SQL_FAILED, err).show(window, cx),

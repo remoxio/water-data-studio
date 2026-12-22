@@ -12,21 +12,22 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable, Icon, Sizable, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use wds_catalog::forms::{TypeDef, TypeKind, TypePart};
-use wds_catalog::{Dialect, Folder, Node};
+use wds_catalog::forms::{Forms, TypeDef, TypeKind, TypePart};
+use wds_catalog::scripts::Reads;
+use wds_catalog::{Folder, Row};
 
 use crate::connections::Connections;
 use crate::grid::{Cell, EditGrid, GridState};
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
+use crate::object_form::{self, ObjectForm, ObjectTarget};
 use crate::options::Options;
 use crate::permissions::GrantsEditor;
 use crate::register_dialog::field;
 use crate::servers::ServerId;
 use crate::table_form::{Choice, choice, input, picked};
-use crate::tree_menu::Target;
 use crate::view_form::sql_editor;
-use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
+use crate::work_area::{Document, DocumentEvent, button_bar};
 
 const ENUM: &str = "Enum";
 const COMPOSITE: &str = "Composite";
@@ -45,205 +46,6 @@ fn kind_label(kind: TypeKind) -> &'static str {
         TypeKind::Alias => ALIAS,
         TypeKind::Table => TABLE,
     }
-}
-
-/// A type, or the folder that lists them.
-pub struct DatatypeTarget {
-    pub server: ServerId,
-    pub dialect: Dialect,
-    pub db: String,
-    pub schema: String,
-    pub name: Option<String>,
-}
-
-impl DatatypeTarget {
-    pub fn of(target: Target) -> Option<Self> {
-        let dialect = target.dialect().filter(|d| d.forms().has_datatypes())?;
-        let (db, schema, name) = match target.node {
-            Node::Object {
-                db,
-                schema,
-                folder: Folder::Datatypes,
-                name,
-                ..
-            } => (db, schema, Some(name)),
-            Node::Folder {
-                db,
-                schema,
-                folder: Folder::Datatypes,
-            } => (db, schema, None),
-            _ => return None,
-        };
-        Some(Self {
-            server: target.server,
-            dialect,
-            db,
-            schema,
-            name,
-        })
-    }
-}
-
-fn reload(target: &DatatypeTarget, servers: &WeakEntity<Connections>, cx: &mut App) {
-    let db = target.db.clone();
-    let _ = servers.update(cx, |servers, cx| {
-        servers.reload_matching(
-            &target.server,
-            move |node| {
-                matches!(node, Node::Folder { db: d, folder: Folder::Datatypes, .. } if *d == db)
-            },
-            cx,
-        )
-    });
-}
-
-/// Reads the schemas, then opens the form.
-pub fn create(
-    target: DatatypeTarget,
-    servers: Entity<Connections>,
-    work_area: &Entity<WorkArea>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let queries = target.dialect.forms().table_lists(&target.schema)[..1].to_vec();
-    let done = servers.update(cx, |servers, _| {
-        servers.query_all(&target.server, &target.db, queries)
-    });
-    let servers = servers.downgrade();
-    let work_area = work_area.downgrade();
-    window
-        .spawn(cx, async move |cx| {
-            let result = done.await;
-            let _ = cx.update(|window, cx| {
-                let rows = match result {
-                    Ok(rows) => rows,
-                    Err(err) => return Message::error("Create Datatype", err).show(window, cx),
-                };
-                let schemas = rows[0]
-                    .iter()
-                    .map(|row| row.first().cloned().flatten().unwrap_or_default().into())
-                    .collect();
-                let form = cx.new(|cx| {
-                    DatatypeForm::new(target, None, schemas, Vec::new(), servers, window, cx)
-                });
-                let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
-            });
-        })
-        .detach();
-}
-
-/// Reads the type, its grants and the roles, then opens the form.
-pub fn alter(
-    target: DatatypeTarget,
-    servers: Entity<Connections>,
-    work_area: &Entity<WorkArea>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    open(target, servers, work_area, false, window, cx);
-}
-
-/// The datatype as Alter shows it, read only.
-pub fn properties(
-    target: DatatypeTarget,
-    servers: Entity<Connections>,
-    work_area: &Entity<WorkArea>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    open(target, servers, work_area, true, window, cx);
-}
-
-fn open(
-    target: DatatypeTarget,
-    servers: Entity<Connections>,
-    work_area: &Entity<WorkArea>,
-    read_only: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let Some(name) = target.name.clone() else {
-        return;
-    };
-    let forms = target.dialect.forms();
-    let mut queries = forms.datatype_reads(&target.schema, &name);
-    let reads = queries.len();
-    queries.push(forms.table_lists(&target.schema).swap_remove(2));
-    let done = servers.update(cx, |servers, _| {
-        servers.query_all(&target.server, &target.db, queries)
-    });
-    let servers = servers.downgrade();
-    let work_area = work_area.downgrade();
-    window
-        .spawn(cx, async move |cx| {
-            let result = done.await;
-            let _ = cx.update(|window, cx| {
-                let title = if read_only {
-                    "Datatype Properties"
-                } else {
-                    "Alter Datatype"
-                };
-                let rows = match result {
-                    Ok(rows) => rows,
-                    Err(err) => return Message::error(title, err).show(window, cx),
-                };
-                let Some(def) = forms.datatype_def(&target.schema, &name, &rows[..reads]) else {
-                    let text = format!("The type {}.{name} no longer exists.", target.schema);
-                    return Message::error(title, text).show(window, cx);
-                };
-                let text = wds_catalog::tree::text;
-                let roles = rows[reads]
-                    .iter()
-                    .map(|row| (text(row, 0).into(), text(row, 1) == "1"))
-                    .collect();
-                let schemas = vec![target.schema.clone().into()];
-                let form = cx.new(|cx| {
-                    let form =
-                        DatatypeForm::new(target, Some(def), schemas, roles, servers, window, cx);
-                    if read_only { form.shown_only(cx) } else { form }
-                });
-                let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
-            });
-        })
-        .detach();
-}
-
-pub fn drop(
-    target: DatatypeTarget,
-    servers: WeakEntity<Connections>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let Some(name) = target.name.clone() else {
-        return;
-    };
-    let question = format!(
-        "Are you sure you want to DROP the type {}.{name}?",
-        target.schema
-    );
-    Message::question("Drop Datatype", question).ask(window, cx, move |answer, window, cx| {
-        if answer != Some(0) {
-            return;
-        }
-        let quote = cx.global::<Options>().quote(target.dialect);
-        let sql = target
-            .dialect
-            .forms()
-            .drop_datatype(&target.schema, &name, quote);
-        let (server, db) = (target.server.clone(), target.db.clone());
-        let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql)) else {
-            return;
-        };
-        window
-            .spawn(cx, async move |cx| {
-                let result = done.await;
-                let _ = cx.update(|window, cx| match result {
-                    Ok(()) => reload(&target, &servers, cx),
-                    Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
-                });
-            })
-            .detach();
-    });
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -295,7 +97,7 @@ struct PartRow {
 
 pub struct DatatypeForm {
     servers: WeakEntity<Connections>,
-    target: DatatypeTarget,
+    target: ObjectTarget,
     /// The loaded type, for Alter.
     original: Option<TypeDef>,
     database_field: Entity<InputState>,
@@ -328,10 +130,39 @@ fn part_row(part: &TypePart, window: &mut Window, cx: &mut App) -> PartRow {
     }
 }
 
-impl DatatypeForm {
+impl ObjectForm for DatatypeForm {
+    type Def = TypeDef;
+    const FOLDERS: &'static [Folder] = &[Folder::Datatypes];
+    const ROLES: bool = true;
+
+    fn has(forms: &dyn Forms) -> bool {
+        forms.has_datatypes()
+    }
+
+    fn reads(target: &ObjectTarget, name: &str) -> Reads {
+        target.dialect.forms().datatype_reads(&target.schema, name)
+    }
+
+    fn def(target: &ObjectTarget, name: &str, rows: &[Vec<Row>]) -> Option<TypeDef> {
+        target
+            .dialect
+            .forms()
+            .datatype_def(&target.schema, name, rows)
+    }
+
+    fn drop(target: ObjectTarget, servers: Entity<Connections>, window: &mut Window, cx: &mut App) {
+        object_form::drop(
+            target,
+            servers.downgrade(),
+            |t, name, quote| t.dialect.forms().drop_datatype(&t.schema, name, quote),
+            window,
+            cx,
+        );
+    }
+
     /// `roles` are names with whether they log in, for Alter's permissions.
     fn new(
-        target: DatatypeTarget,
+        target: ObjectTarget,
         original: Option<TypeDef>,
         schemas: Vec<SharedString>,
         roles: Vec<(SharedString, bool)>,
@@ -397,6 +228,16 @@ impl DatatypeForm {
         }
     }
 
+    fn shown_only(mut self, cx: &mut Context<Self>) -> Self {
+        self.read_only = true;
+        if let Some(permissions) = &self.permissions {
+            permissions.update(cx, |permissions, _| permissions.set_read_only());
+        }
+        self
+    }
+}
+
+impl DatatypeForm {
     fn kind(&self, cx: &App) -> TypeKind {
         match picked(&self.kind, cx).as_str() {
             COMPOSITE => TypeKind::Composite,
@@ -406,14 +247,6 @@ impl DatatypeForm {
             TABLE => TypeKind::Table,
             _ => TypeKind::Enum,
         }
-    }
-
-    fn shown_only(mut self, cx: &mut Context<Self>) -> Self {
-        self.read_only = true;
-        if let Some(permissions) = &self.permissions {
-            permissions.update(cx, |permissions, _| permissions.set_read_only());
-        }
-        self
     }
 
     fn pages(&self, cx: &App) -> Vec<Page> {
@@ -568,7 +401,7 @@ impl DatatypeForm {
                 cx.notify();
                 match result {
                     Ok(()) => {
-                        reload(&this.target, &this.servers, cx);
+                        object_form::reload(&this.target, &this.servers, cx);
                         cx.emit(DocumentEvent::Done);
                     }
                     Err(err) => Message::error(SQL_FAILED, err).show(window, cx),

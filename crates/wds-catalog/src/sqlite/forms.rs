@@ -66,14 +66,9 @@ order by name";
 
 /// `statement` with what it makes, or a trigger's table (`span`), named
 /// `name` instead.
-fn renamed(statement: &str, span: Option<(usize, usize)>, name: &str, quote: Quote) -> String {
+fn renamed(statement: &str, span: Option<(usize, usize)>, text: &str) -> String {
     match span {
-        Some((start, end)) => format!(
-            "{}{}{}",
-            &statement[..start],
-            ddl::name(name, quote),
-            &statement[end..]
-        ),
+        Some((start, end)) => format!("{}{text}{}", &statement[..start], &statement[end..]),
         None => statement.to_owned(),
     }
 }
@@ -419,14 +414,17 @@ impl Forms for Sqlite {
 
     fn create_view(
         &self,
-        _schema: &str,
+        schema: &str,
         name: &str,
         source: &str,
         _comment: &str,
         _materialized: bool,
         quote: Quote,
     ) -> Vec<String> {
-        vec![format!("CREATE VIEW {}\n{source}", ddl::name(name, quote))]
+        vec![format!(
+            "CREATE VIEW {}\n{source}",
+            ddl::qualified(schema, name, quote)
+        )]
     }
 
     /// Made again, named as the form says, and its triggers with it.
@@ -435,15 +433,30 @@ impl Forms for Sqlite {
             return Vec::new();
         }
         let source = new.source.trim();
+        // SQLite keeps no database in the CREATEs: an attached one's is put back.
+        let view = ddl::qualified(&old.schema, &new.name, quote);
         let mut statements = vec![
             self.drop_view(&old.schema, &old.name, false, quote),
-            renamed(source, ddl::created_name(source), &new.name, quote),
+            renamed(source, ddl::created_name(source), &view),
         ];
         statements.extend(old.dependents.iter().map(|trigger| {
-            if old.name == new.name {
-                trigger.clone()
-            } else {
-                renamed(trigger, ddl::trigger_table(trigger), &new.name, quote)
+            let trigger = match old.name == new.name {
+                true => trigger.clone(),
+                false => renamed(
+                    trigger,
+                    ddl::trigger_table(trigger),
+                    &ddl::name(&new.name, quote),
+                ),
+            };
+            match ddl::created_name(&trigger) {
+                Some((start, end))
+                    if !old.schema.is_empty() && !trigger[start..end].contains('.') =>
+                {
+                    let name =
+                        format!("{}.{}", ddl::name(&old.schema, quote), &trigger[start..end]);
+                    renamed(&trigger, Some((start, end)), &name)
+                }
+                _ => trigger,
             }
         }));
         statements
@@ -555,5 +568,34 @@ impl Forms for Sqlite {
         _quote: Quote,
     ) -> Vec<String> {
         Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use crate::forms::{Forms, ViewDef};
+    use crate::{Quote, sqlite::Sqlite};
+
+    #[test]
+    fn an_attached_databases_view_stays_there() {
+        let old = ViewDef {
+            schema: "aux".into(),
+            name: "v".into(),
+            source: "CREATE VIEW v AS SELECT 1".into(),
+            dependents: vec!["CREATE TRIGGER t INSTEAD OF DELETE ON v BEGIN SELECT 1; END".into()],
+            ..ViewDef::default()
+        };
+        let new = ViewDef {
+            name: "w".into(),
+            ..old.clone()
+        };
+        assert_eq!(
+            Sqlite.alter_view(&old, &new, Quote::Needed),
+            [
+                "DROP VIEW aux.v",
+                "CREATE VIEW aux.w AS SELECT 1",
+                "CREATE TRIGGER aux.t INSTEAD OF DELETE ON w BEGIN SELECT 1; END",
+            ]
+        );
     }
 }

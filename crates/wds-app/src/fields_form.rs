@@ -12,11 +12,12 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::*;
 use wds_catalog::accounts::{Setting, SettingKind};
-use wds_catalog::{Dialect, Folder, Node, Row};
+use wds_catalog::{Folder, Node, Row};
 
 use crate::connections::Connections;
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
+use crate::object_form::{self, ObjectTarget};
 use crate::options::Options;
 use crate::register_dialog::field;
 use crate::servers::ServerId;
@@ -27,18 +28,7 @@ use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
 /// A list's field left unset.
 const UNSET: &str = "<Default>";
 
-/// An object of a folder the dialect describes by fields, or the folder;
-/// `db` is where the statements run.
-pub struct FieldsTarget {
-    pub server: ServerId,
-    pub dialect: Dialect,
-    pub db: String,
-    pub folder: Folder,
-    pub schema: String,
-    pub name: Option<String>,
-}
-
-fn reload(target: &FieldsTarget, servers: &WeakEntity<Connections>, cx: &mut App) {
+fn reload(target: &ObjectTarget, servers: &WeakEntity<Connections>, cx: &mut App) {
     let folder = target.folder;
     let _ = servers.update(cx, |servers, cx| {
         servers.reload_matching(
@@ -54,7 +44,7 @@ fn reload(target: &FieldsTarget, servers: &WeakEntity<Connections>, cx: &mut App
 
 /// DROP, where the dialect has no command for it; asks first.
 pub fn drop(
-    target: FieldsTarget,
+    target: ObjectTarget,
     servers: WeakEntity<Connections>,
     window: &mut Window,
     cx: &mut App,
@@ -62,46 +52,20 @@ pub fn drop(
     let Some(name) = target.name.clone() else {
         return;
     };
-    let noun = target.folder.singular();
     let question = format!(
         "Are you sure you want to DROP the {} {name}?",
-        noun.to_lowercase()
+        target.noun().to_lowercase()
     );
-    Message::question(format!("Drop {noun}"), question).ask(
-        window,
-        cx,
-        move |answer, window, cx| {
-            if answer != Some(0) {
-                return;
-            }
-            let quote = cx.global::<Options>().quote(target.dialect);
-            let sql = target.dialect.forms().drop_with_fields(
-                target.folder,
-                &target.schema,
-                &name,
-                quote,
-            );
-            let (server, db) = (target.server.clone(), target.db.clone());
-            let Ok(done) = servers.update(cx, |servers, _| servers.execute(&server, &db, sql))
-            else {
-                return;
-            };
-            window
-                .spawn(cx, async move |cx| {
-                    let result = done.await;
-                    let _ = cx.update(|window, cx| match result {
-                        Ok(()) => reload(&target, &servers, cx),
-                        Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
-                    });
-                })
-                .detach();
-        },
-    );
+    let sql = move |target: &ObjectTarget, quote| {
+        let forms = target.dialect.forms();
+        forms.drop_with_fields(target.folder, &target.schema, &name, quote)
+    };
+    object_form::ask_drop(target, servers, question, sql, reload, window, cx);
 }
 
 /// Reads the lists, and the object for Alter, then opens the form.
 pub fn open(
-    target: FieldsTarget,
+    target: ObjectTarget,
     servers: Entity<Connections>,
     work_area: &Entity<WorkArea>,
     read_only: bool,
@@ -138,7 +102,7 @@ pub fn open(
         .detach();
 }
 
-fn verb(target: &FieldsTarget, read_only: bool) -> &'static str {
+fn verb(target: &ObjectTarget, read_only: bool) -> &'static str {
     match (&target.name, read_only) {
         (None, _) => "Create",
         (_, true) => "Properties of",
@@ -154,7 +118,7 @@ enum State {
 
 pub struct FieldsForm {
     servers: WeakEntity<Connections>,
-    target: FieldsTarget,
+    target: ObjectTarget,
     name: Entity<InputState>,
     /// Alter's values as read.
     original: Option<BTreeMap<String, String>>,
@@ -170,7 +134,7 @@ const PREVIEW_SQL: usize = 1;
 
 impl FieldsForm {
     fn new(
-        target: FieldsTarget,
+        target: ObjectTarget,
         rows: Vec<Vec<Row>>,
         read_only: bool,
         servers: WeakEntity<Connections>,

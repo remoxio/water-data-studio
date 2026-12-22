@@ -11,239 +11,20 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable, Icon, Sizable, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use wds_catalog::forms::OperatorDef;
-use wds_catalog::{Dialect, Folder, Node};
+use wds_catalog::forms::{Forms, OperatorDef};
+use wds_catalog::scripts::Reads;
+use wds_catalog::{Folder, Row};
 
 use crate::connections::Connections;
 use crate::icons::AppIcon;
 use crate::message::{Message, SQL_FAILED};
+use crate::object_form::{self, ObjectForm, ObjectTarget};
 use crate::options::Options;
 use crate::register_dialog::field;
 use crate::servers::ServerId;
 use crate::table_form::{Choice, choice, input, picked};
-use crate::tree_menu::Target;
 use crate::view_form::sql_editor;
-use crate::work_area::{Document, DocumentEvent, WorkArea, button_bar};
-
-/// An operator, as the tree lists it, or the folder that lists them.
-pub struct OperatorTarget {
-    pub server: ServerId,
-    pub dialect: Dialect,
-    pub db: String,
-    pub schema: String,
-    pub name: Option<String>,
-}
-
-impl OperatorTarget {
-    pub fn of(target: Target) -> Option<Self> {
-        let dialect = target.dialect().filter(|d| d.forms().has_operators())?;
-        let (db, schema, name) = match target.node {
-            Node::Object {
-                db,
-                schema,
-                folder: Folder::Operators,
-                name,
-                ..
-            } => (db, schema, Some(name)),
-            Node::Folder {
-                db,
-                schema,
-                folder: Folder::Operators,
-            } => (db, schema, None),
-            _ => return None,
-        };
-        Some(Self {
-            server: target.server,
-            dialect,
-            db,
-            schema,
-            name,
-        })
-    }
-}
-
-fn reload(target: &OperatorTarget, servers: &WeakEntity<Connections>, cx: &mut App) {
-    let db = target.db.clone();
-    let _ = servers.update(cx, |servers, cx| {
-        servers.reload_matching(
-            &target.server,
-            move |node| matches!(node, Node::Folder { db: d, folder: Folder::Operators, .. } if *d == db),
-            cx,
-        )
-    });
-}
-
-/// Reads the operator, then hands it over; tells when it is gone.
-fn read(
-    target: OperatorTarget,
-    servers: &Entity<Connections>,
-    title: &'static str,
-    window: &mut Window,
-    cx: &mut App,
-    then: impl FnOnce(OperatorTarget, OperatorDef, &mut Window, &mut App) + 'static,
-) {
-    let Some(name) = target.name.clone() else {
-        return;
-    };
-    let forms = target.dialect.forms();
-    let queries = forms.operator_reads(&target.schema, &name);
-    let done = servers.update(cx, |servers, _| {
-        servers.query_all(&target.server, &target.db, queries)
-    });
-    window
-        .spawn(cx, async move |cx| {
-            let result = done.await;
-            let _ = cx.update(|window, cx| {
-                let rows = match result {
-                    Ok(rows) => rows,
-                    Err(err) => return Message::error(title, err).show(window, cx),
-                };
-                match forms.operator_def(&target.schema, &rows) {
-                    Some(def) => then(target, def, window, cx),
-                    None => {
-                        let text =
-                            format!("The operator {}.{name} no longer exists.", target.schema);
-                        Message::error(title, text).show(window, cx)
-                    }
-                }
-            });
-        })
-        .detach();
-}
-
-/// Reads the schemas, then opens the form.
-pub fn create(
-    target: OperatorTarget,
-    servers: Entity<Connections>,
-    work_area: &Entity<WorkArea>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let queries = target.dialect.forms().table_lists(&target.schema)[..1].to_vec();
-    let done = servers.update(cx, |servers, _| {
-        servers.query_all(&target.server, &target.db, queries)
-    });
-    let servers = servers.downgrade();
-    let work_area = work_area.downgrade();
-    window
-        .spawn(cx, async move |cx| {
-            let result = done.await;
-            let _ = cx.update(|window, cx| {
-                let rows = match result {
-                    Ok(rows) => rows,
-                    Err(err) => return Message::error("Create Operator", err).show(window, cx),
-                };
-                let schemas = rows[0]
-                    .iter()
-                    .map(|row| row.first().cloned().flatten().unwrap_or_default().into())
-                    .collect();
-                let form =
-                    cx.new(|cx| OperatorForm::new(target, None, schemas, servers, window, cx));
-                let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
-            });
-        })
-        .detach();
-}
-
-pub fn alter(
-    target: OperatorTarget,
-    servers: Entity<Connections>,
-    work_area: &Entity<WorkArea>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    open(target, servers, work_area, false, window, cx);
-}
-
-/// The operator as Alter shows it, read only.
-pub fn properties(
-    target: OperatorTarget,
-    servers: Entity<Connections>,
-    work_area: &Entity<WorkArea>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    open(target, servers, work_area, true, window, cx);
-}
-
-fn open(
-    target: OperatorTarget,
-    servers: Entity<Connections>,
-    work_area: &Entity<WorkArea>,
-    read_only: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let weak = servers.downgrade();
-    let work_area = work_area.downgrade();
-    let title = if read_only {
-        "Operator Properties"
-    } else {
-        "Alter Operator"
-    };
-    read(
-        target,
-        &servers,
-        title,
-        window,
-        cx,
-        move |target, def, window, cx| {
-            let schemas = vec![target.schema.clone().into()];
-            let form = cx.new(|cx| {
-                let mut form = OperatorForm::new(target, Some(def), schemas, weak, window, cx);
-                form.read_only = read_only;
-                form
-            });
-            let _ = work_area.update(cx, |area, cx| area.open(form, window, cx));
-        },
-    );
-}
-
-/// Reads the operator for its operand types, then asks.
-pub fn drop(
-    target: OperatorTarget,
-    servers: Entity<Connections>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    const TITLE: &str = "Drop Operator";
-    let weak = servers.downgrade();
-    read(
-        target,
-        &servers,
-        TITLE,
-        window,
-        cx,
-        move |target, def, window, cx| {
-            let question = format!(
-                "Are you sure you want to DROP the operator {}.{}?",
-                target.schema,
-                target.name.as_deref().unwrap_or_default()
-            );
-            Message::question(TITLE, question).ask(window, cx, move |answer, window, cx| {
-                if answer != Some(0) {
-                    return;
-                }
-                let quote = cx.global::<Options>().quote(target.dialect);
-                let sql = target.dialect.forms().drop_operator(&def, quote);
-                let (server, db) = (target.server.clone(), target.db.clone());
-                let Ok(done) = weak.update(cx, |servers, _| servers.execute(&server, &db, sql))
-                else {
-                    return;
-                };
-                window
-                    .spawn(cx, async move |cx| {
-                        let result = done.await;
-                        let _ = cx.update(|window, cx| match result {
-                            Ok(()) => reload(&target, &weak, cx),
-                            Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
-                        });
-                    })
-                    .detach();
-            });
-        },
-    );
-}
+use crate::work_area::{Document, DocumentEvent, button_bar};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -274,7 +55,7 @@ impl Page {
 
 pub struct OperatorForm {
     servers: WeakEntity<Connections>,
-    target: OperatorTarget,
+    target: ObjectTarget,
     /// The loaded operator, for Alter.
     original: Option<OperatorDef>,
     database_field: Entity<InputState>,
@@ -297,11 +78,51 @@ pub struct OperatorForm {
     running: bool,
 }
 
-impl OperatorForm {
+impl ObjectForm for OperatorForm {
+    type Def = OperatorDef;
+    const FOLDERS: &'static [Folder] = &[Folder::Operators];
+    const ROLES: bool = false;
+
+    fn has(forms: &dyn Forms) -> bool {
+        forms.has_operators()
+    }
+
+    fn reads(target: &ObjectTarget, name: &str) -> Reads {
+        target.dialect.forms().operator_reads(&target.schema, name)
+    }
+
+    fn def(target: &ObjectTarget, _: &str, rows: &[Vec<Row>]) -> Option<OperatorDef> {
+        target.dialect.forms().operator_def(&target.schema, rows)
+    }
+
+    /// Reads the operator for its operand types, then asks.
+    fn drop(target: ObjectTarget, servers: Entity<Connections>, window: &mut Window, cx: &mut App) {
+        let weak = servers.downgrade();
+        let title = "Drop Operator".into();
+        object_form::read::<Self>(
+            target,
+            &servers,
+            title,
+            false,
+            window,
+            cx,
+            move |target, def, _, window, cx| {
+                object_form::drop(
+                    target,
+                    weak,
+                    move |t, _, quote| t.dialect.forms().drop_operator(&def, quote),
+                    window,
+                    cx,
+                )
+            },
+        );
+    }
+
     fn new(
-        target: OperatorTarget,
+        target: ObjectTarget,
         original: Option<OperatorDef>,
         schemas: Vec<SharedString>,
+        _roles: Vec<(SharedString, bool)>,
         servers: WeakEntity<Connections>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -355,6 +176,13 @@ impl OperatorForm {
         }
     }
 
+    fn shown_only(mut self, _: &mut Context<Self>) -> Self {
+        self.read_only = true;
+        self
+    }
+}
+
+impl OperatorForm {
     fn pages(&self) -> &'static [Page] {
         if self.read_only {
             &Page::ALL[..2]
@@ -458,7 +286,7 @@ impl OperatorForm {
                 cx.notify();
                 match result {
                     Ok(()) => {
-                        reload(&this.target, &this.servers, cx);
+                        object_form::reload(&this.target, &this.servers, cx);
                         cx.emit(DocumentEvent::Done);
                     }
                     Err(err) => Message::error(SQL_FAILED, err).show(window, cx),
