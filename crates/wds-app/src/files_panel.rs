@@ -86,6 +86,14 @@ pub enum FileKind {
 }
 
 pub fn kind(path: &Path) -> FileKind {
+    match named_kind(path) {
+        FileKind::Other if path.extension().is_none() && executable(path) => FileKind::Program,
+        kind => kind,
+    }
+}
+
+/// By the name alone: no disk read, for listing many.
+fn named_kind(path: &Path) -> FileKind {
     let extension = path
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
@@ -97,7 +105,7 @@ pub fn kind(path: &Path) -> FileKind {
         _ if extension == wds_service::task::EXTENSION => FileKind::Task,
         _ if is(TEXT) => FileKind::Text,
         _ if is(PICTURES) => FileKind::Picture,
-        _ if is(PROGRAMS) || (extension.is_empty() && executable(path)) => FileKind::Program,
+        _ if is(PROGRAMS) => FileKind::Program,
         _ => FileKind::Other,
     }
 }
@@ -310,10 +318,23 @@ impl FilesPanel {
     /// Reads `folder` again, if it was read, and selects `select` once it
     /// shows.
     fn reread(&mut self, folder: &Path, select: Option<PathBuf>, cx: &mut Context<Self>) {
-        if let Ok(entries) = list(folder) {
-            self.listed.insert(folder.to_path_buf(), Ok(entries));
-        }
-        self.rebuild(cx);
+        let folder = folder.to_path_buf();
+        let reading = folder.clone();
+        let task = cx.background_spawn(async move { list(&reading) });
+        cx.spawn(async move |this, cx| {
+            let listed = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(entries) = listed {
+                    this.listed.insert(folder, Ok(entries));
+                }
+                this.rebuild(cx);
+                this.select(select, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn select(&mut self, select: Option<PathBuf>, cx: &mut Context<Self>) {
         let Some(select) = select else {
             return;
         };
@@ -398,7 +419,7 @@ impl FilesPanel {
                         return self.folder_item(mount, &path, looks);
                     }
                     let id = id_of(mount, &path);
-                    let icon = match kind(&path) {
+                    let icon = match named_kind(&path) {
                         FileKind::Sql => AppIcon::FileTypeSql,
                         FileKind::Diagram => AppIcon::FileCode,
                         FileKind::Task => AppIcon::Wand,

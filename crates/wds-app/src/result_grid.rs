@@ -820,6 +820,7 @@ impl ResultGrid {
     }
 
     /// The first `limit` rows shown, as a table of their own.
+    /// The rows shown, as changed.
     pub(crate) fn shown_table(&self, limit: usize) -> ResultTable {
         ResultTable {
             columns: self.table.columns.clone(),
@@ -827,7 +828,11 @@ impl ResultGrid {
                 .shown
                 .iter()
                 .take(limit)
-                .map(|row| self.table.rows[*row].clone())
+                .map(|&row| {
+                    (0..self.table.columns.len())
+                        .map(|col| self.value(row, col).map(str::to_owned))
+                        .collect()
+                })
                 .collect(),
             truncated: false,
         }
@@ -1363,6 +1368,11 @@ mod tests {
         assert_eq!(grid.counts(), (6, 7));
         assert_eq!(grid.read_rows(), 5);
         assert_eq!(grid.pending().text(), "1 added, 1 changed, 1 to delete");
+        // What is saved to a file shows the changes.
+        assert_eq!(
+            grid.shown_table(1).rows[0][1].as_deref(),
+            grid.shown_value(0, 1)
+        );
 
         let changes = grid.row_changes(&[0]);
         let text: Vec<String> = changes

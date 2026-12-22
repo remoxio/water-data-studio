@@ -9,7 +9,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::{Select, SelectEvent};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::TableState;
-use gpui_kit::component::{ActiveTheme, IndexPath, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, IndexPath, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use gpui_look::dialogs::window::{self as dialog_window, Main};
@@ -65,6 +65,7 @@ struct SaveResults {
     preview_note: Option<String>,
     _subscriptions: Vec<Subscription>,
     main: Option<Main>,
+    saving: bool,
 }
 
 fn default_name(saved: &Saved, format: Format) -> String {
@@ -133,6 +134,7 @@ impl SaveResults {
             preview_note: None,
             _subscriptions: subscriptions,
             main,
+            saving: false,
         }
     }
 
@@ -251,13 +253,40 @@ impl SaveResults {
     }
 
     fn write(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let mut settings = self.settings(cx);
-        let saved = export::save(
-            &self.grids(cx),
-            self.saved.page.as_deref(),
-            &settings,
-            &path,
-        );
+        let settings = self.settings(cx);
+        // A copy of the rows, written off the UI thread: big results take long.
+        let tables: Vec<_> = self
+            .grids(cx)
+            .iter()
+            .map(|grid| grid.shown_table(usize::MAX))
+            .collect();
+        let (page, job) = (self.saved.page.clone(), (settings.clone(), path.clone()));
+        let saving = cx.background_spawn(async move {
+            let grids: Vec<ResultGrid> = tables.into_iter().map(ResultGrid::new).collect();
+            let grids: Vec<&ResultGrid> = grids.iter().collect();
+            export::save(&grids, page.as_deref(), &job.0, &job.1)
+        });
+        self.saving = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let saved = saving.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.saving = false;
+                cx.notify();
+                this.saved(saved, settings, path, window, cx)
+            });
+        })
+        .detach();
+    }
+
+    fn saved(
+        &mut self,
+        saved: Result<bool, String>,
+        mut settings: Settings,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match saved {
             Ok(lost) => {
                 settings.folder = path.parent().map(Path::to_path_buf);
@@ -390,6 +419,7 @@ impl Render for SaveResults {
                     Button::new("save")
                         .primary()
                         .label("Save to File")
+                        .disabled(self.saving)
                         .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                     Button::new("cancel")
                         .outline()
