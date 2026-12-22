@@ -22,7 +22,7 @@ struct Step {
 }
 
 fn parse(sql: &str, rows: &[Row]) -> Result<Vec<Statement>, String> {
-    let text = |row: &Row, ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
+    let text = crate::tree::text;
     let steps: Vec<Step> = rows
         .iter()
         .map(|row| Step {

@@ -104,10 +104,6 @@ pub trait Catalog: Sync {
     fn index_columns(&self) -> &'static str;
     /// Takes the schema, table and constraint.
     fn constraint_columns(&self) -> &'static str;
-    /// What a SELECT of constants only says after them; Oracle needs a table.
-    fn constants_from(&self) -> &'static str {
-        ""
-    }
 }
 
 /// How a database's objects are grouped in the tree.
@@ -829,7 +825,7 @@ fn fixed(nodes: Vec<Node>) -> Expand {
 }
 
 /// Column `ix` of a row as text; NULL becomes "".
-pub(crate) fn text(row: &Row, ix: usize) -> String {
+pub fn text(row: &Row, ix: usize) -> String {
     row.get(ix).cloned().flatten().unwrap_or_default()
 }
 

@@ -463,9 +463,7 @@ pub(crate) fn literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
-pub(crate) fn text(row: &Row, ix: usize) -> String {
-    row.get(ix).cloned().flatten().unwrap_or_default()
-}
+pub(crate) use crate::tree::text;
 
 /// The rows of [`Admin::files`].
 pub fn database_files(rows: &[Row]) -> Vec<DatabaseFile> {

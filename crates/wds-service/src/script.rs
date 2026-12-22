@@ -87,8 +87,7 @@ pub fn run(
     script: &Script,
     mut each: impl FnMut(Ran),
 ) -> Result<(), String> {
-    session::connect(conn, reg).map_err(|err| error_text(&err.to_string()))?;
-    let open = conn.as_ref().expect("connected above");
+    let open = session::connect(conn, reg).map_err(|err| error_text(&err.to_string()))?;
     let output = catalog_for(reg).and_then(Dialect::server_output);
     if let Some(output) = output {
         open.execute_checked(output.enable, None)

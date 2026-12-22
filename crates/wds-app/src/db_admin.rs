@@ -138,8 +138,7 @@ pub(crate) fn read(
     queries: Vec<Query>,
 ) -> oneshot::Receiver<Result<Vec<Vec<Row>>, String>> {
     session.run(move |conn| {
-        session::connect(conn, &reg).map_err(|err| error_text(&err.to_string()))?;
-        let conn = conn.as_ref().expect("connected above");
+        let conn = session::connect(conn, &reg).map_err(|err| error_text(&err.to_string()))?;
         queries
             .iter()
             .map(|(sql, params)| {
@@ -165,8 +164,7 @@ fn execute(
     admin: &'static dyn Admin,
 ) -> oneshot::Receiver<Result<(), String>> {
     session.run(move |conn| {
-        session::connect(conn, &reg).map_err(|err| error_text(&err.to_string()))?;
-        let conn = conn.as_ref().expect("connected above");
+        let conn = session::connect(conn, &reg).map_err(|err| error_text(&err.to_string()))?;
         let stepped = admin.stepped() && statements.len() > 1;
         let mut failed = Vec::new();
         for (ix, sql) in statements.iter().enumerate() {
@@ -290,7 +288,7 @@ pub(crate) fn launch<T: Task>(
         }
         let result = done
             .await
-            .unwrap_or_else(|_| Err("The connection thread stopped unexpectedly.".into()));
+            .unwrap_or_else(|_| Err(crate::connections::THREAD_STOPPED.into()));
         let stopped = stop.load(Ordering::Acquire);
         let _ = this.update(cx, |this, cx| {
             this.run_mut().running = false;
@@ -554,7 +552,7 @@ pub fn bring_online(place: Place, window: &mut Window, cx: &mut App) {
         .spawn(cx, async move |cx| {
             let result = done
                 .await
-                .unwrap_or_else(|_| Err("The connection thread stopped unexpectedly.".into()));
+                .unwrap_or_else(|_| Err(crate::connections::THREAD_STOPPED.into()));
             drop(session);
             let _ = cx.update(|window, cx| match result {
                 Ok(()) => {
@@ -1427,7 +1425,7 @@ impl RestoreDialog {
         cx.spawn_in(window, async move |this, cx| {
             let result = read
                 .await
-                .unwrap_or_else(|_| Err("The connection thread stopped unexpectedly.".into()));
+                .unwrap_or_else(|_| Err(crate::connections::THREAD_STOPPED.into()));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.reading = false;
                 match result {
@@ -1471,7 +1469,7 @@ impl RestoreDialog {
         cx.spawn_in(window, async move |this, cx| {
             let result = read
                 .await
-                .unwrap_or_else(|_| Err("The connection thread stopped unexpectedly.".into()));
+                .unwrap_or_else(|_| Err(crate::connections::THREAD_STOPPED.into()));
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(rows) => {
                     this.files = admin.read_backup_set_files(&rows[0]);
@@ -1849,7 +1847,7 @@ impl ServerFiles {
         cx.spawn_in(window, async move |this, cx| {
             let result = read
                 .await
-                .unwrap_or_else(|_| Err("The connection thread stopped unexpectedly.".into()));
+                .unwrap_or_else(|_| Err(crate::connections::THREAD_STOPPED.into()));
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(rows) => {

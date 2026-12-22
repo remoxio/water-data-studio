@@ -262,10 +262,6 @@ impl Catalog for Db2 {
     fn routine_parameters(&self) -> Option<&'static str> {
         Some(ROUTINE_PARAMETERS)
     }
-
-    fn constants_from(&self) -> &'static str {
-        " from sysibm.sysdummy1"
-    }
 }
 
 /// A folder of the database's own, not a schema's.

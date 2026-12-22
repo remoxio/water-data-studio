@@ -185,7 +185,7 @@ impl ColumnPrivilege {
     /// From a row of (column, grantee, privilege, grantable "1"/"0");
     /// `None` for a privilege the model does not have.
     pub fn from_row(row: &Row) -> Option<Self> {
-        let text = |ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
+        let text = |ix| crate::tree::text(row, ix);
         Some(Self {
             column: text(0),
             grantee: text(1),

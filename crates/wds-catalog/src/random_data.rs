@@ -52,7 +52,7 @@ pub struct UserType {
 /// The rows of [`crate::forms::Forms::user_types`]: (schema, name, base,
 /// values one per line, checks one per line).
 pub fn user_types(rows: &[Row]) -> Vec<UserType> {
-    let text = |row: &Row, ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
+    let text = crate::tree::text;
     let lines = |text: String| -> Vec<String> {
         text.lines()
             .filter(|v| !v.is_empty())

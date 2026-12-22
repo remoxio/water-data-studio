@@ -524,7 +524,7 @@ impl DataCompareDialog {
             let rows = read.await?;
             let mut names = Vec::new();
             for row in &rows[0] {
-                let text = |ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
+                let text = |ix| wds_catalog::tree::text(row, ix);
                 let (schema, table) = (text(0), text(1));
                 let name = label(&schema, &table);
                 found.borrow_mut().insert(name.clone(), (schema, table));

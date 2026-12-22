@@ -703,11 +703,11 @@ fn export(job: Job, events: &mpsc::UnboundedSender<Event>, cancel: &AtomicBool) 
         let _ = events.unbounded_send(event);
     };
     let mut conn = None;
-    if let Err(err) = crate::session::connect(&mut conn, &job.reg) {
-        return send(Event::Finished(Err(error_text(&err.to_string()))));
-    }
-    let conn = conn.expect("connected above");
-    let result = export_all(&job, &conn, &send, cancel);
+    let conn = match crate::session::connect(&mut conn, &job.reg) {
+        Ok(conn) => conn,
+        Err(err) => return send(Event::Finished(Err(error_text(&err.to_string())))),
+    };
+    let result = export_all(&job, conn, &send, cancel);
     send(Event::Finished(result));
 }
 

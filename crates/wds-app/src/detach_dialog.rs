@@ -47,7 +47,7 @@ pub fn detach(place: Place, window: &mut Window, cx: &mut App) {
             let files = rows[1]
                 .iter()
                 .map(|row| {
-                    let cell = |ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
+                    let cell = |ix| wds_catalog::tree::text(row, ix);
                     (cell(2), cell(1).eq_ignore_ascii_case("LOG"))
                 })
                 .collect();
@@ -366,7 +366,7 @@ impl AttachDialog {
             ],
         );
         cx.spawn_in(window, async move |this, cx| {
-            let gone = || Err("The connection thread stopped unexpectedly.".to_owned());
+            let gone = || Err(crate::connections::THREAD_STOPPED.to_owned());
             let found = match listed.await.unwrap_or_else(|_| gone()) {
                 Ok(rows) => {
                     let name = admin.read_attach_name(&rows[0]);

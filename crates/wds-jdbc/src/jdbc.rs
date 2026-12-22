@@ -571,7 +571,10 @@ pub type Reader = fn(&Connection, &str, &[&str]) -> Option<Result<ResultTable>>;
 
 /// Cancels the statement a connection runs, from another thread.
 #[derive(Clone, Default)]
-pub struct Canceller(Arc<Mutex<Option<Global<JObject<'static>>>>>, Arc<AtomicBool>);
+pub struct Canceller(
+    Arc<Mutex<Option<Global<JObject<'static>>>>>,
+    Arc<AtomicBool>,
+);
 
 impl Canceller {
     /// Asks the server to stop the statement running now, if one is; it
@@ -802,12 +805,7 @@ impl Connection {
                 )?
                 .l()?;
             let read = value_at(env, &stmt, at, f).map_err(|err| take_exception(env, err));
-            if env
-                .call_method(&stmt, jni_str!("close"), jni_sig!("()V"), &[])
-                .is_err()
-            {
-                env.exception_clear();
-            }
+            close_quietly(env, &stmt);
             read
         })
     }
@@ -837,12 +835,7 @@ impl Connection {
                 .map(|(results, _)| results)
                 .map_err(|err| take_exception(env, err));
             // Release the statement even when execution failed.
-            if env
-                .call_method(&stmt, jni_str!("close"), jni_sig!("()V"), &[])
-                .is_err()
-            {
-                env.exception_clear();
-            }
+            close_quietly(env, &stmt);
             results
         })
     }
@@ -1006,12 +999,7 @@ impl Connection {
                 done.store(true, Ordering::Release);
                 results
             });
-            if env
-                .call_method(&stmt, jni_str!("close"), jni_sig!("()V"), &[])
-                .is_err()
-            {
-                env.exception_clear();
-            }
+            close_quietly(env, &stmt);
             results
         })
     }
@@ -1042,12 +1030,7 @@ impl Connection {
                     .map_err(Error::from)
                 })
                 .map_err(|err| take_exception(env, err));
-            if env
-                .call_method(&stmt, jni_str!("close"), jni_sig!("()V"), &[])
-                .is_err()
-            {
-                env.exception_clear();
-            }
+            close_quietly(env, &stmt);
             Ok(i64::from(count?))
         })
     }
@@ -1195,12 +1178,7 @@ impl Connection {
                 .l()?;
             let done = run_chunks(env, &stmt, sql, chunk, &mut rows)
                 .map_err(|err| take_exception(env, err));
-            if env
-                .call_method(&stmt, jni_str!("close"), jni_sig!("()V"), &[])
-                .is_err()
-            {
-                env.exception_clear();
-            }
+            close_quietly(env, &stmt);
             done
         })
     }
@@ -1235,12 +1213,7 @@ impl Connection {
                 .cancellable(env, &stmt, |env| run_prepared(env, &stmt, params))
                 .map_err(|err| take_exception(env, err));
             // Release the statement even when the query failed.
-            if env
-                .call_method(&stmt, jni_str!("close"), jni_sig!("()V"), &[])
-                .is_err()
-            {
-                env.exception_clear();
-            }
+            close_quietly(env, &stmt);
             rows
         })
     }
@@ -1975,7 +1948,7 @@ fn read_stream(env: &mut Env, stream: &JObject, limit: usize) -> Result<(Vec<u8>
         bytes.extend(buffer[..read].iter().map(|b| *b as u8));
     }
     let rest = if ended { 0 } else { skip_rest(env, stream)? };
-    close(env, stream);
+    close_quietly(env, stream);
     let size = bytes.len() as i64 + rest;
     Ok((bytes, size))
 }
@@ -2009,7 +1982,7 @@ fn read_reader(env: &mut Env, reader: &JObject, limit: usize) -> Result<(String,
         units.extend_from_slice(&buffer[..read]);
     }
     let rest = if ended { 0 } else { skip_rest(env, reader)? };
-    close(env, reader);
+    close_quietly(env, reader);
     let size = units.len() as i64 + rest;
     Ok((String::from_utf16_lossy(&units), size))
 }
@@ -2042,15 +2015,6 @@ fn skip_rest(env: &mut Env, stream: &JObject) -> Result<i64> {
     }
 }
 
-fn close(env: &mut Env, stream: &JObject) {
-    if env
-        .call_method(stream, jni_str!("close"), jni_sig!("()V"), &[])
-        .is_err()
-    {
-        env.exception_clear();
-    }
-}
-
 fn write_stream(env: &mut Env, stream: &JObject, file: &mut impl Write) -> Result<u64> {
     let array = env.new_byte_array(CHUNK)?;
     let mut buffer = vec![0i8; CHUNK];
@@ -2077,7 +2041,7 @@ fn write_stream(env: &mut Env, stream: &JObject, file: &mut impl Write) -> Resul
         file.write_all(&bytes)?;
         written += read as u64;
     }
-    close(env, stream);
+    close_quietly(env, stream);
     Ok(written)
 }
 
@@ -2122,7 +2086,7 @@ fn write_reader(env: &mut Env, reader: &JObject, file: &mut impl Write) -> Resul
         file.write_all(text.as_bytes())?;
         written += text.len() as u64;
     }
-    close(env, reader);
+    close_quietly(env, reader);
     Ok(written)
 }
 

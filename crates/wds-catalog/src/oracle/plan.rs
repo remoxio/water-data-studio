@@ -114,7 +114,7 @@ fn tree(lines: &[Line], at: usize) -> Operator {
 }
 
 fn line(row: &Row, missing: &mut Vec<MissingIndex>) -> Line {
-    let text = |ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
+    let text = |ix| crate::tree::text(row, ix);
     let number = |ix: usize| text(ix).parse().unwrap_or(0.);
     let (operation, options) = (text(2), text(3));
     let (owner, name) = (text(4), text(5));

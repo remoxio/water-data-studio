@@ -14,20 +14,26 @@ use crate::error_text;
 type Job = Box<dyn FnOnce(&mut Option<Connection>) + Send>;
 
 /// Opens the connection unless it is open, with the login in `reg`.
-pub fn connect(conn: &mut Option<Connection>, reg: &Registration) -> wds_jdbc::Result<()> {
+pub fn connect<'a>(
+    conn: &'a mut Option<Connection>,
+    reg: &Registration,
+) -> wds_jdbc::Result<&'a Connection> {
     close_uncertain(conn);
-    if conn.is_none() {
-        jvm::start(&JvmOptions::default())?;
-        let options = reg
-            .open_options(drivers::default_drivers_dir())
-            .map_err(|err| wds_jdbc::Error::Io(std::io::Error::other(err)))?;
-        let opened = wds_jdbc::connect(&options)?;
-        if wds_servers::dialect(&reg.server_type) == Some(Dialect::MySql4) {
-            opened.read_with(legacy_catalog);
+    let open = match conn.take() {
+        Some(open) => open,
+        None => {
+            jvm::start(&JvmOptions::default())?;
+            let options = reg
+                .open_options(drivers::default_drivers_dir())
+                .map_err(|err| wds_jdbc::Error::Io(std::io::Error::other(err)))?;
+            let opened = wds_jdbc::connect(&options)?;
+            if wds_servers::dialect(&reg.server_type) == Some(Dialect::MySql4) {
+                opened.read_with(legacy_catalog);
+            }
+            opened
         }
-        *conn = Some(opened);
-    }
-    Ok(())
+    };
+    Ok(conn.insert(open))
 }
 
 /// MySQL 4.x's catalog, read with SHOW statements.

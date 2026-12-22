@@ -423,10 +423,10 @@ impl DebuggerWindow {
                 error: Some(error),
                 last: None,
             };
-            if let Err(err) = session::connect(conn, &reg) {
-                return failed(err.to_string());
-            }
-            let conn = conn.as_ref().expect("connected above");
+            let conn = match session::connect(conn, &reg) {
+                Ok(conn) => conn,
+                Err(err) => return failed(err.to_string()),
+            };
             for sql in &setup {
                 if let Err(err) = conn.execute_checked(sql, None) {
                     for sql in &cleanup {

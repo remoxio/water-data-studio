@@ -75,9 +75,7 @@ pub fn open(
                     Ok(rows) => rows,
                     Err(err) => return Message::error(title, err).show(window, cx),
                 };
-                let text = |row: &wds_catalog::Row, ix: usize| {
-                    row.get(ix).cloned().flatten().unwrap_or_default()
-                };
+                let text = wds_catalog::tree::text;
                 let roles: Vec<(SharedString, bool)> = rows[0]
                     .iter()
                     .map(|row| (text(row, 0).into(), text(row, 1) == "1"))

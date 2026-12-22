@@ -1875,12 +1875,14 @@ impl Workspace {
         };
         let session = Session::new();
         let done = session.run(move |conn| {
-            session::connect(conn, &reg).map_err(|err| error_text(&err.to_string()))
+            session::connect(conn, &reg)
+                .map(|_| ())
+                .map_err(|err| error_text(&err.to_string()))
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = done
                 .await
-                .unwrap_or_else(|_| Err("The connection thread stopped unexpectedly.".into()));
+                .unwrap_or_else(|_| Err(crate::connections::THREAD_STOPPED.into()));
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(()) => {
                     let servers = this.servers.downgrade();

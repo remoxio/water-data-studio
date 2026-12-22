@@ -253,8 +253,8 @@ fn run_job<F: FnOnce() + Send + 'static>(
     move |stop, heard| {
         session.run(move |conn| {
             if let Some((reg, sql)) = before {
-                session::connect(conn, &reg).map_err(|err| error_text(&err.to_string()))?;
-                let conn = conn.as_ref().expect("connected above");
+                let conn =
+                    session::connect(conn, &reg).map_err(|err| error_text(&err.to_string()))?;
                 for result in conn
                     .execute(&sql, None)
                     .map_err(|err| error_text(&err.to_string()))?

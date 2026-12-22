@@ -299,7 +299,7 @@ impl QueryWindow {
         cx.spawn_in(window, async move |this, cx| {
             let fetched = done
                 .await
-                .unwrap_or_else(|_| Err("The connection thread stopped unexpectedly.".into()));
+                .unwrap_or_else(|_| Err(crate::connections::THREAD_STOPPED.into()));
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.runs == runs {
                     this.fetched(ix, fetched, window, cx);
@@ -405,14 +405,16 @@ impl QueryWindow {
         }
         let session = self.edit_session.get_or_insert_with(Session::new);
         let found = session.run(move |conn| {
-            if let Err(err) = session::connect(conn, &reg) {
-                let why = error_text(&err.to_string());
-                return lookups
-                    .into_iter()
-                    .map(|(ix, ..)| (ix, Err(why.clone())))
-                    .collect();
-            }
-            let conn = conn.as_ref().expect("connected above");
+            let conn = match session::connect(conn, &reg) {
+                Ok(conn) => conn,
+                Err(err) => {
+                    let why = error_text(&err.to_string());
+                    return lookups
+                        .into_iter()
+                        .map(|(ix, ..)| (ix, Err(why.clone())))
+                        .collect();
+                }
+            };
             lookups
                 .into_iter()
                 .map(|(ix, origin, columns, masked)| {
@@ -550,7 +552,7 @@ impl QueryWindow {
         cx.spawn_in(window, async move |this, cx| {
             let saved = done
                 .await
-                .unwrap_or_else(|_| Err("The connection thread stopped unexpectedly.".into()));
+                .unwrap_or_else(|_| Err(crate::connections::THREAD_STOPPED.into()));
             let _ = this.update_in(cx, |this, window, cx| {
                 let Some(result) = this.results.get_mut(ix).filter(|_| this.runs == runs) else {
                     return;
@@ -622,7 +624,7 @@ impl QueryWindow {
         cx.spawn_in(window, async move |this, cx| {
             let read = read
                 .await
-                .unwrap_or_else(|_| Err("The connection thread stopped unexpectedly.".into()));
+                .unwrap_or_else(|_| Err(crate::connections::THREAD_STOPPED.into()));
             let _ = this.update_in(cx, |_, window, cx| match read {
                 Ok((Some(value), at)) => {
                     let save: SaveWhole = Rc::new(move |path| {

@@ -32,7 +32,7 @@ pub struct Index {
 
 impl Index {
     pub fn from_row(row: &crate::Row) -> Self {
-        let text = |ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
+        let text = |ix| crate::tree::text(row, ix);
         Self {
             definition: text(0),
             opclasses: text_array(&text(1)),

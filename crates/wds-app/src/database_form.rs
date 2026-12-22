@@ -250,7 +250,7 @@ impl DatabaseForm {
 }
 
 fn text(row: &Row, ix: usize) -> SharedString {
-    row.get(ix).cloned().flatten().unwrap_or_default().into()
+    wds_catalog::tree::text(row, ix).into()
 }
 
 fn names(rows: &[Row]) -> Vec<SharedString> {

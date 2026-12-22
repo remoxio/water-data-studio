@@ -49,8 +49,7 @@ pub(super) fn open(
     link: &Link,
 ) -> Result<bool, String> {
     let fresh = conn.is_none();
-    session::connect(conn, reg).map_err(|err| error_text(&err.to_string()))?;
-    let connection = conn.as_ref().expect("connected above");
+    let connection = session::connect(conn, reg).map_err(|err| error_text(&err.to_string()))?;
     connection.cancelled_by(link.canceller.clone());
     connection
         .set_auto_commit(link.auto_commit)
@@ -142,9 +141,7 @@ pub(super) fn plan_rows(results: Vec<StatementResult>) -> Result<Vec<Row>, Strin
     Ok(rows)
 }
 
-pub(super) fn text_of(row: &Row, ix: usize) -> String {
-    row.get(ix).cloned().flatten().unwrap_or_default()
-}
+pub(super) use wds_catalog::tree::text as text_of;
 
 /// Runs on the window's session thread; stops at the first error.
 /// What a result's rows are changed through.

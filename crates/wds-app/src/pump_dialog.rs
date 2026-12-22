@@ -90,7 +90,7 @@ fn prepare(
                 Ok(Ok(rows)) => rows[0]
                     .iter()
                     .map(|row| {
-                        let cell = |ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
+                        let cell = |ix| wds_catalog::tree::text(row, ix);
                         (cell(0), cell(1))
                     })
                     .collect(),
@@ -163,8 +163,7 @@ fn run_job(
     move |stop, heard| {
         session.run(move |conn| {
             let failed = |err: wds_jdbc::Error| error_text(&err.to_string());
-            session::connect(conn, &reg).map_err(failed)?;
-            let conn = conn.as_ref().expect("connected above");
+            let conn = session::connect(conn, &reg).map_err(failed)?;
             let say = |text: &str| {
                 let _ = heard.unbounded_send(Heard::Said(text.to_owned()));
             };

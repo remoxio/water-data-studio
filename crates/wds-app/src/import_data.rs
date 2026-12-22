@@ -839,7 +839,7 @@ impl ImportView {
             }
             let result = done
                 .await
-                .unwrap_or_else(|_| Err("The connection thread stopped unexpectedly.".into()));
+                .unwrap_or_else(|_| Err(crate::connections::THREAD_STOPPED.into()));
             let seconds = started.elapsed().as_secs_f32();
             let undone = match made.is_some() {
                 true => "Nothing was imported: the transaction was rolled back and the new table dropped.",
@@ -946,8 +946,7 @@ fn import(
     stop: &AtomicBool,
 ) -> Result<usize, String> {
     let failed = |err: wds_jdbc::Error| error_text(&err.to_string());
-    session::connect(conn, &job.reg).map_err(failed)?;
-    let conn = conn.as_ref().expect("connected above");
+    let conn = session::connect(conn, &job.reg).map_err(failed)?;
     for sql in &job.create {
         conn.execute_checked(sql, None).map_err(failed)?;
     }

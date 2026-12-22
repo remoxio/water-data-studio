@@ -761,7 +761,7 @@ impl QueryWindow {
         cx.spawn_in(window, async move |this, cx| {
             let ended = done
                 .await
-                .unwrap_or_else(|_| Err("The connection thread stopped unexpectedly.".into()));
+                .unwrap_or_else(|_| Err(crate::connections::THREAD_STOPPED.into()));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.running = false;
                 match ended {
@@ -848,7 +848,7 @@ impl QueryWindow {
         cx.spawn_in(window, async move |this, cx| {
             let opened = done
                 .await
-                .unwrap_or_else(|_| Err("The connection thread stopped unexpectedly.".into()));
+                .unwrap_or_else(|_| Err(crate::connections::THREAD_STOPPED.into()));
             let _ = this.update_in(cx, |this, window, cx| match opened {
                 // A newer connection's session is not this one's to drop.
                 _ if !this.state.current(asked) => {}
@@ -1233,7 +1233,7 @@ impl QueryWindow {
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let ran = done.await.unwrap_or_else(|_| {
-                let message = "The connection thread stopped unexpectedly.".into();
+                let message = crate::connections::THREAD_STOPPED.into();
                 Ran {
                     outcomes: vec![Outcome::Error { message }],
                     database: None,
@@ -1673,7 +1673,7 @@ impl QueryWindow {
             let plans = done.await.unwrap_or_else(|_| {
                 vec![(
                     String::new(),
-                    Err("The connection thread stopped unexpectedly.".into()),
+                    Err(crate::connections::THREAD_STOPPED.into()),
                 )]
             });
             let mut entries = Vec::new();

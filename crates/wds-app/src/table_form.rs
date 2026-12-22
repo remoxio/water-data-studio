@@ -348,7 +348,7 @@ impl TableForm {
 
     /// The objects that depend on the table, from REFERENCED_BY's rows.
     pub fn with_dependencies(mut self, rows: &[Row]) -> Self {
-        let text = |row: &Row, ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
+        let text = wds_catalog::tree::text;
         self.dependencies = rows
             .iter()
             .map(|row| (Kind::parse(&text(row, 0)), text(row, 2), text(row, 3)))
@@ -1772,9 +1772,7 @@ pub fn open(
                     Ok(rows) => rows,
                     Err(err) => return Message::error("Table", err).show(window, cx),
                 };
-                let text = |row: &wds_catalog::Row, ix: usize| {
-                    row.get(ix).cloned().flatten().unwrap_or_default()
-                };
+                let text = wds_catalog::tree::text;
                 let names = |rows: &[wds_catalog::Row]| -> Vec<SharedString> {
                     rows.iter().map(|row| text(row, 0).into()).collect()
                 };

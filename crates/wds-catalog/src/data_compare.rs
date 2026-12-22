@@ -60,7 +60,7 @@ pub struct TableColumn {
 
 /// The rows of [`Dialect::data_columns`].
 pub fn table_columns(rows: &[Row]) -> Vec<TableColumn> {
-    let text = |row: &Row, ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
+    let text = crate::tree::text;
     rows.iter()
         .map(|row| TableColumn {
             name: text(row, 0),

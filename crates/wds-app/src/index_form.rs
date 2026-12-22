@@ -8,6 +8,7 @@ use gpui_kit::component::{Icon, IndexPath, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use wds_catalog::index::{IndexColumn, IndexDef};
+use wds_catalog::tree::text;
 use wds_catalog::{Dialect, Folder, Kind, Node, Row, TablePart};
 
 use crate::connections::Connections;
@@ -737,10 +738,6 @@ impl IndexForm {
     }
 }
 
-fn text(row: &Row, ix: usize) -> String {
-    row.get(ix).cloned().flatten().unwrap_or_default()
-}
-
 impl EventEmitter<DocumentEvent> for IndexForm {}
 
 impl Focusable for IndexForm {
@@ -939,9 +936,7 @@ pub fn open(
                     Ok(rows) => rows,
                     Err(err) => return Message::error("Index", err).show(window, cx),
                 };
-                let text = |row: &wds_catalog::Row, ix: usize| {
-                    row.get(ix).cloned().flatten().unwrap_or_default()
-                };
+                let text = wds_catalog::tree::text;
                 let names = |rows: &[wds_catalog::Row]| -> Vec<SharedString> {
                     rows.iter().map(|row| text(row, 0).into()).collect()
                 };

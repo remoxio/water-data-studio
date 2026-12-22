@@ -934,7 +934,7 @@ impl RegisterDialog {
         cx.spawn_in(window, async move |this, cx| {
             let result = result
                 .await
-                .unwrap_or_else(|_| Err("The connection thread stopped unexpectedly.".into()));
+                .unwrap_or_else(|_| Err(crate::connections::THREAD_STOPPED.into()));
             drop(session);
             let _ = this.update_in(cx, |this, window, cx| {
                 this.testing = false;

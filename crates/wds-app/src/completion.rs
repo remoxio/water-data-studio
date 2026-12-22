@@ -236,10 +236,15 @@ impl Inner {
         };
         let read = |queries, cx: &mut AsyncApp| {
             self.servers
-                .update(cx, |servers, _| servers.query_all(&server, &database, queries))
+                .update(cx, |servers, _| {
+                    servers.query_all(&server, &database, queries)
+                })
                 .ok()
         };
-        let queries = missing.iter().map(|list| list.query(self.dialect)).collect();
+        let queries = missing
+            .iter()
+            .map(|list| list.query(self.dialect))
+            .collect();
         let Some(done) = read(queries, cx) else {
             return;
         };
@@ -261,8 +266,7 @@ impl Inner {
         if self.location.borrow().database != database {
             return;
         }
-        let text =
-            |row: &wds_catalog::Row, ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
+        let text = wds_catalog::tree::text;
         let mut lists = self.lists.borrow_mut();
         for (list, rows) in missing
             .into_iter()

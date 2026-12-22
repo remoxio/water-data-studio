@@ -264,7 +264,7 @@ pub(crate) fn list<F: Fn(usize, usize, &mut AsyncApp) + 'static>(
             let rows = reader
                 .rows(&database, vec![(kind.list, Vec::new())])
                 .await?;
-            let text = |row: &Row, ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
+            let text = wds_catalog::tree::text;
             objects.extend(rows[0].iter().map(|row| Scripted {
                 folder: Some(folder),
                 schema: text(row, 0),

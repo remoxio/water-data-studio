@@ -86,9 +86,7 @@ pub struct Snapshot {
     pub schemas: Vec<String>,
 }
 
-fn text(row: &Row, ix: usize) -> String {
-    row.get(ix).cloned().flatten().unwrap_or_default()
-}
+use wds_catalog::tree::text;
 
 /// The database's schemas but the system's.
 pub async fn schemas(

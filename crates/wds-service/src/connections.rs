@@ -444,17 +444,13 @@ impl Connections {
         login: Option<&LoginAs>,
         queries: Vec<(&'static str, Vec<String>)>,
     ) -> impl Future<Output = Result<Vec<Vec<Row>>, String>> + use<> {
-        let job = self.job(server, database, login, move |conn, reg| {
+        self.job(server, database, login, move |conn, reg| {
             queries
                 .iter()
                 .map(|(sql, params)| run_query(conn, reg.clone(), sql, params))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|err| error_text(&err.message))
-        });
-        async move {
-            job?.await
-                .unwrap_or_else(|_| Err(THREAD_STOPPED.to_owned()))
-        }
+        })
     }
 
     /// Runs `sql` on the server's own connection to `database`: its first
@@ -466,11 +462,9 @@ impl Connections {
         sql: String,
         max_rows: Option<usize>,
     ) -> impl Future<Output = Result<ResultTable, String>> + use<> {
-        let job = self.job(server, database, None, move |conn, reg| {
-            connect(conn, reg).map_err(|err| error_text(&err.message))?;
-            let results = conn
-                .as_ref()
-                .expect("connected above")
+        self.job(server, database, None, move |conn, reg| {
+            let results = connect(conn, reg)
+                .map_err(|err| error_text(&err.message))?
                 .execute_checked(&sql, max_rows)
                 .map_err(|err| error_text(&err.to_string()))?;
             results
@@ -480,11 +474,7 @@ impl Connections {
                     _ => None,
                 })
                 .ok_or_else(|| "The query returns no rows.".to_owned())
-        });
-        async move {
-            job?.await
-                .unwrap_or_else(|_| Err(THREAD_STOPPED.to_owned()))
-        }
+        })
     }
 
     /// Runs the statements in one transaction, rolled back on an error.
@@ -494,13 +484,9 @@ impl Connections {
         database: &str,
         statements: Vec<String>,
     ) -> impl Future<Output = Result<(), String>> + use<> {
-        let job = self.job(server, database, None, move |conn, reg| {
+        self.job(server, database, None, move |conn, reg| {
             transaction(conn, reg, &statements, None, true)
-        });
-        async move {
-            job?.await
-                .unwrap_or_else(|_| Err(THREAD_STOPPED.to_owned()))
-        }
+        })
     }
 
     /// Runs the statements in a transaction that is rolled back: Check
@@ -513,13 +499,9 @@ impl Connections {
         statements: Vec<String>,
         around: Option<(&'static str, &'static str)>,
     ) -> impl Future<Output = Result<(), String>> + use<> {
-        let job = self.job(server, database, None, move |conn, reg| {
+        self.job(server, database, None, move |conn, reg| {
             transaction(conn, reg, &statements, around, false)
-        });
-        async move {
-            job?.await
-                .unwrap_or_else(|_| Err(THREAD_STOPPED.to_owned()))
-        }
+        })
     }
 
     /// Runs `sql` on the server's own connection to `database`, every
@@ -530,13 +512,9 @@ impl Connections {
         database: &str,
         sql: String,
     ) -> impl Future<Output = Result<(), String>> + use<> {
-        let job = self.job(server, database, None, move |conn, reg| {
+        self.job(server, database, None, move |conn, reg| {
             run_statement(conn, reg, &sql)
-        });
-        async move {
-            job?.await
-                .unwrap_or_else(|_| Err(THREAD_STOPPED.to_owned()))
-        }
+        })
     }
 
     /// What the server and its driver say about themselves, and the first
@@ -547,9 +525,8 @@ impl Connections {
         sql: Option<&'static str>,
     ) -> impl Future<Output = Result<(ServerInfo, Option<String>), String>> + use<> {
         let database = self.registered_database(server).unwrap_or_default();
-        let job = self.job(server, &database, None, move |conn, reg| {
-            connect(conn, reg).map_err(|err| error_text(&err.message))?;
-            let conn = conn.as_ref().expect("connected above");
+        self.job(server, &database, None, move |conn, reg| {
+            let conn = connect(conn, reg).map_err(|err| error_text(&err.message))?;
             let info = conn
                 .server_info()
                 .map_err(|err| error_text(&err.to_string()))?;
@@ -563,11 +540,7 @@ impl Connections {
                 None => None,
             };
             Ok((info, text))
-        });
-        async move {
-            job?.await
-                .unwrap_or_else(|_| Err(THREAD_STOPPED.to_owned()))
-        }
+        })
     }
 
     /// Connects to `database` unless connected, and what the server and its
@@ -582,8 +555,7 @@ impl Connections {
         let session = self.session(server, None, database);
         let done = reg.map(|reg| {
             session.run(move |conn| {
-                connect(conn, reg)?;
-                let info = conn.as_ref().expect("connected above").server_info();
+                let info = connect(conn, reg)?.server_info();
                 info.map_err(|err| LoadError::from(err.to_string()))
             })
         });
@@ -604,31 +576,38 @@ impl Connections {
         script: Script,
         each: F,
     ) -> impl Future<Output = Result<(), String>> + use<F> {
-        let job = self.job(server, database, None, move |conn, reg| {
+        self.job(server, database, None, move |conn, reg| {
             script::run(conn, &reg, &script, each)
-        });
-        async move {
-            job?.await
-                .unwrap_or_else(|_| Err(THREAD_STOPPED.to_owned()))
-        }
+        })
     }
 
     /// Queues `job` on the session of (server, login, database).
-    pub fn job<T: Send + 'static>(
+    pub fn job<T: Send + 'static, F>(
         &mut self,
         server: &ServerId,
         database: &str,
         login: Option<&LoginAs>,
-        job: impl FnOnce(&mut Option<Connection>, Registration) -> Result<T, String> + Send + 'static,
-    ) -> Result<oneshot::Receiver<Result<T, String>>, String> {
-        let Some(reg) = self.registration_with(server, database, login) else {
-            let name = self.name(server).unwrap_or("the server");
-            return Err(format!(
-                "Not connected to {name}; expand it in the Servers panel first."
-            ));
+        job: F,
+    ) -> impl Future<Output = Result<T, String>> + use<T, F>
+    where
+        F: FnOnce(&mut Option<Connection>, Registration) -> Result<T, String> + Send + 'static,
+    {
+        let done = match self.registration_with(server, database, login) {
+            Some(reg) => Ok(self
+                .session(server, login, database)
+                .run(move |conn| job(conn, reg))),
+            None => {
+                let name = self.name(server).unwrap_or("the server");
+                Err(format!(
+                    "Not connected to {name}; expand it in the Servers panel first."
+                ))
+            }
         };
-        let session = self.session(server, login, database);
-        Ok(session.run(move |conn| job(conn, reg)))
+        async move {
+            done?
+                .await
+                .unwrap_or_else(|_| Err(THREAD_STOPPED.to_owned()))
+        }
     }
 }
 
@@ -667,17 +646,12 @@ fn run_query(
     sql: &str,
     params: &[String],
 ) -> Result<Vec<Row>, LoadError> {
-    connect(conn, reg)?;
     let params: Vec<&str> = params.iter().map(String::as_str).collect();
-    let table = conn
-        .as_ref()
-        .expect("connected above")
-        .query(sql, &params)
-        .map_err(|e| {
-            // The connection may be broken; reconnect on the next attempt.
-            *conn = None;
-            e.to_string()
-        })?;
+    let table = connect(conn, reg)?.query(sql, &params).map_err(|e| {
+        // The connection may be broken; reconnect on the next attempt.
+        *conn = None;
+        e.to_string()
+    })?;
     Ok(table.rows)
 }
 
@@ -688,8 +662,10 @@ fn run_statement(
     reg: Registration,
     sql: &str,
 ) -> Result<(), String> {
-    connect(conn, reg).map_err(|err| error_text(&err.message))?;
-    let done = run_checked(conn.as_ref().expect("connected above"), sql);
+    let done = run_checked(
+        connect(conn, reg).map_err(|err| error_text(&err.message))?,
+        sql,
+    );
     done.map_err(|failed| {
         if failed.lost {
             *conn = None;
@@ -737,8 +713,7 @@ fn transaction(
     around: Option<(&str, &str)>,
     keep: bool,
 ) -> Result<(), String> {
-    connect(conn, reg).map_err(|err| error_text(&err.message))?;
-    let open = conn.as_ref().expect("connected above");
+    let open = connect(conn, reg).map_err(|err| error_text(&err.message))?;
     let tx = open
         .transaction()
         .map_err(|err| error_text(&err.to_string()))?;
@@ -774,7 +749,7 @@ fn transaction(
     ended
 }
 
-fn connect(conn: &mut Option<Connection>, reg: Registration) -> Result<(), LoadError> {
+fn connect(conn: &mut Option<Connection>, reg: Registration) -> Result<&Connection, LoadError> {
     session::connect(conn, &reg).map_err(|err| LoadError {
         login_rejected: is_login_rejected(&err),
         unknown_key: reg

@@ -193,7 +193,7 @@ impl ViewForm {
     /// Properties: what depends on the view and what it depends on, as rows
     /// of (kind, label, schema, name).
     pub fn with_dependencies(mut self, referenced_by: &[Row], depends_on: &[Row]) -> Self {
-        let text = |row: &Row, ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
+        let text = wds_catalog::tree::text;
         let list = |rows: &[Row]| -> Vec<Dependency> {
             rows.iter()
                 .map(|row| (Kind::parse(&text(row, 0)), text(row, 2), text(row, 3)))
@@ -800,9 +800,7 @@ pub fn open(
                     let text = format!("The view {schema}.{name} no longer exists.");
                     return Message::error(title, text).show(window, cx);
                 };
-                let text = |row: &wds_catalog::Row, ix: usize| {
-                    row.get(ix).cloned().flatten().unwrap_or_default()
-                };
+                let text = wds_catalog::tree::text;
                 let roles = rows[reads]
                     .iter()
                     .map(|row| (text(row, 0).into(), text(row, 1) == "1"))

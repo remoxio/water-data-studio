@@ -238,10 +238,6 @@ impl Catalog for Oracle {
     fn member_parameters(&self) -> Option<&'static str> {
         Some(MEMBER_PARAMETERS)
     }
-
-    fn constants_from(&self) -> &'static str {
-        " from dual"
-    }
 }
 
 /// A folder of the server's: it runs in the registered database.

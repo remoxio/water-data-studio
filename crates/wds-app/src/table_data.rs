@@ -42,8 +42,6 @@ use crate::work_area::{Document, DocumentEvent};
 /// Rows read at a time.
 pub(crate) const PAGE: usize = 500;
 
-const CLOSED: &str = "The connection thread stopped unexpectedly.";
-
 /// The table a tab shows.
 pub struct TableAt {
     pub server: ServerId,
@@ -301,8 +299,7 @@ impl TableData {
             How::Again => (0, read_rows.max(PAGE)),
         };
         let done = self.session.run(move |conn| -> Result<Read, String> {
-            session::connect(conn, &reg).map_err(|err| error_text(&err.to_string()))?;
-            let conn = conn.as_ref().expect("connected above");
+            let conn = session::connect(conn, &reg).map_err(|err| error_text(&err.to_string()))?;
             let (key, generated) = match described {
                 Some(described) => described,
                 None => {
@@ -367,7 +364,9 @@ impl TableData {
             self.order.read(cx).value().trim().to_owned(),
         );
         cx.spawn_in(window, async move |this, cx| {
-            let result = done.await.unwrap_or_else(|_| Err(CLOSED.into()));
+            let result = done
+                .await
+                .unwrap_or_else(|_| Err(crate::connections::THREAD_STOPPED.into()));
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.reading == Some(read) {
                     this.reading = None;
@@ -553,7 +552,9 @@ impl TableData {
         self.saving = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let saved = done.await.unwrap_or_else(|_| Err(CLOSED.into()));
+            let saved = done
+                .await
+                .unwrap_or_else(|_| Err(crate::connections::THREAD_STOPPED.into()));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.saving = false;
                 match saved {
@@ -627,12 +628,14 @@ impl TableData {
         self.count_stop = Arc::default();
         let stop = self.count_stop.clone();
         let done = self.session.run(move |conn| -> Result<u64, String> {
-            session::connect(conn, &reg).map_err(|err| error_text(&err.to_string()))?;
-            count_rows(conn.as_ref().expect("connected above"), &sql, &stop)
+            let conn = session::connect(conn, &reg).map_err(|err| error_text(&err.to_string()))?;
+            count_rows(conn, &sql, &stop)
         });
         let reads = self.reads;
         cx.spawn_in(window, async move |this, cx| {
-            let counted = done.await.unwrap_or_else(|_| Err(CLOSED.into()));
+            let counted = done
+                .await
+                .unwrap_or_else(|_| Err(crate::connections::THREAD_STOPPED.into()));
             let _ = this.update(cx, |this, cx| {
                 // Rows read since have a count of their own.
                 if this.reads == reads {
@@ -677,10 +680,12 @@ impl TableData {
         let session = self.session.clone();
         let read = session.run(move |conn| match conn {
             Some(conn) => large_values::read(conn, &request),
-            None => Err(CLOSED.into()),
+            None => Err(crate::connections::THREAD_STOPPED.into()),
         });
         cx.spawn_in(window, async move |_, cx| {
-            let read = read.await.unwrap_or_else(|_| Err(CLOSED.into()));
+            let read = read
+                .await
+                .unwrap_or_else(|_| Err(crate::connections::THREAD_STOPPED.into()));
             let _ = cx.update(|window, cx| match read {
                 Ok((Some(value), at)) => {
                     let save: SaveWhole = Rc::new(move |path| {
@@ -689,7 +694,7 @@ impl TableData {
                             Some(conn) => conn
                                 .save_value(&at, &path)
                                 .map_err(|err| error_text(&err.to_string())),
-                            None => Err(CLOSED.into()),
+                            None => Err(crate::connections::THREAD_STOPPED.into()),
                         })
                     });
                     value_viewer::open_read(title, &type_name, value, save, window, cx);
@@ -984,8 +989,7 @@ pub(crate) fn run_changes(
     reg: &Registration,
     statements: &[(String, bool)],
 ) -> Result<(), String> {
-    session::connect(conn, reg).map_err(|err| error_text(&err.to_string()))?;
-    let conn = conn.as_ref().expect("connected above");
+    let conn = session::connect(conn, reg).map_err(|err| error_text(&err.to_string()))?;
     let tx = conn
         .transaction()
         .map_err(|err| error_text(&err.to_string()))?;

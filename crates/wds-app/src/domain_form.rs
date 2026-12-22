@@ -168,9 +168,7 @@ fn open(
                     let text = format!("The domain {}.{name} no longer exists.", target.schema);
                     return Message::error(title, text).show(window, cx);
                 };
-                let text = |row: &wds_catalog::Row, ix: usize| {
-                    row.get(ix).cloned().flatten().unwrap_or_default()
-                };
+                let text = wds_catalog::tree::text;
                 let roles = rows[reads]
                     .iter()
                     .map(|row| (text(row, 0).into(), text(row, 1) == "1"))
