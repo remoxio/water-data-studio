@@ -26,16 +26,10 @@ pub fn name(name: &str, quote: Quote) -> String {
 }
 
 pub fn qualified(schema: &str, name: &str, quote: Quote) -> String {
-    if schema.is_empty() {
-        self::name(name, quote)
-    } else {
-        format!("{}.{}", self::name(schema, quote), self::name(name, quote))
-    }
+    crate::Dialect::Db2.qualified(schema, name, quote)
 }
 
-pub fn literal(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
-}
+pub(crate) use crate::admin::literal;
 
 pub fn create_schema(schema: &str, quote: Quote) -> String {
     format!("CREATE SCHEMA {}", name(schema, quote))

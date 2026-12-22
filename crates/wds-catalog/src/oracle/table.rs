@@ -253,9 +253,7 @@ fn constraint_sql(c: &ConstraintDef, quote: Quote) -> String {
     format!("{named}{sql}")
 }
 
-fn literal(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
-}
+use crate::admin::literal;
 
 /// CREATE TABLE, then its comments; grants are the caller's.
 pub fn create(def: &TableDef, quote: Quote) -> Vec<String> {

@@ -5,6 +5,7 @@
 //! checked after and its errors told.
 
 use super::ddl;
+use crate::admin::literal;
 use crate::forms::RoutineDef;
 use crate::scripts::Reads;
 use crate::table::{Grant, Privilege};
@@ -134,7 +135,6 @@ fn keyword(folder: Folder) -> &'static str {
 
 /// What raises the routine's compile errors, if it has any.
 pub fn check(schema: &str, name: &str) -> String {
-    let literal = |text: &str| format!("'{}'", text.replace('\'', "''"));
     format!(
         "declare
   m varchar2(4000);

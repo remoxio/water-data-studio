@@ -30,11 +30,7 @@ pub fn name(name: &str, quote: Quote) -> String {
 
 /// `schema.name`, or `name` without a schema.
 pub fn qualified(schema: &str, name: &str, quote: Quote) -> String {
-    if schema.is_empty() {
-        self::name(name, quote)
-    } else {
-        format!("{}.{}", self::name(schema, quote), self::name(name, quote))
-    }
+    crate::Dialect::SqlServer.qualified(schema, name, quote)
 }
 
 /// Names as [`ident`] writes them, between dots, commas, white space and

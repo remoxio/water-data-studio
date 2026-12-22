@@ -252,7 +252,10 @@ impl Dialect {
 
     /// `schema.table` as SQL writes it; MySQL's schema is the database.
     pub fn qualified(self, schema: &str, table: &str, quote: Quote) -> String {
-        format!("{}.{}", self.name(schema, quote), self.name(table, quote))
+        match schema.is_empty() {
+            true => self.name(table, quote),
+            false => format!("{}.{}", self.name(schema, quote), self.name(table, quote)),
+        }
     }
 
     /// A table's rows; `schema` is left out when `None`.

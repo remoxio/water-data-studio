@@ -860,9 +860,7 @@ fn comments(table: &str, folder: Folder, rows: &[Row], o: &ScriptOptions) -> Vec
         .collect()
 }
 
-fn literal(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
-}
+use crate::admin::literal;
 
 /// PUBLIC is a keyword, not a name.
 fn grantee(name: &str, quote: Quote) -> String {

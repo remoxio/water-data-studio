@@ -1000,8 +1000,8 @@ impl Walker<'_, '_> {
             .iter()
             .map(|v| {
                 format!(
-                    "'{}', {}",
-                    v.name.replace('\'', "''"),
+                    "{}, {}",
+                    super::table::literal(&v.name),
                     display(&quote_ident(&v.name), &v.data_type)
                 )
             })
@@ -1084,7 +1084,6 @@ END";
             },
         ];
         let copy = instrument(BODY, 1, "`db`.`wds_hook_x`", &parameters, false).unwrap();
-        println!("{}", copy.body);
         // DECLAREs get none: they must come first.
         assert_eq!(copy.stops, [7, 8, 9, 10, 12, 14, 16, 17, 19, 20, 22]);
         assert!(copy.body.contains("SET p_count = @__wds_rc;"));

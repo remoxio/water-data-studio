@@ -28,11 +28,7 @@ pub fn name(name: &str, quote: Quote) -> String {
 }
 
 pub fn qualified(schema: &str, name: &str, quote: Quote) -> String {
-    if schema.is_empty() {
-        self::name(name, quote)
-    } else {
-        format!("{}.{}", self::name(schema, quote), self::name(name, quote))
-    }
+    crate::Dialect::Sqlite.qualified(schema, name, quote)
 }
 
 /// A database of a connection is another file it attaches.

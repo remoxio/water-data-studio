@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use crate::index::IndexDef;
 use crate::scripts::{ColumnPrivilege, Reads};
-use crate::table::{ColumnDef, ColumnGrant, ConstraintKind, Privilege, TableDef};
+use crate::table::{ColumnDef, ColumnGrant, ConstraintKind, Grant, Privilege, TableDef};
 use crate::{Folder, Kind, Quote, Row};
 
 /// A view as Alter View edits it.
@@ -1186,6 +1186,65 @@ pub trait Forms: Sync {
     fn all_column_grant_list(&self, rows: &[Row]) -> Vec<ColumnPrivilege> {
         rows.iter().filter_map(ColumnPrivilege::from_row).collect()
     }
+}
+
+/// GRANTs and REVOKEs that turn `old` into `new` on `object` (`TABLE
+/// HYDRO.T`); `revoke_suffix` ends each REVOKE. A grant option taken away goes with its privilege, which is
+/// granted again.
+pub(crate) fn alter_grants(
+    object: &str,
+    old: &[Grant],
+    new: &[Grant],
+    name: impl Fn(&str) -> String,
+    revoke_suffix: &str,
+) -> Vec<String> {
+    let mut statements = Vec::new();
+    let grantees: std::collections::BTreeSet<&str> =
+        old.iter().chain(new).map(|g| g.grantee.as_str()).collect();
+    for grantee in grantees {
+        let find = |list: &[Grant]| {
+            list.iter()
+                .find(|g| g.grantee == grantee)
+                .map(|g| g.privileges.clone())
+                .unwrap_or_default()
+        };
+        let (before, after) = (find(old), find(new));
+        let who = match grantee {
+            "PUBLIC" => grantee.to_owned(),
+            _ => name(grantee),
+        };
+        let keyword = |p: &Privilege| p.keyword().to_owned();
+        let revoked: Vec<String> = before
+            .iter()
+            .filter(|(p, option)| after.get(p).is_none_or(|kept| **option && !kept))
+            .map(|(p, _)| keyword(p))
+            .collect();
+        if !revoked.is_empty() {
+            statements.push(format!(
+                "REVOKE {} ON {object} FROM {who}{revoke_suffix}",
+                revoked.join(", "),
+            ));
+        }
+        for option in [false, true] {
+            let granted: Vec<String> = after
+                .iter()
+                .filter(|(p, o)| {
+                    **o == option
+                        && (revoked.contains(&keyword(p))
+                            || before.get(p).is_none_or(|was| !was && option))
+                })
+                .map(|(p, _)| keyword(p))
+                .collect();
+            if !granted.is_empty() {
+                let with = if option { " WITH GRANT OPTION" } else { "" };
+                statements.push(format!(
+                    "GRANT {} ON {object} TO {who}{with}",
+                    granted.join(", ")
+                ));
+            }
+        }
+    }
+    statements
 }
 
 /// `statement` with the name after its first `word` (VIEW, TRIGGER) as

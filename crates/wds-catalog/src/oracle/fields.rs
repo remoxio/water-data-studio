@@ -290,9 +290,7 @@ pub fn reads(folder: Folder, schema: &str, name: Option<&str>) -> Reads {
     reads
 }
 
-fn literal(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
-}
+use crate::admin::literal;
 
 fn value<'v>(values: &'v BTreeMap<String, String>, key: &str) -> &'v str {
     values.get(key).map_or("", |v| v.trim())

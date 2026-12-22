@@ -32,20 +32,12 @@ pub fn name(name: &str, quote: Quote) -> String {
 
 /// `database.name`, or `name` without a database.
 pub fn qualified(database: &str, name: &str, quote: Quote) -> String {
-    if database.is_empty() {
-        self::name(name, quote)
-    } else {
-        format!(
-            "{}.{}",
-            self::name(database, quote),
-            self::name(name, quote)
-        )
-    }
+    crate::Dialect::MySql.qualified(database, name, quote)
 }
 
 /// An account as SQL writes it: `user@host` becomes `'user'@'host'`.
 pub fn account(account: &str) -> String {
-    let literal = |text: &str| format!("'{}'", text.replace('\\', "\\\\").replace('\'', "''"));
+    let literal = super::table::literal;
     match account.rsplit_once('@') {
         Some((user, host)) => format!("{}@{}", literal(user), literal(host)),
         None => literal(account),

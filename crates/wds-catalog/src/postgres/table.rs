@@ -512,11 +512,7 @@ fn strip_parens(sql: &str) -> &str {
 }
 
 pub(super) fn qualified(schema: &str, table: &str, quote: Quote) -> String {
-    if schema.is_empty() {
-        ddl::name(table, quote)
-    } else {
-        format!("{}.{}", ddl::name(schema, quote), ddl::name(table, quote))
-    }
+    crate::Dialect::Postgres.qualified(schema, table, quote)
 }
 
 pub(super) fn names(names: &[String], quote: Quote) -> String {
@@ -527,9 +523,7 @@ pub(super) fn names(names: &[String], quote: Quote) -> String {
         .join(", ")
 }
 
-pub(super) fn literal(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
-}
+pub(super) use crate::admin::literal;
 
 fn comment_value(comment: &str) -> String {
     if comment.is_empty() {

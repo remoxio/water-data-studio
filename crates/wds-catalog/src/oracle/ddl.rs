@@ -25,11 +25,7 @@ pub fn name(name: &str, quote: Quote) -> String {
 }
 
 pub fn qualified(schema: &str, name: &str, quote: Quote) -> String {
-    if schema.is_empty() {
-        self::name(name, quote)
-    } else {
-        format!("{}.{}", self::name(schema, quote), self::name(name, quote))
-    }
+    crate::Dialect::Oracle.qualified(schema, name, quote)
 }
 
 /// A schema is a user; one only to own objects has no password.
