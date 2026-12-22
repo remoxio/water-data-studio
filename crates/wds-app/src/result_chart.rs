@@ -3,6 +3,7 @@
 //! or PNG. Read only once the chart is turned on, and again as what it
 //! shows changes.
 
+use crate::export::xml_escape;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
@@ -256,13 +257,6 @@ fn hex(color: Hsla) -> String {
     format!("#{:02x}{:02x}{:02x}", byte(rgb.r), byte(rgb.g), byte(rgb.b))
 }
 
-fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
 /// Ticks from zero or the least value to the most, at a round step.
 fn ticks(least: f64, most: f64) -> Vec<f64> {
     let (low, high) = (least.min(0.), most.max(0.));
@@ -299,7 +293,7 @@ pub fn svg(kind: Kind, points: &[Point], title: &str, colors: &[String]) -> Stri
         out,
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" viewBox="0 0 {WIDTH} {HEIGHT}" font-family="sans-serif" font-size="12"><rect width="100%" height="100%" fill="white"/><text x="{}" y="28" text-anchor="middle" font-size="16" font-weight="600" fill="#222">{}</text>"##,
         WIDTH / 2.,
-        escape(title)
+        xml_escape(title)
     );
     if kind == Kind::Pie {
         pie_svg(&mut out, points, colors);
@@ -344,7 +338,7 @@ fn pie_svg(out: &mut String, points: &[Point], colors: &[String]) {
             r##"<rect x="580" y="{}" width="14" height="14" fill="{color}"/><text x="602" y="{}" fill="#222">{}  {} ({share:.1}%)</text>"##,
             y - 11.,
             y,
-            escape(&point.label),
+            xml_escape(&point.label),
             number(point.value)
         );
     }
@@ -386,7 +380,7 @@ fn axes_svg(out: &mut String, kind: Kind, points: &[Point], color: &str) {
         let _ = write!(
             out,
             r##"<text x="{lx:.1}" y="{ly:.1}" text-anchor="end" fill="#444" transform="rotate(-40 {lx:.1} {ly:.1})">{}</text>"##,
-            escape(&label)
+            xml_escape(&label)
         );
     }
     let zero = y(0f64.clamp(low, high));

@@ -340,6 +340,7 @@ impl ImportView {
         self.read_as = Some(how.clone());
         cx.notify();
         let list_sheets = import_file::is_sheet(&path) && sheet.is_none();
+        let read_path = path.clone();
         let read = cx.background_spawn(async move {
             let sheets = match list_sheets {
                 true => Some(import_file::sheets(&path)?),
@@ -358,6 +359,9 @@ impl ImportView {
             let read = read.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.reading = false;
+                if this.path.as_ref() != Some(&read_path) {
+                    return this.read_file(window, cx);
+                }
                 match read {
                     Ok((read, sheets)) => this.file_read(read, sheets, window, cx),
                     Err(err) => {
@@ -367,6 +371,8 @@ impl ImportView {
                             .show(window, cx);
                     }
                 }
+                // Read again if the encoding, delimiter or sheet changed meanwhile.
+                this.read_file(window, cx);
                 cx.notify();
             });
         })
@@ -1045,6 +1051,20 @@ impl Document for ImportView {
 
     fn server(&self) -> Option<&ServerId> {
         Some(&self.server)
+    }
+
+    fn has_changes(&self, _: &App) -> bool {
+        self.running
+    }
+
+    fn discard_text(&self) -> &'static str {
+        "Closing the tab stops the import."
+    }
+}
+
+impl Drop for ImportView {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
     }
 }
 

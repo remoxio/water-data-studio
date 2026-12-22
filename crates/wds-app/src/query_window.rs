@@ -1223,6 +1223,7 @@ impl QueryWindow {
         self.count_stop = Arc::default();
         self.stop = Arc::default();
         let (stop, link) = (self.stop.clone(), self.link());
+        let asked = self.state.ticket();
         let done = self
             .session
             .get_or_insert_with(Session::new)
@@ -1241,11 +1242,15 @@ impl QueryWindow {
                 }
             });
             let _ = this.update_in(cx, |this, window, cx| {
+                let mut outcomes = ran.outcomes;
+                // Moved to another database or server meanwhile: its connection is gone.
+                if !this.state.current(asked) {
+                    return this.show(started, outcomes, window, cx);
+                }
                 if let Some(database) = ran.database.filter(|database| *database != this.database) {
                     this.in_database(database, cx);
                     this.read_databases(None, window, cx);
                 }
-                let mut outcomes = ran.outcomes;
                 if this.state.ran(ran.fresh, ran.open) {
                     outcomes.insert(0, Outcome::Error {
                         message: "The connection was lost, and the open transaction's statements with it.".into(),

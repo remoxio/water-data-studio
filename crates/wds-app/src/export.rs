@@ -963,7 +963,7 @@ fn json(grid: &ResultGrid, options: &Json, rows: usize, end: &str) -> String {
 }
 
 /// XML 1.0 takes no control characters but tab and line breaks.
-fn xml_escape(text: &str) -> String {
+pub(crate) fn xml_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {

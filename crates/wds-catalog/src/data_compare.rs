@@ -115,7 +115,25 @@ pub fn select(
             .collect::<Vec<_>>()
             .join(", ")
     } else {
-        sort.trim().to_owned()
+        // A column's name is quoted as the server needs; anything else is SQL as typed.
+        sort.split(',')
+            .map(|item| {
+                let item = item.trim();
+                let (name, direction) = match item.rsplit_once(char::is_whitespace) {
+                    Some((name, dir))
+                        if ["ASC", "DESC"].iter().any(|d| dir.eq_ignore_ascii_case(d)) =>
+                    {
+                        (name.trim_end(), format!(" {}", dir.to_ascii_uppercase()))
+                    }
+                    _ => (item, String::new()),
+                };
+                match columns.iter().find(|c| c.name.eq_ignore_ascii_case(name)) {
+                    Some(c) => format!("{}{direction}", dialect.name(&c.name, quote)),
+                    None => item.to_owned(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
     };
     let mut sql = format!(
         "SELECT {} FROM {}",
@@ -600,6 +618,32 @@ pub fn literal(value: Option<&str>, kind: ValueKind, dialect: Dialect) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sort_columns_are_quoted_and_expressions_kept() {
+        let column = |name: &str| TableColumn {
+            name: name.into(),
+            data_type: "text".into(),
+            key: None,
+            generated: false,
+            hex: false,
+        };
+        let sql = select(
+            Dialect::Postgres,
+            "hydro",
+            "rivers",
+            &[column("RiverName"), column("id")],
+            &[],
+            &[],
+            "rivername desc, lower(id)",
+            Quote::Needed,
+        )
+        .unwrap();
+        assert!(
+            sql.ends_with(r#"ORDER BY "RiverName" DESC, lower(id)"#),
+            "{sql}"
+        );
+    }
 
     fn column(name: &str, kind: ValueKind) -> DataColumn {
         DataColumn {

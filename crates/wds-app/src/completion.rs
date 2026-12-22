@@ -234,17 +234,29 @@ impl Inner {
             let location = self.location.borrow();
             (location.server.clone(), location.database.clone())
         };
-        let queries = missing
-            .iter()
-            .map(|list| list.query(self.dialect))
-            .collect();
-        let Ok(done) = self.servers.update(cx, |servers, _| {
-            servers.query_all(&server, &database, queries)
-        }) else {
+        let read = |queries, cx: &mut AsyncApp| {
+            self.servers
+                .update(cx, |servers, _| servers.query_all(&server, &database, queries))
+                .ok()
+        };
+        let queries = missing.iter().map(|list| list.query(self.dialect)).collect();
+        let Some(done) = read(queries, cx) else {
             return;
         };
-        let Ok(results) = done.await else {
-            return;
+        let results: Vec<Option<Vec<wds_catalog::Row>>> = match done.await {
+            Ok(results) => results.into_iter().map(Some).collect(),
+            // One list the server cannot give must not cost the others.
+            Err(_) if missing.len() > 1 => {
+                let mut results = Vec::new();
+                for list in &missing {
+                    let Some(done) = read(vec![list.query(self.dialect)], cx) else {
+                        return;
+                    };
+                    results.push(done.await.ok().and_then(|mut rows| rows.pop()));
+                }
+                results
+            }
+            Err(_) => return,
         };
         if self.location.borrow().database != database {
             return;
@@ -252,7 +264,11 @@ impl Inner {
         let text =
             |row: &wds_catalog::Row, ix: usize| row.get(ix).cloned().flatten().unwrap_or_default();
         let mut lists = self.lists.borrow_mut();
-        for (list, rows) in missing.into_iter().zip(results) {
+        for (list, rows) in missing
+            .into_iter()
+            .zip(results)
+            .filter_map(|(list, rows)| Some((list, rows?)))
+        {
             let names = rows
                 .iter()
                 .map(|row| (text(row, 0), text(row, 1)))
