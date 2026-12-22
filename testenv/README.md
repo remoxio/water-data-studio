@@ -32,25 +32,6 @@ First start is slow: Oracle and Informix take a few minutes to create their
 databases, Db2 up to ~10 minutes. `ssh wds@192.168.122.60 'cd testenv && docker compose ps'`
 shows progress; `docker compose logs -f db2` shows details.
 
-## CI runner
-
-`testenv/runner/setup.sh` makes the VM a self-hosted GitHub Actions runner
-labelled `wds-testenv`, for CI's `servers` job (Actions › CI › Run workflow,
-"Also run the database server tests"). It runs from the host with `gh` logged
-in, and installs on the VM:
-
-- Rust and the build libraries;
-- OpenJDK 21;
-- the backup tests' client tools: `pg_dump` 18, MariaDB's client, and MySQL's
-  in `/opt`;
-- jConnect, copied out of the ASE container;
-- the runner itself, as a service of the user `runner`, who has neither sudo
-  nor Docker.
-
-Re-running it updates the tools and keeps the registration. Building the
-workspace next to the servers needs at least 20 GB of RAM; at 8 GB the
-build crowds them out.
-
 ## Servers
 
 | Database | Image | Port | JDBC URL (host = 192.168.122.60) | User | Driver jar | Status |

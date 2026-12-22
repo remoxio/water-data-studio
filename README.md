@@ -573,13 +573,7 @@ cargo test -p wds-catalog --test sqlite -- --ignored --nocapture     # SQLite, o
 `testenv/` creates a libvirt VM running PostgreSQL, MySQL, MariaDB, SQL Server,
 Oracle, Db2, Informix, SAP ASE (Sybase), Derby, Hive, Cassandra and MongoDB.
 
-CI (`.github/workflows/ci.yml`) checks formatting, lints and the tests that
-need no server on every push and pull request. Every server's tests run on
-the test VM itself, a self-hosted runner labelled `wds-testenv` that
-`testenv/runner/setup.sh` sets up: Actions › CI › Run workflow, with "Also
-run the database server tests" ticked. The VM must be running.
-
-## Packaging and releases
+## Packaging
 
 `packaging/package.sh` builds the installers for the platform it runs on into
 `target/dist`, each with the app, `wds`, a trimmed Java runtime
@@ -594,11 +588,6 @@ run the database server tests" ticked. The VM must be running.
 
 `runtime.sh` fails when a driver needs a Java module its list lacks: add it
 there after adding a driver. jConnect is never packaged; SAP does not allow it.
-
-`.github/workflows/release.yml` runs this on GitHub's Linux, Windows and macOS
-runners. Pushing a tag `v<version>` (the version in `Cargo.toml`) publishes the
-installers as a release of this repository. Run by hand, the workflow only
-builds, and the installers are the run's artifacts.
 
 ## License
 
